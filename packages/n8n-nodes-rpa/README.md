@@ -6,8 +6,8 @@ credentials and operations.
 RPA (robotic process automation) for self-hosted [n8n](https://n8n.io): a community node that drives a browser and
 Windows desktop apps the way a person would. It signs in, clicks, types, reads values and tables, and downloads files.
 A person approves a bot's steps, and by default the node refuses to run steps that carry no approval. A bot whose site
-or app changed can repair itself with an AI chat model, for a person to approve. Windows machines can dial out to RPA
-Control, a service of this project, so that n8n never connects to them.
+or app changed can repair itself with an AI chat model, for a person to approve. RPA Control, a service of this project,
+is the control service: it holds the work queues and connects the Windows machines, so that n8n never connects to them.
 
 Documentation, guides and the source: **https://github.com/jb-n8n/n8n-nodes-rpa**. An open-source project (MIT), not
 an official n8n product.
@@ -17,8 +17,9 @@ an official n8n product.
 - A **self-hosted n8n** 2.45 or later, in the 2.x line, that allows unverified community packages. The node depends
   on `playwright-core`, so it cannot be a verified community node.
 - For browser bots, a **browser service**: the `rpa-browser` image or a hosted browser.
-- For desktop bots, **RPA Control** (the image `ghcr.io/jb-n8n/rpa-control:0.3.0`) and Windows Server 2019 or later
-  machines that dial out to it. Alternatively, one machine that n8n reaches directly, with its runner on TCP 8765.
+- For work queues and desktop bots, **RPA Control** (the image `ghcr.io/jb-n8n/rpa-control:0.3.0`). Desktop bots also
+  need Windows Server 2019 or later machines that dial out to it, or one machine that n8n reaches directly, with its
+  runner on TCP 8765.
 
 ## Install
 
@@ -34,9 +35,9 @@ an official n8n product.
    more).
 3. **A browser**, for browser bots: point the **RPA Browser** credential at the `rpa-browser` image
    (`ghcr.io/jb-n8n/rpa-browser:0.3.0`, from the `browser-v0.3.0` tag), or a hosted endpoint.
-4. **RPA Control and the Windows package**, for desktop bots: RPA Control with the compose stack, the Helm chart or on
-   Amazon ECS ([Desktop bots through RPA Control](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/install/rpa-control.md)),
-   then `Get-Rpa.ps1 -ControlUrl <address> -EnrollmentTokenFile <file>` from the GitHub Release `desktop-v0.3.0`,
+4. **RPA Control and the Windows package**: RPA Control, for work queues and desktop bots, with the compose stack, the
+   Helm chart or on Amazon ECS ([RPA Control: install](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/install/rpa-control.md)),
+   then, for desktop bots, `Get-Rpa.ps1 -ControlUrl <address> -EnrollmentTokenFile <file>` from the GitHub Release `desktop-v0.3.0`,
    checked with `gh attestation verify` and run as administrator, or the MSI for many machines
    ([Windows guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/install/windows.md)).
 

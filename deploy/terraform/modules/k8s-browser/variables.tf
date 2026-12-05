@@ -330,8 +330,8 @@ variable "n8n_url" {
 
 variable "control" {
   description = <<-EOT
-    RPA Control, the service the Windows machines dial out to, installed by the same release (the chart's control
-    section; docs/install/rpa-control-kubernetes.md). Null: not installed. Every secret is named by an existing Secret
+    RPA Control, the control service that holds the work queues and connects the Windows machines, installed by the
+    same release (the chart's control section; docs/install/rpa-control-kubernetes.md). Null: not installed. Every secret is named by an existing Secret
     (or ConfigMap) and key, never given: the chart mounts it as a file.
     replicas: 1 (the default), or 2 of which one leads and the other takes over when it stops or is lost (needs
     network_policy_enabled: the admin hop between them runs behind it). More than 2 is refused: one replica serves at a

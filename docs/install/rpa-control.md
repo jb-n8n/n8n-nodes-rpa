@@ -1,12 +1,14 @@
-# Desktop bots through RPA Control: install
+# RPA Control: install
 
-**For:** the platform operator who runs RPA Control. **What:** the one page for RPA Control's server side with the compose stack, from nothing to a first signed bot.
+**For:** the platform operator who runs RPA Control. **What:** the one page for RPA Control's server side with the compose stack, from nothing to a first signed bot, or to work queues alone.
 
-RPA Control is the service your Windows machines dial out to. n8n asks it for a free machine of a pool, and the run
-goes through it, so nothing on the network has to reach a Windows machine. This page takes you from nothing to a first
-run through RPA Control, with the compose stack of this repository: RPA Control and its database run beside n8n on
-one Docker host. Run the shell commands in the repository folder on that host. To run it on Kubernetes or on Amazon
-ECS instead, follow [RPA Control on Kubernetes and Amazon ECS](rpa-control-kubernetes.md). The Windows guide
+RPA Control is the control service: it holds the work queues, which browser bots and desktop bots both use, and
+connects the Windows machines that run desktop bots. The machines dial out to it, n8n asks it for a free machine of a
+pool, and the run goes through it, so nothing on the network has to reach a Windows machine. This page takes you from
+nothing to a first desktop run through RPA Control, with the compose stack of this repository: RPA Control and its
+database run beside n8n on one Docker host. For work queues alone, with no Windows machine, follow it with the changes
+in [Work queues only](#work-queues-only). Run the shell commands in the repository folder on that host. To run it on
+Kubernetes or on Amazon ECS instead, follow [RPA Control on Kubernetes and Amazon ECS](rpa-control-kubernetes.md). The Windows guide
 ([Through RPA Control](windows.md#through-rpa-control)) covers the machine's side and links back here for the server's.
 
 **One address.** The Windows machines (`-ControlUrl`), RPA Control (the first entry of `RPA_CONTROL_PUBLIC_HOSTS`, which
@@ -82,11 +84,12 @@ RPA_CONTROL_HOST=rpa.example.com
 ## 3. Start it
 
 ```sh
-docker compose --profile desktop up --build -d
+docker compose --profile control up --build -d
 docker compose ps control control-db
 ```
 
-After a minute both show `(healthy)`. When one is missing, restarting or `unhealthy`, read why:
+An install that started it with `--profile desktop`, the profile's earlier name, can keep it: both names start the
+same two services. After a minute both show `(healthy)`. When one is missing, restarting or `unhealthy`, read why:
 
 ```sh
 docker compose logs control control-db
@@ -116,7 +119,7 @@ RPA_CONTROL_ADMIN_KEY_EXPIRES=2027-01-31T18:00:00Z
 Then start RPA Control again with the new settings (an `exec` alone still says `The admin key is off`):
 
 ```sh
-docker compose --profile desktop up -d
+docker compose --profile control up -d
 ```
 
 RPA Control reads its settings when its container is made. `up -d` makes it again with the new values of `.env`;
@@ -134,7 +137,7 @@ docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool 
 It prints the token (`rpa_et_…`) once. It works for one machine, for 24 hours (`--uses` and `--hours` change that).
 
 To approve each new machine yourself, turn approval on before the machines enroll: add
-`RPA_CONTROL_APPROVE_NEW_MACHINES=1` to `.env` and run `docker compose --profile desktop up -d`. A machine that enrolls
+`RPA_CONTROL_APPROVE_NEW_MACHINES=1` to `.env` and run `docker compose --profile control up -d`. A machine that enrolls
 then waits as `pending` (step 9 shows it so) until `control approve <name>` lets it run. `RPA_CONTROL_REQUIRE_POLICY`
 and `RPA_CONTROL_TRUSTED_PROXIES` reach RPA Control from `.env` the same way
 ([Settings](../../images/control/README.md#settings)).
@@ -258,7 +261,7 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
 
 ## 11. Afterwards
 
-- **Turn the admin key off**: remove its two lines from `.env`, run `docker compose --profile desktop up -d`, and
+- **Turn the admin key off**: remove its two lines from `.env`, run `docker compose --profile control up -d`, and
   `rm control-secrets/admin_key`. Step 4 turns it on again.
 - **A machine you no longer trust**: `control revoke <name>` refuses it and its key from now on.
 - **A machine you reinstall**: `control release <name>` frees its name, so it can enroll again with a token of the
@@ -283,7 +286,7 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
   chmod 644 control-secrets/audit_hmac_key
   ```
 
-  Then set one line in `.env`, your collector's `https://` address, and run `docker compose --profile desktop up -d`:
+  Then set one line in `.env`, your collector's `https://` address, and run `docker compose --profile control up -d`:
 
   ```
   RPA_CONTROL_AUDIT_URL=https://siem.example.com/rpa-audit
@@ -299,7 +302,7 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
   and the CA.
 
   `up -d` replaces the running RPA Control even when a setting is wrong, and the new one does not start: no machine and
-  no run gets through until you fix the setting (the log says which) and run `docker compose --profile desktop up -d`
+  no run gets through until you fix the setting (the log says which) and run `docker compose --profile control up -d`
   again. `control audit` shows the backlog and the last delivery error. The events, their fields and how to check
   their signature: [Audit events](../reference/audit-events.md).
 - **Sign administrators in with your identity provider**: the console, with single sign-on and the roles admin,
@@ -318,3 +321,35 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
 - **Back up and restore**: what to keep of RPA Control's database, its secret files and the machines, and what to do after a restore: [Backup and restore](../reference/backup-and-restore.md).
 
 Each command runs as in step 5: `docker compose exec control /opt/rpa-control/entrypoint.sh control <command>`.
+
+## Work queues only
+
+RPA Control with no Windows machine holds the work queues of browser bots: a queue that browser bots work (pattern
+`queue-work-items-browser`) needs no machine. A queue that desktop bots work (pattern `queue-work-items`) needs the
+machines of steps 5, 8 and 9. Follow the steps above with these changes:
+
+- **Step 1.** No Windows machine, and nothing outside Docker connects to RPA Control: n8n reaches it by its name on the
+  stack's `control` network. The name needs no DNS record, but the certificate must still be for it, because n8n
+  checks it.
+- **Step 2.** Also add `RPA_CONTROL_BIND_ADDRESS=127.0.0.1` to `.env`. The port is then published on the host's
+  loopback only, and no other computer reaches it.
+- **Step 5.** Make a queue instead of an enrollment token:
+
+  ```sh
+  docker compose exec control /opt/rpa-control/entrypoint.sh control queue create invoices
+  ```
+
+- **Step 6.** Make the client key for the queue, not for a pool:
+
+  ```sh
+  docker compose exec control /opt/rpa-control/entrypoint.sh control key create --queues invoices
+  ```
+
+- **Step 7.** The same credential. With the setup command, make the key with `--queues invoices` in place of
+  `--pools erp`, and leave out `--control-pool`.
+- **Steps 8 to 10.** None. Build the workflows that add and work the items as
+  [Many items and long work](../guides/long-work.md#work-queues) says.
+
+The database is the stack's own `control-db`, as above. To give RPA Control a database on the PostgreSQL server n8n
+uses, run it with the Helm chart or the ECS module instead
+([Work queues only](rpa-control-kubernetes.md#work-queues-only)).

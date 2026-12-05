@@ -70,9 +70,9 @@ with none stops with what is missing. `--sample-site` makes the compose stack's 
 make its **RPA Site Login** in n8n first and add `--site-login "<its name>"`, with `--new-workflow` for a form of its
 own beside the first. `--allow-private-network` turns on **Allow Private Network** on **Import steps**.
 
-**Windows machines through RPA Control: `--control`.** `setup --control <url> --control-key-file <file>` makes the
-**RPA Control** credential from RPA Control's address and the client key in the file (`control key create` made it:
-[RPA Control install](../install/rpa-control.md)); `--control-ca-file <file>` adds the
+**RPA Control, for work queues and Windows machines: `--control`.** `setup --control <url> --control-key-file <file>`
+makes the **RPA Control** credential from RPA Control's address and the client key in the file (`control key create`
+made it: [RPA Control install](../install/rpa-control.md)); `--control-ca-file <file>` adds the
 certificate of the authority that made RPA Control's certificate, when n8n does not trust it already. The key never
 goes in a flag: one there is refused before anything is sent. The credential stores the key with that address
 (`rpa_ck_…@host`) and sends it nowhere else. Then it tests the credential and says

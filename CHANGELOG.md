@@ -13,6 +13,9 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   starts once the run has a session.
 - The pattern `queue-work-items-browser`: it works a queue with browser steps and a Site Login, as `queue-work-items`
   does with desktop steps.
+- Docs: an install of RPA Control for work queues alone, with no Windows machine, and with its database on the
+  PostgreSQL server n8n already uses. RPA Control is described as the control service: it holds the work queues and
+  connects the Windows machines.
 - RPA Control counts how often each work queue item was deferred (migration 0014) and shows the count wherever it shows
   attempts. A defer may name `maxDeferrals`: an item that was deferred that often already goes to review with the reason
   `deferred` and an alert, and keeps its attempt. "Run it again" sets the count back to 0.
@@ -26,6 +29,7 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   workflow that branches on `browser_unavailable` to catch a full browser service must branch on `busy`. A browser
   service that cannot be reached is `browser_unavailable` as before.
 - A desktop run with no free machine also carries `details.cause` `no_free_machine`. `details.controlError` is unchanged.
+- Compose: the profile that starts RPA Control and its database is now `control`. `--profile desktop` still works.
 - While a run waits for a browser session the node asks again about every second. Before, it backed off to 5 seconds.
 - `queue-work-items` defers a run refused for lack of capacity for 60 to 120 seconds, and sends the item to review after
   30 deferrals. The RPA: Operations mail names the reason `deferred`.

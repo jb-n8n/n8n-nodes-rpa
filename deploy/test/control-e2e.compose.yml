@@ -1,8 +1,9 @@
 # The RPA Control end-to-end test's additions to the queue-mode stack (deploy/test/control-e2e.sh starts them with
-# docker-compose.yml and docker-compose.queue.yml, profile desktop). Test-only: never part of a real stack.
+# docker-compose.yml and docker-compose.queue.yml, profile desktop: the earlier name of the `control` profile, kept here so
+# that this test also proves that name still starts RPA Control). Test-only: never part of a real stack.
 # RPA Control's admin key comes from docker-compose.yml's own settings (RPA_CONTROL_ADMIN_KEY_FILE and _EXPIRES, set in
 # the script's env file), so the script runs the admin command line inside the control container that leads.
-# - control: RPA Control serves TLS itself (docker-compose.yml's desktop profile, with the script's RPA_CONTROL_HOST and
+# - control: RPA Control serves TLS itself (docker-compose.yml's control profile, with the script's RPA_CONTROL_HOST and
 #   certificate), as two replicas (the script starts it with --scale control=2) that share the one database and lease.
 #   Here the replicas give up their alias RPA_CONTROL_HOST and their published port to control-lb.
 # - control-lb: a TCP load balancer in front of the two replicas (control-e2e-haproxy.cfg), on the `control` network
