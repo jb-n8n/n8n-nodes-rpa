@@ -316,12 +316,12 @@ export async function openLaneRuntime(opts: {
 /**
  * The code of a run whose browser did not open (openLaneRuntime threw): policy_violation for a private address on the
  * policy (a policy decision, not an unreachable browser); busy, cause no_free_session, when the browser service's gate
- * still answered busy when the session wait ended (nothing ran); browser_unavailable for everything else, a draining
- * replica, a refused token or connection and a wrong address included.
+ * still answered busy or draining when the session wait ended (nothing ran, a later run may get a session);
+ * browser_unavailable for everything else, a refused token or connection and a wrong address included.
  */
 export function openFailure(err: unknown): { code: ErrorCode; cause?: 'no_free_session' } {
   if (err instanceof PolicyError) return { code: 'policy_violation' };
-  if (err instanceof NoFreeSessionError && err.answer === 'busy') return { code: 'busy', cause: 'no_free_session' };
+  if (err instanceof NoFreeSessionError) return { code: 'busy', cause: 'no_free_session' };
   return { code: 'browser_unavailable' };
 }
 

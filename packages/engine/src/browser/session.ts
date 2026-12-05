@@ -8,7 +8,7 @@ import {
 import {
   BLOCKED_REQUEST, blockedActionAddress, blockedPost, blockedWrite, BROWSER_CERT_NOT_TRUSTED, BROWSER_CERT_NOT_TRUSTED_CDP, BROWSER_FINGERPRINT_NEEDS_WSS, browserUnreachable, browserVersionMismatch,
   browserPolicyRequired, CHROMIUM_MISSING, ENDPOINT_NOT_SECURE,
-  browserDraining, noFreeBrowserSession, notHttp, offListSite, POLICY_HASH_INVALID, privateAddress, privateNotNamed, tokenRefused,
+  noFreeBrowserSession, notHttp, offListSite, POLICY_HASH_INVALID, privateAddress, privateNotNamed, tokenRefused,
 } from '../messages.js';
 import { destructiveNavigation } from '../policy/destructive.js';
 import type { Masker } from '../secrets/mask.js';
@@ -56,13 +56,12 @@ export class BrowserUnavailableError extends Error {
 }
 
 /**
- * The browser service's gate took no session for the whole session wait, or the run was cancelled or ran out of time
- * while waiting. The gate checks the token before capacity, so the token was accepted. `answer` is the gate's last
- * answer: `busy` (every session in use: the lanes report the code busy, cause no_free_session) or `draining` (the
- * replica is shutting down: browser_unavailable, as before).
+ * The browser service's gate took no session for the whole session wait (its last answer busy or draining, which the
+ * lanes report alike: the code busy, cause no_free_session), or the run was cancelled or ran out of time while waiting.
+ * The gate checks the token before capacity, so the token was accepted.
  */
 export class NoFreeSessionError extends BrowserUnavailableError {
-  constructor(message: string, readonly answer: 'busy' | 'draining' = 'busy') {
+  constructor(message: string) {
     super(message);
     this.name = 'NoFreeSessionError';
   }
@@ -448,10 +447,8 @@ const GATE_POLICY_REQUIRED = /\s403\b[^\n]*\n\s*rpa-browser policy_invalid\b/;
  * A 503 without the marker (another proxy, a load balancer with no targets) is not retried: nothing says a session will
  * free up, so it fails at once as before.
  */
-const GATE_NO_SESSION = /\s503\b[^\n]*\n\s*rpa-browser (busy|draining)\b/;
-/** The gate's answer when it took no session now (`busy` or `draining`), else undefined. */
-const gateNoSession = (err: unknown): 'busy' | 'draining' | undefined =>
-  GATE_NO_SESSION.exec(err instanceof Error ? err.message : String(err))?.[1] as 'busy' | 'draining' | undefined;
+const GATE_NO_SESSION = /\s503\b[^\n]*\n\s*rpa-browser (?:busy|draining)\b/;
+const gateHasNoSession = (err: unknown) => GATE_NO_SESSION.test(err instanceof Error ? err.message : String(err));
 
 /**
  * The pause before the next connect: SESSION_RETRY_MS ±20 % (0.8 to 1.2 s), the same each time, so a freed session is
@@ -484,7 +481,7 @@ const sessionWaitOf = (e: Pick<BrowserEndpoint, 'sessionWaitMs'>): number =>
 /**
  * connect(), and for a Browser Server endpoint whose gate has no free session, connect again about every second
  * (retryMs). The sleeps never run past the session wait, nor past `deadlineMs` when one is given, and stop at once when
- * the run is cancelled; then the wait fails with NoFreeSessionError, carrying the gate's last answer. A wait of 0 is one
+ * the run is cancelled; then the wait fails with NoFreeSessionError (busy or draining alike). A wait of 0 is one
  * attempt. Every other error is thrown at once, as before.
  */
 async function connectWaiting(
@@ -496,22 +493,17 @@ async function connectWaiting(
   const random = opts.seams?.random ?? Math.random;
   const started = now();
   const end = Math.min(started + sessionWaitOf(e), opts.deadlineMs ?? Infinity);
-  const noSession = (answer: 'busy' | 'draining') => {
-    const seconds = Math.round((now() - started) / 1000);
-    const url = shownEndpoint(e.wsUrl);
-    return new NoFreeSessionError(answer === 'busy' ? noFreeBrowserSession(url, seconds) : browserDraining(url, seconds), answer);
-  };
+  const noSession = () => new NoFreeSessionError(noFreeBrowserSession(shownEndpoint(e.wsUrl), Math.round((now() - started) / 1000)));
   for (;;) {
     try {
       return await connect(e, policy, pins, opts.connectServer);
     } catch (err) {
-      const answer = e.mode === 'playwright' ? gateNoSession(err) : undefined;
-      if (!answer) throw err;
+      if (e.mode !== 'playwright' || !gateHasNoSession(err)) throw err;
       const left = end - now();
-      if (left <= 0 || opts.signal?.aborted) throw noSession(answer);
+      if (left <= 0 || opts.signal?.aborted) throw noSession();
       await sleep(Math.min(retryMs(Math.min(1, Math.max(0, random()))), left), opts.signal);
       // Cancelled during the sleep: no further connect (the lanes report the cancellation).
-      if (opts.signal?.aborted) throw noSession(answer);
+      if (opts.signal?.aborted) throw noSession();
     }
   }
 }
@@ -614,7 +606,7 @@ export async function openSession(opts: {
       signal: opts.signal, deadlineMs: opts.deadlineMs, seams: opts.sessionWait, connectServer: opts.connectServer,
     });
   } catch (err) {
-    if (err instanceof NoFreeSessionError) throw new NoFreeSessionError(scrub(err.message), err.answer);
+    if (err instanceof NoFreeSessionError) throw new NoFreeSessionError(scrub(err.message));
     // The pinned tunnel's own message stands: the server presented another certificate, or the tunnel could not
     // connect to the browser server.
     if (err instanceof BrowserUnavailableError) throw new BrowserUnavailableError(scrub(err.message));

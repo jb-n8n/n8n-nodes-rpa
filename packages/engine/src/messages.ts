@@ -130,18 +130,13 @@ export const browserPolicyRequired = (url: string) =>
 /** A policy hash that is not one: the node sends only its own, so this is a fault, refused before anything connects. */
 export const POLICY_HASH_INVALID = 'The instance policy hash must be 64 lowercase hexadecimal digits.';
 /**
- * The browser service's gate still answered 503 busy (every session in use) when the session wait ended: the code busy,
- * cause no_free_session, which the node's guidance reads from the bracket. `url`: origin + pathname only; `seconds`: how
- * long the run waited.
+ * The browser service's gate still answered 503 busy (every session in use) or draining (the replica is shutting down)
+ * when the session wait ended: the code busy, cause no_free_session, which the node's guidance reads from the bracket.
+ * Both mean nothing ran and a later run may get a session. `url`: origin + pathname only; `seconds`: how long the run
+ * waited.
  */
 export const noFreeBrowserSession = (url: string, seconds: number) =>
   `No browser session of the browser service at ${url} was free within the wait of ${seconds} s (no_free_session).`;
-/**
- * The gate still answered 503 draining (the replica is shutting down) when the session wait ended: browser_unavailable,
- * as before. `url`: origin + pathname only; `seconds`: how long the run waited.
- */
-export const browserDraining = (url: string, seconds: number) =>
-  `The browser service at ${url} was shutting down and took no new browser session within the wait of ${seconds} s. Run again once it is back, or run more than one replica of it.`;
 /**
  * CDP mode: the endpoint's discovery answer (/json/version) named a browser address on another host. The engine connects
  * only to the configured host. `url`: origin + pathname only; `host`: the other host's name, as parsed.

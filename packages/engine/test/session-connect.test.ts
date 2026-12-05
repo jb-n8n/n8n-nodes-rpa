@@ -9,7 +9,7 @@ import { openLaneRuntime, CANCELLED } from '../src/lane/script-lane.js';
 import { runTask } from '../src/lane/task.js';
 import {
   BROWSER_CERT_NOT_TRUSTED, BROWSER_CERT_NOT_TRUSTED_CDP, BROWSER_FINGERPRINT_INVALID, BROWSER_FINGERPRINT_MISMATCH, BROWSER_FINGERPRINT_NEEDS_WSS,
-  browserDraining, browserPolicyRequired, browserUnreachable, noFreeBrowserSession, tokenRefused,
+  browserPolicyRequired, browserUnreachable, noFreeBrowserSession, tokenRefused,
 } from '../src/messages.js';
 import { createMasker } from '../src/secrets/mask.js';
 import type { BrowserEndpoint } from '../src/types.js';
@@ -20,8 +20,8 @@ import { bound } from './timing.js';
 
 /**
  * A Browser Server endpoint whose gate answers 503 busy/draining is asked again about every second for up to
- * sessionWaitMs. Still busy at the end, the run fails busy (cause no_free_session) with noFreeBrowserSession; still
- * draining, browser_unavailable with browserDraining. The wait comes before the run's budget. The gate is the real one
+ * sessionWaitMs. Still busy or draining at the end, the run fails busy (cause no_free_session) with
+ * noFreeBrowserSession. The wait comes before the run's budget. The gate is the real one
  * (images/browser/gate) with one session per replica, in front of a real Playwright run-server.
  */
 const TOKEN = 'g'.repeat(MIN_TOKEN_LENGTH);
@@ -84,7 +84,6 @@ describe('waiting for a free browser session', () => {
       }).catch((e: Error) => e);
       expect(err).toBeInstanceOf(NoFreeSessionError);
       expect(err).toBeInstanceOf(BrowserUnavailableError);
-      expect((err as NoFreeSessionError).answer).toBe('busy');
       expect((err as Error).message).toBe(noFreeBrowserSession(`ws://127.0.0.1:${port}/pw`, 3));
       expect((err as Error).message).toBe(`No browser session of the browser service at ws://127.0.0.1:${port}/pw was free within the wait of 3 s (no_free_session).`);
       expect((err as Error).message).not.toMatch(/abc|someone|hunter22|g{32}|credential/i);
@@ -109,14 +108,13 @@ describe('waiting for a free browser session', () => {
     } finally { await held.close(); await closeGate(gate); }
   });
 
-  it('a wait of 0 s is one attempt: busy and draining both fail at the first refusal, each with its own message', async () => {
+  it('a wait of 0 s is one attempt: busy and draining both fail at the first refusal, with the same message', async () => {
     const busy = await startGate();
     const held = await hold(busy.url);
     try {
       const t0 = Date.now();
       const err = await openSession({ endpoint: endpoint(busy.url, { sessionWaitMs: 0 }), policy, masker }).catch((e: Error) => e);
       expect(err).toBeInstanceOf(NoFreeSessionError);
-      expect((err as NoFreeSessionError).answer).toBe('busy');
       expect((err as Error).message).toBe(noFreeBrowserSession(busy.url, 0));
       expect(Date.now() - t0).toBeLessThan(bound(1000));
       expect(busy.gate.stats().refused.capacity).toBe(1);
@@ -126,9 +124,7 @@ describe('waiting for a free browser session', () => {
     try {
       const err = await openSession({ endpoint: endpoint(draining.url, { sessionWaitMs: 0 }), policy, masker }).catch((e: Error) => e);
       expect(err).toBeInstanceOf(NoFreeSessionError);
-      expect((err as NoFreeSessionError).answer).toBe('draining');
-      expect((err as Error).message).toBe(browserDraining(draining.url, 0));
-      expect((err as Error).message).not.toContain('no_free_session');
+      expect((err as Error).message).toBe(noFreeBrowserSession(draining.url, 0));
       expect(draining.gate.stats().refused.draining).toBe(1);
     } finally { await closeGate(draining.gate); }
   });
@@ -210,7 +206,7 @@ describe('waiting for a free browser session', () => {
     } finally { await held.close().catch(() => undefined); await closeGate(gate); }
   });
 
-  it('a run still waiting when its wait ends is busy (no_free_session), with nothing written; a draining replica stays browser_unavailable', async () => {
+  it('a run still waiting when its wait ends is busy (no_free_session), with nothing written, whether the gate was busy or draining', async () => {
     const { gate, url } = await startGate();
     const held = await hold(url);
     try {
@@ -228,8 +224,8 @@ describe('waiting for a free browser session', () => {
     void draining.gate.drain(60_000);
     try {
       const r = await runTask(signedLaneInput(baselineScript('http://127.0.0.1:9'), { policy, endpoint: endpoint(draining.url, { sessionWaitMs: 0 }), secrets: SECRETS }));
-      expect(r).toMatchObject({ ok: false, code: 'browser_unavailable', message: browserDraining(draining.url, 0) });
-      expect(r).not.toHaveProperty('cause');
+      expect(r).toMatchObject({ ok: false, lane: 'script', code: 'busy', cause: 'no_free_session', message: noFreeBrowserSession(draining.url, 0) });
+      expect(r).not.toHaveProperty('submitted');
     } finally { await closeGate(draining.gate); }
   });
 

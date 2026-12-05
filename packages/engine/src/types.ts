@@ -472,8 +472,8 @@ export interface BrowserEndpoint {
   /**
    * Browser Server mode only: how long to wait for a free session while the browser service's gate answers 503 busy or
    * draining, in milliseconds. Absent: SESSION_WAIT_MS (60 s). 0: one attempt, no waiting. The wait comes before the run's
-   * budget, which starts once the session is granted (openLaneRuntime). Still busy at the end: the code busy, cause
-   * no_free_session.
+   * budget, which starts once the session is granted (openLaneRuntime). Still busy or draining at the end: the code
+   * busy, cause no_free_session.
    */
   sessionWaitMs?: number;
   /**
