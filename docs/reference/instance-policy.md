@@ -21,7 +21,7 @@ policy closes these doors for the whole n8n instance:
   Submit Form is refused, and no model acts in a desktop app. What still runs without an approval runs in a browser
   that does not send a request other than GET, HEAD or OPTIONS, except a declared sign-in and the RPA Site Login's
   **Requests That Only Read**.
-- **Allowed services**: the node connects only to the browsers and RPA Control services listed here.
+- **Allowed services**: the node connects only to the browsers, RPA Control and RPA Queue services listed here.
 - **Direct desktop runners**: you can turn them off.
 - **Audit events**: approvals, imports, runs and refusals go to your SIEM, and approvals or runs can require them.
 - **AI**: you can turn AI repair off, or allow it without screenshots, for every bot at once.
@@ -112,13 +112,22 @@ runs looser on an older node.
 | `maxApprovalDays` | A whole number from 1 to 3,660. | How many days a key-pair approval Sign Steps makes stays valid; then runs refuse it with `script_untrusted` (reason `statement_expired`) until it is approved again. Left out, 3,660 days. An approval made earlier keeps the end it was signed with. |
 | `services.browser` | A list of services (see below). At most 64. | The RPA Browser credentials the node may use. With the list, a credential whose address is not listed is refused, and so is **Local Browser** (a browser inside n8n's own container). The credential's Endpoint URL may then hold no query (`?`) or fragment (`#`), since a browser server can read options there, such as a proxy to send the bot's traffic through. An empty list allows no browser. |
 | `services.control` | A list of services. At most 64. | The RPA Control addresses the node may connect to. An empty list allows none. |
+| `services.queue` | A list of services. At most 64. | The RPA Queue addresses the RPA Queue credential may connect to, for the work queue operations, List Review Items and the RPA Queue Trigger. An empty list allows none. Left out, see [RPA Queue addresses](#rpa-queue-addresses). |
 | `desktop.direct` | `true` or `false` | `false` turns direct desktop runners (the RPA Desktop Runner credential) off. Default `true`. |
 | `desktop.evidence` | `"on"` or `"off"` | `"off"`: a failed desktop run carries no [failure evidence](errors.md#failure-evidence-of-a-desktop-run) (the masked picture of the app and its control list), whatever a node says, and the runner is not asked for any. `"on"`: a failed item that n8n keeps (On Error set to Continue) carries it, at most 10 items per node run. Left out, `"on"`. Evidence stays in n8n's own binary data store with the execution until n8n prunes it, and anyone who can open the workflow's executions can read it, and so can any node fed from the RPA node's error output. Set `"off"` when those people may not see what the apps show ([what is not masked](security.md#desktop-runs)). |
 | `audit.url` | An `https://` address with a host, and maybe a port and a path; no user name, password, `?` query or `#`. With `audit.clientKeyFile`, RPA Control's address alone, without a path. | Where the node sends its [audit events](#audit-events): the receiver, or RPA Control. Required with `audit`. |
 | `audit.hmacKeyFile` | The absolute path of a file. | The key that signs each delivery to the receiver (`X-RPA-Signature`): at least 32 characters, such as the output of `openssl rand -hex 32`. With `audit`, give this or `audit.clientKeyFile`, not both. |
-| `audit.clientKeyFile` | The absolute path of a file. | An audit key (`rpa_ck_…@<host>`, as `control key create --audit` printed it): the node posts its events to RPA Control at `audit.url`, which stores them and delivers them with its own. The address after the `@` must be `audit.url`'s, and with `services.control` set, `audit.url` must be one it lists. With `audit`, give this or `audit.hmacKeyFile`, not both. |
+| `audit.clientKeyFile` | The absolute path of a file. | An audit key (`rpa_ck_…@<host>`, as `control key create --audit` printed it): the node posts its events to RPA Control at `audit.url`, which stores them and delivers them with its own. The address after the `@` must be `audit.url`'s, and with `services.control` or `services.queue` set, `audit.url` must be one of the addresses those lists hold. With `audit`, give this or `audit.hmacKeyFile`, not both. |
 | `audit.required` | `"approvals"`, `"runs"` or `"all"` | What does not happen unless its event was accepted within 5 s: `approvals` Sign Steps' approvals, rejections and re-signings; `runs` Run Steps' runs and the items of Screenshot, Get Page, Save as PDF, Extract Data, Fill and Submit Form and Download File; `all` both. Left out, nothing waits. |
 | `ai` | `"off"`, `"text"` or `"on"` | What the node may send to a chat model, for every bot on this instance, whatever a node or an approval says. `"off"`: no AI repair, for browser and desktop steps and in Import Steps (steps still run; a drift says the policy turned repair off, and a first run with empty steps, which is all AI, is refused). `"text"`: AI repair from the text view only, never a screenshot. `"on"`: the node's settings and the approval decide. Left out, `"on"`. A run takes the strictest of this key, the node's **AI Repair** and **Show the Model Screenshots**, and the approval's **AI Repair** and **Pictures**. What each value changes in what is sent: [What the node sends to an AI model](ai-data.md). |
+
+### RPA Queue addresses
+
+With `services.queue` set, an RPA Queue credential's address must be one it lists. Without it, and with
+`services.control` set, the address must be one `services.control` lists, so a policy written for 0.3.0, when the work
+queues were in RPA Control, does not start allowing any address. An installation upgraded from 0.3.0 with
+`services.control` adds a `services.queue` list with the RPA Queue address before its workflows use the RPA Queue
+credential. With neither list, any address is allowed.
 
 ### What `signing.required` still runs
 
@@ -252,6 +261,8 @@ instance policy: the RPA Browser credential's address wss://browser.other.exampl
 instance policy: the RPA Browser credential's Endpoint URL holds a query (?) or a fragment (#), and with services.browser set it may hold only a scheme, a host, a port and a path. Remove them; the token goes in the Token field.
 instance policy: the RPA Browser credential uses Local Browser, and this n8n instance allows only the browser services its policy lists (services.browser). Use an RPA Browser credential for one of them.
 instance policy: the RPA Browser credential must pin one of the certificate fingerprints services.browser lists for wss://browser.example.com:3000, and it pins none.
+instance policy: the RPA Queue credential's address https://queue.other.example is not one of the services.queue addresses this n8n instance allows. Use an RPA Queue credential for an allowed address, or ask the n8n administrator.
+instance policy: the RPA Queue credential's address https://queue.example.com is not one this n8n instance allows: with services.control set, an RPA Queue address must be listed in services.queue of the instance policy.
 instance policy: direct desktop runners are turned off on this n8n instance (desktop.direct is false), so the RPA Desktop Runner credential is not used. Ask the n8n administrator how desktop steps run here.
 instance policy: signing.required is true on this n8n instance, so Run Steps runs only approved steps, and Require Signed Steps is off on this node. Turn on Require Signed Steps on this node, or have an administrator change the instance policy.
 instance policy: signing.required is true on this n8n instance, so Run Steps runs only approved steps, and Allow Unsigned Writes is on in this node's Options. Turn off Allow Unsigned Writes on this node, or have an administrator change the instance policy.
@@ -385,8 +396,8 @@ in its database until its own audit delivery has delivered them ([Through RPA Co
   reads the file each time it reads the policy; a key file that is missing or unreadable, that holds something else,
   or whose key belongs to another address than `url` makes the policy not valid (`audit.clientKeyFile: …`), naming the
   key, never its content.
-- `url` is RPA Control's address alone (`https://host` or `https://host:port`). With `services.control` set, it must be
-  one of those addresses (with `https://` or `wss://`), or the policy is not valid; a certificate fingerprint listed
-  for it there must be in the chain RPA Control shows.
+- `url` is RPA Control's address alone (`https://host` or `https://host:port`). With `services.control` or
+  `services.queue` set, it must be one of the addresses those lists hold (with `https://` or `wss://`), or the policy
+  is not valid; a certificate fingerprint listed for it there must be in the chain the service shows.
 - `required` waits up to 5 s for RPA Control to store the event. Revoking the audit key, or letting 100,000 of its
   events wait for delivery in RPA Control, stops what `required` covers.

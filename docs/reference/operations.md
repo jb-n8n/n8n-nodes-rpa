@@ -2,7 +2,7 @@
 
 The **RPA** node has sixteen operations. The six quick ones take a URL and one or two fields, open a public page and
 need no login. Three advanced ones run, sign and import step lists, **List Machines** reads the Windows machines of RPA
-Control, and six work with RPA Control's [work queues](#work-queues), beside a trigger node of their own, the
+Control, and six work with the [work queues](#work-queues) of RPA Queue, beside a trigger node of their own, the
 [RPA Queue Trigger](#rpa-queue-trigger).
 
 | Operation | What it does | Credentials |
@@ -17,20 +17,22 @@ Control, and six work with RPA Control's [work queues](#work-queues), beside a t
 | **Sign Steps** | Sign a repaired step list | RPA Step Signing, and the RPA Site Login the steps use. With **Check Only**, RPA Step Verification when it has one: it then checks with the keys a run checks with |
 | **Import Steps** | Import steps from a recording, code or a UiPath bot | RPA Browser when browser steps are replayed, RPA Site Login when the bot signs in. RPA Step Verification, RPA Desktop Runner and RPA Control are never read: they are only passed on to the workflow file |
 | **List Machines** | List the Windows machines of RPA Control | RPA Control |
-| **Add Queue Items** | Add items to an RPA Control work queue | RPA Control |
-| **Get Next Queue Item** | Claim the next items of a work queue | RPA Control |
-| **Complete Queue Item** | Complete a claimed queue item | RPA Control |
-| **Extend Queue Item Lock** | Extend the lock of a claimed queue item | RPA Control |
-| **Defer Queue Item** | Give a claimed queue item back until a later time | RPA Control |
-| **List Review Items** | List the work queue items waiting for a person | RPA Control |
+| **Add Queue Items** | Add items to a work queue | RPA Queue |
+| **Get Next Queue Item** | Claim the next items of a work queue | RPA Queue |
+| **Complete Queue Item** | Complete a claimed queue item | RPA Queue |
+| **Extend Queue Item Lock** | Extend the lock of a claimed queue item | RPA Queue |
+| **Defer Queue Item** | Give a claimed queue item back until a later time | RPA Queue |
+| **List Review Items** | List the work queue items waiting for a person | RPA Queue |
 
 Each input item is one run in a fresh browser context. Nothing (cookies, storage, the open page) carries over between
 items, nodes or executions. Failures and their codes are in [Errors](errors.md).
 
-The node has two versions. A node you add gets version 2, which shows less: **Runs On** starts at **A browser**, **RPA
-Redis** shows only with **Share Login Breaker Across Workers (RPA Redis)** on, and **Signature** and **Approved By** are
-on the node's **Settings** tab. A workflow saved with version 1 keeps version 1 and shows, keeps and runs what it did.
-The node's version is not part of what is signed. The node's **Settings** tab names its version.
+The node has three versions. A node you add gets version 2.1. Version 2 and later show less than version 1: **Runs
+On** starts at **A browser**, **RPA Redis** shows only with **Share Login Breaker Across Workers (RPA Redis)** on, and
+**Signature** and **Approved By** are on the node's **Settings** tab. In version 2.1 the work queue operations and List
+Review Items use the RPA Queue credential, and nothing else changes. A workflow saved with an earlier version keeps it
+and shows, keeps and runs what it did: a workflow saved on 0.3.0 (version 2) keeps the RPA Control credential on its
+queue nodes. The node's version is not part of what is signed. The node's **Settings** tab names its version.
 
 ## What every quick operation has
 
@@ -505,14 +507,32 @@ than the node ([Errors](errors.md#list-machines)).
 
 ## Work queues
 
-RPA Control keeps work queues: named lists of items, each with a payload, that bots work one at a time, each item under
+RPA Queue keeps work queues: named lists of items, each with a payload, that bots work one at a time, each item under
 a lock that runs out ([protocol](rpa-control-protocol.md#work-queues)). One workflow adds items; another gets one
 execution per item from the [RPA Queue Trigger](#rpa-queue-trigger), runs its bot, and completes the item. The six
-operations and the trigger use the **RPA Control** credential only, and no browser: the node's browser **Options** do
+operations and the trigger use the **RPA Queue** credential only, and no browser: the node's browser **Options** do
 not apply (Add Queue Items has its own **Options**: **Priority** and **Defer Until**). Its
-client key must name each queue it uses (`control key create --queues invoices,payroll`); a queue the key does not name
-and a queue that does not exist both fail `forbidden`. When an [instance policy](instance-policy.md#the-keys) has
-`services.control`, that list must hold the URL, as for List Machines.
+client key must name each queue it uses; a queue the key does not name and a queue that does not exist both fail
+`forbidden`. When an [instance policy](instance-policy.md#rpa-queue-addresses) has `services.queue`, that list must
+hold the URL. Without it, `services.control` must, when it is set.
+
+A workflow saved on 0.3.0 (node version 2, trigger version 1) keeps the **RPA Control** credential on these nodes,
+and its queues stay where they were. Its client key comes from `control key create --queues invoices,payroll`, and
+`services.control` decides its address, as before.
+
+The **RPA Queue** credential:
+
+- **RPA Queue URL**: RPA Queue's address with its host name, `https://`, or `http://` for localhost and 127.0.0.1
+  only. It must be the address after the `@` of the Client Key.
+- **Client Key**: the whole line `queue-key <queue>[,<queue>…]` printed in the RPA Queue container: the key
+  (`rpa_ck_…`, shown once), then `@` and the address it belongs to. The key is sent to that address only, never
+  through a proxy or after a redirect.
+- **CA Certificate**: only for an RPA Queue whose certificate comes from your own certificate authority. When it is
+  filled, n8n trusts only that authority for RPA Queue.
+
+n8n tests the credential when you save it: RPA Queue answers `/healthz`, then reads the review list with the key. A
+key RPA Queue does not accept fails with `refused the client key (unauthorized)`, an audit key or a read-only key
+fails saying it is not a key for queues, and any other answer says the address is not RPA Queue.
 
 **Every item must reach Complete Queue Item.** Every item a workflow claims must reach Complete Queue Item, on success
 and on failure: set On Error to Continue (using error output) on the nodes after the claim, and send that output to
@@ -621,7 +641,7 @@ the item anyway; the node then fails saying that RPA Control must be updated to 
 
 ### List Review Items
 
-Lists the items in `review` of the queues the **RPA Control** credential's client key names, one item per queue item:
+Lists the items in `review` of the queues the **RPA Queue** credential's client key names, one item per queue item:
 the ones a person must decide. An item goes to review when its claimer reported a system failure after a write may
 have gone out, when its workflow deferred it as often as it allows, or when its lock ran out with no result. It asks RPA Control once, however many items come in, and has
 no field of its own: the queues come from the key. It reads the oldest 100 at most; none in review gives no item, and
@@ -646,9 +666,10 @@ and `failed` end it. The errors are List Machines' ([Errors](errors.md#list-revi
 ## RPA Queue Trigger
 
 A trigger node, **RPA Queue Trigger**, that starts the workflow once for each item of a queue. It waits for items by
-asking RPA Control for the next ones, each request waiting up to 25 seconds, and starts one execution per item, with
+asking RPA Queue for the next ones, each request waiting up to 25 seconds, and starts one execution per item, with
 the item's fields as Get Next Queue Item gives them. It runs on n8n's main process (in queue mode with several mains,
-on the leader only), and needs the **RPA Control** credential.
+on the leader only), and needs the **RPA Queue** credential. A trigger saved on 0.3.0 (version 1) keeps the **RPA
+Control** credential. A trigger you add is version 1.1.
 
 Every item a workflow claims must reach Complete Queue Item, on success and on failure: set On Error to Continue (using
 error output) on the nodes after the claim, and send that output to Complete Queue Item as a System Failure. An item
@@ -672,9 +693,17 @@ credential's address: the policy is checked when the trigger starts, before any
 request, and again before each request. A refusal by the policy is recorded as `policy.refuse`
 ([Audit events](audit-events.md)).
 
+**Items claimed as it stops go back.** When the trigger stops (the workflow is unpublished, or n8n shuts down) just as
+a claim is answered, the items of that answer start no execution. The trigger gives each one back with Defer Queue
+Item, to be claimed again 45 seconds later: its attempt is kept and its deferrals count one more. This is best effort
+and never holds up the stop: it sends one request per item and gives up after 5 seconds. An item it could not give
+back stays in progress until its lock runs out and then goes to review, as before. The log line names the item ids
+only. A claim cut off before its answer arrived gives nothing back: its items go to review when their lock runs out.
+
 **About 100 published triggers per client key.** A published trigger keeps one request waiting, and RPA Control holds
 at most 100 waiting requests per client key. Give more triggers another client key; the next one over is refused
 `rate_limited` and asks again.
 
-**The client key goes only to its address.** The trigger sends the client key only to the RPA Control URL the key is
-bound to, through the same code as the operations, and never follows a redirect.
+**The client key goes only to its address.** The trigger sends the client key only to the RPA Queue URL (or, on
+version 1, the RPA Control URL) the key is bound to, through the same code as the operations, and never follows a
+redirect.
