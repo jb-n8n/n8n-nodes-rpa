@@ -168,7 +168,7 @@ The messages you meet most, word for word:
 | Desktop repair gave up | `drift_detected`: the step's own failure, then `AI repair did not fix it: the repair gave up: <the model's reason>. It used 1 chat model call and … tokens.` and the not-again sentence. Also when a fix would change a declared write step or move a step that types a secret variable: update that step by hand. |
 | Desktop repair not tried | `drift_detected`: the step's own failure, then the reason in brackets: `(AI repair of desktop steps needs signed steps)`, `(AI repair is not available once a write step ran in this run)`, `(AI repair not attempted: the control was found but did not respond)` or `(AI repair not attempted: the file's checks failed)`. No chat model call. |
 | Desktop repair not proven | `drift_detected`: `repaired steps withheld: the proof in a fresh session did not pass. Reason: …` and what it used. Nothing goes to approval. |
-| Deliver Unconfirmed Rows on desktop steps | `Deliver Unconfirmed Rows applies to browser steps only: turn it off for desktop steps.` (a configuration error) |
+| Deliver Unconfirmed Rows on desktop steps | `Deliver Unconfirmed Rows applies to browser steps only: turn it off for desktop steps.` (a configuration error). Only on a node that offers the option: when Runs On is **A Windows desktop app**, it is not offered. |
 
 Windows-side failures (the supervisor, the installer, the policy tool) are in the
 [Windows guide](../install/windows.md#11-when-something-fails).

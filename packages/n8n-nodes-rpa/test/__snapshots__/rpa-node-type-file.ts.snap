@@ -860,6 +860,7 @@ export interface PlaywrightV2Params {
     waitForSession?: number | Expression<number>;
     /** Browser window size in pixels
      * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
+     * @displayOptions.hide { /runsOn: ["desktop"] }
      * @default {"size":{"width":1280,"height":800}}
      */
     viewport?: {
@@ -888,19 +889,22 @@ export interface PlaywrightV2Params {
     /** Optional. A regular expression that matches the ID every record has, such as INV-\d{4} for INV-0417. When set, the node keeps only rows whose ID matches, and removes duplicates by ID. To check the count against a total the page states, set Stated Total Pattern. Leave empty to return everything found. Required for AI repair.
      * @hint Not sure? Paste one real ID into regex101.com and describe its shape: digits \d, letters [A-Z], repeats {4}.
      * @displayOptions.show { /operation: ["extract", "runSteps"] }
+     * @displayOptions.hide { /runsOn: ["desktop"] }
      */
     idPattern?: string | Expression<string>;
     /** A regular expression whose first group is the total the page states, such as (\d+) results. The row count must equal it; confirmed is true only then.
      * @displayOptions.show { /operation: ["extract", "runSteps"] }
+     * @displayOptions.hide { /runsOn: ["desktop"] }
      */
     totalPattern?: string | Expression<string>;
     /** Comma-separated row fields that must not be empty. A row missing one fails the run.
      * @displayOptions.show { /operation: ["extract", "runSteps"] }
-     * @displayOptions.hide { /shape: ["table"] }
+     * @displayOptions.hide { /shape: ["table"], /runsOn: ["desktop"] }
      */
     requiredFields?: string | Expression<string>;
     /** Lets a run with no rows succeed, but only when the page shows text matching this (case-insensitive). Leave empty to treat zero rows as a failure.
      * @displayOptions.show { /operation: ["extract", "runSteps"] }
+     * @displayOptions.hide { /runsOn: ["desktop"] }
      */
     emptyPattern?: string | Expression<string>;
     /** Values for {{var.name}} in the steps. In Run Steps, a password or another secret goes in an RPA Secret Variables credential instead: a value here is masked only where a secret fill or a desktop step types it.
@@ -936,6 +940,7 @@ export interface PlaywrightV2Params {
     allowUnsignedWrites?: boolean;
     /** Whether rows read during AI repair go to Data even when the proof in a fresh browser did not pass. Must be set directly, not with an expression.
      * @displayOptions.show { /operation: ["runSteps"], /aiRepair: [true] }
+     * @displayOptions.hide { /runsOn: ["desktop"] }
      * @default false
      */
     deliverUnconfirmed?: boolean;
@@ -1011,10 +1016,12 @@ export interface PlaywrightV2Params {
     handOverPool?: string;
     /** With a Site Login, a failed login stops further logins until its username, password or TOTP Secret is changed, which gets one try. If the login was right, or the account is unlocked now, change this value (for example to today's date) to allow the next login. Type it, not an expression: a login that fails stays blocked for the rest of the execution.
      * @displayOptions.show { /operation: ["runSteps", "importSteps"] }
+     * @displayOptions.hide { /runsOn: ["desktop"] }
      */
     breakerResetKey?: string;
     /** When to attach a scrubbed browser trace as binary "trace"
      * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
+     * @displayOptions.hide { /runsOn: ["desktop"] }
      * @default onFailure
      */
     saveTrace?: 'onFailure' | 'always' | 'never' | Expression<string>;

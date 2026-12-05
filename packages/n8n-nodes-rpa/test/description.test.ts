@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { NO_MODEL } from '../nodes/Playwright/operations/common.js';
 import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import {
-  NodeHelpers, Workflow, type INodeCredentialDescription, type INodeParameters, type INodeProperties, type INodePropertyOptions, type INodeType, type INodeTypes,
+  NodeHelpers, Workflow, type INode, type INodeCredentialDescription, type INodeParameters, type INodeProperties, type INodePropertyOptions, type INodeType, type INodeTypes,
 } from 'n8n-workflow';
 import { AGENT_OUT_OF_BUDGET, CODE_WORKFLOW_REJECTED_TWICE, GROUP_VAR_INVALID_WORDS, groupVarInvalid, TOTP_CODE_REFUSED, CODE_WORKFLOW_SAME_CODE, networkSentence, parseScript, VALUE_NOT_TAKEN, valueNotTaken, WENT_IN_CIRCLES } from 'n8n-rpa-engine';
 import { INPUTS_EXPRESSION, nodeInputs, nodeOutputs, OUTPUTS_EXPRESSION } from '../nodes/Playwright/description/io.js';
@@ -21,6 +21,7 @@ import { DISPATCH, Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { repairHeld } from '../nodes/Playwright/repair-stop.js';
 import { fakeEngine } from './fake-engine.js';
 import { harness } from './harness.js';
+import { runParameters } from './n8n-harness.js';
 
 const node = new Playwright();
 const d = node.description;
@@ -258,6 +259,48 @@ describe('Run Steps and Sign Steps fields', () => {
     expect(shown({ operation: 'runSteps', runsOn: 'desktop' })).toBe(false);
     // Import Steps keeps the engine's 60 s: a person waits at its form.
     for (const op of ['importSteps', 'signSteps']) expect(shown({ operation: op, runsOn: 'browser' }), op).toBe(false);
+  });
+  it('on desktop, a Run Steps node offers exactly the options a desktop run reads or Import Steps passes on, in version 1 and version 2; every other Runs On offers what it did', () => {
+    // As n8n shows the Options of a stored node of each version: by its parameters as a run sees them (defaults filled in).
+    const offered = (parameters: INodeParameters, typeVersion: number): string[] => {
+      const stored: INode = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion, position: [0, 0], parameters: { operation: 'runSteps', ...parameters } };
+      const root = runParameters(stored);
+      return [...new Set(optionEntries.filter((o) => NodeHelpers.displayParameter({}, o, stored, d, root)).map((o) => o.name))];
+    };
+    // Also Allow These Sites, Allow Private Network, One-Time Code Workflow and Code Timeout stay: one field each, and a
+    // desktop Import Steps still writes them into the workflow file's browser Run steps.
+    const DESKTOP = ['timeout', 'maxSeconds', 'allowedHosts', 'allowPrivateNetwork', 'variables', 'name', 'expectedVersion', 'allowUnsignedWrites', 'codeWorkflowId', 'codeTimeout', 'maxItems'];
+    const DESKTOP_AI_REPAIR = [
+      'timeout', 'maxSeconds', 'allowedHosts', 'allowPrivateNetwork', 'variables', 'name', 'expectedVersion', 'allowUnsignedWrites', 'maxActions', 'maxTokens', 'showModelScreenshots', 'repairResetKey',
+      'codeWorkflowId', 'codeTimeout', 'maxItems',
+    ];
+    const IMPORT = [
+      'timeout', 'maxSeconds', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'variables', 'codeWorkflowId', 'codeTimeout', 'approvedStepsWorkflowId', 'version', 'tryOnly', 'signInsPerHour',
+      'approvedBeforeHandOver', 'importFormName', 'importFormAddress', 'handOverAccounts', 'handOverPool', 'breakerResetKey', 'saveTrace', 'maxItems',
+    ];
+    const EVERY = [
+      'timeout', 'maxSeconds', 'waitForSession', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'idPattern', 'totalPattern', 'requiredFields', 'emptyPattern',
+      'variables', 'name', 'expectedVersion', 'allowUnsignedWrites', 'deliverUnconfirmed', 'maxActions', 'maxTokens', 'showModelScreenshots', 'repairResetKey', 'codeWorkflowId', 'codeTimeout', 'breakerResetKey',
+      'saveTrace', 'maxItems',
+    ];
+    for (const v of [1, 2]) {
+      expect(offered({ runsOn: 'desktop' }, v), `version ${v}`).toEqual(DESKTOP);
+      expect(offered({ runsOn: 'desktop', aiRepair: true }, v), `version ${v}`).toEqual(DESKTOP_AI_REPAIR);
+      expect(offered({ runsOn: 'browserAndDesktop', aiRepair: true }, v), `version ${v}`).toEqual(EVERY);
+      // Runs On set by an expression (only a hand-written file holds one) hides nothing, as for the credential slots.
+      expect(offered({ runsOn: '={{ "desktop" }}', aiRepair: true }, v), `version ${v}`).toEqual(EVERY);
+      // A browser: everything but the desktop repair's screenshots, as before.
+      expect(offered({ runsOn: 'browser', aiRepair: true }, v), `version ${v}`).toEqual(EVERY.filter((n) => n !== 'showModelScreenshots'));
+      // Import Steps shares Runs On: on desktop it never adopts nor tries a step list (no browser, no Site Login) and writes
+      // none of Viewport, Login Breaker Reset Key and Debug Trace into the workflow file, so they go there too.
+      expect(offered({ operation: 'importSteps', runsOn: 'browserAndDesktop' }, v), `version ${v}`).toEqual(IMPORT);
+      expect(offered({ operation: 'importSteps', runsOn: 'desktop' }, v), `version ${v}`).toEqual(IMPORT.filter((n) => !['viewport', 'breakerResetKey', 'saveTrace'].includes(n)));
+    }
+    // Without Runs On: version 1 is Browser and desktop apps, version 2 A browser.
+    expect(offered({ aiRepair: true }, 1)).toEqual(EVERY);
+    expect(offered({ aiRepair: true }, 2)).toEqual(EVERY.filter((n) => n !== 'showModelScreenshots'));
+    // The quick operations have no Runs On: a value left in a hand-written file hides none of theirs.
+    expect(offered({ operation: 'extract', runsOn: 'desktop' }, 2)).toEqual(offered({ operation: 'extract' }, 2));
   });
   it('ID Pattern carries its description text verbatim', () => {
     expect(option('idPattern')).toBe(ID_PATTERN_OPTION);
