@@ -1189,6 +1189,10 @@ export function createQueues({
     get waiting() {
       return waiters.size;
     },
+    /** The queues taking part in a target's share-out now, with their room: { queue: room } (what a test waits for). */
+    takingPart(target) {
+      return Object.fromEntries(roomsOf(target));
+    },
     /** The adds: those read and worked now (at most ADD_TURNS), and those waiting for their turn. */
     get adds() {
       return { busy: addTurns.busy, waiting: addTurns.waiting };
