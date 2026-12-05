@@ -236,6 +236,15 @@ internal sealed partial class Scenario
             });
             await SetVip(s, false, firstTime: true);
 
+            // The write gate, as a step without write: true meets it. In a WebView2 app the page's elements belong to a
+            // helper process and the window to the app, and the policy lists btnSave under the app: the click gate and the
+            // key gate must both hold there, as they do for WPF. Nothing is saved: the next step finds one file, its own.
+            await Step($"{s.Tech}: Save without write: true is refused, and so is Enter in a field of the form", async () =>
+            {
+                await ExpectError(-32003, () => Act(main(new { automationId = "btnSave" }), "click"));
+                await ExpectError(-32003, () => Act(main(new { automationId = "txtName" }), "key", new { value = "Enter" }));
+            });
+
             await Step($"{s.Tech}: Save; the file holds the row's id, what was typed, and vip false", async () =>
             {
                 await Act(main(new { automationId = "btnSave" }), "click", new { write = true });
