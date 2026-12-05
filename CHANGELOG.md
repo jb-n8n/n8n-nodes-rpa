@@ -227,6 +227,8 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   when you say yes. Without its credential a list is off and sends nothing.
 - The UiPath import writes work queue nodes that read the RPA Queue credential (node version 2.1), with the credential
   left to pick.
+- RPA Queue credential: its test says when the address is RPA Control's, and does not send the client key there. The
+  two services take the same kind of key, and until now nothing said which one a credential pointed at.
 
 ### Fixed
 
