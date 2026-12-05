@@ -51,7 +51,8 @@ loops and decisions.
   asks RPA Control for a free machine from a pool, which is a named group of machines. No machine opens an inbound
   port, and nobody needs to be signed in to the machine.
 
-- **Work queues.** Add items to a queue in RPA Control, and the **RPA Queue Trigger** starts a workflow for each one.
+- **Work queues.** Add items to a queue in **RPA Queue**, the work queue service, and the **RPA Queue Trigger** starts
+  a workflow for each one.
   Work queues serve browser bots and desktop bots alike. An item that failed after it may have saved or sent something
   waits for a person instead of running again.
 
@@ -68,8 +69,8 @@ loops and decisions.
 
 ## Quick start
 
-Run a first browser bot on your computer. The compose stack in this repository starts n8n with the node, a browser
-and a sample site.
+Run a first browser bot on your computer. The compose stack in this repository starts n8n with the node, a browser,
+a sample site, Mailpit for approval emails, and RPA Queue for work queues.
 
 **Prerequisites:** Docker with Compose, and `openssl`.
 
@@ -98,10 +99,17 @@ and returns a report as a CSV file.
 
 [Your first browser bot](docs/guides/browser-bot.md) explains each step and what to do when one fails.
 
+**Work queues.** RPA Queue starts with the stack and needs no setting. One command makes the queue `invoices` and
+connects n8n to it. [RPA Queue: install](docs/install/rpa-queue.md) explains it.
+
+```bash
+RPA_QUEUE_KEY="$(docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices --feeds browser --limit 4)" docker compose exec -e RPA_QUEUE_KEY n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem
+```
+
 ## How it works
 
-The RPA node drives a browser service for browser bots. For work queues and desktop bots it talks to RPA Control, the
-control service: it holds the work queues and connects the Windows machines.
+The RPA node drives a browser service for browser bots. For work queues it talks to RPA Queue, the work queue
+service. For desktop bots it talks to RPA Control, the control service that connects the Windows machines.
 
 ```mermaid
 graph LR
@@ -112,7 +120,8 @@ graph LR
   end
   MODEL["Chat model"]
   BROWSER["Browser service"]
-  CTRL["RPA Control: work queues, Windows machines"]
+  QUEUE["RPA Queue: work queues"]
+  CTRL["RPA Control: Windows machines"]
   SITES["Websites"]
   WIN["Windows Server machines"]
   PG[("PostgreSQL")]
@@ -121,8 +130,10 @@ graph LR
   NODE -- "repairs" --> MODEL
   NODE -- "token" --> BROWSER
   BROWSER --> SITES
+  NODE -- "client key" --> QUEUE
+  TRIG -- "client key" --> QUEUE
   NODE -- "client key" --> CTRL
-  TRIG -- "client key" --> CTRL
+  QUEUE --> PG
   CTRL ~~~ WIN
   WIN -- "dial out on 443, machine key" --> CTRL
   CTRL --> PG
@@ -142,14 +153,15 @@ approval and a work queue item.
 - A **self-hosted n8n** 2.45 or later ([Compatibility](docs/reference/compatibility.md)), in the 2.x line, that allows
   unverified community packages.
 - For browser bots, a browser service. Use the `rpa-browser` image or a hosted browser service.
-- For work queues, RPA Control with a PostgreSQL database. Desktop bots also need Windows Server 2019 or later machines.
+- For work queues, RPA Queue with a PostgreSQL database. The compose stack starts both.
+- For desktop bots, RPA Control with a PostgreSQL database, and Windows Server 2019 or later machines.
 - For repair, a chat model connected to the node.
 
 **Install**
 
 1. Install the node in n8n and run its setup command.
 2. Add a browser for browser bots.
-3. Add RPA Control for work queues and desktop bots, and the Windows package for desktop bots.
+3. Add RPA Queue for work queues, and RPA Control and the Windows package for desktop bots.
 
 [Install](docs/install/README.md) lists every component with its release and commands. If n8n cannot connect to the
 browser, see [Where the browser runs](docs/install/README.md#where-the-browser-runs).
@@ -185,7 +197,8 @@ browser, see [Where the browser runs](docs/install/README.md#where-the-browser-r
 | Page | Description |
 |---|---|
 | [Install](docs/install/README.md) | Requirements, and how to install each component |
-| [RPA Control: install](docs/install/rpa-control.md) | Set up RPA Control with the compose stack, for work queues and desktop bots |
+| [RPA Queue: install](docs/install/rpa-queue.md) | The work queue service in the compose stack: a queue, n8n's credential, backup and upgrade |
+| [RPA Control: install](docs/install/rpa-control.md) | Set up RPA Control with the compose stack, for desktop bots |
 | [RPA Control on Kubernetes and Amazon ECS](docs/install/rpa-control-kubernetes.md) | Deploy with the Helm chart or the ECS module |
 | [RPA Queue on Kubernetes](docs/install/rpa-queue-kubernetes.md) | Install the work queues with the Helm chart, beside the browser service |
 | [RPA Queue on Amazon ECS](docs/install/rpa-queue-ecs.md) | Install the work queues with the ECS module, next to an n8n on ECS |
@@ -251,8 +264,8 @@ Third-party software and its licenses are listed in [THIRD-PARTY-NOTICES.md](THI
 
 ## Contributing
 
-This repository contains the engine, the node, the sample site, the browser image, RPA Control, the deployment files,
-the Windows package, and the guide and skill for coding agents.
+This repository contains the engine, the node, the sample site, the browser image, RPA Queue and RPA Control, the
+deployment files, the Windows package, and the guide and skill for coding agents.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) lists the tools you need, the test suites, the repository layout and the rules for
 changes.
