@@ -22,10 +22,10 @@ import type { IncomingMessage } from 'node:http';
 import { createServer, type Server } from 'node:https';
 import type { Duplex } from 'node:stream';
 import { connect as tlsConnect, type PeerCertificate, type TLSSocket } from 'node:tls';
+import { CONTROL_ERRORS, CONTROL_LIMITS, CONTROL_PATHS, ControlProtocolError, type ControlErrorCode } from '../src/desktop/control-protocol.js';
 import {
-  CONTROL_ERRORS, CONTROL_LIMITS, CONTROL_PATHS, controlErrorAnswer, controlNameKey, ControlProtocolError, controlReadyMessage,
-  parseClientKey, parseConnectRequest, type ControlConnectRequest, type ControlErrorCode,
-} from '../src/desktop/control-protocol.js';
+  controlErrorAnswer, controlNameKey, controlReadyMessage, parseClientKey, parseConnectRequest, type ControlConnectRequest,
+} from './control-service.js';
 import { fingerprintOf, MAX_MESSAGE_BYTES } from '../src/desktop/client.js';
 import { RUNNER_PATH } from '../src/desktop/protocol.js';
 import {
