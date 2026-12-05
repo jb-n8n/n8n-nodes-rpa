@@ -132,6 +132,10 @@ keeps that copy as it is. It makes the import form, **RPA: Coding agent access**
 project has none (an upgrade from 0.2 gets **RPA: Approved steps** this way, made and published:
 [Templates](templates.md#rpa-approved-steps)), and adds no other workflow.
 
+From 0.1.0, run the setup command of 0.3.0 first (`npx n8n-nodes-rpa@0.3.0 setup`, with the same options), which
+brings 0.1.0's import form up to date, or make a new form with `--new-workflow`. This version no longer updates a form
+0.1.0 made: it stops on it and changes nothing.
+
 ## Where the browser runs
 
 The node does not ship a browser. The **RPA Browser** credential says where Chromium runs, and the node talks to it

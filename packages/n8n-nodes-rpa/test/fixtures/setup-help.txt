@@ -4,7 +4,7 @@ Sets up n8n for importing a bot: the import form, which opens with your n8n sign
 (a key pair: Sign steps holds its private key) and the RPA Step Verification credential (its public key, which Run steps
 check approvals with), and the workflow "RPA: Import and approve a bot", published. Run it again at any time: it reuses what is there, fills only what is
 empty on the form it finds (a credential slot, Allow Private Network) and never replaces what is set, and offers to
-bring a form it made, or RPA 0.1.0 made, up to date after an upgrade. An archived workflow is not counted.
+bring a form it made up to date after an upgrade. An archived workflow is not counted.
 
 Two ways in. Where n8n runs (inside n8n's container, as n8n's user), it uses n8n's own command line and needs no API key.
 Anywhere else, or with --api-key, it uses n8n's public API and an API key.
