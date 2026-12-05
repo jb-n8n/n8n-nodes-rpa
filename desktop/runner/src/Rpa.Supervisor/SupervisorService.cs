@@ -155,7 +155,8 @@ internal sealed class SupervisorService : ServiceBase
     // (ConnectorStart), and the rest of the service goes on meanwhile. Each data channel RPA Control opens is relayed to
     // the runner on 127.0.0.1:runnerPort (DataChannels), after the bot user is signed in when the supervisor signs it in
     // (unattended mode), to the runner whose certificate fingerprint the runner wrote (RunnerDialer); the sign-in and
-    // the runner's dial get ReadySeconds together.
+    // the runner's dial get ReadySeconds together. While the connector runs, an administrator can drain the machine
+    // (RpaSupervisor.exe drain, DrainSignals): it takes no new run until the drain is cancelled or the service starts again.
     private void StartConnector(SupervisorOptions? unattended, int runnerPort, Func<SecurityIdentifier?> botUser)
     {
         var path = Program.ConnectionFilePath;
@@ -201,6 +202,8 @@ internal sealed class SupervisorService : ServiceBase
                 new ServiceMachineStatus(unattended is not null), channels, _log, TimeProvider.System, Random.Shared.NextDouble);
             connector.Welcomed += welcome => _manager?.RecordControl(ControlStatus.Connected(welcome, time.GetUtcNow()));
             connector.Reconnecting += retry => _manager?.RecordControl(ControlStatus.Waiting(retry, time.GetUtcNow()));
+            // RpaSupervisor.exe drain reaches the data channels through these, for as long as the connector runs.
+            using var drain = DrainSignals.Serve(channels, _log);
             await connector.RunAsync(_stop.Token);
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested)

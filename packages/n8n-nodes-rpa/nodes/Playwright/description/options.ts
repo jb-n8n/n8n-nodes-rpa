@@ -127,6 +127,18 @@ const only = (operations: string[]) => ({ show: { '/operation': operations } });
 const withAiRepair = { show: { '/operation': ['runSteps'], '/aiRepair': [true] } };
 const LITERAL = 'Must be set directly, not with an expression.';
 
+/**
+ * The hide rule of the options a node does not offer when Runs On is A Windows desktop app, because nothing it does then
+ * reads them: a desktop Run Steps run never reads them or refuses them (operations/runDesktopSteps.ts), and neither opens
+ * a browser (the RPA Browser and RPA Site Login slots are hidden). On Import Steps, which shares Runs On, it hides only
+ * Viewport, Login Breaker Reset Key and Debug Trace: with no browser and no Site Login it never adopts nor tries a step
+ * list, and it writes none of them into the workflow file. Also Allow These Sites, Allow Private Network, One-Time Code
+ * Workflow and Code Timeout have no rule: a desktop import still writes them into the workflow file's browser Run steps.
+ * Browser and desktop apps, A browser and a Runs On set by an expression show everything, as do the quick operations,
+ * which have no Runs On. n8n leaves out the value of a hidden option, also before a run.
+ */
+const NOT_ON_DESKTOP = { '/runsOn': ['desktop'] };
+
 /** The ID Pattern description text. */
 export const ID_PATTERN_OPTION: INodeProperties = {
   displayName: 'ID Pattern (Regex)',
@@ -137,7 +149,7 @@ export const ID_PATTERN_OPTION: INodeProperties = {
   description:
     'Optional. A regular expression that matches the ID every record has, such as INV-\\d{4} for INV-0417. When set, the node keeps only rows whose ID matches, and removes duplicates by ID. To check the count against a total the page states, set Stated Total Pattern. Leave empty to return everything found. Required for AI repair.',
   hint: 'Not sure? Paste one real ID into regex101.com and describe its shape: digits \\d, letters [A-Z], repeats {4}.',
-  displayOptions: only(['extract', 'runSteps']),
+  displayOptions: { ...only(['extract', 'runSteps']), hide: NOT_ON_DESKTOP },
 };
 
 /** The Options entries in display order. Each entry lists the operations it applies to. */
@@ -189,7 +201,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
         ],
       },
     ],
-    displayOptions: only(BROWSER_OPERATIONS),
+    displayOptions: { ...only(BROWSER_OPERATIONS), hide: NOT_ON_DESKTOP },
   },
   {
     displayName: 'Also Allow These Sites',
@@ -218,7 +230,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     default: '',
     placeholder: '(\\d+) results',
     description: 'A regular expression whose first group is the total the page states, such as (\\d+) results. The row count must equal it; confirmed is true only then.',
-    displayOptions: only(['extract', 'runSteps']),
+    displayOptions: { ...only(['extract', 'runSteps']), hide: NOT_ON_DESKTOP },
   },
   {
     displayName: 'Required Fields',
@@ -227,7 +239,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     default: '',
     placeholder: 'title, date',
     description: 'Comma-separated row fields that must not be empty. A row missing one fails the run.',
-    displayOptions: { show: { '/operation': ['extract', 'runSteps'] }, hide: { '/shape': ['table'] } },
+    displayOptions: { show: { '/operation': ['extract', 'runSteps'] }, hide: { '/shape': ['table'], ...NOT_ON_DESKTOP } },
   },
   {
     displayName: 'Text That Means No Results (Regex)',
@@ -236,7 +248,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     default: '',
     placeholder: 'No results found',
     description: 'Lets a run with no rows succeed, but only when the page shows text matching this (case-insensitive). Leave empty to treat zero rows as a failure.',
-    displayOptions: only(['extract', 'runSteps']),
+    displayOptions: { ...only(['extract', 'runSteps']), hide: NOT_ON_DESKTOP },
   },
   {
     displayName: 'Variables',
@@ -295,7 +307,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     default: false,
     noDataExpression: true,
     description: `Whether rows read during AI repair go to Data even when the proof in a fresh browser did not pass. ${LITERAL}`,
-    displayOptions: withAiRepair,
+    displayOptions: { ...withAiRepair, hide: NOT_ON_DESKTOP },
   },
   {
     displayName: 'Max Agent Actions',
@@ -451,7 +463,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     noDataExpression: true,
     description:
       "With a Site Login, a failed login stops further logins until its username, password or TOTP Secret is changed, which gets one try. If the login was right, or the account is unlocked now, change this value (for example to today's date) to allow the next login. Type it, not an expression: a login that fails stays blocked for the rest of the execution.",
-    displayOptions: only(['runSteps', 'importSteps']),
+    displayOptions: { ...only(['runSteps', 'importSteps']), hide: NOT_ON_DESKTOP },
   },
   {
     displayName: 'Debug Trace',
@@ -464,7 +476,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
       { name: 'Never', value: 'never' },
     ],
     description: 'When to attach a scrubbed browser trace as binary "trace"',
-    displayOptions: only(BROWSER_OPERATIONS),
+    displayOptions: { ...only(BROWSER_OPERATIONS), hide: NOT_ON_DESKTOP },
   },
   {
     displayName: 'Max Items',

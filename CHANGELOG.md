@@ -11,11 +11,17 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - **Wait for a Free Browser Session (Seconds)** under Options on Run Steps and the quick operations. When every session
   of the browser service is in use, a browser run waits up to 300 seconds by default and at most 600. Max Seconds
   starts once the run has a session.
+- Windows: `RpaSupervisor.exe drain [--timeout <seconds>]` takes a machine that dials out to RPA Control out of work
+  before it is stopped or restarted, so that no run is lost. The machine takes no new run, the run in progress goes on,
+  and the command returns when it has ended. RPA Control shows the machine as Online, busy. `drain --cancel` or a start
+  of the service ends the drain. Only an administrator or SYSTEM can drain a machine.
 - The pattern `queue-work-items-browser`: it works a queue with browser steps and a Site Login, as `queue-work-items`
   does with desktop steps.
 - RPA: Operations has a new setting, **Pools that follow demand**: the pools whose machines are powered off on
   purpose. Their machines are not mailed when they go offline or come back, and every other check stays. It is empty by
   default.
+- Docs: a Scaling guide (`docs/guides/scaling.md`): what scales and what waits, the browser service on demand, and how
+  a pool of Windows machines follows demand by powering machines on and off, with a drain before each stop.
 - Docs: an install of RPA Control for work queues alone, with no Windows machine, and with its database on the
   PostgreSQL server n8n already uses. RPA Control is described as the control service: it holds the work queues and
   connects the Windows machines.
@@ -54,6 +60,12 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   answer, a freed session going to a waiting run, a stop with sessions open) and a sizing rule from them. The new
   workflow `browser-load` measures them weekly and on demand.
 - `make -C deploy check` also checks the alert rules, and needs `promtool` for it.
+- A Run Steps node set to **A Windows desktop app** no longer offers the options that do nothing there: Viewport, Login
+  Breaker Reset Key, Debug Trace, the row checks and Deliver Unconfirmed Rows. Import Steps set to it no longer offers
+  Viewport, Login Breaker Reset Key and Debug Trace. n8n leaves out the value of a hidden option, so a desktop node
+  saved with a row check or with Deliver Unconfirmed Rows, which was refused before, now runs without it.
+- Run Steps shows a hint when a run did not use the RPA Step Signing credential attached to it, and says to take it
+  off the node.
 - The load workflows start on their own branch prefixes: `load/queue**` for `queue-load`, `load/browser**` for
   `browser-load`.
 - A browser run that finds no free session within the wait fails with `busy` (`details.cause` `no_free_session`,
@@ -61,6 +73,8 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   workflow that branches on `browser_unavailable` to catch a full browser service must branch on `busy`. A browser
   service that cannot be reached is `browser_unavailable` as before.
 - A desktop run with no free machine also carries `details.cause` `no_free_machine`. `details.controlError` is unchanged.
+- The RPA Control credential's test names an audit key or a read-only key as what it is and says which key the
+  credential needs. Before, it said to test again.
 - Compose: the profile that starts RPA Control and its database is now `control`. `--profile desktop` still works.
 - Console: on the resolve page of an item deferred too often, "Run it again" is no longer styled as a risky action.
 - While a run waits for a browser session the node asks again about every second. Before, it backed off to 5 seconds.
@@ -75,6 +89,12 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - Docs: rotating the signing key is described once, as numbered steps with the `keys` commands, under "Rotate the
   signing key" in the security reference. `setup --replace-signing-key` is for an HMAC key made by 0.2 or a lost key,
   and the setup command's messages about a new signing key are now correct for key pairs as well as HMAC keys.
+
+### Fixed
+
+- RPA Control: a claim on a work queue (`/v1/queues/<queue>/next`) whose replica stopped leading during the claim's
+  first try was answered with an empty list. It is answered `503 not_leader`, as a claim that waited is, so the
+  client asks the replica that leads at once.
 
 ### Removed
 

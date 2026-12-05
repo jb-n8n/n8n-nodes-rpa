@@ -34,6 +34,8 @@
 #      no output, log or connection.json (and, as a planted value, in no PowerShell log and no command line).
 #   6. The scenario as an n8n worker against that install: the worker leg with the client key, RPA Control's ready, then
 #      every step goes worker -> RPA Control -> supervisor (which signs the bot user in) -> runner and back.
+#   7. RpaSupervisor.exe drain on that machine, idle after the scenario: it says the machine can be stopped (exit 0)
+#      and RPA Control lists it busy; drain --cancel (exit 0) makes it free again.
 #
 # Secrets (database passwords, the admin key) are files under -Work only the job's account uses; none is put on a
 # command line. With -Logging (the folder Enable-CiPowerShellLogging of CiPowerShellLogging.ps1 turned PowerShell's
@@ -370,6 +372,25 @@ $line | & dotnet $Scenario --describe-input
   Assert ($after -gt $tunnels) "the data channels went through the proxy too ($($after - $tunnels) more tunnels)"
   Assert (-not (& $proxyLeaked ($log -join "`n"))) "the supervisor log holds no proxy password"
   Assert (-not ($log -join "`n").Contains($clientKey)) 'the supervisor log holds no client key'
+
+  # ---- 7. Taking the machine out of work: RpaSupervisor.exe drain, then drain --cancel
+  $supervisorExe = Join-Path $Install 'runner\RpaSupervisor.exe'
+  function Get-Busy { [bool](@((Invoke-RestMethod -Uri "$($control.Admin)/v1/admin/machines" -Headers $control.Headers).machines | Where-Object { $_.name -eq $OutboundName }) | Select-Object -First 1).busy }
+  $global:LASTEXITCODE = 0
+  $said = @(& $supervisorExe drain --timeout 300 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $said | ForEach-Object { Write-Host "  | $_" }
+  Assert ($code -eq 0 -and $said -contains 'This machine is drained: no run is in progress and it takes no new run, so it can be stopped now.') "RpaSupervisor.exe drain says the machine can be stopped (exit code $code)"
+  $busy = $false
+  for ($i = 0; $i -lt 30 -and -not $busy; $i++) { Start-Sleep -Seconds 1; $busy = Get-Busy }
+  Assert $busy "RPA Control lists $OutboundName as busy while it drains"
+  $global:LASTEXITCODE = 0
+  $said = @(& $supervisorExe drain --cancel 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $said | ForEach-Object { Write-Host "  | $_" }
+  Assert ($code -eq 0 -and $said -contains 'The drain is cancelled: this machine takes runs again.') "RpaSupervisor.exe drain --cancel ends the drain (exit code $code)"
+  for ($i = 0; $i -lt 30 -and $busy; $i++) { Start-Sleep -Seconds 1; $busy = Get-Busy }
+  Assert (-not $busy) "RPA Control lists $OutboundName as free again"
   exit 0
 } finally {
   Stop-CiControl $control $Work

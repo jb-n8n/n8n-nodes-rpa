@@ -228,6 +228,8 @@ the pod starts and turns Ready). The default wait of 300 s covers that, so runs 
 new pod instead of failing `busy`. When the cluster must add a node first, the scale-out takes longer: raise the wait,
 up to 600 s, on the nodes that may meet it.
 
+How this fits with n8n's workers and the Windows machines is in [Scaling](../guides/scaling.md).
+
 The chart runs at least two pods by default (`replicas: 2`, `autoscaling.min: 2`). The `k8s-browser` module and the
 examples default to one (`autoscaling.min = 1`, `min_replicas`, `browser_min_replicas`): set 2 so that a pod that
 restarts or drains leaves another serving.

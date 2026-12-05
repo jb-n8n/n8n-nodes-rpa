@@ -12,7 +12,7 @@ namespace Rpa.Supervisor.Core.Tests;
 
 /// <summary>The data channels the machine serves (DataChannels, RunnerBridge, RunWatch): the order of the sign-in,
 /// its time limit, the relay between RPA Control and the runner, how a run ends, what is logged when it does not start,
-/// and when the machine is busy. RPA Control's and the runner's WebSockets are real WebSockets over loopback TCP; the
+/// when the machine is busy, and how it drains. RPA Control's and the runner's WebSockets are real WebSockets over loopback TCP; the
 /// session and the dialers are fakes that record what happened in order; time is a FakeTimeProvider.</summary>
 public sealed class DataChannelTests : IAsyncLifetime
 {
@@ -707,6 +707,258 @@ public sealed class DataChannelTests : IAsyncLifetime
         var large = new RunWatch(_time);
         large.ToRunner(padded, WebSocketMessageType.Text, true);
         Assert.Equal(TimeSpan.Zero, large.Remaining);
+    }
+
+    // ---- draining (RpaSupervisor.exe drain: DataChannels.Drain, MachineDrain, DrainCommand)
+
+    private const string DrainingLine = "This machine is draining: it takes no new run, and waits for the run in progress to end.";
+
+    private DrainEvents NewDrainEvents()
+    {
+        var events = new DrainEvents(new AutoResetEvent(false), new AutoResetEvent(false), new ManualResetEvent(false), new ManualResetEvent(false));
+        _owned.Add(events.DrainRequest);
+        _owned.Add(events.CancelRequest);
+        _owned.Add(events.Draining);
+        _owned.Add(events.Drained);
+        return events;
+    }
+
+    // The service's side, until the test ends: disposed before the events are, as the service does.
+    private MachineDrain NewMachineDrain(DataChannels channels, DrainEvents events)
+    {
+        var drain = new MachineDrain(channels, events, _log);
+        _owned.Insert(0, drain);
+        return drain;
+    }
+
+    // The service's side, taking the asks on a thread of its own until the test ends.
+    private void Listening(DataChannels channels, DrainEvents events) => Listen(NewMachineDrain(channels, events));
+
+    private void Listen(MachineDrain drain)
+    {
+        var stop = new CancellationTokenSource();
+        _owned.Insert(0, new Cancelling(stop));
+        _ = Task.Run(() => drain.Listen(stop.Token));
+    }
+
+    private sealed class Cancelling(CancellationTokenSource stop) : IDisposable
+    {
+        public void Dispose() => stop.Cancel();
+    }
+
+    // Whether the event is set; an auto-reset event that is set is reset by it.
+    private static bool IsSet(WaitHandle handle) => handle.WaitOne(0);
+
+    private async Task Logged(string line)
+    {
+        await Wait.PollUntil(() => _log.Infos.Contains(line));
+        Assert.Contains(line, _log.Infos);
+    }
+
+    private static string[] Lines(StringWriter writer) => writer.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+
+    [Fact]
+    public async Task A_draining_machine_takes_no_new_channel_and_neither_holds_the_session_nor_dials()
+    {
+        var (channels, session, control, _) = Make();
+        session.Ready.SetResult();
+        var opened = 0;
+        Assert.True(channels.Drain());
+
+        await channels.ServeAsync(Request(), () => opened++, CancellationToken.None).WaitAsync(Patience.Limit);
+
+        Assert.Equal(0, opened);
+        Assert.Empty(Events());
+        Assert.Empty(control.Dialed);
+        Assert.True(channels.Busy);
+        Assert.True(channels.Drained);
+        Assert.Contains($"The data channel {Channel1} was not opened: this machine is draining (RpaSupervisor.exe drain), so it takes no new run.", _log.Infos);
+    }
+
+    [Fact]
+    public async Task Draining_makes_the_heartbeat_say_busy_at_once_and_leaves_an_open_unanswered()
+    {
+        var (channels, session, control, _) = Make();
+        session.Ready.SetResult();
+        using var key = new EcdsaMachineKey(ECDsa.Create(ECCurve.NamedCurves.nistP256), "software");
+        var sockets = new FakeControlSockets();
+        using var stop = new CancellationTokenSource();
+        var connector = new ControlConnector(new ControlConnectorOptions(Service, MachineId, key.Sign, "0.3.0"), sockets, new FakeMachineStatus(),
+            channels, _log, _time, () => 0);
+        var run = connector.RunAsync(stop.Token);
+        var socket = sockets.Accept();
+        await sockets.NextAttempt();
+        socket.Push(new Challenge(Nonce).ToJsonNode());
+        Assert.Equal("auth", (await socket.NextSent())["type"]!.GetValue<string>());
+        socket.Push(new Welcome(MachineId, "bot-01", "finance").ToJsonNode());
+        Assert.False((await socket.NextSent())["busy"]!.GetValue<bool>());
+
+        _time.Advance(TimeSpan.FromSeconds(2));
+        channels.Drain();
+        Assert.True((await socket.NextSent())["busy"]!.GetValue<bool>());
+        socket.Push(new OpenChannel(Channel1, OpenNonce).ToJsonNode());
+        await socket.Receiving(4);
+
+        Assert.Empty(control.Dialed);
+        Assert.Empty(Events());
+        Assert.Contains($"The data channel {Channel1} was not opened: this machine is draining (RpaSupervisor.exe drain), so it takes no new run.", _log.Infos);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(Patience.Limit));
+    }
+
+    [Fact]
+    public async Task The_run_in_progress_goes_on_untouched_and_the_drain_command_ends_when_it_ends()
+    {
+        var (channels, session, control, runner) = Make();
+        session.Ready.SetResult();
+        var events = NewDrainEvents();
+        Listening(channels, events);
+        var serve = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        var (_, service) = await Patience.Next(control.Opened.Reader);
+        var runnerEnd = await Patience.Next(runner.Runners.Reader);
+        var output = new StringWriter();
+        var error = new StringWriter();
+
+        var command = Task.Run(() => DrainCommand.Drain(events, () => true, null, CancellationToken.None, output, error));
+        await Wait.PollUntil(() => IsSet(events.Draining));
+        Assert.True(IsSet(events.Draining));
+        Assert.False(IsSet(events.Drained));
+        await Exchange(service, runnerEnd, RunBegin(60_000));
+        await Exchange(service, runnerEnd, RunEnd);
+        Assert.False(command.IsCompleted);
+        await service.CloseOutputAsync(WebSocketCloseStatus.EndpointUnavailable, null, CancellationToken.None);
+        await serve.WaitAsync(Patience.Limit);
+
+        Assert.Equal(DrainCommand.Done, await command.WaitAsync(Patience.Limit));
+        Assert.Equal(new[] { DrainingLine, DrainCommand.DrainedLine }, Lines(output));
+        Assert.Equal("", error.ToString());
+        Assert.True(IsSet(events.Drained));
+        Assert.True(channels.Busy);
+        // The service logs after it set the events.
+        await Logged("This machine is draining (RpaSupervisor.exe drain): it takes no new run, and the run in progress goes on.");
+        await Logged("This machine is drained: no run is in progress, and it can be stopped.");
+    }
+
+    [Fact]
+    public async Task A_drain_whose_time_is_over_is_cancelled_and_the_machine_takes_runs_again()
+    {
+        var (channels, session, control, runner) = Make();
+        session.Ready.SetResult();
+        var events = NewDrainEvents();
+        Listening(channels, events);
+        var serve = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        var (_, service) = await Patience.Next(control.Opened.Reader);
+        await Patience.Next(runner.Runners.Reader);
+        var error = new StringWriter();
+
+        var code = await Task.Run(() => DrainCommand.Drain(events, () => true, TimeSpan.FromSeconds(1), CancellationToken.None, new StringWriter(), error))
+            .WaitAsync(Patience.Limit);
+
+        Assert.Equal(DrainCommand.Cancelled, code);
+        Assert.Equal("The run in progress did not end within 1 s: the drain is cancelled, and this machine takes runs again.", error.ToString().Trim());
+        Assert.False(IsSet(events.Draining));
+        Assert.False(IsSet(events.Drained));
+        await Logged("The drain was cancelled: this machine takes runs again.");
+        await service.CloseOutputAsync(WebSocketCloseStatus.EndpointUnavailable, null, CancellationToken.None);
+        await serve.WaitAsync(Patience.Limit);
+        Assert.False(channels.Busy);
+    }
+
+    [Theory]
+    [InlineData("interrupted")]
+    [InlineData("service stopped")]
+    public async Task An_interrupted_drain_is_cancelled_and_one_whose_service_stopped_says_so(string how)
+    {
+        var (channels, session, control, _) = Make();
+        session.Ready.SetResult();
+        var events = NewDrainEvents();
+        Listening(channels, events);
+        _ = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        await Patience.Next(control.Opened.Reader);
+        using var interrupted = new CancellationTokenSource();
+        if (how == "interrupted") interrupted.Cancel();
+        var error = new StringWriter();
+
+        var code = await Task.Run(() => DrainCommand.Drain(events, () => how == "interrupted", null, interrupted.Token, new StringWriter(), error))
+            .WaitAsync(Patience.Limit);
+
+        if (how == "interrupted")
+        {
+            Assert.Equal(DrainCommand.Cancelled, code);
+            Assert.Equal("The drain was interrupted: it is cancelled, and this machine takes runs again.", error.ToString().Trim());
+            Assert.False(IsSet(events.Draining));
+        }
+        else
+        {
+            Assert.Equal(DrainCommand.NoService, code);
+            Assert.Equal("The RPA Supervisor stopped before this machine was drained.", error.ToString().Trim());
+        }
+    }
+
+    [Fact]
+    public async Task A_cancelled_drain_takes_runs_again_and_a_cancel_without_a_drain_says_so()
+    {
+        var (channels, session, control, runner) = Make();
+        session.Ready.SetResult();
+        var events = NewDrainEvents();
+        Listening(channels, events);
+        var output = new StringWriter();
+        var error = new StringWriter();
+
+        Assert.Equal(DrainCommand.Done, await Task.Run(() => DrainCommand.Drain(events, () => true, null, CancellationToken.None, output, error)).WaitAsync(Patience.Limit));
+        Assert.True(channels.Busy);
+        Assert.Equal(DrainCommand.Done, await Task.Run(() => DrainCommand.Cancel(events, output, error)).WaitAsync(Patience.Limit));
+        Assert.False(channels.Busy);
+        Assert.Equal(DrainCommand.Done, await Task.Run(() => DrainCommand.Cancel(events, output, error)).WaitAsync(Patience.Limit));
+
+        Assert.Equal(new[] { DrainCommand.DrainedLine, "The drain is cancelled: this machine takes runs again.", "This machine was not draining: it takes runs." },
+            Lines(output));
+        Assert.Equal("", error.ToString());
+        var serve = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        await Patience.Next(control.Opened.Reader);
+        await Patience.Next(runner.Runners.Reader);
+        Assert.False(serve.IsCompleted);
+    }
+
+    [Fact]
+    public async Task A_service_that_starts_again_serves_and_resets_what_its_events_said_before()
+    {
+        var events = NewDrainEvents();
+        events.Draining.Set();
+        events.Drained.Set();
+        events.DrainRequest.Set();
+        events.CancelRequest.Set();
+        var (channels, session, control, _) = Make();
+        session.Ready.SetResult();
+
+        NewMachineDrain(channels, events);
+
+        Assert.False(IsSet(events.Draining));
+        Assert.False(IsSet(events.Drained));
+        Assert.False(IsSet(events.DrainRequest));
+        Assert.False(IsSet(events.CancelRequest));
+        Assert.False(channels.Busy);
+        _ = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        await Patience.Next(control.Opened.Reader);
+    }
+
+    [Fact]
+    public async Task A_cancel_and_a_drain_asked_together_leave_the_machine_serving()
+    {
+        var (channels, _, _, _) = Make();
+        var events = NewDrainEvents();
+        var drain = NewMachineDrain(channels, events);
+        drain.Start();
+        Assert.True(IsSet(events.Draining));
+        events.DrainRequest.Set();
+        events.CancelRequest.Set();
+
+        Listen(drain);
+        await Wait.PollUntil(() => !IsSet(events.Draining));
+
+        Assert.False(IsSet(events.Draining));
+        Assert.False(IsSet(events.DrainRequest));
+        Assert.False(channels.Busy);
     }
 
     // Answers the first request on listener with answer, after reading its head.

@@ -230,6 +230,7 @@ item has waited; RPA Control's metric `rpa_control_queue_items` counts items by 
 short, open the **Pools** table on the console's **Machines** page, or run `control pools`: for each pool it shows the
 active machines, how many are online and free now, how many runs wait for one of its machines and how long the longest
 of them has waited. A pool with runs waiting and no machine free needs more machines, or machines that come online.
+[Scaling](scaling.md) shows how a pool can start machines when runs wait and stop them when they are idle.
 
 A pool that no machine has enrolled in yet is another matter: RPA Control does not know it, the run is refused as a
 configuration error (`forbidden`), and the pattern fails the item after its three tries. Enroll the pool's first

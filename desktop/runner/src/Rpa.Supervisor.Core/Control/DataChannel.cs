@@ -97,8 +97,12 @@ public sealed class ControlDataChannelDialer(HttpMessageHandler handler) : IData
 /// step that failed and why (RPA Control's HTTP status, the sign-in's reason, the runner dialler's reason, or the
 /// operating system's error: ControlConnector.Explain), never with a token, a signature or anything a peer wrote.
 /// Busy: from an open until its channel ends, and after it while the runner may still hold the run the channel began
-/// (RunWatch). A channel whose open agreed the resumable data channel is served by ResumableChannel instead, and lives
-/// through a drop of its connection or of the machine leg until its window passes.
+/// (RunWatch), and while the machine drains. A channel whose open agreed the resumable data channel is served by
+/// ResumableChannel instead, and lives through a drop of its connection or of the machine leg until its window passes.
+/// Draining (Drain, until Serve; in memory only, so a service that starts again serves): no new channel is taken, and
+/// the open goes unanswered as it does while a channel is held, so RPA Control offers the run to another machine; the
+/// channels served and a resume of the one held go on untouched. A channel is taken, and the drain read, under one lock
+/// (_gate), so once Drained is true no run starts until Serve.
 /// </summary>
 public sealed partial class DataChannels : IDataChannels
 {
@@ -114,6 +118,7 @@ public sealed partial class DataChannels : IDataChannels
     private readonly Func<double> _random;
     private readonly object _gate = new();
     private int _serving;
+    private bool _draining;
     // Until when the runner may still hold a run a channel began (RunWatch), on _time's clock.
     private DateTimeOffset _heldUntil = DateTimeOffset.MinValue;
     private ITimer? _free;
@@ -137,15 +142,62 @@ public sealed partial class DataChannels : IDataChannels
     {
         get
         {
-            lock (_gate) return _serving > 0 || _time.GetUtcNow() < _heldUntil;
+            lock (_gate) return _draining || InProgress;
         }
     }
 
+    /// <summary>The machine drains and no run is in progress: no channel is served and the runner holds no run a channel
+    /// began. It stays true until Serve, since no channel is taken meanwhile.</summary>
+    public bool Drained
+    {
+        get
+        {
+            lock (_gate) return _draining && !InProgress;
+        }
+    }
+
+    // Under _gate: a channel is served, or the runner may still hold the run one began.
+    private bool InProgress => _serving > 0 || _time.GetUtcNow() < _heldUntil;
+
     public event Action? BusyChanged;
+
+    /// <summary>Takes no new data channel from now on and says busy (see the class). True when it was not draining.</summary>
+    public bool Drain()
+    {
+        lock (_gate)
+        {
+            if (_draining) return false;
+            _draining = true;
+        }
+        BusyChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>Ends a drain: new data channels are taken again. True when it was draining.</summary>
+    public bool Serve()
+    {
+        lock (_gate)
+        {
+            if (!_draining) return false;
+            _draining = false;
+        }
+        BusyChanged?.Invoke();
+        return true;
+    }
 
     public async Task ServeAsync(DataChannelRequest request, Action opened, CancellationToken ct)
     {
-        lock (_gate) _serving++;
+        bool draining;
+        lock (_gate)
+        {
+            draining = _draining;
+            if (!draining) _serving++;
+        }
+        if (draining)
+        {
+            _log.Info($"The data channel {request.Channel} was not opened: this machine is draining (RpaSupervisor.exe drain), so it takes no new run.");
+            return;
+        }
         BusyChanged?.Invoke();
         var watch = new RunWatch(_time);
         try
