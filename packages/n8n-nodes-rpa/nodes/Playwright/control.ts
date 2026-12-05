@@ -430,6 +430,9 @@ export function unreachable(error: unknown, at: string): string {
 
 /** What is said of a client key RPA Control refused (the credential test and List Machines say it alike). */
 export const controlKeyRefused = (at: string) => `RPA Control at ${at} refused the client key (unauthorized). Check the Client Key: it may be revoked or expired, or made by another RPA Control.`;
+/** What the credential test says of a key that RPA Control knows and that opens no run and claims no item. */
+export const controlKeyOtherKind = (at: string) =>
+  `RPA Control at ${at} knows this client key, but it is an audit key or a read-only key, and this credential needs a key for pools or queues. Make one with: control key create --pools <pool> or --queues <queue>.`;
 
 /** What is said of an answer that is not one of RPA Control's: never its status or its text. */
 export const notRpaControl = (at: string) =>
@@ -470,8 +473,9 @@ export interface RpaControlCheck { status: 'OK' | 'Error'; message: string }
  * key before anything else of a worker's request (the protocol's "Checks, in order"), so 400 invalid_message means it
  * accepted the key and refused only the missing target; nothing waits, nothing is opened, no machine is reserved.
  * Only RPA Control's own answers count: 400 invalid_message, or 429 rate_limited (a key at one of its caps), pass;
- * 401 unauthorized is a refused key; 429 too_many_connections, and 503 not_leader after every try, mean busy, with the
- * key not checked. Any other answer did not come from RPA Control, and its status and text are not shown. A pass names
+ * 401 unauthorized is a refused key; 403 forbidden is a key of another kind (an audit key or a read-only key: RPA
+ * Control refuses those two before it looks at the target, and with no target nothing else answers 403 forbidden);
+ * 429 too_many_connections, and 503 not_leader after every try, mean busy, with the key not checked. Any other answer did not come from RPA Control, and its status and text are not shown. A pass names
  * the key exchange of the connection that carried the key, when the runtime reports it (keyExchangeSentence).
  */
 export async function checkRpaControl(endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<RpaControlCheck> {
@@ -508,6 +512,7 @@ export async function checkRpaControl(endpoint: RpaControlEndpoint, protocol: Co
     return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key, which is at one of its limits right now (rate_limited). Runs through it wait and try again.${answer.keyExchange}` };
   }
   if (status === 401 && code === 'unauthorized') return fail(controlKeyRefused(at));
+  if (status === 403 && code === 'forbidden') return fail(controlKeyOtherKind(at));
   if (status === 429 && code === 'too_many_connections') {
     return fail(`RPA Control at ${at} is busy (${code}): test again in a minute. The client key was not checked.`);
   }
