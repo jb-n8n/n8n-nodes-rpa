@@ -107,6 +107,12 @@ The two links the module sets up, the machines' and n8n's to RPA Control and RPA
   - PostgreSQL 16 and 17 cannot select a hybrid group. Set `engine_version = "16"` or `"17"` and the module makes no parameter group: the database works, and that link stays classical.
   - A database you bring yourself (`database_url_secret_arn`) needs PostgreSQL 18 with `ssl_groups` naming `X25519MLKEM768` first for post-quantum key exchange on that link. 16 and 17 work, and that link stays classical.
 
+## RPA Queue
+
+The [`aws-ecs-queue`](../aws-ecs-queue/README.md) module runs RPA Queue, the work queues, with this module's resources. It sets the input `internal_rpa_queue_module`, which is internal and not an input of RPA Control: leave it unset. The module refuses it when it is not the path of `aws-ecs-queue`, so it cannot be set by hand. Unset, nothing in this module changes.
+
+When RPA Queue runs beside RPA Control, give the output `for_rpa_queue` to that module's `rpa_control` input. It holds this module's name and the ARNs of its database, certificate and admin key secrets, so that `aws-ecs-queue` refuses them: RPA Queue needs its own. The outputs `service_name` and `log_group_name` name the ECS service and its log group.
+
 ## Requirements
 
 - Terraform 1.11 or later; AWS provider `>= 5.89.0, < 7.0.0`; random provider `>= 3.7.1, < 4.0.0`.
@@ -123,4 +129,4 @@ The two links the module sets up, the machines' and n8n's to RPA Control and RPA
 
 ## Checks
 
-`terraform test` (plan only, mocked AWS provider): only 443 reaches the service listener and nothing the admin listener by default, every secret is a file and never in the service's environment, one replica by default and two one at a time (with the admin hop between the tasks only, and round robin), three refused, both load balancer types (the application one with the post-quantum policy by default), the service's task and execution role without the owner role's secret, the one-off migration task with the owner role only and its own execution role, the migration run on apply before the service (its script's input holds no secret) and the opt-out with its command, the health check's one minute before a task is replaced, RDS with generated role passwords and storage autoscaling (up to 100 GiB by default, a ceiling of your own, off, and a ceiling too low refused), on PostgreSQL 18 with the hybrid `ssl_groups` (none on 16 or 17), and the refusals.
+`terraform test` (plan only, mocked AWS provider): only 443 reaches the service listener and nothing the admin listener by default, every secret is a file and never in the service's environment, one replica by default and two one at a time (with the admin hop between the tasks only, and round robin), three refused, both load balancer types (the application one with the post-quantum policy by default), the service's task and execution role without the owner role's secret, the one-off migration task with the owner role only and its own execution role, the migration run on apply before the service (its script's input holds no secret) and the opt-out with its command, the health check's one minute before a task is replaced, RDS with generated role passwords and storage autoscaling (up to 100 GiB by default, a ceiling of your own, off, and a ceiling too low refused), on PostgreSQL 18 with the hybrid `ssl_groups` (none on 16 or 17), and the refusals. `tests/rpa_queue.tftest.hcl`: RPA Control renders exactly as before `internal_rpa_queue_module` existed (both containers' whole environment, the entry shell, every name and description), the same resources render RPA Queue for `aws-ecs-queue`, and the internal input is refused when set by hand.
