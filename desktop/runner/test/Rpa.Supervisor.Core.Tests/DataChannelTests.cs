@@ -24,6 +24,7 @@ public sealed class DataChannelTests : IAsyncLifetime
 
     private readonly List<string> _events = [];
     private readonly List<IDisposable> _owned = [];
+    private bool _over;
     private readonly RecordingLog _log = new();
     private readonly FakeTimeProvider _time = new(DateTimeOffset.Parse("2026-12-02T09:00:00Z", CultureInfo.InvariantCulture));
     private static readonly TimeSpan Ready = TimeSpan.FromSeconds(90);
@@ -32,8 +33,31 @@ public sealed class DataChannelTests : IAsyncLifetime
 
     public Task DisposeAsync()
     {
-        foreach (var owned in _owned) owned.Dispose();
+        IDisposable[] owned;
+        lock (_owned)
+        {
+            _over = true;
+            owned = [.. _owned];
+        }
+        foreach (var one in owned) one.Dispose();
         return Task.CompletedTask;
+    }
+
+    /// <summary>The test owns <paramref name="owned"/> until it ends. A serve the test left running can still make a
+    /// connection while the test ends, on a thread of its own: the list is locked, and what arrives after the end is
+    /// disposed at once. <paramref name="first"/>: disposed before everything owned so far.</summary>
+    private void Own(IDisposable owned, bool first = false)
+    {
+        lock (_owned)
+        {
+            if (!_over)
+            {
+                if (first) _owned.Insert(0, owned);
+                else _owned.Add(owned);
+                return;
+            }
+        }
+        owned.Dispose();
     }
 
     private void Event(string what)
@@ -56,12 +80,12 @@ public sealed class DataChannelTests : IAsyncLifetime
         var server = await listener.AcceptTcpClientAsync();
         await connect;
         listener.Stop();
-        _owned.Add(client);
-        _owned.Add(server);
+        Own(client);
+        Own(server);
         var near = WebSocket.CreateFromStream(client.GetStream(), isServer: false, subProtocol: null, keepAliveInterval: Timeout.InfiniteTimeSpan);
         var far = WebSocket.CreateFromStream(server.GetStream(), isServer: true, subProtocol: null, keepAliveInterval: Timeout.InfiniteTimeSpan);
-        _owned.Add(near);
-        _owned.Add(far);
+        Own(near);
+        Own(far);
         return (near, far);
     }
 
@@ -716,10 +740,10 @@ public sealed class DataChannelTests : IAsyncLifetime
     private DrainEvents NewDrainEvents()
     {
         var events = new DrainEvents(new AutoResetEvent(false), new AutoResetEvent(false), new ManualResetEvent(false), new ManualResetEvent(false));
-        _owned.Add(events.DrainRequest);
-        _owned.Add(events.CancelRequest);
-        _owned.Add(events.Draining);
-        _owned.Add(events.Drained);
+        Own(events.DrainRequest);
+        Own(events.CancelRequest);
+        Own(events.Draining);
+        Own(events.Drained);
         return events;
     }
 
@@ -727,7 +751,7 @@ public sealed class DataChannelTests : IAsyncLifetime
     private MachineDrain NewMachineDrain(DataChannels channels, DrainEvents events)
     {
         var drain = new MachineDrain(channels, events, _log);
-        _owned.Insert(0, drain);
+        Own(drain, first: true);
         return drain;
     }
 
@@ -737,7 +761,7 @@ public sealed class DataChannelTests : IAsyncLifetime
     private void Listen(MachineDrain drain)
     {
         var stop = new CancellationTokenSource();
-        _owned.Insert(0, new Cancelling(stop));
+        Own(new Cancelling(stop), first: true);
         _ = Task.Run(() => drain.Listen(stop.Token));
     }
 
