@@ -102,6 +102,9 @@ locals {
         { name = "RPA_CONTROL_REQUIRE_POLICY", value = var.require_policy ? "1" : "0" },
         { name = "RPA_CONTROL_ALLOW_NEWER_SCHEMA", value = var.allow_newer_schema ? "1" : "0" },
       ],
+      # Work queues only: the machine side does not run. Unset with machines (on is RPA Control's own default), so the
+      # task definition of an install with machines stays as it was.
+      var.machines ? [] : [{ name = "RPA_CONTROL_MACHINES", value = "off" }],
       local.database_environment.app,
       local.tls_in_task ? [
         { name = "RPA_CONTROL_TLS_CERT_FILE", value = "${local.secrets_dir}/tls_cert.pem" },
