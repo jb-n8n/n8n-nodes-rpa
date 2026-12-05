@@ -257,11 +257,17 @@ queues; and a leader killed while the sweeper or a large add was writing.
 
 The alert rules and the dashboard in [Monitoring](monitoring.md) read these metrics.
 
-- `rpa_control_queue_items{queue,status}`: a `new` count that grows is work arriving faster than the claimers take
-  it; a `new` or `deferred` count that never falls while runs are refused points to a pool with no machine free; a
-  `review` count that grows is work whose lock ran out (each is also an audit event `queue.item.review`, an alert).
-- Which pool is short: `/metrics` holds no pool name, so the numbers per pool are where a signed-in person or the
-  admin key reads them. The **Pools** table on the console's **Machines** page, `control pools` and
+- `rpa_control_queue_items{queue,status}`, and `rpa_queue_items{queue,status}` for the queues in RPA Queue: a `new`
+  count that grows is work arriving faster than the claimers take it; a `new` or `deferred` count that never falls
+  while runs are refused points to a pool with no machine free; a `review` count that grows is work whose lock ran out
+  (each is also an audit event `queue.item.review`, an alert).
+- In RPA Queue, per thing the queues feed (`feeds`): `rpa_queue_feeds_in_progress` held at `rpa_queue_feeds_limit`
+  while `rpa_queue_feeds_demand` stays above it means the limit, or the browser service or pool behind it, is too
+  small for the load (the alert `RPAQueueAtLimit`). Demand above 0 with nothing in progress means nothing claims the
+  items (the alert `RPAQueueNothingInProgress`). How the limit and the capacity behind it fit together is in
+  [Scaling](../guides/scaling.md#work-queues-for-bursts).
+- Which pool is short: RPA Control's `/metrics` holds no pool name, so the numbers per pool are where a signed-in
+  person or the admin key reads them. The **Pools** table on the console's **Machines** page, `control pools` and
   `GET /v1/admin/pools` show for each pool its active machines, how many are online and free now, the runs waiting
   for one of its machines and the longest wait. Runs waiting with no machine free, and a longest wait that grows,
   mean the pool needs more machines. `rpa_control_runs_waiting` is one count for all pools.
@@ -269,7 +275,8 @@ The alert rules and the dashboard in [Monitoring](monitoring.md) read these metr
   `rpa_control_service_connections` against the whole of it: machines refused with `429 too_many_connections` mean
   the limit is too small for the fleet.
 - The leader's memory against its limit.
-- `rpa_control_leader` (exactly one replica at `1`) and `rpa_control_database_up`.
+- `rpa_control_leader` (exactly one replica at `1`) and `rpa_control_database_up`, and the same with `rpa_queue_` for
+  RPA Queue.
 - In PostgreSQL: the dead tuples of `items` and its last autovacuum, as above, and the size of `items`.
 - RPA Control's log: `the queue sweeper failed` (the job that failed is named), `queue items went to review`, and
   `machine did not open its data channel`.
