@@ -249,7 +249,9 @@ describe('Extract Data description', () => {
     expect(option('nextPage')).toMatchObject({ displayName: 'Next Page', type: 'fixedCollection', displayOptions: { show: { '/operation': ['extract'] } } });
     expect(option('maxPages')).toMatchObject({ displayName: 'Max Pages', default: 10, typeOptions: { minValue: 1, maxValue: 100 } });
     for (const name of ['idPattern', 'totalPattern', 'emptyPattern']) expect(option(name).displayOptions?.show).toEqual({ '/operation': ['extract', 'runSteps'] });
-    expect(option('requiredFields').displayOptions).toEqual({ show: { '/operation': ['extract', 'runSteps'] }, hide: { '/shape': ['table'] } });
+    // Run Steps set to A Windows desktop app does not offer the row checks; Extract Data has no Runs On.
+    for (const name of ['idPattern', 'totalPattern', 'emptyPattern']) expect(option(name).displayOptions?.hide).toEqual({ '/runsOn': ['desktop'] });
+    expect(option('requiredFields').displayOptions).toEqual({ show: { '/operation': ['extract', 'runSteps'] }, hide: { '/shape': ['table'], '/runsOn': ['desktop'] } });
     expect(optionsFor('runSteps')).toEqual(expect.arrayContaining(['idPattern', 'totalPattern', 'requiredFields', 'emptyPattern']));
   });
 });
