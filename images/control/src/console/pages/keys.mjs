@@ -24,6 +24,9 @@
 //   POST /console/client-keys/<id>/values/<value id>/revoke     ends the value (admin)
 //   GET  /console/client-keys/<id>/revoke                       the confirm page (admin)
 //   POST /console/client-keys/<id>/revoke                       ends the key (admin)
+//
+// With the machine side off (RPA_CONTROL_MACHINES=off) the form has no Pools field and no Read-only key box, a key that
+// names pools or is read-only is refused (client-keys.mjs machines_off), and every value has no open connection.
 import { consoleActor, endClientKeyConnections } from '../../admin.mjs';
 import {
   boundClientKey, ClientKeyError, ClientKeyRequestError, createClientKey, findClientKey, MAX_KEY_SCOPE, pageClientKeys,
@@ -93,17 +96,21 @@ function keyActions(k, session, nowMs) {
 const expiryOf = (text) => (text === null || text === '' ? undefined : /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(text) ? `${text}T00:00:00.000Z` : text);
 const expiryField = (value) => html`<div><label for="expires">Expires on</label><input id="expires" name="expires" type="date" value="${value ?? ''}" aria-describedby="expires-help"><span id="expires-help" class="muted">Optional; at 00:00 UTC that day</span></div>`;
 
-/** The form that makes a key: values as sent (after a refusal), a new form id each time it is shown. */
-export function keyForm({ csrf, values = {} }) {
+/**
+ * The form that makes a key: values as sent (after a refusal), a new form id each time it is shown. machines: false
+ * (RPA_CONTROL_MACHINES=off) leaves out the Pools field and the Read-only key box.
+ */
+export function keyForm({ csrf, values = {}, machines = true }) {
   return html`<h2 id="make">Make a client key</h2>
-<p>n8n's RPA Control credential holds it. It reaches only the pools and queues you name, and is shown once, right after it is made.</p>
+<p>n8n's RPA Control credential holds it. It reaches only the ${machines ? 'pools and queues' : 'queues'} you name, and is shown once, right after it is made.</p>
 <form class="make" method="post" action="${BASE}" aria-labelledby="make">
 <input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="once" value="${newFormId()}">
 <div><label for="name">Name</label><input id="name" name="name" required maxlength="63" value="${values.name ?? 'n8n'}" aria-describedby="name-help"><span id="name-help" class="muted">For you: which n8n it is for</span></div>
-<div><label for="pools">Pools</label><input id="pools" name="pools" maxlength="4096" value="${values.pools ?? ''}" aria-describedby="pools-help"><span id="pools-help" class="muted">Comma-separated, for example finance, hr</span></div>
-<div><label for="queues">Queues</label><input id="queues" name="queues" maxlength="4096" value="${values.queues ?? ''}" aria-describedby="queues-help"><span id="queues-help" class="muted">Comma-separated; may be empty</span></div>
+${machines ? html`<div><label for="pools">Pools</label><input id="pools" name="pools" maxlength="4096" value="${values.pools ?? ''}" aria-describedby="pools-help"><span id="pools-help" class="muted">Comma-separated, for example finance, hr</span></div>
+` : ''}<div><label for="queues">Queues</label><input id="queues" name="queues" maxlength="4096" value="${values.queues ?? ''}" aria-describedby="queues-help"><span id="queues-help" class="muted">${machines ? 'Comma-separated; may be empty' : 'Comma-separated, for example invoices, orders'}</span></div>
 <div><label for="audit">Audit key</label><input id="audit" name="audit" type="checkbox" value="on"${values.audit === 'on' ? html` checked` : ''} aria-describedby="audit-help"><span id="audit-help" class="muted">Posts the RPA node's audit events only (audit.clientKeyFile): no pools or queues</span></div>
-<div><label for="read-only">Read-only key</label><input id="read-only" name="readOnly" type="checkbox" value="on"${values.readOnly === 'on' ? html` checked` : ''} aria-describedby="read-only-help"><span id="read-only-help" class="muted">Reads the machines and capacity of its pools only (GET /v1/machines, GET /v1/pools): pools, no queues</span></div>
+${machines ? html`<div><label for="read-only">Read-only key</label><input id="read-only" name="readOnly" type="checkbox" value="on"${values.readOnly === 'on' ? html` checked` : ''} aria-describedby="read-only-help"><span id="read-only-help" class="muted">Reads the machines and capacity of its pools only (GET /v1/machines, GET /v1/pools): pools, no queues</span></div>
+` : ''}
 ${expiryField(values.expires)}
 <div><button type="submit">Make key</button></div>
 </form>`;
@@ -119,10 +126,10 @@ ${expiryField(values.expires)}
 }
 
 /**
- * The list page's body.
- * @param {{ keys: any[], total: number, query: any, session: { role: string, csrf: string }, connections: (valueId: string) => number, nowMs?: number }} data
+ * The list page's body. machines: false with RPA_CONTROL_MACHINES=off (keyForm).
+ * @param {{ keys: any[], total: number, query: any, session: { role: string, csrf: string }, connections: (valueId: string) => number, nowMs?: number, machines?: boolean }} data
  */
-export function keysBody({ keys, total, query, session, connections, nowMs = Date.now() }) {
+export function keysBody({ keys, total, query, session, connections, nowMs = Date.now(), machines = true }) {
   const canChange = hasRole(session.role, CONSOLE_RIGHTS['client-keys.create']);
   const rows = keys.map((k) => {
     const s = keyState(k, nowMs);
@@ -141,7 +148,7 @@ ${canChange ? html`<td class="actions">${keyActions(k, session, nowMs)}</td>` : 
 <thead><tr><th scope="col">Name</th><th scope="col">ID</th><th scope="col">Pools</th><th scope="col">Queues</th><th scope="col">Made</th><th scope="col">Values</th><th scope="col">State</th>${canChange ? html`<th scope="col">Actions</th>` : ''}</tr></thead>
 <tbody>${rows}</tbody>
 </table></div>`;
-  const make = canChange ? keyForm({ csrf: session.csrf }) : html`<p class="muted">You can look; making client keys, adding and ending their values and ending them needs the admin role.</p>`;
+  const make = canChange ? keyForm({ csrf: session.csrf, machines }) : html`<p class="muted">You can look; making client keys, adding and ending their values and ending them needs the admin role.</p>`;
   return html`${make}<h2>Keys</h2>${filters({ action: BASE, prefix: query.prefix, state: query.state, states: KEY_STATES, label: 'Name starts with' })}${table}${pager({ action: BASE, page: query.page, total, params: { q: query.prefix, state: query.state } })}`;
 }
 
@@ -191,7 +198,9 @@ export function valueConsequences(k, valueId, connections) {
  * @param {{ route: Function, pool: any, config: any, log: any, workerLeg: any, now: () => number }} deps
  */
 export function keyPages({ route, pool, config, log, workerLeg, now }) {
-  const connections = (valueId) => workerLeg.valueConnections(valueId);
+  const machines = config.machines !== 'off';
+  // With the machine side off there is no worker leg, and so no open connection.
+  const connections = (valueId) => (workerLeg === undefined ? 0 : workerLeg.valueConnections(valueId));
   const keyConnections = (k) => k.values.reduce((n, v) => n + connections(v.id), 0);
   const back = html`<p><a href="${BASE}">Back to client keys</a></p>`;
   const refused = (ctx, title, err) => ctx.page(err.status, title, problem(html`<p>${refusal(err)} Nothing was changed.</p>${back}`), { current: BASE });
@@ -202,7 +211,7 @@ export function keyPages({ route, pool, config, log, workerLeg, now }) {
     const query = listQuery(ctx.query, { states: KEY_STATES.map(([v]) => v) });
     if (query.problem) return ctx.page(400, 'Client keys', problem(html`<p>${query.problem}</p><p><a href="${BASE}">Show all client keys</a></p>`), { current: BASE });
     const { total, keys } = await pageClientKeys(pool, { prefix: query.prefix, state: query.state, limit: PAGE_SIZE, offset: query.offset });
-    return ctx.page(200, counted('Client keys', total), keysBody({ keys, total, query, session: ctx.session, connections, nowMs: now() }), { current: BASE });
+    return ctx.page(200, counted('Client keys', total), keysBody({ keys, total, query, session: ctx.session, connections, nowMs: now(), machines }), { current: BASE });
   });
 
   route('POST', BASE, { role: CONSOLE_RIGHTS['client-keys.create'] }, async (req, res, ctx) => {
@@ -213,13 +222,14 @@ export function keyPages({ route, pool, config, log, workerLeg, now }) {
       made = await createClientKey(pool, {
         name: f.get('name') ?? '', pools: namesOf(f.get('pools')), queues: namesOf(f.get('queues')), audit: f.get('audit') === 'on', readOnly: f.get('readOnly') === 'on',
         expiresAt: expiryOf(expires),
-        by: consoleActor(ctx.session), guard: (client) => spendFormId(client, ctx.secret, f.get('once')), now: now(),
+        by: consoleActor(ctx.session), guard: (client) => spendFormId(client, ctx.secret, f.get('once')), now: now(), machines,
       });
     } catch (err) {
       if (err instanceof ClientKeyError && err.code === 'form_used') return sentAlready(ctx, 'key');
-      if (!(err instanceof ClientKeyRequestError)) throw err;
+      const machinesOff = err instanceof ClientKeyError && err.code === 'machines_off';
+      if (!(err instanceof ClientKeyRequestError) && !machinesOff) throw err;
       const message = err.field === 'expiresAt' ? 'The expiry must be a day after today.' : err.message;
-      return ctx.page(400, 'The key was not made', html`${problem(html`<p>${message} Nothing was made.</p>`)}${keyForm({ csrf: ctx.session.csrf, values: { name: f.get('name'), pools: f.get('pools'), queues: f.get('queues'), audit: f.get('audit'), readOnly: f.get('readOnly'), expires } })}${back}`, { current: BASE });
+      return ctx.page(machinesOff ? err.status : 400, 'The key was not made', html`${problem(html`<p>${message} Nothing was made.</p>`)}${keyForm({ csrf: ctx.session.csrf, values: { name: f.get('name'), pools: f.get('pools'), queues: f.get('queues'), audit: f.get('audit'), readOnly: f.get('readOnly'), expires }, machines })}${back}`, { current: BASE });
     }
     log.info('client key made', { clientKeyId: made.id, pools: made.pools.length, queues: made.queues.length });
     return ctx.page(201, 'Client key made', keyShown(made, boundClientKey(made.secret, config.publicHosts[0])), { current: BASE });

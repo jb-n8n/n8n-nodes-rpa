@@ -19,6 +19,8 @@
 //   queue create <name>
 //   item resolve <id> --to new|done|failed
 //   audit
+// With RPA_CONTROL_MACHINES=off the service refuses token, machines, pools, approve, release, revoke, key create
+// --pools and key create --read-only, and the command prints its one sentence (exit 2).
 // --json prints RPA Control's answer as it came. `help`, --help or -h prints the usage on stdout. Exit codes (as npx
 // n8n-nodes-rpa control): 0 done (and the usage asked for), 1 usage (a command that is not one, or none), 2 refused or
 // unreachable.
@@ -379,6 +381,11 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
   // loopback only).
   if (res.status === 503 && answer?.error === 'not_leader') {
     err(NOT_LEADER_TEXT);
+    return EXIT.refused;
+  }
+  // The machine side is off (RPA_CONTROL_MACHINES=off): the service's one sentence says so and names the setting.
+  if (res.status === 409 && answer?.error === 'machines_off' && typeof answer.message === 'string') {
+    err(answer.message);
     return EXIT.refused;
   }
   if (!res.ok || answer === undefined) {

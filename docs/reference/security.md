@@ -914,6 +914,10 @@ the gated keys and the export folder. n8n cannot switch it off.
     `pending` until an admin approves it. It has 1 to 500 uses (1 by default) and lasts 1 to 168 hours (24 by
     default); RPA Control keeps only its SHA-256, and `control token revoke <id>` ends it at once
     ([Enrollment](../../images/control/README.md#enrollment)).
+  - **An RPA Control for work queues only** (`RPA_CONTROL_MACHINES=off`) takes no enrollment and no machine or worker
+    connection, and makes no enrollment token, no key for pools and no read-only key, even for the admin key. Its
+    client keys reach their queues and nothing else
+    ([Machine side off](../../images/control/README.md#machine-side-off)).
 - The installer adds the browser beside the runner only with `-WithBrowser`. With it, whoever holds the browser token
   acts as the bot user through the browser, which the runner's policy does not limit. Add it only when your bots need a
   browser on that machine. The [Windows guide](../install/windows.md#who-can-reach-the-ports) says more.

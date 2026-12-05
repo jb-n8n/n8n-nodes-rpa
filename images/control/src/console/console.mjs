@@ -11,6 +11,9 @@
 //   GET  /console/signed-out   the page after sign-out (it does not sign in again by itself)
 //   GET  /console/console.css  the stylesheet
 //
+// With the machine side off (RPA_CONTROL_MACHINES=off) there is no Machines or Enrollment tokens page, no link to them
+// and no line about machines waiting for approval; their paths are answered as any other unknown console path.
+//
 // The pages register through route(method, path, { role }, handler) and get, in this order: a session (no session:
 // a GET goes to sign-in and comes back, anything else answers 401), for any method but GET, HEAD and OPTIONS the
 // CSRF check (csrf.mjs) on a form body of at most MAX_FORM_BYTES, then the role check (session.mjs CONSOLE_RIGHTS).
@@ -138,12 +141,13 @@ const userOf = (s) => ({ subject: s.subject, name: s.name, role: s.role });
  *   audit: { emit: Function }, registry?: any, workerLeg?: any, queues?: any, now?: () => number }} options pool: where the console
  *   writes, the same handle as the admin API (in the service the leader's checked writes, leader.mjs fenced: query and
  *   connect); registry and workerLeg: the machine leg's registry and the worker leg, which the pages read live state
- *   from and whose connections an action ends (pages/pages.mjs); queues: the work queues (queues.mjs createQueues),
+ *   from and whose connections an action ends (pages/pages.mjs; both undefined with config.machines 'off'); queues: the work queues (queues.mjs createQueues),
  *   whose resolve the Queues page calls (without them there is no Queues page)
  */
 export function consoleRoutes(admin, { pool, config, log, audit, registry, workerLeg, queues, now = Date.now }) {
   const settings = config.console;
   if (settings === undefined) return undefined;
+  const machines = config.machines !== 'off';
   const oidc = createOidc({ settings, now });
   const clearSession = hostCookie(SESSION_COOKIE, '', 0);
   const clearSignIn = hostCookie(SIGN_IN_COOKIE, '', 0);
@@ -238,7 +242,7 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
       }
       const session = found;
       const shown = { ...userOf(session), csrf: csrfToken(session.secret) };
-      const framed = (title, body) => renderPage(title, body, { session: shown });
+      const framed = (title, body) => renderPage(title, body, { session: shown, machines });
       let form;
       if (!safeMethod) {
         form = await readForm(req);
@@ -262,7 +266,7 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
       Object.defineProperty(ctx, 'secret', { value: session.secret, enumerable: false });
       ctx.form = form;
       /** A page in the console's frame; current: the section's path for the navigation. */
-      ctx.page = (status, title, body, { current } = {}) => send(res, status, renderPage(title, body, { session: shown, current }));
+      ctx.page = (status, title, body, { current } = {}) => send(res, status, renderPage(title, body, { session: shown, current, machines }));
       ctx.redirect = (location, cookies) => redirect(res, location, cookies);
       return handler(req, res, ctx);
     });
@@ -336,11 +340,11 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
 
   route('GET', '/console', { role: CONSOLE_RIGHTS.view }, async (req, res, ctx) => {
     const s = ctx.session;
-    return ctx.page(200, 'Console', html`${await waitingLine(pool)}<dl><dt>Signed in as</dt><dd>${s.name}</dd><dt>Role</dt><dd>${s.role}</dd></dl>
+    return ctx.page(200, 'Console', html`${machines ? await waitingLine(pool) : ''}<dl><dt>Signed in as</dt><dd>${s.name}</dd><dt>Role</dt><dd>${s.role}</dd></dl>
 <ul>
-<li><a href="/console/machines">Machines</a>: which pool has machines free and runs waiting; approve, release and revoke machines, and see what they run.</li>
+${machines ? html`<li><a href="/console/machines">Machines</a>: which pool has machines free and runs waiting; approve, release and revoke machines, and see what they run.</li>
 <li><a href="/console/tokens">Enrollment tokens</a>: make a token for new machines of a pool, or end one.</li>
-<li><a href="/console/client-keys">Client keys</a>: the keys n8n uses to reach RPA Control.</li>
+` : ''}<li><a href="/console/client-keys">Client keys</a>: the keys n8n uses to reach RPA Control.</li>
 ${queues === undefined ? '' : html`<li><a href="/console/queues">Queues</a>: the work queues, their items in each status, and the items in review.</li>
 `}<li><a href="/console/sessions">Sessions</a>: who is signed in to the console.</li>
 </ul>`);
