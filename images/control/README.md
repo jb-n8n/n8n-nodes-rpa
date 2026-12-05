@@ -64,7 +64,14 @@ not arrived within 30 s, or that stays idle between requests for 5 s (checked ev
 16 KiB and 100 header fields (more: `431`). The body of an enrollment (`POST /v1/enroll`, the one request made before
 the caller has any identity) is read up to 16 KiB (more: `413` `too_large`). A refusal before the body is read (`404`,
 `405`, `413`, `431`) closes the connection. The service listener holds at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` connections; past that, a new
-connection is closed at once. Limits per client address are part of the machine leg.
+connection is closed at once. Within that limit, machines hold at most three quarters of the connections (6,144 of the
+default 8,192), so that runs always have room: the next machine is refused with `429` `too_many_connections` and
+`Retry-After: 1`, and connects when one leaves. The last 64 connections (an eighth of the setting when that is less)
+are kept for short requests such as `/healthz`, an add or a complete, so that the health checks of the chart, the load
+balancer and compose are answered on a busy service: while the other connections are in use, a new WebSocket upgrade
+(a machine, a worker's connect, a data channel) is refused with `429` `too_many_connections` and `Retry-After: 1`, and
+a work queue claim that finds no item is answered `429` `rate_limited` at once instead of waiting. Limits per client
+address are part of the machine leg.
 
 **Database time limits.** Connecting (or waiting for a free pooled connection): 5 s. One query: 15 s, after which the
 connection is closed rather than reused (the health check uses 2 s, the metrics read 3 s). TCP keep-alive probes a
@@ -103,7 +110,7 @@ line of `control machines`, which says whether new machines wait for approval.
 | `RPA_CONTROL_TLS_CERT_FILE` | A file holding the service listener's certificate chain in PEM, the server's own certificate first (64 KiB at most). With `RPA_CONTROL_TLS_KEY_FILE` the service listener serves HTTPS and WSS itself. | none: plain HTTP |
 | `RPA_CONTROL_TLS_KEY_FILE` | A file holding that certificate's private key in PEM, unencrypted: a secret file like the others. Set both or neither. | none |
 | `RPA_CONTROL_TLS_POST_QUANTUM` | `prefer` or `require` ([Post-quantum key exchange](#post-quantum-key-exchange)). `prefer`: Node's own key exchange groups, the hybrid post-quantum `X25519MLKEM768` first when the client has it, a classical group otherwise. `require`: the service listener accepts only TLS 1.3 with a hybrid ML-KEM key exchange (`X25519MLKEM768`, `SecP256r1MLKEM768` or `SecP384r1MLKEM1024`) and refuses every other client. `require` needs the two TLS files above. | `prefer` |
-| `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` | Connections the service listener holds at most, 64 to 65536. | `8192` |
+| `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` | Connections the service listener holds at most, 64 to 65536. Machines take at most three quarters of them, and the last 64 are kept for short requests (Request limits, under [Running the service](#running-the-service)). Size it as the larger of machines / 0.75 and machines + 2 x runs at once + connects and claims waiting + 64. | `8192` |
 | `RPA_CONTROL_ADMIN_LISTEN` | `[host:]port` of the admin listener; must be another port. A port alone means every address. | `127.0.0.1:8081` |
 | `RPA_CONTROL_TRUSTED_PROXIES` | Addresses or CIDR ranges of the proxies in front of the service. When a connection comes from one, the per-address limits count the client address it reports in `X-Forwarded-For` (the nearest one no trusted proxy added); otherwise they count the connection's address. IPv6 addresses count by their /64. Refused: an IPv4 range wider than /8, an IPv6 range wider than /16, an IPv4-mapped IPv6 address or range (`::ffff:…`: write the IPv4 form), and an IPv6 range that holds the IPv4-mapped addresses (such as `::/16`, which would match every IPv4 client). | none |
 | `RPA_CONTROL_REQUIRE_POLICY` | `1`: refuse a worker that sends no policy hash (`X-RPA-Policy-Hash`). Only presence is checked: the hash is declared by the worker, not verified. | `0` |

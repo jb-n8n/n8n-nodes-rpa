@@ -175,8 +175,8 @@ its `auth`; an HTTP refusal is at most P for a machine (see Reconnecting). S is 
 | `auth_timeout` | | 4408 | service | B | B | The machine did not authenticate within 10 seconds. |
 | `machine_duplicate` | | 4409 | service | B | B | Another connection with the same machine id is alive (for example a cloned disk). |
 | `runner_busy` | | 4423 | worker | | B | The runner refused `run.begin` as busy (RPA Control never forwards it, so a machine never gets it). |
-| `too_many_connections` | 429 | | service | B | B | Too many connections from one address have not authenticated yet. |
-| `rate_limited` | 429 | 4429 | service | B | B | Too many messages from a machine, or a client key over one of its caps. |
+| `too_many_connections` | 429 | | service | B | B | Too many connections from one address have not authenticated yet, machine legs hold their share of RPA Control's connections, or RPA Control keeps its last connections for short requests. |
+| `rate_limited` | 429 | 4429 | service | B | B | Too many messages from a machine, a client key over one of its caps, or a work queue claim that would wait while RPA Control keeps its last connections for short requests. |
 | `not_leader` | 503 | 1012 | service | B | B | This replica does not lead. |
 | `internal_error` | 500 | 1011 | service | B | B | Something failed inside RPA Control. |
 
@@ -640,6 +640,13 @@ The answer is `200`:
   (`maxUnauthenticatedTotal`, fixed) may be open without having authenticated; the next gets `429`
   `too_many_connections` with `Retry-After: 1`. Other requests have no per-address limit; the service listener as a
   whole holds at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` connections (8,192 by default).
+- **Room for runs and short requests.** Machine legs hold at most three quarters of those connections (**6,144** by
+  default), so that runs always have room: the next machine leg gets `429` `too_many_connections` with
+  `Retry-After: 1`, and the machine waits and connects again as for any `429`. The last connections, **64** (an eighth
+  of the setting when that is less), are kept for short requests such as an enrollment, an add or a complete: while the
+  others are in use, a new upgrade of any kind (a machine leg, a worker's connect, a data channel) gets `429`
+  `too_many_connections` with `Retry-After: 1`, and a work queue claim that finds no item gets `429` `rate_limited`
+  with `Retry-After: 1` at once instead of waiting; a claim that finds items gets them.
 - **Caps per client key.** A client key has caps on the connects waiting at once, the data channels open at once and
   the work queue claims waiting at once (100, peeks not counted); over a cap, `429` `rate_limited` with `Retry-After`.
 - **No caching.** RPA Control answers every request of this protocol with `Cache-Control: no-store`, refusals
@@ -730,7 +737,9 @@ fairness rule between workflows. This is plain HTTP long polling: there is no qu
 
 **Claims waiting per key.** A client key holds at most **100** claims waiting at once; the next gets `429`
 `rate_limited` with `Retry-After: 1`. A published queue trigger keeps one claim waiting, so one client key serves about
-100 published queue triggers; give more triggers another key.
+100 published queue triggers; give more triggers another key. A claim that finds no item while RPA Control keeps its
+last connections for short requests ([Connections RPA Control accepts](#connections-rpa-control-accepts)) gets the same
+answer at once instead of waiting.
 
 **The lock.** A queue's lock setting is the most one claim or extend is granted: **3,600 seconds** (one hour) unless
 set otherwise, the most a lock can be. This version has no admin option to change it. A claim asks for the lock it
