@@ -1,0 +1,136 @@
+# Prometheus alert rules for the browser service (group rpa-browser) and RPA Control (group rpa-control).
+# Load the file as it is (rule_files in prometheus.yml), or put it under the spec of a PrometheusRule. Load only the
+# group of each service you run: each group has an alert that fires when its service reports no metrics at all.
+# Every alert sums by namespace and job, so two installs in one Prometheus stay apart. With the chart's PodMonitor and
+# ServiceMonitor both labels are set; a scrape config of your own sets job, and namespace may be left out.
+# The metrics are counts with fixed names. What each alert means and what to do first: docs/reference/monitoring.md.
+# Checked in CI by promtool check rules and promtool test rules (rpa-alerts.test.yaml).
+groups:
+  - name: rpa-browser
+    rules:
+      - alert: RPABrowserRunsWaiting
+        expr: |
+          sum by (namespace, job) (rate(rpa_browser_refused_total{reason="capacity"}[5m])) > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Runs have waited for a free browser session for 10 minutes"
+          description: >-
+            Every session of the browser service was in use and runs kept asking for one. With scaling working, a
+            wait ends within a few minutes, so the service is at its maximum number of replicas or its autoscaler
+            does not see the demand. First compare the replica count with the autoscaler's maximum and read the
+            autoscaler's events. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpabrowserrunswaiting
+      - alert: RPABrowserNoCapacity
+        expr: |
+          sum by (namespace, job) (rpa_browser_sessions_capacity * (1 - rpa_browser_draining)) == 0
+          or
+          absent(rpa_browser_sessions_capacity)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "The browser service has no replica that takes new sessions"
+          description: >-
+            For 2 minutes every replica was draining, or no replica reported metrics, so runs get no browser
+            session. First check that the browser pods or tasks are running and ready, and that Prometheus reaches
+            their metrics port 9464. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpabrowsernocapacity
+      - alert: RPABrowserTokenRefused
+        expr: |
+          sum by (namespace, job) (rate(rpa_browser_refused_total{reason="unauthorized"}[5m])) > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The browser service refuses connections with a wrong or missing token"
+          description: >-
+            For 10 minutes the browser service refused connections whose token was wrong or missing. Most often an
+            RPA Browser credential in n8n still holds an old token. First compare the token in the credentials that
+            reach this service with the service's token. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpabrowsertokenrefused
+
+  - name: rpa-control
+    rules:
+      - alert: RPAControlNotOneLeader
+        expr: |
+          sum by (namespace, job) (rpa_control_leader) != 1
+          or
+          absent(rpa_control_leader)
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "RPA Control does not have exactly one replica leading"
+          description: >-
+            For 1 minute no replica led, two did, or no replica reported metrics. Without a leader, machines and
+            runs are answered 503 not_leader. A takeover takes 10 seconds at most. First read the replicas' logs for
+            leading and stopped leading, and check that they reach their database. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolnotoneleader
+      - alert: RPAControlDatabaseDown
+        expr: |
+          min by (namespace, job) (rpa_control_database_up) == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "RPA Control cannot read its database"
+          description: >-
+            For 2 minutes at least one RPA Control replica could not read its database. PostgreSQL is down or out
+            of reach, or the read took longer than 3 seconds, as with a very large backlog of work queue items.
+            First check PostgreSQL and the network path from RPA Control to it. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontroldatabasedown
+      - alert: RPAControlRunsWaiting
+        expr: |
+          sum by (namespace, job) (rpa_control_runs_waiting) > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Runs have waited for a free machine for 10 minutes"
+          description: >-
+            For 10 minutes runs waited in RPA Control for a machine of their pool. A pool has too few machines for
+            its work, or its machines are offline or busy with long runs. First find the pool that is short: the
+            Pools table on the console's Machines page, or control pools. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolrunswaiting
+      - alert: RPAControlAuditLag
+        expr: |
+          max by (namespace, job) (rpa_control_audit_outbox_lag_seconds) > 3600
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Audit events have waited more than an hour for delivery"
+          description: >-
+            The oldest audit event that waits for delivery to the audit address is more than an hour old. After 7
+            days of failed delivery, events are given up. First run control audit, which shows the last delivery
+            error, then check the audit receiver and the way to it. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolauditlag
+      - alert: RPAControlAuditAbandoned
+        expr: |
+          max by (namespace, job) (delta(rpa_control_audit_outbox_abandoned[1d])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "RPA Control gave audit events up after 7 days of failed delivery"
+          description: >-
+            In the last day the count of abandoned audit events went up. They stay in RPA Control's outbox but are
+            not sent again, so the audit receiver's copy has a gap. First fix delivery (control audit shows the last
+            error), then read the abandoned events from the outbox with SQL. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolauditabandoned
+      - alert: RPAControlDataChannelNotOpened
+        expr: |
+          sum by (namespace, job) (increase(rpa_control_data_channel_open_timeouts_total[15m])) >= 3
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Machines did not open their data channel for runs, three times or more in 15 minutes"
+          description: >-
+            In the last 15 minutes a machine did not open the data channel for a run within 10 seconds, three times
+            or more. Each of those runs went back to wait for a machine. One miss needs no action. Several mean a
+            machine or the way to it is broken. RPA Control logs each as machine did not open its data channel, with
+            the machine id. First find those log lines, then check that machine's connection to RPA Control. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontroldatachannelnotopened

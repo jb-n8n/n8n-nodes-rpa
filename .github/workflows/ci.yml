@@ -176,8 +176,8 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: node .github/scripts/ci-result.mjs packages engine:engine acceptance:acceptance
 
-  # make -C deploy check: terraform fmt/init/validate/test for every module and example, tflint, and the Helm chart's
-  # render checks (in the 1.16.7 leg only); tflint is required here (REQUIRE_TFLINT=1), unlike locally. Two Terraform versions:
+  # make -C deploy check: terraform fmt/init/validate/test for every module and example, tflint, the Helm chart's render
+  # checks and promtool on deploy/monitoring's alert rules (both in the 1.16.7 leg only); tflint is required here (REQUIRE_TFLINT=1), unlike locally. Two Terraform versions:
   # - 1.11.4, the floor every root declares (>= 1.11), over every root (the default set, so a new root can't skip the floor). The managed example composes
   #   n8n-io/terraform-aws-n8n at its pinned release 0.5.0, which still accepts 1.11. Its main branch requires >= 1.13
   #   and documents that `terraform test` on 1.11/1.12 can leak provider processes; the managed example's plan-only test
@@ -196,7 +196,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The Helm chart's render checks (the Makefile's helm target) do not use Terraform: one leg runs them.
+          # The Helm chart's render checks and the alert rules (the Makefile's helm and monitoring targets) do not use
+          # Terraform: one leg runs them.
           - terraform: 1.11.4
             terraform_sha256: 1ce994251c00281d6845f0f268637ba50c0005657eb3cf096b92f753b42ef4dc
             make_targets: fmt terraform tflint
@@ -212,6 +213,9 @@ jobs:
       HELM_SHA256: 896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
       KUBECONFORM_VERSION: v0.8.0
       KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+      # promtool, from the Prometheus release tarball (its sha256sums.txt).
+      PROMETHEUS_VERSION: 3.16.0
+      PROMETHEUS_SHA256: 68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34
       # "true" unless `changes` succeeded and said deploy=false: a failed `changes`, or a missing or empty output, runs.
       DEPLOY_NEEDED: ${{ needs.changes.result != 'success' || needs.changes.outputs.deploy != 'false' }}
     steps:
@@ -227,7 +231,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - name: Install Terraform, tflint, helm and kubeconform (pinned, checksum-verified)
+      - name: Install Terraform, tflint, helm, kubeconform and promtool (pinned, checksum-verified)
         if: env.DEPLOY_NEEDED == 'true'
         run: |
           set -euo pipefail
@@ -243,9 +247,11 @@ jobs:
           tar -xzf helm.tar.gz -C "$bin" --strip-components=1 linux-amd64/helm
           fetch kubeconform.tar.gz "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" "$KUBECONFORM_SHA256"
           tar -xzf kubeconform.tar.gz -C "$bin" kubeconform
+          fetch prometheus.tar.gz "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz" "$PROMETHEUS_SHA256"
+          tar -xzf prometheus.tar.gz -C "$bin" --strip-components=1 "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
           echo "$bin" >> "$GITHUB_PATH"
       - if: env.DEPLOY_NEEDED == 'true'
-        run: terraform version && tflint --version && helm version --short && kubeconform -v
+        run: terraform version && tflint --version && helm version --short && kubeconform -v && promtool --version
       - name: make -C deploy ${{ matrix.make_targets }}
         if: env.DEPLOY_NEEDED == 'true'
         env:

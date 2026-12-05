@@ -196,6 +196,8 @@ That can take longer than the default wait of 300 s. Set **Options → Wait for 
 
 A deregistering task keeps reporting its capacity until SIGTERM, so the figure reads low for that window. **Follow-up idea, unverified:** the gate could poll the task metadata endpoint (`${ECS_CONTAINER_METADATA_URI_V4}/task`) and start draining when `DesiredStatus` turns `STOPPED`, which would remove that window. It isn't checked that `DesiredStatus` changes when deregistration starts.
 
+A CloudWatch alarm for runs that wait 10 minutes is in [Monitoring](../reference/monitoring.md#amazon-ecs).
+
 **Verify scaling after the first apply:**
 
 1. **The metrics appear** within a few minutes of the first task starting: `aws cloudwatch list-metrics --namespace RPA/Browser` lists `SessionsActive`, `SessionsCapacity` and `CapacityRefusals` with your `ServiceName`. If they don't, see the first item of the checklist.

@@ -252,6 +252,8 @@ queues; and a leader killed while the sweeper or a large add was writing.
 
 ### What to watch
 
+The alert rules and the dashboard in [Monitoring](monitoring.md) read these metrics.
+
 - `rpa_control_queue_items{queue,status}`: a `new` count that grows is work arriving faster than the claimers take
   it; a `new` or `deferred` count that never falls while runs are refused points to a pool with no machine free; a
   `review` count that grows is work whose lock ran out (each is also an audit event `queue.item.review`, an alert).

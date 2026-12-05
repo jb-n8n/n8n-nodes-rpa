@@ -198,7 +198,8 @@ counting the `key.use` of that request itself, so an idle system shows none), ho
 of the oldest of them; both are `0` without an address), `rpa_control_audit_outbox_abandoned`, and per replica
 `rpa_control_audit_delivered_total` and `rpa_control_audit_delivery_failures_total`. Each count is read through an
 index that holds only the events it counts, so a scrape costs the same however many delivered events the outbox
-keeps. Alert when the lag passes an hour: the 7 days start with the first failure.
+keeps. [Monitoring](monitoring.md#rpacontrolauditlag) alerts when the lag passes an hour: the 7 days start with the
+first failure.
 
 With two replicas, the one that leads delivers, and a delivery in progress is cut off when it stops leading, before
 the other can lead and deliver (see [Two replicas](../../images/control/README.md#two-replicas)). A takeover is the

@@ -247,6 +247,8 @@ KEDA details that matter:
   }
   ```
 
+Alert rules and a Grafana dashboard that read these metrics are in [Monitoring](../reference/monitoring.md).
+
 **Verify scaling after the first apply:**
 
 1. The metrics reach Prometheus. In Prometheus, `rpa_browser_sessions_capacity{namespace="rpa-browser"}` returns one series per pod.
