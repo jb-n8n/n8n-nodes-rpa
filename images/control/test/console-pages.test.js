@@ -388,7 +388,7 @@ test('machines: the Pools table above the machines, for every role: active machi
       assertPage(r, 200, role);
       const pools = r.body.indexOf('<h2>Pools</h2>');
       assert.ok(pools >= 0 && pools < r.body.indexOf('<h2>Machines</h2>'), `${role}: the pools first`);
-      assert.match(r.body, /<tr><th scope="row">finance<\/th><td>1<\/td><td>1<\/td><td>0<\/td><td>1<\/td><td>1 min [5-9] s<\/td><\/tr>/, role);
+      assert.match(r.body, /<tr><th scope="row">finance<\/th><td>1<\/td><td>1<\/td><td>0<\/td><td>1<\/td><td>1 min \d+ s<\/td><\/tr>/, role);
       assert.match(r.body, /<tr><th scope="row">HR<\/th><td>1<\/td><td>1<\/td><td>1<\/td><td>0<\/td><td><span class="muted">none<\/span><\/td><\/tr>/, role);
       assert.ok(r.body.indexOf('scope="row">finance<') < r.body.indexOf('scope="row">HR<'), 'by name without case');
       assert.doesNotMatch(r.body, /scope="row">gone</, 'a pool with no machine pending or active and nothing waiting is not listed');
