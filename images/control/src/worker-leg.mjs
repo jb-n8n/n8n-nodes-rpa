@@ -260,7 +260,8 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
         if (!row || !scope.has(foldName(row.pool))) return refuse(socket, 'forbidden');
         if (row.status === 'revoked') return refuse(socket, 'machine_revoked');
         released = row.status === 'released';
-        target = pools.target({ machineId: row.id });
+        // The machine's pool goes with the target: a waiter for one machine counts under its pool (pools.mjs capacity).
+        target = pools.target({ machineId: row.id, pool: row.pool });
       } else {
         if (!scope.has(foldName(request.target.pool)) || !(await registry.poolExists(request.target.pool))) return refuse(socket, 'forbidden');
         target = pools.target({ pool: request.target.pool });
@@ -325,7 +326,9 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
    */
   function wait(socket, head, client, request, target, address, { features = [], waitMs = request.waitMs } = {}) {
     counts(client.id).waiting++;
-    const waiter = { ...target, client, run: request.run, policyHash: request.policyHash, address, socket, features, done: false, left: false };
+    // since: when the wait began (the monotonic clock), for how long the longest waiter of a pool has waited. It decides
+    // nothing: the order of the line and every time limit are as before.
+    const waiter = { ...target, client, run: request.run, policyHash: request.policyHash, address, socket, features, done: false, left: false, since: performance.now() };
     waiter.gone = () => waiter.done || socket.destroyed;
     waiters.add(waiter);
     const reader = new FrameReader(true, CONTROL_LIMITS.maxPreAuthMessageBytes);
@@ -624,6 +627,12 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     get openTimeouts() {
       return openTimeouts;
     },
+    /**
+     * Each pool with a machine connected here or a run in the line for one, now (pools.mjs capacity): online and free
+     * machines, runs waiting (and how many of them for one machine), and the longest wait in ms. Read by the admin API's
+     * and the console's pool list on the replica that leads, which holds every connection.
+     */
+    capacity: () => pools.capacity(performance.now()),
     /**
      * A client key was revoked, or one value of it (valueId): its waiting connects and resumes and its open channels on
      * this replica (only those that value opened) end with the close code and reason of unauthorized, the same refusal
