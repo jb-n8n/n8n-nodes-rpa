@@ -4,6 +4,32 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 [Semantic Versioning](https://semver.org/); until 1.0, a minor version may change behavior. The node is released with
 `v<version>` tags, the image with `browser-v<version>` tags, the Windows package with `desktop-v<version>` tags.
 
+## Unreleased
+
+### Added
+
+- **Wait for a Free Browser Session (Seconds)** under Options on Run Steps and the quick operations. When every session
+  of the browser service is in use, a browser run waits up to 300 seconds by default and at most 600. Max Seconds
+  starts once the run has a session.
+- The pattern `queue-work-items-browser`: it works a queue with browser steps and a Site Login, as `queue-work-items`
+  does with desktop steps.
+- RPA Control counts how often each work queue item was deferred (migration 0014) and shows the count wherever it shows
+  attempts. A defer may name `maxDeferrals`: an item that was deferred that often already goes to review with the reason
+  `deferred` and an alert, and keeps its attempt. "Run it again" sets the count back to 0.
+- **Send to Review After (Deferrals)** on Defer Queue Item. List Review Items outputs `deferrals`. An RPA Control older
+  than this field ignores it, and the node says so: update RPA Control first.
+
+### Changed
+
+- A browser run that finds no free session within the wait fails with `busy` (`details.cause` `no_free_session`,
+  `details.nothingWritten` `true`, audited as refused). Before, it failed with `browser_unavailable` after 60 seconds. A
+  workflow that branches on `browser_unavailable` to catch a full browser service must branch on `busy`. A browser
+  service that cannot be reached is `browser_unavailable` as before.
+- A desktop run with no free machine also carries `details.cause` `no_free_machine`. `details.controlError` is unchanged.
+- While a run waits for a browser session the node asks again about every second. Before, it backed off to 5 seconds.
+- `queue-work-items` defers a run refused for lack of capacity for 60 to 120 seconds, and sends the item to review after
+  30 deferrals. The RPA: Operations mail names the reason `deferred`.
+
 ## 0.3.0 (2026-12-05)
 
 The node `n8n-nodes-rpa` 0.3.0, the images `ghcr.io/jb-n8n/rpa-browser:0.3.0` (Playwright 1.63.0) and, new,
