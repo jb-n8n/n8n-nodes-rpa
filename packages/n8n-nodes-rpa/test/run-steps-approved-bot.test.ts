@@ -32,7 +32,10 @@ const STEPS: Script = {
     { intent: 'Read the orders', extract: { scope: { css: 'main' }, idPattern: 'ORD-\\d{4}' } },
   ],
 };
-const sign = (doc: unknown, siteLoginId: string | undefined = 'site-a') => signScript(doc, KEY, { approvedBy: APPROVER, ...(siteLoginId ? { siteLoginId } : {}) }).signature;
+/** A browser approval, bound to the Site Login 'site-a' the browser tests attach. */
+const sign = (doc: unknown) => signScript(doc, KEY, { approvedBy: APPROVER, siteLoginId: 'site-a' }).signature;
+/** A desktop approval: desktop signatures bind the app, never a Site Login (a desktop run has none). */
+const signDesktop = (doc: unknown) => signScript(doc, KEY, { approvedBy: APPROVER }).signature;
 /** The row RPA: Approved steps answers for want 'active': name, version, steps (JSON text), signature and approvedBy. */
 const ROW = { name: 'orders', version: 4, steps: JSON.stringify(STEPS), signature: sign(STEPS), approvedBy: APPROVER };
 const PICKED = { __rl: true, mode: 'list', value: 'wf-approved', cachedResultName: 'RPA: Approved steps' };
@@ -348,7 +351,7 @@ describe('Steps From → An Approved Bot: desktop steps', () => {
     surface: 'desktop', name: 'erp-orders', version: 2, app: { exe: 'ErpDemo.exe' },
     steps: [{ intent: 'Search', fill: { field: { uia: { path: [{ controlType: 'Edit', automationId: 'q' }] } }, value: 'ACME' } }],
   };
-  const DESKTOP_ROW = { name: 'erp-orders', version: 2, steps: JSON.stringify(DESKTOP), signature: sign(DESKTOP, undefined), approvedBy: APPROVER };
+  const DESKTOP_ROW = { name: 'erp-orders', version: 2, steps: JSON.stringify(DESKTOP), signature: signDesktop(DESKTOP), approvedBy: APPROVER };
   const RUNNER = { url: 'wss://runner.example.com:8765', token: 'runner-token-1', fingerprint: 'ab'.repeat(32) };
   const DESKTOP_CREDS = { rpaDesktopRunnerApi: RUNNER, playwrightScriptSigningApi: { secretKey: KEY } };
   const desktopParams = (over: Record<string, unknown> = {}) => params({ runsOn: 'desktop', botName: 'erp-orders', ...over });
@@ -393,11 +396,14 @@ describe('Steps From → An Approved Bot: desktop steps', () => {
 
   it('One Session for All Items: one call for the whole session, and every item runs the row\'s steps', async () => {
     const sessions: { script: unknown; trust: TaskInput['trust']; items: unknown[] }[] = [];
+    const base = fakeEngine(() => scriptOk());
     const engine = {
-      ...fakeEngine(() => scriptOk()),
+      ...base,
+      // The real desktop trust gate: an approval it refuses fails every item script_untrusted.
       runDesktopSession: async (input: { script: unknown; trust: TaskInput['trust']; items: unknown[] }) => {
         sessions.push(input);
-        return input.items.map(() => taskFail('incomplete', 'session ran')) as never;
+        const gate = base.checkDesktopTrust(input.script, input.trust);
+        return input.items.map(() => (gate.ok ? taskFail('incomplete', 'session ran') : taskFail('script_untrusted', gate.message))) as never;
       },
     };
     const { h, calls } = ctx(answering([{ json: DESKTOP_ROW }]), {
@@ -410,6 +416,12 @@ describe('Steps From → An Approved Bot: desktop steps', () => {
     expect(sessions[0].items).toHaveLength(2);
     expect(sessions[0].trust).toMatchObject({ required: true, signature: DESKTOP_ROW.signature, expect: { name: 'erp-orders', version: 2 } });
     expect(data.map(errorOf)).toEqual(['incomplete: session ran', 'incomplete: session ran']);
+    // Tampered (another app): the approval does not verify, and no item runs.
+    const bad = ctx(answering([{ json: { ...DESKTOP_ROW, steps: JSON.stringify({ ...DESKTOP, app: { exe: 'Other.exe' } }) } }]), {
+      params: desktopParams({ oneSessionForAllItems: true }), credentials: DESKTOP_CREDS, credentialIds: {}, items: [{ json: {} }, { json: {} }],
+    });
+    const [refused] = await executeRunSteps(bad.h, engine);
+    expect(refused.map((d) => details(d).code)).toEqual(['script_untrusted', 'script_untrusted']);
   });
 
   it('One Session for All Items with no approved version: every item refused, the first with the reason', async () => {

@@ -428,7 +428,6 @@ export interface PlaywrightV2Params {
 /**
  * The workflow RPA: Approved steps, which returns the newest approved version of a bot. The node calls it once per run, and its setting This workflow can be called by decides whether this workflow may. Must be set directly, not with an expression.
  * @displayOptions.show { operation: ["runSteps"], stepsFrom: ["approved"] }
- * @required when the displayOptions conditions above match
  */
     approvedStepsWorkflow?: { __rl: true; mode: 'list' | 'id'; value: string | number; cachedResultName?: string; cachedResultUrl?: string };
 /**
