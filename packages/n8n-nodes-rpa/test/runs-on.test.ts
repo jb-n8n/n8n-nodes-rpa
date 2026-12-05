@@ -229,10 +229,12 @@ describe('the workflows the import generates', () => {
   it('set Runs On on each Run steps: A browser on browser steps, A Windows desktop app on desktop steps', () => {
     expect(w.nodes.find((n) => n.name === 'g-1')!.parameters).toMatchObject({ operation: 'runSteps', runsOn: 'browser' });
     expect(w.nodes.find((n) => n.name === 'g-2')!.parameters).toMatchObject({ operation: 'runSteps', runsOn: 'desktop' });
-    expect(slots(w.nodes.find((n) => n.name === 'g-2')!.parameters as INodeParameters)).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification']);
+    // Steps From → An Approved Bot, as generated: no RPA Step Signing slot.
+    expect(w.nodes.find((n) => n.name === 'g-2')!.parameters).toMatchObject({ stepsFrom: 'approved', botName: 'g-2' });
+    expect(slots(w.nodes.find((n) => n.name === 'g-2')!.parameters as INodeParameters)).toEqual(['RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification']);
   });
 
-  it('a generated desktop node keeps its three credentials, a generated browser node its four (RPA Step Verification, never RPA Step Signing) and shows five slots, and RPA Redis with the switch on', () => {
+  it('a generated desktop node keeps its three credentials, a generated browser node its four (RPA Step Verification, never RPA Step Signing) and shows four slots, and RPA Redis with the switch on', () => {
     // As generated, plus the credentials a person adds there (Secret Variables; Redis on a browser node).
     expect(w.nodes.filter((n) => n.type === RPA_NODE_TYPE).map((n) => n.typeVersion)).toEqual([2, 2]);
     const desk = asNode('g-2', [CREDENTIALS.secretVariables]);
@@ -243,7 +245,11 @@ describe('the workflows the import generates', () => {
     expect(Object.keys(web.credentials!).sort()).toEqual([CREDENTIALS.browser, CREDENTIALS.siteLogin, 'rpaStepVerifyApi', CREDENTIALS.secretVariables].sort());
     expect(kept(web).sort()).toEqual(Object.keys(web.credentials!).sort());
     for (const t of Object.keys(web.credentials!)) expect(readable(web, t), t).toBe(true);
-    expect(slots(w.nodes.find((n) => n.name === 'g-1')!.parameters as INodeParameters, 2)).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Secret Variables', 'RPA Step Verification']);
+    expect(slots(w.nodes.find((n) => n.name === 'g-1')!.parameters as INodeParameters, 2)).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Secret Variables', 'RPA Step Verification']);
+    // A signing credential a person attaches by hand is neither kept nor read: the slot is hidden with An Approved Bot.
+    const signed = asNode('g-1', [CREDENTIALS.signing]);
+    expect(kept(signed)).not.toContain(CREDENTIALS.signing);
+    expect(readable(signed, CREDENTIALS.signing)).toBe(false);
     // RPA Redis: kept and read only once a person turns on Share Login Breaker Across Workers.
     const off = asNode('g-1', [CREDENTIALS.redis]);
     expect(kept(off)).not.toContain(CREDENTIALS.redis);
