@@ -1,9 +1,10 @@
 // The command's subcommands: `setup` (setup.mts, unchanged), `steps check` (check.mts), `explain` (explain.mts), `guide`
 // (guide.mts), `workflow new` (patterns.mts), `workflow copy-entry` (copy-entry.mts), `site-login sheet`
-// (site-login-sheet.mts), `control` (control-admin.mts: RPA Control's admin API), `machines migrate` (machines.mts), `check
-// layout` (check-layout.mts) and `help`. Only setup, machines migrate and check layout reach n8n; control reaches RPA
-// Control's admin listener, machines migrate also reads RPA
-// Control's machine list with a client key; the others work offline. All but setup share command.mts. With --json
+// (site-login-sheet.mts), `control` (control-admin.mts: RPA Control's admin API), `machines migrate` (machines.mts), `keys`
+// (keys.mts: the approval keys and the instance policy file), `check layout` (check-layout.mts) and `help`. Only setup,
+// machines migrate and check layout reach n8n; control reaches RPA Control's admin listener, machines migrate also reads
+// RPA Control's machine list with a client key, and keys sends its audit events to the receiver the instance policy
+// names; the others work offline. All but setup share command.mts. With --json
 // every command but setup prints one envelope (Envelope) and exits with its code (EXIT). What a person typed is never
 // echoed: a secret may have been typed in the wrong place.
 import { stepsCheck } from './check.mjs';

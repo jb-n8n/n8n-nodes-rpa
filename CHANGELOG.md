@@ -44,6 +44,11 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - While a run waits for a browser session the node asks again about every second. Before, it backed off to 5 seconds.
 - `queue-work-items` defers a run refused for lack of capacity for 60 to 120 seconds, and sends the item to review after
   30 deferrals. The RPA: Operations mail names the reason `deferred`.
+- The setup command's help starts with the options most installs use, with example lines, then one-off tasks, then the
+  rest. No option changed.
+- Docs: rotating the signing key is described once, as numbered steps with the `keys` commands, under "Rotate the
+  signing key" in the security reference. `setup --replace-signing-key` is for an HMAC key made by 0.2 or a lost key,
+  and the setup command's messages about a new signing key are now correct for key pairs as well as HMAC keys.
 
 ### Removed
 
