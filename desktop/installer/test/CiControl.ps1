@@ -142,13 +142,32 @@ function Stop-CiControl([hashtable]$Control, [string]$Work) {
   foreach ($name in 'admin-key', 'owner-password', 'app-password', 'control-key.pem', 'enrollment-token', 'proxy-users', 'proxy-credential', 'proxy-credential-wrong', 'proxy-credential-new') { Remove-Item -LiteralPath (Join-Path $Work $name) -ErrorAction SilentlyContinue }
 }
 
+# One request to RPA Control's admin API with the admin key, and its answer. While RPA Control does not hold its lease it
+# answers 503 not_leader and runs nothing: on a busy runner one renewal can time out against the PostgreSQL beside it,
+# and it leads again within seconds. Its own clients try again on that answer, and so does this, once a second for up to
+# 30 s, saying so each time. Every other error, and a 503 that lasts, is thrown as it is.
+function Invoke-CiAdmin([hashtable]$Control, [string]$Path, [string]$Method = 'Get', [hashtable]$Body = $null) {
+  $request = @{ Method = $Method; Uri = "$($Control.Admin)$Path"; Headers = $Control.Headers }
+  if ($Body) { $request.ContentType = 'application/json'; $request.Body = ($Body | ConvertTo-Json) }
+  for ($attempt = 0; ; $attempt++) {
+    try { return Invoke-RestMethod @request }
+    catch {
+      $failure = $_
+      $status = if ($failure.Exception -is [Microsoft.PowerShell.Commands.HttpResponseException]) { [int]$failure.Exception.Response.StatusCode } else { 0 }
+      if ($status -ne 503 -or $attempt -ge 30) { throw $failure }
+      Write-Host "  RPA Control answered 503 to $Method $Path (it does not lead at the moment): trying again in 1 s"
+      Start-Sleep -Seconds 1
+    }
+  }
+}
+
 # Waits up to 90 s until RPA Control lists the machine -Name as active and online (the supervisor dialed out and was
 # welcomed), and returns that machine as RPA Control lists it.
 function Wait-CiMachineOnline([hashtable]$Control, [string]$Name) {
   $online = $null
   for ($i = 0; $i -lt 90 -and -not $online; $i++) {
     Start-Sleep -Seconds 1
-    $online = @((Invoke-RestMethod -Uri "$($Control.Admin)/v1/admin/machines" -Headers $Control.Headers).machines | Where-Object { $_.name -eq $Name -and $_.online -and $_.status -eq 'active' }) | Select-Object -First 1
+    $online = @((Invoke-CiAdmin $Control '/v1/admin/machines').machines | Where-Object { $_.name -eq $Name -and $_.online -and $_.status -eq 'active' }) | Select-Object -First 1
   }
   Get-Content (Join-Path $env:ProgramData 'RPA Runner\supervisor\supervisor.log') -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host "  log | $_" }
   Assert ($null -ne $online) "$Name is enrolled, active and online on RPA Control (the supervisor dialed out and was welcomed)"
@@ -157,7 +176,7 @@ function Wait-CiMachineOnline([hashtable]$Control, [string]$Name) {
 
 # A new enrollment token for -Pool (masked in the log, kept in memory).
 function New-CiToken([hashtable]$Control, [string]$Pool, [int]$Uses = 1) {
-  $made = Invoke-RestMethod -Method Post -Uri "$($Control.Admin)/v1/admin/tokens" -Headers $Control.Headers -ContentType 'application/json' -Body (@{ pool = $Pool; uses = $Uses; hours = 1 } | ConvertTo-Json)
+  $made = Invoke-CiAdmin $Control '/v1/admin/tokens' -Method Post -Body @{ pool = $Pool; uses = $Uses; hours = 1 }
   Write-Host "::add-mask::$($made.token)"
   Assert ($made.token -like 'rpa_et_*') "an enrollment token for pool $Pool"
   $made.token
