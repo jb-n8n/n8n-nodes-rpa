@@ -746,9 +746,10 @@ test('client keys: a read-only key made with the form reads its pools only, is s
     assert.match(form, /<input id="read-only" name="readOnly" type="checkbox" value="on" aria-describedby="read-only-help">/);
     assert.match(form, /Reads the machines and capacity of its pools only \(GET \/v1\/machines, GET \/v1\/pools\): pools, no queues/);
     const fields = { name: 'scaler', pools: 'finance, hr', queues: '', readOnly: 'on', expires: '', once: onceOf(form) };
-    for (const [refused, what] of [[{ queues: 'invoices' }, 'a read-only key with a queue'], [{ pools: '' }, 'a read-only key with no pool'], [{ audit: 'on' }, 'a read-only audit key']]) {
+    // RPA Control makes no key that reaches a queue: a queue sent anyway (its form has no Queues field) is refused 409 first.
+    for (const [refused, what, status] of [[{ queues: 'invoices' }, 'a read-only key with a queue', 409], [{ pools: '' }, 'a read-only key with no pool', 400], [{ audit: 'on' }, 'a read-only audit key', 400]]) {
       const r = await post(base, '/console/client-keys', a, { ...fields, ...refused });
-      assertPage(r, 400, what);
+      assertPage(r, status, what);
       assert.match(r.body, /<input id="read-only" name="readOnly" type="checkbox" value="on" checked aria-describedby="read-only-help">/, 'the box stays ticked');
     }
     const made = await post(base, '/console/client-keys', a, fields);

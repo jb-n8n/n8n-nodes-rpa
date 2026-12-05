@@ -1,16 +1,18 @@
-// `entrypoint.sh queue-key` (src/queue-key.mjs): work queues and a client key for them alone, made beside the service
-// without the admin key. Without a database: its usage and a refused setting. With a database (skipped, with a message,
-// when RPA_CONTROL_TEST_DATABASE_URL is not set; CI's control-db jobs set it), run as the container runs it, with the
-// service's settings and its own connections: the key works on the queue routes (add, claim) and is refused on another
-// queue; it reaches no pool and none of the machine routes; queues that exist are kept and reused; wrong input is refused
-// before anything is written; the audit event and its actor; nothing but the key on stdout, and the key nowhere else;
-// machine side on and off; a schema that is not this build's; two commands at once. node:test.
+// `entrypoint.sh queue-key` (src/queue-key.mjs): work queues and a client key for them alone, made beside RPA Queue
+// without the admin key. Without a database: its usage, a refused setting, and RPA Control's refusal before anything is
+// read. With a database (skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is not set; CI's control-db jobs
+// set it), run as the RPA Queue container runs it, with the service's RPA_QUEUE_ settings and its own connections: the
+// key works on the queue routes (add, claim) of RPA Queue and of RPA Control, and is refused on another queue; it
+// reaches no pool and none of the machine routes; queues that exist are kept and reused; wrong input is refused before
+// anything is written; the audit event and its actor; nothing but the key on stdout, and the key nowhere else; a schema
+// that is not this build's; two commands at once. node:test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { encodeRunMetadata, parseQueueClaimAnswer, secretHash } from '../protocol/messages.mjs';
 import { MAX_KEY_SCOPE } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
+import { QUEUES_MOVED, ROLES } from '../src/role.mjs';
 import { migrate } from '../src/db.mjs';
 import { DEFAULT_KEY_NAME, QUEUE_KEY_ACTOR, QUEUE_KEY_USAGE, runQueueKey } from '../src/queue-key.mjs';
 import { createControl } from '../src/server.mjs';
@@ -19,7 +21,7 @@ import { LOOPBACK, memoryLog, raw, TEST_PASSWORD, upgradeRequest } from './servi
 
 const DB_FILE = '/run/secrets/db-url';
 const RUN = encodeRunMetadata({ workflowId: 'wf1', executionId: 'ex1', mode: 'run', hash: 'a'.repeat(64) });
-const KEY_SHAPE = /^(rpa_ck_[A-Za-z0-9_-]+)@rpa-control$/;
+const KEY_SHAPE = /^(rpa_ck_[A-Za-z0-9_-]+)@rpa-queue$/;
 const root = new URL('../../../', import.meta.url);
 const page = (path) => readFileSync(new URL(path, root), 'utf8');
 
@@ -31,27 +33,27 @@ function databaseUrl(name) {
 }
 
 /**
- * Runs the command as the container runs it: the service's settings (RPA_CONTROL_PUBLIC_HOSTS, the database URL file),
- * RPA_CONTROL_MACHINES as given. Returns the exit code, the lines on stdout and on stderr.
+ * Runs the command as the container of role runs it (RPA Queue unless given): the service's settings (PUBLIC_HOSTS
+ * rpa-queue, the database URL file) with the role's prefix, then env. Returns the exit code, the lines on stdout and on
+ * stderr, and how often a file was read.
  */
-async function queueKey(args, { url, machines, env = {} } = {}) {
+async function queueKey(args, { url, env = {}, role = ROLES.queue } = {}) {
+  const P = role.settingsPrefix;
   const out = [];
   const err = [];
+  let reads = 0;
   const code = await runQueueKey(args, {
-    env: {
-      RPA_CONTROL_PUBLIC_HOSTS: 'rpa-control',
-      RPA_CONTROL_DATABASE_URL_FILE: DB_FILE,
-      ...(machines === undefined ? {} : { RPA_CONTROL_MACHINES: machines }),
-      ...env,
-    },
+    env: { [`${P}PUBLIC_HOSTS`]: 'rpa-queue', [`${P}DATABASE_URL_FILE`]: DB_FILE, ...env },
     readFile: (path) => {
+      reads++;
       if (path !== DB_FILE || url === undefined) throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
       return url;
     },
     out: (line) => out.push(line),
     err: (line) => err.push(line),
+    role,
   });
-  return { code, out, err, stderr: err.join('\n') };
+  return { code, out, err, stderr: err.join('\n'), reads };
 }
 
 /** The key alone from stdout (the part before the @), after checking stdout is that one line. */
@@ -64,17 +66,19 @@ function keyOf(r) {
   return m[1];
 }
 
-/** The service's settings for createControl (the database URL is not used: the test pool is). */
-function serviceConfig(machines) {
+/** The service's settings for createControl, read for role (the database URL is not used: the test pool is). */
+function serviceConfig(role) {
+  const P = role.settingsPrefix;
   return loadConfig(
-    { RPA_CONTROL_PUBLIC_HOSTS: 'rpa-control', RPA_CONTROL_DATABASE_URL_FILE: DB_FILE, ...(machines === undefined ? {} : { RPA_CONTROL_MACHINES: machines }) },
-    { readFile: () => `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control` },
+    { [`${P}PUBLIC_HOSTS`]: 'rpa-queue', [`${P}DATABASE_URL_FILE`]: DB_FILE },
+    { readFile: () => `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`, role },
   );
 }
 
-async function withService(pool, machines, fn) {
+/** A service of role (RPA Queue unless given) on the test pool. */
+async function withService(pool, role, fn) {
   const mem = memoryLog();
-  const control = createControl({ config: serviceConfig(machines), pool, log: mem.log, deliverAudit: false });
+  const control = createControl({ config: serviceConfig(role ?? ROLES.queue), pool, log: mem.log, deliverAudit: false });
   await control.listen(LOOPBACK);
   try {
     await fn(control.address('service'));
@@ -120,14 +124,30 @@ test('usage: no queue, an unknown option, a missing value, two queue lists, a ba
 });
 
 test('a setting that is missing or wrong is refused in the service\'s own sentence: exit 2, nothing on stdout', async () => {
-  const noHosts = await queueKey(['invoices'], { url: 'postgres://u:p@127.0.0.1:1/db', env: { RPA_CONTROL_PUBLIC_HOSTS: '' } });
+  const noHosts = await queueKey(['invoices'], { url: 'postgres://u:p@127.0.0.1:1/db', env: { RPA_QUEUE_PUBLIC_HOSTS: '' } });
   assert.equal(noHosts.code, 2);
-  assert.match(noHosts.stderr, /^RPA_CONTROL_PUBLIC_HOSTS is required/);
+  assert.match(noHosts.stderr, /^RPA_QUEUE_PUBLIC_HOSTS is required/);
   assert.deepEqual(noHosts.out, []);
   const noFile = await queueKey(['invoices']);
   assert.equal(noFile.code, 2);
-  assert.equal(noFile.stderr, 'cannot read RPA_CONTROL_DATABASE_URL_FILE (ENOENT)');
+  assert.equal(noFile.stderr, 'cannot read RPA_QUEUE_DATABASE_URL_FILE (ENOENT)');
   assert.deepEqual(noFile.out, []);
+  // RPA Control's settings handed to RPA Queue: refused, naming the one to set.
+  const other = await queueKey(['invoices'], { url: 'postgres://u:p@127.0.0.1:1/db', env: { RPA_CONTROL_PUBLIC_HOSTS: 'rpa-control' } });
+  assert.equal(other.code, 2);
+  assert.equal(other.stderr, "RPA_CONTROL_PUBLIC_HOSTS has the prefix of RPA Control's settings, and this is RPA Queue, which reads RPA_QUEUE_ names only: set RPA_QUEUE_PUBLIC_HOSTS instead");
+  assert.deepEqual(other.out, []);
+});
+
+test('RPA Control refuses queue-key at once in one sentence, exit 2, before it reads a setting or a file or looks at its arguments', async () => {
+  for (const args of [['invoices'], [], ['invoices', '--bogus']]) {
+    const r = await queueKey(args, { url: 'postgres://u:p@127.0.0.1:1/db', role: ROLES.control });
+    assert.equal(r.code, 2, args.join(' '));
+    assert.deepEqual(r.err, [QUEUES_MOVED], args.join(' '));
+    assert.deepEqual(r.out, []);
+    assert.equal(r.reads, 0, 'no file read: no database URL, so no connection and no transaction');
+  }
+  assert.equal(QUEUES_MOVED, 'Work queues live in RPA Queue now: RPA Control makes no new queue and no client key that reaches one, and serves the queues made before for this release only.');
 });
 
 test('the docs name the actor and say who can run queue-key and what it cannot make', () => {
@@ -151,7 +171,7 @@ test('queue-key makes the queue and a key for it alone: stdout is the key, it ad
     const r = await queueKey(['invoices'], { url: databaseUrl(name) });
     const key = keyOf(r);
     assert.deepEqual(r.err.slice(0, 1), ['made work queue invoices']);
-    assert.match(r.err[1], new RegExp(`^Client key ${DEFAULT_KEY_NAME} \\([0-9a-f-]{36}\\) reaches the work queues invoices and nothing else, with no expiry\\. It is on stdout, shown this once: paste it into the RPA Control credential in n8n\\.$`));
+    assert.match(r.err[1], new RegExp(`^Client key ${DEFAULT_KEY_NAME} \\([0-9a-f-]{36}\\) reaches the work queues invoices and nothing else, with no expiry\\. It is on stdout, shown this once: paste it into the RPA Queue credential in n8n\\.$`));
     assert.equal(r.err.length, 2);
 
     const { rows } = await pool.query('SELECT name, pools, queues, audit, read_pools, created_by, expires_at, hash FROM client_keys');
@@ -176,7 +196,8 @@ test('queue-key makes the queue and a key for it alone: stdout is the key, it ad
     const text = JSON.stringify(event);
     assert.ok(!text.includes(key) && !text.includes(secretHash(key)), 'no key and no hash in the event');
 
-    await withService(pool, 'on', async (service) => {
+    // RPA Control serves the queues made before, and has the machine routes: the key reaches none of them.
+    await withService(pool, ROLES.control, async (service) => {
       assert.equal((await add(service, key, 'invoices')).status, 200, 'add');
       const claimed = await claim(service, key, 'invoices');
       assert.equal(claimed.status, 200, claimed.text);
@@ -199,15 +220,15 @@ test('queue-key makes the queue and a key for it alone: stdout is the key, it ad
   });
 });
 
-test('machine side off: queue-key works the same, and its key works on the queue routes', { skip: dbSkip, timeout: 60_000 }, async () => {
+test('RPA Queue: the key queue-key made works on its queue routes, and there is no machine route', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool, name) => {
     await migrate(pool, { log: () => {} });
-    const r = await queueKey(['invoices,orders', '--name', 'billing'], { url: databaseUrl(name), machines: 'off' });
+    const r = await queueKey(['invoices,orders', '--name', 'billing'], { url: databaseUrl(name) });
     const key = keyOf(r);
     assert.deepEqual(r.err.slice(0, 2), ['made work queue invoices', 'made work queue orders']);
     const { rows } = await pool.query('SELECT name, pools, queues, read_pools, created_by FROM client_keys');
     assert.deepEqual(rows, [{ name: 'billing', pools: [], queues: ['invoices', 'orders'], read_pools: [], created_by: QUEUE_KEY_ACTOR }]);
-    await withService(pool, 'off', async (service) => {
+    await withService(pool, ROLES.queue, async (service) => {
       for (const queue of ['invoices', 'orders']) {
         assert.equal((await add(service, key, queue)).status, 200, queue);
         assert.equal(parseQueueClaimAnswer((await claim(service, key, queue)).text).items.length, 1, queue);

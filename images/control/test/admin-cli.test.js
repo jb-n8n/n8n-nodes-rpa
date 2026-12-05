@@ -239,29 +239,35 @@ test('when no replica leads (a takeover, or no database) or the leader cannot be
   assert.match(busy.err, /^RPA Control refused: unavailable/);
 });
 
-test('with the machine side off (RPA_CONTROL_MACHINES=off), every command about tokens, machines and pools prints the service\'s one sentence that names the setting, exit 2', async () => {
-  for (const [argv, message] of [
-    [['token', '--pool', 'finance'], ADMIN_MESSAGES.machines_off],
-    [['token', 'list'], ADMIN_MESSAGES.machines_off],
-    [['token', 'revoke', '00000000-0000-0000-0000-000000000001'], ADMIN_MESSAGES.machines_off],
-    [['machines'], ADMIN_MESSAGES.machines_off],
-    [['pools'], ADMIN_MESSAGES.machines_off],
-    [['approve', 'PC-01'], ADMIN_MESSAGES.machines_off],
-    [['release', 'PC-01'], ADMIN_MESSAGES.machines_off],
-    [['revoke', 'PC-01'], ADMIN_MESSAGES.machines_off],
-    [['key', 'create', '--pools', 'finance', '--queues', 'invoices'], CLIENT_KEY_ERRORS.machines_off.message],
-    [['key', 'create', '--read-only', '--pools', 'finance'], CLIENT_KEY_ERRORS.machines_off.message],
+test('RPA Queue refuses every command about tokens, machines and pools, and RPA Control queue create and keys for queues: the service\'s one sentence, exit 2', async () => {
+  for (const [argv, error, message] of [
+    [['token', '--pool', 'finance'], 'machines_off', ADMIN_MESSAGES.machines_off],
+    [['token', 'list'], 'machines_off', ADMIN_MESSAGES.machines_off],
+    [['token', 'revoke', '00000000-0000-0000-0000-000000000001'], 'machines_off', ADMIN_MESSAGES.machines_off],
+    [['machines'], 'machines_off', ADMIN_MESSAGES.machines_off],
+    [['pools'], 'machines_off', ADMIN_MESSAGES.machines_off],
+    [['approve', 'PC-01'], 'machines_off', ADMIN_MESSAGES.machines_off],
+    [['release', 'PC-01'], 'machines_off', ADMIN_MESSAGES.machines_off],
+    [['revoke', 'PC-01'], 'machines_off', ADMIN_MESSAGES.machines_off],
+    [['key', 'create', '--pools', 'finance', '--queues', 'invoices'], 'machines_off', CLIENT_KEY_ERRORS.machines_off.message],
+    [['key', 'create', '--read-only', '--pools', 'finance'], 'machines_off', CLIENT_KEY_ERRORS.machines_off.message],
+    [['queue', 'create', 'invoices'], 'queues_moved', ADMIN_MESSAGES.queues_moved],
+    [['key', 'create', '--queues', 'invoices'], 'queues_moved', CLIENT_KEY_ERRORS.queues_moved.message],
   ]) {
-    const r = await cli(argv, { answer: () => ({ status: 409, body: { error: 'machines_off', message } }) });
+    const r = await cli(argv, { answer: () => ({ status: 409, body: { error, message } }) });
     assert.equal(r.code, 2, argv.join(' '));
     assert.equal(r.out, '', argv.join(' '));
     assert.equal(r.err, `${message}\n`, argv.join(' '));
-    assert.match(r.err, /RPA_CONTROL_MACHINES=off/, 'it names the setting');
     assert.equal(r.sent.length, 1, 'sent once: the service decides, not the command line');
   }
-  for (const message of [ADMIN_MESSAGES.machines_off, CLIENT_KEY_ERRORS.machines_off.message]) {
+  assert.equal(ADMIN_MESSAGES.machines_off, 'RPA Queue holds the work queues only, so it has no enrollment tokens, machines or pools: those are in RPA Control.');
+  assert.equal(ADMIN_MESSAGES.queues_moved, 'Work queues live in RPA Queue now: RPA Control makes no new queue and no client key that reaches one, and serves the queues made before for this release only.');
+  assert.equal(CLIENT_KEY_ERRORS.queues_moved.message, ADMIN_MESSAGES.queues_moved);
+  for (const message of [ADMIN_MESSAGES.machines_off, CLIENT_KEY_ERRORS.machines_off.message, ADMIN_MESSAGES.queues_moved]) {
     assert.equal(message.split('. ').length, 1, `one sentence: ${message}`);
   }
+  assert.match(USAGE, /^RPA Queue refuses token, machines, pools, approve, release, revoke and keys for pools; RPA Control refuses$/m);
+  assert.match(USAGE, /^queue create and keys for queues\.$/m);
 });
 
 test('the admin listener is reached on the loopback when it listens on every address, and as configured otherwise', async () => {
