@@ -41,6 +41,7 @@ test('default limits and timeouts', () => {
     ['enrollment: body read at most (bytes)', ENROLL_LIMITS.maxBodyBytes, 16_384],
     ['queues: adds read and worked at once', ADD_TURNS, 2],
     ['pool read: RPA Control asked every', QUEUE_POOL_READ.intervalMs, 3_000],
+    ['pool read: asked again after a read that failed unreachable', QUEUE_POOL_READ.retryMs, 500],
     ['pool read: one request ended after', QUEUE_POOL_READ.requestTimeoutMs, 5_000],
     ['pool read: an answer used for at most', QUEUE_POOL_READ.freshMs, 15_000],
     ['pool read: an answer read at most (bytes)', QUEUE_POOL_READ.maxAnswerBytes, 65_536],

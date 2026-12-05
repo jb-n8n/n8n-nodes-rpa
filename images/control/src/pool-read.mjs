@@ -11,15 +11,19 @@
 // out whose run has not reached a machine yet makes it negative, so it is floored at 0. Without the settings a pool has
 // its limit alone, exactly as before, and the browser service always does.
 //
-// Fail closed. A followed pool takes no run (0 places) unless the last read was answered, the answer is at most
-// QUEUE_POOL_READ.freshMs old and names the pool. Each other state has its own sentence for a person (STATE_TEXTS):
-// waiting (this replica has led for less than one answer), unreachable (no answer, or none in time, or the last one too
-// old), refused (401 or 403: the key), not_in_answer (the key does not name the pool, or no machine is enrolled in it)
-// and unreadable (a redirect, another status, or an answer that is not what RPA Control sends). A lower number never
-// stops a run in progress: the claim only hands out nothing more.
+// Fail closed. A followed pool takes no run (0 places) unless it has a good answer that is at most
+// QUEUE_POOL_READ.freshMs old (from when it was asked for) and names the pool. A read that ends unreachable does not
+// replace a good answer still that fresh: RPA Control runs as two replicas behind one address, and the one that does not
+// lead answers 503, so about half of the reads can fail while the pool's numbers are known. Every other outcome replaces
+// the answer at once. Each other state has its own sentence for a person (STATE_TEXTS): waiting (this replica has led
+// for less than one answer), unreachable (no answer, or none in time, or a 429 or 5xx, and no good answer that fresh),
+// refused (401 or 403: the key), not_in_answer (the key does not name the pool, or no machine is enrolled in it) and
+// unreadable (a redirect, another status, or an answer that is not what RPA Control sends). A lower number never stops
+// a run in progress: the claim only hands out nothing more.
 //
 // The read: only on the replica that leads (leader.mjs subscribe), from when it starts to lead until it stops, and not
-// after the stop (close). One request at a time, every intervalMs after the last one ended, each ended after
+// after the stop (close). One request at a time, every intervalMs after the last one ended (retryMs after one that
+// ended unreachable, so a good answer is had again well within freshMs), each ended after
 // requestTimeoutMs, with no redirect followed, no proxy and no connection kept (agent: false), TLS 1.2 or later verified
 // against the public CAs or, with CONTROL_CA_FILE, against that CA alone, at most maxAnswerBytes read, and a strict
 // read of the answer (a count that is not a whole number from 0 up, or more free machines than online ones, makes the
@@ -194,7 +198,10 @@ export function createPoolRead({ settings, db, log, leader, now = () => performa
   let closed = false;
   let timer;
   let inFlight;
-  /** The outcome of the last read of this run: { state: answered, pools, at } or { state, reason }; undefined before one. */
+  /**
+   * The outcome that counts in this run: { state: answered, pools, at } or { state, reason }; undefined before the first
+   * read ends. A read that ends unreachable leaves a good answer at most freshMs old in place.
+   */
   let last;
   /** The pool targets as last read: name as stored -> pool; and whether the last read of them failed (logged once). */
   let targets = new Map();
@@ -251,7 +258,10 @@ export function createPoolRead({ settings, db, log, leader, now = () => performa
     }
   }
 
-  /** One read of a run: the targets and the answer, side by side; nothing of it counts once the run ended. */
+  /**
+   * One read of a run: the targets and the answer, side by side; nothing of it counts once the run ended. Resolves to the
+   * read's state (undefined once the run ended).
+   */
   async function round(mine) {
     const controller = new AbortController();
     inFlight = controller;
@@ -261,17 +271,23 @@ export function createPoolRead({ settings, db, log, leader, now = () => performa
       request(settings, { timeoutMs: times.requestTimeoutMs, maxBytes: times.maxAnswerBytes, signal: controller.signal }),
     ]);
     if (inFlight === controller) inFlight = undefined;
-    if (mine !== run || !running) return;
-    last = outcome.state === 'answered' ? { state: 'answered', pools: outcome.pools, at: sentAt } : { state: outcome.state, reason: outcome.reason };
+    if (mine !== run || !running) return undefined;
+    const kept = outcome.state === 'unreachable' && last?.state === 'answered' && now() - last.at <= times.freshMs;
+    if (!kept) last = outcome.state === 'answered' ? { state: 'answered', pools: outcome.pools, at: sentAt } : { state: outcome.state, reason: outcome.reason };
     report(outcome.reason);
+    return outcome.state;
   }
 
   function schedule(mine, ms) {
     timer = setTimeout(() => {
+      let next = times.intervalMs;
       round(mine)
+        .then((state) => {
+          if (state === 'unreachable') next = times.retryMs;
+        })
         .catch((err) => log.error('the read of the pools failed', { error: err }))
         .finally(() => {
-          if (mine === run && running) schedule(mine, times.intervalMs);
+          if (mine === run && running) schedule(mine, next);
         });
     }, ms);
     timer.unref?.();

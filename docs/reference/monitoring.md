@@ -115,7 +115,7 @@ machine series: no `rpa_queue_machines_connected`, `rpa_queue_channels_open`, `r
 | `rpa_queue_feeds_in_progress{feeds}` | Items in progress across the queues that feed it |
 | `rpa_queue_feeds_demand{feeds}` | Items in progress plus items ready now, across the queues that feed it (deferred items and items in review are left out) |
 | `rpa_queue_feeds_may_run{feeds}` | The most runs at once now: the limit, or for a Windows pool whose machines RPA Queue follows, the smaller of the limit and what the machines can take now. On the replica that leads |
-| `rpa_queue_feeds_read_up{feeds}` | For a Windows pool RPA Queue follows only: `1` when its last read of the pool from RPA Control is good, else `0`. On the replica that leads |
+| `rpa_queue_feeds_read_up{feeds}` | For a Windows pool RPA Queue follows only: `1` when it has a good answer for the pool from RPA Control of the last 15 seconds, else `0`. On the replica that leads |
 | `rpa_queue_audit_outbox_pending` | Audit events waiting for delivery to the audit address (`0` when no audit address is set) |
 | `rpa_queue_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery, and kept |
 | `rpa_queue_audit_outbox_lag_seconds` | Age of the oldest audit event waiting for delivery (`0` when none waits, or when no audit address is set) |
