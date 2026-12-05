@@ -139,7 +139,7 @@ To set the credential up by hand instead: **+ → New credential → RPA Browser
    | `Could not connect to the browser server at ...` or a timeout | The task that ran it isn't in `n8n_security_group_ids`, its egress doesn't allow 3000 to the load balancer, or no target is healthy. |
    | `... refused the token ...` | The credential's token doesn't match the secret, or the tasks haven't restarted since a rotation. |
    | `The browser server is version X but this node needs Y` | Image and node package versions differ (section 3). |
-   | `... had no free browser session for 60 s ...` | Every session was busy for the engine's whole 60 s wait: add capacity (section 8). |
+   | `busy: No browser session of the browser service at ... was free within the wait of 300 s (no_free_session).` | Every session was in use for the run's whole **Wait for a Free Browser Session**: add capacity (section 8), or let runs wait for a new task (section 10). |
    | A navigation timeout or a DNS error on the page | The browser's egress: `allowed_egress_cidrs`, or DNS (`vpc_dns_cidrs` for custom resolvers; the `ecs-attach` example doesn't expose it, so add it to the example's `module` block). |
 
 2. **Hello world.** Open **RPA example: Hello world**, pick the credentials and run it. It takes a screenshot and extracts a table, as in step 4 of the [browser bot guide](../guides/browser-bot.md#4-run-it). Its second node, **Extract the sandbox table**, reads `http://sandbox:8080`, the repository's compose sandbox, which your VPC doesn't have: point it at a table on a page of your own, or remove it.
@@ -153,7 +153,7 @@ Every RPA run holds one browser session from its first step to its last, and eac
   - Hold 4 sessions on one task with real workflows (or the load test in section 10) and watch the service's `MemoryUtilization` and `CPUUtilization` in CloudWatch (Container Insights gives per-task detail). Memory is usually the limit. Keep the peak under about 75 %; if it goes over, lower `sessions_per_task` or raise `memory`.
   - On Fargate, `cpu` and `memory` must be a valid pair (the module checks the documented pairs). For example, 8 sessions on 4 vCPU and 8 GB (`cpu = 4096`, `memory = 8192`) is the same ratio.
 - **Disk.** The root filesystem is read-only; Chromium's profiles, downloads and caches go to `/tmp`, a bind mount on Fargate's ephemeral storage (20 GiB by default), removed with the task.
-- **Capacity on both sides.** Total sessions = `max_tasks × sessions_per_task` (40 by default). n8n can start at most `workers × worker concurrency` RPA runs at once; keep that at or below the browser's capacity. A run that finds every session busy waits up to 60 s, then fails `browser_unavailable` ("no free browser session"), so excess runs fail rather than hang.
+- **Capacity on both sides.** Total sessions = `max_tasks × sessions_per_task` (40 by default). n8n can start at most `workers × worker concurrency` RPA runs at once; keep that at or below the browser's capacity. A run that finds every session in use waits up to **Options → Wait for a Free Browser Session** (300 s unless set, at most 600), asking again about every second, then fails `busy` (`no_free_session`) with nothing written, so excess runs fail rather than hang. The wait comes before the run's **Max Seconds**, and a run that waits holds its n8n worker slot.
 - **`max_run_seconds`** (600) should cover your longest run. It sets the gate's drain time, the default deregistration delay (+60 s) and the listener's idle timeout (+60 s).
 
 ## 9. Security notes
@@ -184,6 +184,8 @@ Every RPA run holds one browser session from its first step to its last, and eac
 **What it costs.** Each scale-in, and each deployment or rollback batch, takes about the deregistration delay extra, 11 minutes by default, even for idle tasks. Lower `deregistration_delay_seconds` for faster deployments; protection, not the delay, keeps busy tasks running.
 
 **Scaling.** Each gate prints one CloudWatch EMF line a minute (namespace `RPA/Browser`, metrics `SessionsActive` and `SessionsCapacity`, dimension `ServiceName = <cluster>/<name>`). Target tracking holds `100 × active / capacity` at `target_utilization_percent` (70). Draining tasks report 0 and 0. When every task is draining, capacity is 0, the division drops the datapoint, and target tracking does nothing until a serving task reports. The scale-in cooldown is `max(300, deregistration delay + 180)`, 840 s by default; scale-out's is 60 s.
+
+**Runs that wait for a new task.** A new task serves only some minutes after the service filled up: the gates report once a minute, `AlarmHigh` needs a few datapoints, and Fargate then pulls the image and starts the task. That can take longer than the default wait of 300 s. Set **Options → Wait for a Free Browser Session** to 600 on the Run Steps nodes (and quick operations) that may meet a full service, so their runs wait for the new task instead of failing `busy`.
 
 A deregistering task keeps reporting its capacity until SIGTERM, so utilisation reads low for that window. **Follow-up idea, unverified:** the gate could poll the task metadata endpoint (`${ECS_CONTAINER_METADATA_URI_V4}/task`) and start draining when `DesiredStatus` turns `STOPPED`, which would remove that window. It isn't checked that `DesiredStatus` changes when deregistration starts.
 

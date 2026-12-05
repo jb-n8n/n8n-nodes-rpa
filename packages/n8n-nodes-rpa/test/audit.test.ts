@@ -596,6 +596,15 @@ describe('audit: Run Steps', () => {
     expect(route.events[5]).toMatchObject({ code: 'site_down', submitted: true });
   });
 
+  it('a browser run that found no free browser session within its wait: refused with code busy, as a desktop run with no free machine', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith());
+    engineFor(() => taskFail('busy', 'No browser session of the browser service at ws://browser:3000/ was free within the wait of 300 s (no_free_session).', { cause: 'no_free_session' }));
+    const [[item]] = await exec(ctxOf(RUN_STEPS, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(details(item)).toMatchObject({ code: 'busy', cause: 'no_free_session', nothingWritten: true, submitted: false });
+    expect(names()).toEqual(['bot.run:start:ok', 'bot.run:end:refused']);
+    expect(route.events[1]).toMatchObject({ code: 'busy', surface: 'browser', submitted: false });
+  });
+
   it('a desktop run: bot.run start and end, surface desktop', async () => {
     vi.stubEnv('RPA_POLICY', policyWith());
     const { desktopRuns } = engineFor();

@@ -417,6 +417,8 @@ describe('desktop steps through RPA Control', () => {
     const [data] = await executeRunSteps(ctx(creds(control), throughControl({ waitForMachine: 0 })), fakeEngine(() => scriptOk()));
     const d = details(data[0].json);
     expect(d).toMatchObject({ code: 'busy', controlError: 'no_free_machine', guidance: NO_FREE_MACHINE_GUIDANCE });
+    // The same fields a browser run refused for want of a session has: code busy, nothingWritten, and details.cause.
+    expect(d).toMatchObject({ code: 'busy', nothingWritten: true, cause: 'no_free_machine' });
     expect(d.outcomeUnknown).toBeUndefined();
     expect(String(data[0].json.error)).toContain('(no_free_machine)');
     expect(control.requests).toHaveLength(1);
@@ -496,7 +498,7 @@ describe('desktop steps through RPA Control', () => {
     expect(lost.description).toBe(`runner_unavailable: ${OUTCOME_UNKNOWN_GUIDANCE}`);
     runners[0].holdLock();
     const busy = await stops(throughControl({ waitForMachine: 0 }));
-    expect(busy.context).toMatchObject({ code: 'busy', controlError: 'no_free_machine' });
+    expect(busy.context).toMatchObject({ code: 'busy', controlError: 'no_free_machine', cause: 'no_free_machine', nothingWritten: true });
     expect(busy.context.outcomeUnknown).toBeUndefined();
     expect(busy.context.machine).toBeUndefined();
   });

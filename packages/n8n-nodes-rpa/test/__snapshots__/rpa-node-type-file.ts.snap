@@ -400,7 +400,7 @@ export interface PlaywrightV2Params {
  */
     machine?: string;
 /**
- * How long the run waits when every machine it may use is busy, at most 3,600 seconds. If none is free by then, nothing runs and the item fails with no_free_machine. The steps still get Options → Max Seconds after the wait, within 10 minutes in all.
+ * How long the run waits when every machine it may use is busy. If none is free by then, nothing runs and the item fails with no_free_machine. The wait and the run together last at most 600 seconds, whatever this field says (it takes up to 3,600): the steps get Options → Max Seconds after the wait, or what is left of the 600 seconds when that is less.
  * @displayOptions.show { operation: ["runSteps"], desktopConnection: ["control"] }
  * @displayOptions.hide { runsOn: ["browser"] }
  * @default 300
@@ -845,6 +845,12 @@ export interface PlaywrightV2Params {
      * @default 180
      */
     maxSeconds?: number | Expression<number>;
+    /** How long the run waits when every session of the browser service is in use, at most 600 seconds. 0 means one try and no waiting. If none is free by then, nothing runs and the item fails with no_free_session. Max Seconds starts once the run has a session.
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps"] }
+     * @displayOptions.hide { /runsOn: ["desktop"] }
+     * @default 300
+     */
+    waitForSession?: number | Expression<number>;
     /** Browser window size in pixels
      * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
      * @default {"size":{"width":1280,"height":800}}

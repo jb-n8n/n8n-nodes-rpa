@@ -210,6 +210,12 @@ export const OUTCOME_UNKNOWN_GUIDANCE =
   "The connection through RPA Control ended while the steps ran, so they may have run in part or in full on the machine the message names. Check that machine's app before you run these steps again: n8n does not run them again by itself.";
 export const NO_FREE_MACHINE_GUIDANCE =
   'No machine this run may use was free within Wait for a Free Machine, so nothing ran. Run it later; if it keeps happening, ask for a longer Wait for a Free Machine (at most 3,600 seconds) or more machines in the pool.';
+/**
+ * busy because the browser service took no session for the whole wait, every session in use or the replica shutting
+ * down (the engine's `(no_free_session)`).
+ */
+export const NO_FREE_SESSION_GUIDANCE =
+  'No session of the browser service was free for the whole wait, so nothing ran: every session was in use, or the browser service was shutting down. Run it later; if it keeps happening, raise Options → Wait for a Free Browser Session (at most 600 seconds), add browser capacity (more replicas or more sessions per replica), or start fewer runs at once.';
 export const MACHINE_REVOKED_GUIDANCE =
   'An RPA Control administrator revoked this machine, so nothing ran on it. Choose another machine or a pool in Machine or Pool, or have the machine enrolled again.';
 /**
@@ -264,6 +270,8 @@ export const CAUSES: readonly Cause[] = [
   // Desktop steps through RPA Control: the error code RPA Control answered is in the engine's message, in brackets.
   { code: 'runner_unavailable', when: 'the connection through RPA Control ended while the steps ran, so the outcome is unknown', is: says(OUTCOME_UNKNOWN_WORDS), guidance: fixed(OUTCOME_UNKNOWN_GUIDANCE), decidedBy: 'person' },
   { code: 'busy', when: 'no machine was free in RPA Control within Wait for a Free Machine (no_free_machine)', is: says('(no_free_machine)'), guidance: fixed(NO_FREE_MACHINE_GUIDANCE), decidedBy: 'agent' },
+  // Browser steps and the quick operations: the browser service's gate still answered busy when the wait ended.
+  { code: 'busy', when: 'no session of the browser service was free for the whole wait, every session in use or the service shutting down (no_free_session)', is: says('(no_free_session)'), guidance: fixed(NO_FREE_SESSION_GUIDANCE), decidedBy: 'agent' },
   { code: 'runner_unavailable', when: 'RPA Control says the machine was revoked (machine_revoked)', is: says('(machine_revoked)'), guidance: fixed(MACHINE_REVOKED_GUIDANCE), decidedBy: 'person' },
   { code: 'runner_unavailable', when: 'RPA Control answered a desktop run with lock_lost', is: says('(lock_lost'), guidance: fixed(LOCK_LOST_GUIDANCE), decidedBy: 'person' },
   {
