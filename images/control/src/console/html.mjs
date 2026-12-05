@@ -91,6 +91,7 @@ input,select{font:inherit;padding:.3rem .4rem;border:1px solid #6b6b70;border-ra
 label{font-weight:600;margin-right:.25rem}
 form.filters,form.make{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.75rem 1.25rem;margin:0 0 1rem}
 form.filters div,form.make div{display:flex;flex-direction:column;gap:.2rem}
+form.make input[type=checkbox]{align-self:flex-start;width:1.1rem;height:1.1rem;margin:.3rem 0}
 form.filters input,form.filters select,form.filters button{box-sizing:border-box;height:2.25rem;padding-top:0;padding-bottom:0}
 form.inline{display:inline;margin:0}
 .buttons{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem 1.25rem;margin:1rem 0}
