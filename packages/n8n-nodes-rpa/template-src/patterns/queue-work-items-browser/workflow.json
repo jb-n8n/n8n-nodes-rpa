@@ -11,7 +11,7 @@
         -640
       ],
       "parameters": {
-        "content": "### Fill in\n- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Control credential (the same on every queue node here). Items at Once: how many items run at the same time, at most the browser sessions, the Site Login accounts the items use and the executions n8n runs at once for this workflow.\n- **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.\n- **Run steps**: the RPA Browser, the RPA Site Login the steps were approved with, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.\n- **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.\n- **Complete system failure** (the person): see below.\nKeep Steps From on An Approved Bot: the bot runs only what a person approved.",
+        "content": "### Fill in\n- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Queue credential (the same on every queue node here). Items at Once: how many items run at the same time, at most the browser sessions, the Site Login accounts the items use and the executions n8n runs at once for this workflow.\n- **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.\n- **Run steps**: the RPA Browser, the RPA Site Login the steps were approved with, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.\n- **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.\n- **Complete system failure** (the person): see below.\nKeep Steps From on An Approved Bot: the bot runs only what a person approved.",
         "color": 4,
         "width": 600,
         "height": 600
@@ -27,7 +27,7 @@
         -640
       ],
       "parameters": {
-        "content": "### Every item reaches Complete\n- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.\n- **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.\n- **Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.\n- After 30 deferrals (**Send to Review After** on **Defer a minute or two**), RPA Control puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.\n- **Complete business failure** is final: the item is never tried again.\n- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.\n- **If this workflow fails before the item is completed** (Complete done cannot reach RPA Control, say), the execution fails and the item goes to review when its lock runs out.",
+        "content": "### Every item reaches Complete\n- **Extend lock** gives the item its whole lock again before the run (its note says how long); an item whose work outlasts its lock goes to review.\n- **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.\n- **Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.\n- After 30 deferrals (**Send to Review After** on **Defer a minute or two**), RPA Queue puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.\n- **Complete business failure** is final: the item is never tried again.\n- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.\n- **If this workflow fails before the item is completed** (Complete done cannot reach RPA Queue, say), the execution fails and the item goes to review when its lock runs out.",
         "color": 7,
         "width": 600,
         "height": 600
@@ -37,7 +37,7 @@
       "id": "04c07008-f302-4b76-a428-a8e393972a2b",
       "name": "RPA Queue Trigger",
       "type": "n8n-nodes-rpa.rpaQueueTrigger",
-      "typeVersion": 1,
+      "typeVersion": 1.1,
       "position": [
         0,
         320
@@ -53,7 +53,7 @@
       "id": "fe39a2be-a5b6-422c-8034-a1ef11bc1b55",
       "name": "Extend lock",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [
         224,
         320
@@ -108,7 +108,7 @@
       "id": "0ec8b985-dfbb-4939-8ee7-6a2ad792f514",
       "name": "Complete system failure",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [
         896,
         608
@@ -168,7 +168,7 @@
       "id": "63a0d81f-8e67-4ef6-b0e9-86b396281944",
       "name": "Complete business failure",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [
         896,
         0
@@ -191,7 +191,7 @@
       "id": "957e7cce-344b-412a-9101-092905c4105d",
       "name": "Complete done",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [
         896,
         192
@@ -207,7 +207,7 @@
         }
       },
       "credentials": {},
-      "notes": "Records the item as done in RPA Control."
+      "notes": "Records the item as done in RPA Queue."
     },
     {
       "id": "92d2f42f-5cd6-484d-8be6-871c19d0c9ff",
@@ -248,7 +248,7 @@
       "id": "6a511e5d-5ae0-4381-83a3-d88a6d4d7b3c",
       "name": "Defer a minute or two",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [
         896,
         384
@@ -265,7 +265,7 @@
         }
       },
       "credentials": {},
-      "notes": "Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item. After 30 deferrals (Send to Review After), RPA Control puts it in review instead, where a person runs it again.",
+      "notes": "Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item. After 30 deferrals (Send to Review After), RPA Queue puts it in review instead, where a person runs it again.",
       "notesInFlow": true
     },
     {
@@ -279,7 +279,7 @@
       ],
       "parameters": {
         "errorType": "errorMessage",
-        "errorMessage": "={{ 'Queue item ' + $json.id + ' failed. RPA Control recorded a system failure and set it to ' + $json.status + ' (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Control.' }}"
+        "errorMessage": "={{ 'Queue item ' + $json.id + ' failed. RPA Queue recorded a system failure and set it to ' + $json.status + ' (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Queue.' }}"
       },
       "notes": "Ends a failed item's execution as failed, so it shows in Executions and an Error Workflow runs."
     }

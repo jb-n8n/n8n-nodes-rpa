@@ -14,7 +14,7 @@ const flags = Object.fromEntries(rest.map((a) => {
   const m = /^--([^=]+)(?:=(.*))?$/.exec(a);
   return m ? [m[1], m[2] ?? true] : [a, true];
 }));
-state.calls.push({ command, args: rest, secretsInEnv: ['N8N_API_KEY', 'RPA_CONNECTION_LINE', 'RPA_BROWSER_TOKEN'].filter((n) => process.env[n] !== undefined) });
+state.calls.push({ command, args: rest, secretsInEnv: ['N8N_API_KEY', 'RPA_CONNECTION_LINE', 'RPA_BROWSER_TOKEN', 'RPA_QUEUE_KEY'].filter((n) => process.env[n] !== undefined) });
 const save = () => writeFileSync(file, JSON.stringify(state, null, 1));
 // Written at once: on macOS a pipe is written asynchronously, and process.exit would drop the rest.
 const out = (line) => writeSync(1, `${line}\n`);

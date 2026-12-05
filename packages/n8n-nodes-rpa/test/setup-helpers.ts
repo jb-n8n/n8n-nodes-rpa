@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
-import { open, TEMPLATE, API_KEY, RUNNER_TOKEN, LINE, BROWSER_TOKEN, CONTROL_CONNECTED, RUNNER_CONNECTED, RUNNER_UNREACHABLE, Cred, HOME, fakeN8n, n8n, run, type Options as FakeOptions } from './fixtures/fake-n8n-api.js';
+import { open, TEMPLATE, API_KEY, RUNNER_TOKEN, LINE, BROWSER_TOKEN, CONTROL_CONNECTED, QUEUE_CONNECTED, RUNNER_CONNECTED, RUNNER_UNREACHABLE, Cred, HOME, fakeN8n, n8n, run, type Options as FakeOptions } from './fixtures/fake-n8n-api.js';
 
 export const ENV = { N8N_API_KEY: API_KEY };
 export const setup = (url: string, ...more: string[]) => ['setup', '--verbose', '--url', url, '--approver', 'ops@example.com', ...more];
@@ -136,6 +136,13 @@ export async function cliN8n(o: {
       `  appendFileSync(${JSON.stringify(join(root, 'controls.log'))}, JSON.stringify({ url: data.url, clientKey: sha(data.clientKey), ca: sha(data.ca) }) + '\\n');`,
       `  return { status: 'OK', message: ${JSON.stringify(CONTROL_CONNECTED)} };`,
       '};',
+      // RPA Queue: the same, to queues.log.
+      'exports.rpaQueueTestResult = async (data, protocol) => {',
+      "  if (!protocol || protocol.fake !== true) throw new Error('no protocol module');",
+      "  const sha = (v) => (typeof v === 'string' ? require('node:crypto').createHash('sha256').update(v).digest('hex') : null);",
+      `  appendFileSync(${JSON.stringify(join(root, 'queues.log'))}, JSON.stringify({ url: data.url, clientKey: sha(data.clientKey), ca: sha(data.ca) }) + '\\n');`,
+      `  return { status: 'OK', message: ${JSON.stringify(QUEUE_CONNECTED)} };`,
+      '};',
     ].join('\n'));
     writeFileSync(join(dist, 'engine.js'), "'use strict';\nexports.loadEngine = async () => ({ probeRunner: 'fake' });\n");
     writeFileSync(join(dist, 'control.js'), "'use strict';\nexports.loadControlProtocol = async () => ({ fake: true });\n");
@@ -200,7 +207,10 @@ export async function cliN8n(o: {
   /** What the installed node's RPA Control test was asked about: the address, and SHA-256 of the Client Key and the CA Certificate. */
   const controls = (): { url: string; clientKey: string | null; ca: string | null }[] =>
     (existsSync(join(root, 'controls.log')) ? readFileSync(join(root, 'controls.log'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
-  return { url, home, env, state, stateFile, probes, controls, clock };
+  /** What the installed node's RPA Queue test was asked about, as controls() says it for RPA Control. */
+  const queues = (): { url: string; clientKey: string | null; ca: string | null }[] =>
+    (existsSync(join(root, 'queues.log')) ? readFileSync(join(root, 'queues.log'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+  return { url, home, env, state, stateFile, probes, controls, queues, clock };
 }
 export type CliFake = Awaited<ReturnType<typeof cliN8n>>;
 export const imports = (f: CliFake) => f.state().calls.filter((c) => c.command.startsWith('import:') || c.command.startsWith('publish:'));

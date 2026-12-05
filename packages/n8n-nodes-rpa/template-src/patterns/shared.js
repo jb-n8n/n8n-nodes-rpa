@@ -102,39 +102,25 @@ const stopAndError = node({
 
 // [shared: queue item]
 // The item the RPA Queue Trigger claimed, read with .first(): one execution holds one item, read the same way by every
-// node after the trigger, however n8n pairs the items between.
+// node after the trigger, however n8n pairs the items between. The trigger (version 1.1) and every work queue node
+// (version 2.1) read the RPA Queue credential; a workflow saved on 0.3.0 keeps RPA Control on its older versions.
 const ITEM_ID = expr(`{{ $('RPA Queue Trigger').first().json.id }}`);
 const LOCK_TOKEN = expr(`{{ $('RPA Queue Trigger').first().json.lockToken }}`);
 
 const rpaQueueTrigger = trigger({
   type: 'n8n-nodes-rpa.rpaQueueTrigger',
-  version: 1,
+  version: 1.1,
   config: {
     name: 'RPA Queue Trigger',
     parameters: { queue: '', itemsAtOnce: 1 },
-    credentials: { rpaControlApi: newCredential('RPA Control') },
+    credentials: { rpaQueueApi: newCredential('RPA Queue') },
     notes: 'Claims one item of the queue per execution. Items at Once: how many run at the same time. A run that finds no free machine or browser session defers its item.',
-  },
-});
-
-// The lock runs from the claim; an execution can wait for a worker before it starts. This gives the item its whole
-// time again, from now, before the run.
-const extendLock = node({
-  type: 'n8n-nodes-rpa.playwright',
-  version: 2,
-  config: {
-    name: 'Extend lock',
-    parameters: { operation: 'extendQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, lockSeconds: 3600 },
-    credentials: { rpaControlApi: newCredential('RPA Control') },
-    onError: 'continueErrorOutput',
-    notesInFlow: true,
-    notes: 'One item is one transaction of under an hour; an item whose work outlasts its lock goes to review.',
   },
 });
 // [end shared: queue item]
 
 // [shared: queue outcomes]
-// How often an item may be deferred for lack of capacity before RPA Control puts it in review for a person (Send to
+// How often an item may be deferred for lack of capacity before RPA Queue puts it in review for a person (Send to
 // Review After on Defer a minute or two): the one number to change. Each deferral waits 60 to 120 seconds, so 30 is
 // more than half an hour without a free machine or browser session.
 const MAX_DEFERRALS = 30;
@@ -168,14 +154,14 @@ const refusedForCapacity = node({
   },
 });
 
-// A minute or two: RPA Control takes 30 seconds to 30 days ahead of its own clock, so the least, a minute, leaves room for
+// A minute or two: RPA Queue takes 30 seconds to 30 days ahead of its own clock, so the least, a minute, leaves room for
 // a clock that differs; up to a minute more at random, so that items deferred together do not come back together. Send
-// to Review After: once the item was deferred MAX_DEFERRALS times, RPA Control does not defer it again but puts it in
+// to Review After: once the item was deferred MAX_DEFERRALS times, RPA Queue does not defer it again but puts it in
 // review, reason deferred (nothing ran on its last try), where the console, List Review Items and RPA: Operations say so
 // and a person runs it again; its output's status says review then.
 const deferAMinuteOrTwo = node({
   type: 'n8n-nodes-rpa.playwright',
-  version: 2,
+  version: 2.1,
   config: {
     name: 'Defer a minute or two',
     parameters: {
@@ -183,9 +169,9 @@ const deferAMinuteOrTwo = node({
       deferUntil: expr(`{{ $now.plus({ seconds: 60 + Math.floor(Math.random() * 61) }).toISO() }}`),
       maxDeferrals: MAX_DEFERRALS,
     },
-    credentials: { rpaControlApi: newCredential('RPA Control') },
+    credentials: { rpaQueueApi: newCredential('RPA Queue') },
     notesInFlow: true,
-    notes: `Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item. After ${MAX_DEFERRALS} deferrals (Send to Review After), RPA Control puts it in review instead, where a person runs it again.`,
+    notes: `Gives the item back to the queue for 60 to 120 seconds, with its attempt: a run that found no free machine or browser session does not fail the item. After ${MAX_DEFERRALS} deferrals (Send to Review After), RPA Queue puts it in review instead, where a person runs it again.`,
   },
 });
 
@@ -209,22 +195,22 @@ const refusedByARule = node({
 
 const completeDone = node({
   type: 'n8n-nodes-rpa.playwright',
-  version: 2,
+  version: 2.1,
   config: {
     name: 'Complete done',
     parameters: { operation: 'completeQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, outcome: 'done' },
-    credentials: { rpaControlApi: newCredential('RPA Control') },
-    notes: 'Records the item as done in RPA Control.',
+    credentials: { rpaQueueApi: newCredential('RPA Queue') },
+    notes: 'Records the item as done in RPA Queue.',
   },
 });
 
 const completeBusinessFailure = node({
   type: 'n8n-nodes-rpa.playwright',
-  version: 2,
+  version: 2.1,
   config: {
     name: 'Complete business failure',
     parameters: { operation: 'completeQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, outcome: 'business', errorText: 'A business rule refused the item.' },
-    credentials: { rpaControlApi: newCredential('RPA Control') },
+    credentials: { rpaQueueApi: newCredential('RPA Queue') },
     notes: 'Records the item as a business failure: final, never tried again.',
   },
 });
@@ -233,7 +219,7 @@ const completeBusinessFailure = node({
 // on, unless the item that comes in is a Run Steps error that says nothing was written.
 const completeSystemFailure = node({
   type: 'n8n-nodes-rpa.playwright',
-  version: 2,
+  version: 2.1,
   config: {
     name: 'Complete system failure',
     parameters: {
@@ -241,7 +227,7 @@ const completeSystemFailure = node({
       errorText: expr(`{{ $json.error ?? '' }}`),
       submitted: expr(`{{ $json.details?.nothingWritten !== true }}`),
     },
-    credentials: { rpaControlApi: newCredential('RPA Control') },
+    credentials: { rpaQueueApi: newCredential('RPA Queue') },
     notesInFlow: true,
     notes: 'Nothing written: the item runs again. Any other failure goes to review (A Write May Have Gone Out is on by default). If your steps can write without Run Steps knowing it, set it to true.',
   },
@@ -254,18 +240,18 @@ const stopFailedItem = node({
     name: 'Stop and Error',
     parameters: {
       errorType: 'errorMessage',
-      errorMessage: expr(`{{ 'Queue item ' + $json.id + ' failed. RPA Control recorded a system failure and set it to ' + $json.status + ' (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Control.' }}`),
+      errorMessage: expr(`{{ 'Queue item ' + $json.id + ' failed. RPA Queue recorded a system failure and set it to ' + $json.status + ' (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Queue.' }}`),
     },
     notes: 'Ends a failed item\'s execution as failed, so it shows in Executions and an Error Workflow runs.',
   },
 });
 
 const howItWorks = sticky(`### Every item reaches Complete
-- **Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.
+- **Extend lock** gives the item its whole lock again before the run (its note says how long); an item whose work outlasts its lock goes to review.
 - **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.
 - **Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.
-- After ${MAX_DEFERRALS} deferrals (**Send to Review After** on **Defer a minute or two**), RPA Control puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.
+- After ${MAX_DEFERRALS} deferrals (**Send to Review After** on **Defer a minute or two**), RPA Queue puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.
 - **Complete business failure** is final: the item is never tried again.
 - **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.
-- **If this workflow fails before the item is completed** (Complete done cannot reach RPA Control, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 600, position: [640, -640] });
+- **If this workflow fails before the item is completed** (Complete done cannot reach RPA Queue, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 600, position: [640, -640] });
 // [end shared: queue outcomes]

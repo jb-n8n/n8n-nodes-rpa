@@ -5,7 +5,8 @@
 // and name only. The Windows machine is tested by the node's own test: n8n runs it (POST /credentials/{id}/test, n8n
 // 2.18+, scope credential:read), or on n8n's command line way this command runs the installed node's test here
 // (runner.mts). A line for a machine the project has no credential for asks whether it is another machine or a new line
-// (askMachine). --control makes the RPA Control credential and tests it (control.mts). --sample-site makes the compose
+// (askMachine). --control makes the RPA Control credential and tests it (control.mts), --queue the RPA Queue credential
+// (alone, only that: queue.mts). --sample-site makes the compose
 // stack's sample Site Login. The form opens with n8n's own sign-in; with --form-login basic it gets a Basic Auth login (a
 // credential made here) instead. It prints what a person acts on, the form's address last; --verbose prints every step
 // (io.mts detail). Node 22+, no dependencies: scripts/build-setup.mjs bundles this file, the modules beside it (io,
@@ -15,7 +16,7 @@
 // in a module beside it (run-*.mts).
 //
 // Secrets: the API key and the Connection Line come from the environment or a prompt that does not echo, never from a
-// flag. Every line printed passes through the redactor, which knows every secret (also a server error that echoes a
+// flag; the browser token and RPA Queue's client key from the environment (the key also from a file). Every line printed passes through the redactor, which knows every secret (also a server error that echoes a
 // request). The form's password (--form-login basic) is printed once, on the line that shows it; the signing key only with
 // --show-signing-key on the run that makes it. Nothing is written to a file.
 //
@@ -61,14 +62,15 @@ import {
   whileStarting,
 } from './n8n-cli.mjs';
 import {
-  checkApprover, CONTROL, type Inputs, type Options, readOptions, SAMPLE_SITE, USAGE, WHERE_KEYS, WHERE_LINE,
+  checkApprover, CONTROL, type Inputs, type Options, QUEUE, readOptions, SAMPLE_SITE, USAGE, WHERE_KEYS, WHERE_LINE,
 } from './options.mjs';
 import { keyClaims } from './ownership.mjs';
 import type { ReplacePlan } from './replace-key.mjs';
 import { removeTrial } from './runner.mjs';
 import { setupAlerts } from './alerts.mjs';
 import { removeBrowserTrial } from './browser.mjs';
-import { readControl } from './control.mjs';
+import { readControl, readQueue } from './control.mjs';
+import { setupQueue } from './queue.mjs';
 import { botCredentials } from './run-bot-credentials.mjs';
 import { profileSteps, reportRun } from './run-closing.mjs';
 import { makeCredentials } from './run-credentials.mjs';
@@ -111,7 +113,7 @@ async function chooseWay(options: Options, env: NodeJS.ProcessEnv, wait: StartWa
 /** Everything typed or set before anything is sent: the address, the API key, the Connection Line, the browser. */
 async function readInputs(options: Options, env: NodeJS.ProcessEnv): Promise<Inputs> {
   // Registered first, so that no message below can print them.
-  for (const s of [env.N8N_API_KEY, env.RPA_CONNECTION_LINE, env.RPA_BROWSER_TOKEN]) redactor.add(s);
+  for (const s of [env.N8N_API_KEY, env.RPA_CONNECTION_LINE, env.RPA_BROWSER_TOKEN, env.RPA_QUEUE_KEY]) redactor.add(s);
   // The sample site's values are published sample data; they are never printed all the same.
   if (options.sampleSite) for (const s of [SAMPLE_SITE.data.password, SAMPLE_SITE.data.totpSecret]) redactor.add(s);
   const n8n = parseN8nUrl(options.url, '--url');
@@ -132,6 +134,8 @@ async function readInputs(options: Options, env: NodeJS.ProcessEnv): Promise<Inp
   }
   // --control: RPA Control's address and the client key from its file, checked as the node checks them.
   const control = await readControl(options);
+  // --queue: RPA Queue's address and the client key from RPA_QUEUE_KEY or its file, checked the same way.
+  const queue = await readQueue(options, env);
 
   // The clock the run waits by for the running n8n (whileStarting, waitForTakeUp). Tests give a made-up one in a file,
   // so that no test sleeps: whoever sets it can only shorten their own run's wait.
@@ -198,14 +202,14 @@ async function readInputs(options: Options, env: NodeJS.ProcessEnv): Promise<Inp
   }
   if (cliWay && cli) {
     return {
-      options, origin: n8n.origin, plaintext: false, client: cli.client, line, browser, browserWithoutToken, control, userId: cli.ownership.owner.id,
+      options, origin: n8n.origin, plaintext: false, client: cli.client, line, browser, browserWithoutToken, control, queue, userId: cli.ownership.owner.id,
       formBase: formBase(env, new URL(n8n.origin).hostname),
       cli: { ownership: cli.ownership, folder: n8nFolderOf(env, process.cwd()), lastPublish: cli.lastPublish, clock: cli.clock, startWait },
     };
   }
   const claims = keyClaims(apiKey);
   return {
-    options, origin: n8n.origin, plaintext: n8n.plaintext, client: createClient({ base: n8n.base, apiKey, redact }), ...claims, line, browser, browserWithoutToken, control,
+    options, origin: n8n.origin, plaintext: n8n.plaintext, client: createClient({ base: n8n.base, apiKey, redact }), ...claims, line, browser, browserWithoutToken, control, queue,
     formBase: formBase(env, new URL(n8n.origin).hostname),
   };
 }
@@ -352,6 +356,8 @@ async function setupCommand(argv: string[]): Promise<number> {
     const inputs = await readInputs(options, process.env);
     // --alerts: only RPA: Operations. The node must be installed with its RPA Control credential type (List machines).
     if (options.alerts !== undefined) return await setupAlerts(inputs, () => (inputs.cli ? checkCli : checkN8n)(inputs, [{ type: CONTROL.type, fields: ['url', 'clientKey'] }]));
+    // --queue with no option of the form: only the RPA Queue credential, made or kept, and tested.
+    if (options.queueOnly) return await setupQueue(inputs, () => (inputs.cli ? checkCli : checkN8n)(inputs, [{ type: QUEUE.type, fields: ['url', 'clientKey', 'ca'] }]));
     return await run(inputs);
   } catch (err) {
     // What led to the stop, as --verbose would have shown it, before the reason.

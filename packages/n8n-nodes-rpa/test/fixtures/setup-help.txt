@@ -14,6 +14,9 @@ Most installs:
     setup --browser-url ws://browser:3000/ --sample-site          the sample site of the compose stack
     setup --url <n8n address> --browser-url <ws-url> --site-login <name>          a site of your own
     setup --control <url> --control-key-file <file> --control-pool <name>          desktop bots through RPA Control
+  Browser bots that work a queue, in the compose stack: the key queue-key makes goes straight into the environment of
+  this command, never into a file or a flag:
+    RPA_QUEUE_KEY="$(docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices)" docker compose exec -e RPA_QUEUE_KEY n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem
 
   --url <address>        n8n's address (default http://localhost:5678). http:// only on this machine.
   --browser-url <ws-url> the browser service for browser bots: creates the RPA Browser credential, with the token from
@@ -28,10 +31,10 @@ Most installs:
                          With --new-workflow: a form of its own for that Site Login, beside the first one, which is not
                          touched. Its name and title name the Site Login, its address is /form/rpa-import-<its name>, and
                          it signs with the same RPA Step Signing key.
-  --control <url>        RPA Control, the control service that holds the work queues and connects the Windows machines:
-                         creates the RPA Control credential with the client key from --control-key-file, and tests it.
-                         With one your project has, it keeps that one as it is. https:// with a host name; http://
-                         only for localhost and 127.0.0.1.
+  --control <url>        RPA Control, the control service that connects the Windows machines: creates the RPA Control
+                         credential with the client key from --control-key-file, and tests it. With one your project
+                         has, it keeps that one as it is. https:// with a host name; http:// only for localhost and
+                         127.0.0.1. Work queue nodes saved on 0.3.0 keep reaching their queues with it.
   --control-key-file <file>  with --control: the file that holds the client key RPA Control made for this n8n
                          (rpa_ck_…). The credential stores it with the --control address, and sends it nowhere else.
                          The key itself never goes in a flag.
@@ -41,6 +44,16 @@ Most installs:
                          passes RPA Control on to the workflow it hands over, whose desktop bots then run on a free
                          machine of this pool. Without it they still go through RPA Control, with Pool Name to fill
                          in. A form that has a pool keeps it: this only fills an empty one.
+  --queue <url>          RPA Queue, the service that holds the work queues: creates the RPA Queue credential with the
+                         client key from RPA_QUEUE_KEY or --queue-key-file, and tests it. With one your project has, it
+                         keeps that one as it is. https:// with a host name; http:// only for localhost and 127.0.0.1.
+                         Beside only --url, --api-key, --no-api-key, --allow-http, --project-id, --reuse-project-credentials
+                         and --verbose, it does only that; with --control, --browser-url or another option, the whole setup
+                         runs and makes it too.
+  --queue-key-file <file>  with --queue, instead of RPA_QUEUE_KEY: the file that holds the client key RPA Queue made for
+                         this n8n (rpa_ck_…@host). The key itself never goes in a flag.
+  --queue-ca-file <file>   with --queue: the PEM certificate of the certificate authority that made RPA Queue's
+                         certificate, when n8n does not trust it already. Then only that authority is trusted for it.
   --windows              connect a Windows machine: asks for its Connection Line at a terminal (not shown as you paste it),
                          and tests the machine. A line for a machine your project has no credential for asks whether it
                          is another machine (a credential of its own) or a new line for one it has.
@@ -101,9 +114,10 @@ More options:
   --verbose              print every step: what was found, reused, made, published and tested.
 
 Secrets never go in flags. The command asks for them, or reads them from the environment (RPA Control's client key: from
-the file --control-key-file names):
+the file --control-key-file names; RPA Queue's: from RPA_QUEUE_KEY or the file --queue-key-file names):
   N8N_API_KEY            the n8n API key (the API key way only). Make an API key in n8n: Settings → n8n API → Create API key (as the owner or an admin), with Scopes All and the shortest expiry, and revoke it when the setup is done.
                          The stricter way, Scopes Custom with only: workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read, dataTable:list, dataTableRow:read
   RPA_CONNECTION_LINE    the rpa-runner:// line of a Windows machine (optional, as --windows asks for it): creates the RPA
                          Desktop Runner credential; with one your project has, it asks as --windows says.
   RPA_BROWSER_TOKEN      the browser service token, with --browser-url.
+  RPA_QUEUE_KEY          the client key RPA Queue made for this n8n, with --queue (or --queue-key-file, not both).

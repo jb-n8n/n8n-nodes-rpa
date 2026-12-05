@@ -25,7 +25,7 @@ import queueWorkBrowserJson from '../template-src/patterns/queue-work-items-brow
 import { readArgs, usageAnswer, writeNewFile } from './command.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
 import { WORKFLOW_NEW_USAGE } from './options.mjs';
-import { PAYLOAD_HINT } from '../nodes/Playwright/description/queues.js';
+import { PAYLOAD_HINT_QUEUE } from '../nodes/Playwright/description/queues.js';
 import { nameAndWas, SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 
 const COMMAND = 'workflow new';
@@ -120,18 +120,20 @@ const approvedSteps = (node: 'Run steps' | 'Get pending'): Fill => ({
 const QUEUE = (other: string, node = 'Add queue items'): Fill => ({
   node,
   field: 'queue',
-  why: `The work queue's name in RPA Control, the same as on the bot's ${other} workflow: 1 to 63 letters, digits, dots, underscores or hyphens. The person names it; the RPA Control credential's client key must name it too.`,
+  why: `The work queue's name in RPA Queue, the same as on the bot's ${other} workflow: 1 to 63 letters, digits, dots, underscores or hyphens. The person names it; the RPA Queue credential's client key must name it too.`,
   decidedBy: 'person',
 });
-/** The RPA Control credential of a queue pattern. */
-const CONTROL = (node: string, what: string): Fill => ({ node, field: 'credentials.rpaControlApi', why: bindById('rpaControlApi', what), decidedBy: 'agent' });
-/** The nodes of a queue worker pattern that use the RPA Control credential, besides the trigger. */
+/**
+ * The RPA Queue credential of a queue pattern: what the RPA Queue Trigger (version 1.1) and the work queue nodes
+ * (version 2.1) read. npx n8n-nodes-rpa setup --queue makes it.
+ */
+const QUEUE_CREDENTIAL = (node: string, what: string): Fill => ({ node, field: 'credentials.rpaQueueApi', why: bindById('rpaQueueApi', what), decidedBy: 'agent' });
+/** The nodes of a queue worker pattern that use the RPA Queue credential, besides the trigger. */
 const QUEUE_NODES = 'Extend lock, Defer a minute or two, Complete done, Complete business failure and Complete system failure';
 /** What a queue worker pattern does with a run refused for lack of capacity, said once for both. */
 const QUEUE_DEFERS =
   'A run refused because no free machine or browser session took it defers the item for a minute or two with its attempt, so a short lack of capacity never fails it; '
-  + 'after 30 deferrals (MAX_DEFERRALS in the code, Send to Review After on Defer a minute or two) RPA Control puts it in review, with the reason that it was deferred too often and nothing ran, where a person runs it again. '
-  + 'That needs RPA Control of this version or later: an older one defers it however often, and Defer a minute or two fails saying so.';
+  + 'after 30 deferrals (MAX_DEFERRALS in the code, Send to Review After on Defer a minute or two) RPA Queue puts it in review, with the reason that it was deferred too often and nothing ran, where a person runs it again.';
 /** The variables of a queue worker's Run steps: read from the item's payload. */
 const QUEUE_VARIABLES: Fill = {
   node: 'Run steps',
@@ -150,7 +152,7 @@ const QUEUE_RULE: Fill = {
 const QUEUE_SUBMITTED: Fill = {
   node: 'Complete system failure',
   field: 'submitted',
-  why: 'A Write May Have Gone Out. As it comes, a failed run that says nothing was written sends the item back to run again, and every other failure sends it to review, where a person decides, instead of a second run that could write twice. If the steps can write (save, send, submit) without Run Steps knowing it, set it to true. A run refused for lack of capacity never comes here: Defer a minute or two gives the item back, and RPA Control puts it in review after too many deferrals. The person decides.',
+  why: 'A Write May Have Gone Out. As it comes, a failed run that says nothing was written sends the item back to run again, and every other failure sends it to review, where a person decides, instead of a second run that could write twice. If the steps can write (save, send, submit) without Run Steps knowing it, set it to true. A run refused for lack of capacity never comes here: Defer a minute or two gives the item back, and RPA Queue puts it in review after too many deferrals. The person decides.',
   decidedBy: 'person',
 };
 
@@ -264,7 +266,7 @@ export const PATTERNS: readonly Pattern[] = [
   },
   {
     name: 'queue-add-items',
-    summary: 'reads the work of one bot from a table on a schedule and adds one RPA Control queue item per row, never twice for the same reference; queue-work-items or queue-work-items-browser works the queue.',
+    summary: 'reads the work of one bot from a table on a schedule and adds one RPA Queue item per row, never twice for the same reference; queue-work-items or queue-work-items-browser works the queue.',
     code: queueAddCode,
     json: queueAddJson,
     fill: [
@@ -279,29 +281,30 @@ export const PATTERNS: readonly Pattern[] = [
       {
         node: 'Add queue items',
         field: 'reference',
-        why: 'Each row\'s own key, unique in the queue, such as an invoice number: {{ $json.reference }} as it comes, or the column that holds it. RPA Control skips a row whose reference the queue holds already (added false, with the id of the item that holds it), so a second run adds nothing twice. A row without a reference is added every time.',
+        why: 'Each row\'s own key, unique in the queue, such as an invoice number: {{ $json.reference }} as it comes, or the column that holds it. RPA Queue skips a row whose reference the queue holds already (added false, with the id of the item that holds it), so a second run adds nothing twice. A row without a reference is added every time.',
         decidedBy: 'agent',
       },
       {
         node: 'Add queue items',
         field: 'payload',
-        why: `What the bot needs from the row, as a JSON object: the whole row as it comes, or only its columns the bot reads. ${PAYLOAD_HINT}`,
+        why: `What the bot needs from the row, as a JSON object: the whole row as it comes, or only its columns the bot reads. ${PAYLOAD_HINT_QUEUE}`,
         decidedBy: 'agent',
       },
-      CONTROL('Add queue items', 'The RPA Control credential whose client key names the queue.'),
+      QUEUE_CREDENTIAL('Add queue items', 'The RPA Queue credential whose client key names the queue.'),
     ],
   },
   {
     name: 'queue-work-items',
     summary:
-      'one Windows desktop bot through RPA Control that works the items of a queue, one execution per item from the RPA Queue Trigger, and completes each: done, a business failure, or a system failure. '
+      'one Windows desktop bot through RPA Control that works the items of an RPA Queue queue, one execution per item from the RPA Queue Trigger, and completes each: done, a business failure, or a system failure. '
       + 'The item runs again only when the run says nothing was written; a bot that writes before it can fail sends it to review instead. '
+      + 'Extend lock asks for 900 seconds and Run steps waits at most 30 seconds for a free machine, so a lost execution frees its item and its place on a machine within 15 minutes. '
       + QUEUE_DEFERS,
     code: queueWorkCode,
     json: queueWorkJson,
     fill: [
       QUEUE('queue-add-items', 'RPA Queue Trigger'),
-      CONTROL('RPA Queue Trigger', `The RPA Control credential whose client key names the queue and the pool. Bind the same one on Run steps, ${QUEUE_NODES}.`),
+      QUEUE_CREDENTIAL('RPA Queue Trigger', `The RPA Queue credential whose client key names the queue. Bind the same one on ${QUEUE_NODES}. Run steps reads RPA Control instead.`),
       {
         node: 'RPA Queue Trigger',
         field: 'itemsAtOnce',
@@ -315,6 +318,12 @@ export const PATTERNS: readonly Pattern[] = [
         why: 'The pool of Windows machines in RPA Control the bot runs on, typed in, never an expression (the RPA node\'s List Machines shows the machines of each pool). Ask the person which.',
         decidedBy: 'person',
       },
+      {
+        node: 'Run steps',
+        field: 'credentials.rpaControlApi',
+        why: bindById('rpaControlApi', 'The RPA Control credential whose client key names the pool: the Windows machines connect to RPA Control. It is not the RPA Queue credential of the queue\'s nodes.'),
+        decidedBy: 'agent',
+      },
       VERIFY,
       QUEUE_VARIABLES,
       QUEUE_RULE,
@@ -324,14 +333,14 @@ export const PATTERNS: readonly Pattern[] = [
   {
     name: 'queue-work-items-browser',
     summary:
-      'one browser bot that works the items of an RPA Control queue, one execution per item from the RPA Queue Trigger, and completes each: done, a business failure, or a system failure. '
+      'one browser bot that works the items of an RPA Queue queue, one execution per item from the RPA Queue Trigger, and completes each: done, a business failure, or a system failure. '
       + 'The item runs again only when the run says nothing was written; a bot that writes before it can fail sends it to review instead. '
       + `${QUEUE_DEFERS} A browser service that cannot be reached (browser_unavailable) is a system failure that counts an attempt, so an outage shows.`,
     code: queueWorkBrowserCode,
     json: queueWorkBrowserJson,
     fill: [
       QUEUE('queue-add-items', 'RPA Queue Trigger'),
-      CONTROL('RPA Queue Trigger', `The RPA Control credential whose client key names the queue. Bind the same one on ${QUEUE_NODES}. Run steps runs on the browser service and does not use it.`),
+      QUEUE_CREDENTIAL('RPA Queue Trigger', `The RPA Queue credential whose client key names the queue. Bind the same one on ${QUEUE_NODES}. Run steps runs on the browser service and does not use it.`),
       {
         node: 'RPA Queue Trigger',
         field: 'itemsAtOnce',
