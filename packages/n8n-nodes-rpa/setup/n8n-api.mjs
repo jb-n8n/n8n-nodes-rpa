@@ -1,7 +1,7 @@
-// n8n's public API for the two scripts that set n8n up: `npx n8n-nodes-rpa setup` (setup/*.mts, bundled into
-// dist/setup.mjs) and deploy/scripts/configure-n8n.mjs. Node 22+, no dependencies.
+// n8n's public API for the `n8n-nodes-rpa` command (setup/*.mts, bundled into dist/setup.mjs). Node 22+, no
+// dependencies.
 //
-// Secrets never reach the output: every line a script prints passes through a redactor that knows them, which also
+// Secrets never reach the output: every line the command prints passes through a redactor that knows them, which also
 // covers server errors that echo the request body. The API key travels in a header only, never in a URL, and a
 // redirect is refused, so the key is never replayed to another host.
 

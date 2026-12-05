@@ -486,7 +486,7 @@ run "the_token_is_written_write_only_and_appears_in_no_output" {
   assert {
     # Both secrets are exported in the shell beforehand (the notes show how); the command never names them, not even as
     # placeholders to fill in, so neither value ever lands on a command line or in shell history.
-    condition     = !strcontains(output.configure_command, "N8N_API_KEY") && !strcontains(output.configure_command, "RPA_BROWSER_TOKEN") && startswith(output.configure_command, "node deploy/scripts/configure-n8n.mjs ")
+    condition     = !strcontains(output.configure_command, "N8N_API_KEY") && !strcontains(output.configure_command, "RPA_BROWSER_TOKEN") && startswith(output.configure_command, "npx 'n8n-nodes-rpa@<version>' setup ")
     error_message = "configure_command assumes N8N_API_KEY and RPA_BROWSER_TOKEN are exported and never inlines them."
   }
   assert {
@@ -713,8 +713,8 @@ run "outputs_describe_the_service" {
     error_message = "Queue mode, the node package and notes."
   }
   assert {
-    condition     = output.configure_command == "node deploy/scripts/configure-n8n.mjs --n8n-url 'https://n8n.example.com' --endpoint 'ws://rpa-browser-0123456789.elb.eu-west-1.amazonaws.com:3000/'"
-    error_message = "configure_command runs configure-n8n.mjs with the n8n URL and the endpoint."
+    condition     = output.configure_command == "npx 'n8n-nodes-rpa@<version>' setup --url 'https://n8n.example.com' --browser-url 'ws://rpa-browser-0123456789.elb.eu-west-1.amazonaws.com:3000/'"
+    error_message = "configure_command runs the setup command with the n8n URL and the endpoint."
   }
 }
 

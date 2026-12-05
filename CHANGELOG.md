@@ -38,6 +38,9 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   ECS module's target tracking both use the new figure, with no new setting. Runs waiting are the gate's capacity
   refusals per second. The gate's CloudWatch line adds `CapacityRefusals`. On ECS a scale-out takes several minutes:
   set Wait for a Free Browser Session to 600 for runs that should wait for it.
+- The Kubernetes and Amazon ECS runbooks set n8n up with the setup command (`setup --url <n8n address> --browser-url
+  <ws-url>`, with an API key), and the Terraform `configure_command` outputs print that command. The first-day
+  connection check is imported from `example-connection-check.json` by hand.
 - Docs: n8n worker settings for long runs (shutdown time, concurrency, execution timeout) in the operator reference.
 - Docs: measured numbers for the browser service on the capacity page (memory and CPU for each session, the busy
   answer, a freed session going to a waiting run, a stop with sessions open) and a sizing rule from them. The new
@@ -69,6 +72,9 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - The setup command no longer updates an import form made by 0.1.0. It stops on such a form and changes nothing. Run
   the setup command of 0.3.0 first (`npx n8n-nodes-rpa@0.3.0 setup`, with the same options), or make a new form with
   `--new-workflow`.
+- `deploy/scripts/configure-n8n.mjs`, the second script that set n8n up. The setup command makes the same RPA Browser
+  credential. It does not import the example workflows: import the ones you want from the package's `templates/`
+  folder.
 
 ## 0.3.0 (2026-12-05)
 
