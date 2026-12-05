@@ -43,9 +43,7 @@ output "migrate_command" {
 output "notes" {
   description = "What is left to do after apply."
   value = compact([
-    var.machines ? "Point the DNS name of ${split(":", var.public_hosts[0])[0]} at ${aws_lb.this.dns_name}. The machines (-ControlUrl) and the RPA Control credential in n8n use https://${var.public_hosts[0]}." : (
-      "Work queues only (machines = false): point the DNS name of ${split(":", var.public_hosts[0])[0]}, in a zone n8n's tasks resolve, at ${aws_lb.this.dns_name}. The RPA Control credential in n8n uses https://${var.public_hosts[0]}; only n8n_security_group_ids reach it."
-    ),
+    "Point the DNS name of ${split(":", var.public_hosts[0])[0]} at ${aws_lb.this.dns_name}. The machines (-ControlUrl) and the RPA Control credential in n8n use https://${var.public_hosts[0]}.",
     var.rds == null ? "" : "The two database roles are made once, with the master user (README: Database roles on RDS); without them the migration fails and the apply stops before the service.",
     !local.migrate ? "No migration task (no migrate_database_url_secret_arn): run entrypoint.sh migrate with the owner role before each upgrade." : (
       var.migrate_on_apply ? "" : "migrate_on_apply is false: before each upgrade, apply the migration task alone, run migrate_command and check that it prints 0, then apply (README: Upgrades without the AWS CLI)."

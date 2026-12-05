@@ -47,8 +47,6 @@ output "autoscaling_mode" {
 }
 
 output "control_address" {
-  description = "RPA Control's one address, https://<first public host>: the machines' -ControlUrl and the RPA Control credential's URL in n8n. With control.machines false and no public_hosts, the service listener's Service in the cluster. Null without control."
-  value = var.control == null ? null : (
-    length(var.control.public_hosts) > 0 ? "https://${var.control.public_hosts[0]}" : "https://${var.release_name}-control.${var.namespace}.svc.cluster.local"
-  )
+  description = "RPA Control's one address, https://<first public host>: the machines' -ControlUrl and the RPA Control credential's URL in n8n. Null without control."
+  value       = var.control == null ? null : "https://${var.control.public_hosts[0]}"
 }
