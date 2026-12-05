@@ -42,9 +42,10 @@
 // workflow must match the template (node names and types, credentials of its project) before it is
 // published. Only a flag made for it changes one: --new-form-password (the form's login) and --replace-signing-key,
 // which also asks for the word REPLACE at a terminal, because every bot signed with the old key stops until it is
-// approved again; before the new key is written, the Run Steps nodes that hold the old one get RPA Step Verification
-// (replace-key.mts). n8n's API never returns a secret, so a second run cannot show a password made earlier. One exception
-// is a name: a form still named as up to 0.2.0 (template.mts renamedForm) is found as its own and gets this version's
+// approved again, unless RPA Step Verification still holds the old key (a key pair's public key, or an HMAC key as its
+// Legacy HMAC Key); before the new key is written, the Run Steps nodes that hold the old one get RPA Step Verification
+// (replace-key.mts). That flag is for an HMAC (0.2) key or a lost one: a key pair is rotated with the keys commands.
+// n8n's API never returns a secret, so a second run cannot show a password made earlier. One exception is a name: a form still named as up to 0.2.0 (template.mts renamedForm) is found as its own and gets this version's
 // name, and the run says so in one line.
 import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
 import { existsSync, readFileSync } from 'node:fs';
@@ -84,6 +85,7 @@ const PROJECT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const DOCS = `https://github.com/jb-n8n/n8n-nodes-rpa/blob/v${PACKAGE_VERSION}/docs`;
 const INSTALL_DOC = `${DOCS}/reference/operator.md#install-the-node`;
 const LOST_KEY_DOC = `${DOCS}/reference/security.md#if-the-signing-key-is-lost-or-changed`;
+const ROTATE_DOC = `${DOCS}/reference/security.md#rotate-the-signing-key`;
 
 /** How to reach the way without an API key, said when it is not possible. */
 const CLI_HOW = "Run this as n8n's user where n8n runs, with n8n's settings (with n8n in Docker: docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup), or use an API key (--api-key).";
@@ -287,7 +289,7 @@ async function checkCli(inputs: Inputs, types: { type: string; fields: string[] 
  * moves first, planReplace) and goes on only when the person types REPLACE at a terminal.
  */
 async function confirmReplace(plan: () => Promise<{ lines: string[]; plan?: ReplacePlan }>): Promise<ReplacePlan | undefined> {
-  const what = `A new signing key stops every bot signed with the old one (script_untrusted) until it is approved again, unless RPA Step Verification still holds the old key's public key (an HMAC key: its Legacy HMAC Key): ${LOST_KEY_DOC}`;
+  const what = `A new signing key stops every bot signed with the old one (script_untrusted) until it is approved again, unless RPA Step Verification still holds the old key: a key pair's public key, or an HMAC (0.2) key as its Legacy HMAC Key. This option is for an HMAC (0.2) key or a lost one: ${LOST_KEY_DOC} To rotate a key pair you still have, use npx n8n-nodes-rpa keys rotate instead: ${ROTATE_DOC}`;
   if (!interactive()) throw new Stop(`--replace-signing-key needs you at a terminal, to type REPLACE. ${what} Run it by hand. Nothing was changed.`, 2);
   const planned = await plan();
   say(what);

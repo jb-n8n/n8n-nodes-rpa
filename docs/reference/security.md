@@ -13,6 +13,7 @@ What AI repair sends to a chat model, when, and how to limit it: [What the node 
 [Signing and approval](#signing-and-approval) · [Who may read approved steps](#who-may-read-approved-steps) ·
 [Check your layout](#check-your-layout) · [Secret variables](#secret-variables) ·
 [Secrets from an external secrets store](#secrets-from-an-external-secrets-store) ·
+[Rotate the signing key](#rotate-the-signing-key) ·
 [If the signing key is lost or changed](#if-the-signing-key-is-lost-or-changed) · [Desktop runs](#desktop-runs) ·
 [Post-quantum cryptography](#post-quantum-cryptography) · [Accepted risks](#accepted-risks)
 
@@ -509,7 +510,8 @@ says what is left to do by hand in n8n:
 No command prints a private key or takes one on its command line. The last trusted key is never taken out. The policy
 file is checked before and after, and written again in one step; n8n reads it again on the next run. With the `audit`
 key in that policy (for `keys rotate`, give it with `--policy-file`), each change is an audit event, and the command
-says whether it was accepted ([Events of the key commands](audit-events.md#events-of-the-key-commands)).
+says whether it was accepted ([Events of the key commands](audit-events.md#events-of-the-key-commands)). The order to
+run them in: [Rotate the signing key](#rotate-the-signing-key).
 
 ### Who may read approved steps
 
@@ -767,15 +769,70 @@ n8n's source was read for the rest (version 2.45.7). Not run: a licensed n8n wit
 (it reads the secret itself, so it needs the store too) and a sub-workflow. Check those once on your own n8n before you
 rely on them.
 
+## Rotate the signing key
+
+Rotate the key pair of **RPA Step Signing** with the `keys` commands, for example on a schedule or when someone who
+could use the key leaves. The bots approved with the old key keep running until you take it out (steps 6 and 7), so
+nothing stops while you approve them again. The commands work on files only and say what is left to do in n8n
+([Key commands](#signing-and-approval)). `setup --replace-signing-key` is not the way to rotate: it is for an HMAC key
+made by 0.2 ([From 0.2 to key-pair approvals](#from-02-to-key-pair-approvals)) and for a key that is lost
+([If the signing key is lost or changed](#if-the-signing-key-is-lost-or-changed)).
+
+1. Make the new key pair: `npx n8n-nodes-rpa@<version> keys rotate --out <new file>`, with
+   `--policy-file <the policy file>` when the policy has an `audit` key. The private key goes only into that new file,
+   readable by your user only. The command prints the new key's Key ID, fingerprint and public key. Note the old key's
+   fingerprint too: the test of RPA Step Verification in n8n lists each key with its Key ID and fingerprint.
+2. In n8n, open **RPA Step Verification** → **Public Keys** and add the new key beside the old one: its **Key ID**,
+   **Use** **This Instance**, and its **Public Key**. Keep the old key there: the bots approved with it run only while
+   it is there. Each Key ID listed must be its own. When the old key has the same one (both made on the same day), give the new key
+   another Key ID, of letters, digits, `-` and `_`, here and in step 4.
+3. When the instance policy lists trusted keys (`signing.trustedKeys`), trust the new key:
+   `npx n8n-nodes-rpa keys trust <new fingerprint> --policy-file <the policy file>` (or with `RPA_POLICY_FILE` set as
+   n8n has it). n8n reads the policy again on the next run. Without such a list, every key RPA Step Verification holds
+   is trusted already.
+4. In n8n, open **RPA Step Signing**: **Key Type** **Ed25519**, the new **Key ID**, and as **Private Key** the text of
+   the new file. Save it, then delete the file. Every **Sign steps** that uses this credential approves with the new
+   key from then on.
+5. Approve each bot again with the new key, on the import form (a browser bot on the form of its Site Login):
+   1. Leave **Bot file** empty and type the bot's name. The next page shows the steps of its `active` row.
+   2. Choose **Sign the approved steps again, unchanged**, leave the box empty and click **Review**: the row's steps
+      go to the import as a **Step document**.
+   3. Read every step on the review page. Browser steps are replayed, desktop steps go to approval as written. Steps
+      that were signed as writes come back as candidates, unticked, with a sentence naming them: tick them again. The
+      form cannot check those marks against the new key, so it does not tick them for you. A browser bot's optional
+      groups and allowed requests are named above their boxes, not filled in: type the ones that still apply again,
+      or the new version runs without them.
+   4. Approve. The new row supersedes the old ones under that name as the next version. A workflow that reads
+      **Expected Version** from the active row keeps running; one with a typed Expected Version needs the new number.
+
+   Sign Steps' **Re-Sign an Approval** (the **Re-sign approvals** page of **RPA: Approve by email**) does not move
+   approvals to a new key: it re-signs only 0.2 approvals and approvals made on another n8n instance with the same key
+   pair. The form cannot tell a row signed with the old key from a row changed in the Data Table since it was approved
+   (see [An old key or an edit](#signing-and-approval)). Approve only steps you have read.
+6. Once every bot runs on an approval of the new key, retire the old key where the policy lists trusted keys:
+   `npx n8n-nodes-rpa keys retire <old fingerprint> --policy-file <the policy file>`. A bot still approved only with it
+   stops with `script_untrusted`.
+7. In n8n, remove the old key from **RPA Step Verification** → **Public Keys**, on every n8n that holds it. Without a
+   list of trusted keys in the policy, this is the step that ends the old key's approvals.
+
+If the old private key may have leaked, do not wait for step 6: after step 4, take the old key out at once with
+`keys revoke <old fingerprint>` and remove it from RPA Step Verification, then approve the stopped bots again after
+reading their steps.
+
 ## If the signing key is lost or changed
 
-Every signed step list is bound to the key it was signed with. Run Steps checks it with the public keys of RPA Step
-Verification (an HMAC key: its Legacy HMAC Key), so a new signing key alone stops no bot while RPA Step Verification
-still holds the old key. Every signed row stops when RPA Step Verification no longer holds that key, or when n8n's
-credentials are lost (for example with n8n's encryption key): Run Steps fails `script_untrusted` and runs nothing. The
-same happens when workflows move to another n8n, because the Site Login's credential ID changes.
+Every signed step list is bound to the key it was signed with. Run Steps checks it with the keys of RPA Step
+Verification (a key pair's public key under **Public Keys**, an HMAC key as its **Legacy HMAC Key**), so a new signing
+key alone stops no bot while RPA Step Verification still holds the old key. Every signed row stops when RPA Step
+Verification no longer holds that key, or when n8n's credentials are lost (for example with n8n's encryption key): Run
+Steps fails `script_untrusted` and runs nothing. The same happens when workflows move to another n8n, because the Site
+Login's credential ID changes.
 
-To sign the step lists again with the new key:
+To change a key pair you still have, follow [Rotate the signing key](#rotate-the-signing-key). The setup command's
+`--replace-signing-key` is for two other cases only: an HMAC key made by 0.2
+([From 0.2 to key-pair approvals](#from-02-to-key-pair-approvals)), and a key that is lost, alone or with n8n's
+credentials. For a lost key:
+
 1. Make a new key: run the setup command again with `--replace-signing-key`, the way you ran it first, and type
    `REPLACE` when it asks. In the compose stack that needs no API key:
    `docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --replace-signing-key`
@@ -784,21 +841,12 @@ To sign the step lists again with the new key:
    **RPA Step Verification** exists already, it prints the new public key to add there (it never changes that
    credential's public keys). When a **Run steps** node still holds RPA Step Signing (a 0.2 layout), follow
    [From 0.2 to key-pair approvals](#from-02-to-key-pair-approvals) instead: without an API key the command stops
-   there before it changes anything. By hand instead, give **RPA Step Signing** Key Type **Ed25519** and a new private key,
-   add its public key to **RPA Step Verification**, and keep RPA Step Signing on **Sign steps** only (in the import
-   form and in **RPA: Approve by email**) and RPA Step Verification on every **Run steps** node.
-2. For each bot, open the **Import a bot** form, leave **Bot file** empty and type the bot's name. The next page
-   shows the steps of its `active` row. Choose **Sign the approved steps again, unchanged**, leave the box empty and
-   click **Review**: the row's steps go to the import as a **Step document**.
-3. Read every step on the review page. Browser steps are replayed, desktop steps go to approval as written. Steps
-   that were signed as writes come back as candidates, unticked, with a sentence naming them: tick them again. The
-   form cannot check those marks against the new key, so it does not tick them for you. A browser bot's optional
-   groups and allowed requests are named above their boxes, not filled in: type the ones that still apply again, or
-   the new version runs without them.
-4. Approve. The new row supersedes the old ones under that name, and the bot runs again.
-
-The form cannot tell a row signed with the old key from a row changed in the Data Table since it was approved (see
-[An old key or an edit](#signing-and-approval)). Approve only steps you have read.
+   there before it changes anything. By hand instead, do steps 1 to 4 of
+   [Rotate the signing key](#rotate-the-signing-key): `keys rotate` does not need the old key.
+2. When the instance policy lists trusted keys, trust the new key with the `keys trust` line the command printed.
+3. Approve each bot again with the new key, on the import form, as step 5 of
+   [Rotate the signing key](#rotate-the-signing-key) says. With only the private key lost, the bots keep running
+   meanwhile; once each runs on a new approval, retire the old key (steps 6 and 7 there).
 
 There is no copy of the private key to keep: it is only in RPA Step Signing, the setup command never prints it, and the
 file `keys rotate --out` writes is deleted once pasted. n8n's own backup protects it, n8n's database with

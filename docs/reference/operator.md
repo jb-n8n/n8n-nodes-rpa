@@ -46,7 +46,8 @@ form hands over check approvals with and which cannot approve. It also makes **R
 agent access** when the project has none. The approver goes on **Sign steps → Approver Allowlist**: the n8n owner (with
 an API key, the key's owner), or `--approver <email>`. `--form-login basic` gives the form a user name and password,
 printed once, for approvers with no n8n account. The command prints what it made, what to do next, and the form's
-address last; `--verbose` prints every step, and `npx n8n-nodes-rpa setup --help` lists every option.
+address last; `--verbose` prints every step, and `npx n8n-nodes-rpa setup --help` lists every option: first those
+most installs use, with an example line for each kind of install, then the one-off tasks, then the rest.
 
 **Where it runs.** Where n8n runs, as n8n's user, it uses n8n's own command line and needs no API key. In the compose
 stack: `docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`. On this way
@@ -58,9 +59,11 @@ line published on its own cycle. Anywhere else, or with `--api-key`, it uses n8n
 credential slot, **Allow Private Network**) and never replaces what is set: it says what to set by hand instead. After an
 upgrade it offers to bring the form up to date (`Update this form to this version? (y/N)`). It uses your project's
 RPA Step Signing and RPA Browser whatever their names; with several, it asks at a terminal, or takes `--signing-key
-"<its name>"`. A signing key it finds is kept, an HMAC key (0.2) too; `--replace-signing-key` makes a key pair in its
-place ([From 0.2 to key-pair approvals](security.md#from-02-to-key-pair-approvals)). There is no copy of the private key
-to keep: n8n's own backup protects it ([Backup and restore](backup-and-restore.md#the-signing-key-pair-and-the-instance-policy)).
+"<its name>"`. A signing key it finds is kept, an HMAC key (0.2) too. `--replace-signing-key` makes a key pair in its
+place, for two cases only: an HMAC key made by 0.2 ([From 0.2 to key-pair approvals](security.md#from-02-to-key-pair-approvals))
+and a key that is lost ([If the signing key is lost or changed](security.md#if-the-signing-key-is-lost-or-changed)). To
+rotate a key pair, use the `keys` commands: [Rotate the signing key](security.md#rotate-the-signing-key). There is no
+copy of the private key to keep: n8n's own backup protects it ([Backup and restore](backup-and-restore.md#the-signing-key-pair-and-the-instance-policy)).
 
 **Browser bots.** `--browser-url <ws-url>`, with the browser service's token in `RPA_BROWSER_TOKEN`, makes **RPA
 Browser** and picks it on **Import steps** ([Where the browser runs](#where-the-browser-runs)). An RPA Browser your
