@@ -10,12 +10,10 @@ Two ways in. Where n8n runs (inside n8n's container, as n8n's user), it uses n8n
 Anywhere else, or with --api-key, it uses n8n's public API and an API key.
 
 Most installs:
-  The sample site, in the compose stack (the quick start of the README):
-    RPA_BROWSER_TOKEN="$(sed -n 's/^BROWSER_TOKEN=//p' .env)" docker compose exec -e RPA_BROWSER_TOKEN n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --browser-url ws://browser:3000/ --sample-site
-  A real site, from anywhere, with an n8n API key and RPA_BROWSER_TOKEN set (the Kubernetes and Amazon ECS guides):
-    npx n8n-nodes-rpa@<version> setup --url <n8n address> --browser-url <ws-url> --site-login "RPA Site Login account"
-  Desktop bots through RPA Control, in the compose stack (the desktop bot guide):
-    docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --control https://rpa.example.com --control-key-file /tmp/rpa-control.key --control-ca-file /tmp/rpa-ca.pem --control-pool erp
+  Examples, after the way you start this command (the README and the guides show it for each kind of install):
+    setup --browser-url ws://browser:3000/ --sample-site          the sample site of the compose stack
+    setup --url <n8n address> --browser-url <ws-url> --site-login <name>          a site of your own
+    setup --control <url> --control-key-file <file> --control-pool <name>          desktop bots through RPA Control
 
   --url <address>        n8n's address (default http://localhost:5678). http:// only on this machine.
   --browser-url <ws-url> the browser service for browser bots: creates the RPA Browser credential, with the token from
