@@ -20,6 +20,8 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - RPA: Operations has a new setting, **Pools that follow demand**: the pools whose machines are powered off on
   purpose. Their machines are not mailed when they go offline or come back, and every other check stays. It is empty by
   default.
+- Docs: a Scaling guide (`docs/guides/scaling.md`): what scales and what waits, the browser service on demand, and how
+  a pool of Windows machines follows demand by powering machines on and off, with a drain before each stop.
 - Docs: an install of RPA Control for work queues alone, with no Windows machine, and with its database on the
   PostgreSQL server n8n already uses. RPA Control is described as the control service: it holds the work queues and
   connects the Windows machines.
