@@ -293,6 +293,27 @@ host (**Options → Also Allow These Sites**, the Allowed Hosts of the run) to r
   Redis Cluster is not supported: Run Steps fails closed (an error item, no login). If Redis fails exactly while a trip
   is recorded, at most one more login can happen before the next failed login trips it again.
 
+### Workers and long runs
+
+An RPA run holds one execution slot of an n8n worker from its start to its end, also while it waits for a free browser
+session or machine. These n8n settings matter for runs that last minutes.
+
+- **Shutdown time.** A worker that is stopped (a rollout, a scale-in, a node drain) waits for its running executions
+  for `N8N_GRACEFUL_SHUTDOWN_TIMEOUT` seconds, 30 by default, and then exits with them still active. A run cut off this
+  way may have done part of its work. Set the timeout on the workers above the longest run you allow: its wait for a
+  free session or machine plus its **Max Seconds**. On Kubernetes, set the worker pods'
+  `terminationGracePeriodSeconds` above that value too, or Kubernetes ends the pod first.
+- **Concurrency.** A worker runs up to 10 executions at once by default (`n8n worker --concurrency`, or
+  `N8N_CONCURRENCY_PRODUCTION_LIMIT` when it is set). Workers times concurrency is how many RPA runs can be in flight.
+  When that is more than the browser sessions or machines you have, the runs above it wait inside their worker's slot
+  for as long as the wait option allows, and then fail `busy` with nothing written.
+- **More workers do not add sessions.** If your n8n adds workers when its queue grows, the new workers start more RPA
+  runs, and those wait for the same sessions or machines. Bound the runs in flight with a
+  [work queue](../guides/long-work.md), with Items at Once at or below the sessions or machines you have, and let the
+  browser service scale on its own figure ([Kubernetes](../deploy/kubernetes.md), [Amazon ECS](../deploy/aws-ecs.md)).
+- **Execution timeout.** If you set `EXECUTIONS_TIMEOUT`, keep it above the same longest run. n8n cancels an execution
+  that passes it.
+
 ### Redis Sentinel
 
 For a Redis that fails over, set the RPA Redis credential's **Connection Type** to **Redis Sentinel**:
