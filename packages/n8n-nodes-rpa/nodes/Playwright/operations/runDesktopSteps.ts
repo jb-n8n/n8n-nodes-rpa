@@ -51,12 +51,17 @@ async function controlInput(ctx: NodeContext, i: number, connection: Extract<Des
 /** The run reported that no write step ran, and its outcome is known (the connection did not end during the run). */
 const noWrite = (r: DesktopTaskResult): boolean => r.submitted !== true && r.outcomeUnknown !== true;
 
-/** Through RPA Control: the machine and channel of the run, RPA Control's error code, and whether the outcome is unknown. */
+/**
+ * Through RPA Control: the machine and channel of the run, RPA Control's error code, and whether the outcome is unknown.
+ * No free machine within the wait also gives `cause: 'no_free_machine'`, the field a browser run refused for want of a
+ * session fills with no_free_session (controlError stays: existing workflows read it).
+ */
 function controlFacts(r: DesktopTaskResult): IDataObject {
   return {
     ...(r.machine !== undefined ? { machine: r.machine } : {}),
     ...(r.channel !== undefined ? { channel: r.channel } : {}),
     ...(r.controlError !== undefined ? { controlError: r.controlError } : {}),
+    ...(r.controlError === 'no_free_machine' ? { cause: 'no_free_machine' } : {}),
     ...(r.outcomeUnknown ? { outcomeUnknown: true } : {}),
   };
 }

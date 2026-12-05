@@ -121,8 +121,8 @@ Zip the project folder (the one with `project.json`), or pick one `.xaml` workfl
 
   A Set Transaction Status in a Catch branch is not imported, like the rest of the branch, so a failed run stops without
   completing its item, which goes to review when its lock runs out. To send failures back, connect **Run steps**'
-  error output to a **Complete Queue Item** set to **System Failure**. The `queue-work-items` pattern shows the whole
-  shape ([Workflow patterns](../../AGENTS.md#workflow-patterns)).
+  error output to a **Complete Queue Item** set to **System Failure**. The `queue-work-items` pattern (desktop steps) and the
+  `queue-work-items-browser` pattern (browser steps) show the whole shape ([Workflow patterns](../../AGENTS.md#workflow-patterns)).
 
 **What is left out, and reported:** the browser's Get Text, Extract Data and Extract Table Data (write an `extract` or
 `extractTable` step), Orchestrator

@@ -97,7 +97,7 @@ on the leader at most (8,000 machines in 72 s).
   the leader, and each run went on through the new leader without a step done twice. Section 8 of the Kubernetes guide
   has the same with one machine ([Two replicas](../install/rpa-control-kubernetes.md#8-two-replicas)).
 - **A run that waits for a free machine holds an n8n worker slot for as long as it waits.** The RPA node waits inside
-  its execution, up to Wait for a Free Machine (300 s by default, 3,600 s at most). Size n8n's workers and their
+  its execution, up to Wait for a Free Machine (300 s by default; the wait and the run together last at most 600 s). Size n8n's workers and their
   concurrency for the runs that wait as well as the runs that run.
 - **One replica serves at a time, so a second replica adds availability and no capacity.** The replica that does not
   lead answers everything but `/healthz` and `/metrics` with `503 not_leader`. Size the leader for the whole fleet.

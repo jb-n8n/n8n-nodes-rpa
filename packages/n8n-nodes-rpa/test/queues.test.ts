@@ -5,9 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IDataObject, INodeExecutionData } from 'n8n-workflow';
 import { DISPATCH } from '../nodes/Playwright/Playwright.node.js';
 import { loadControlProtocol, RPA_CONTROL_LEADER_WAIT_MS, rpaControlConfig } from '../nodes/Playwright/control.js';
-import { PAYLOAD_HINT, QUEUE_OPERATIONS, queueProperties, SUBMITTED_DEFAULT, SUBMITTED_RULE, COMPLETE_EVERY_ITEM, type QueueOperation } from '../nodes/Playwright/description/queues.js';
+import { MAX_DEFERRALS_FIELD, PAYLOAD_HINT, QUEUE_OPERATIONS, queueProperties, SUBMITTED_DEFAULT, SUBMITTED_RULE, COMPLETE_EVERY_ITEM, type QueueOperation } from '../nodes/Playwright/description/queues.js';
 import {
-  executeQueueOperation, NO_ITEM_ID, NO_LOCK_TOKEN, OUTCOME_UNKNOWN_QUEUE_GUIDANCE, QUEUES_NEED_CONTROL_CREDENTIAL,
+  executeQueueOperation, MAX_DEFERRALS_IGNORED, NO_ITEM_ID, NO_LOCK_TOKEN, OUTCOME_UNKNOWN_QUEUE_GUIDANCE, QUEUES_NEED_CONTROL_CREDENTIAL,
 } from '../nodes/Playwright/operations/queues.js';
 import {
   completeQueueItem, deferQueueItem, extendQueueItem, LOCK_LOST_QUEUE_GUIDANCE, lockLost, QUEUE_NODE_CODES, QUEUE_RESEND_TRIES, QueueError, watcherOf, type QueueClient,
@@ -197,6 +197,14 @@ describe('Get Next Queue Item', () => {
       { id: 'a1', queue: 'invoices', reference: 'INV-a1', attempt: 1, lockToken: 'tok_a1', lockedUntil: at('2026-12-03T10:15:00Z'), lockSeconds: 900, payload: { invoice: 'INV-a1', amount: 12.5 } },
       { id: 'a2', queue: 'invoices', reference: null, attempt: 2, lockToken: 'tok_a2', lockedUntil: at('2026-12-03T10:15:00Z'), lockSeconds: 900, payload: { invoice: 'INV-a2', amount: 12.5 } },
     ]);
+  });
+
+  it('an item\'s deferrals come out after its attempt, as RPA Control sends them; an RPA Control older than the count sends none', async () => {
+    const c = await control(() => ok({ items: [claimed('d1', { deferrals: 30 }), claimed('d2', { deferrals: 0 }), claimed('d3')] }));
+    const [out] = await run('getNextQueueItem', c, newClientKey(), { queue: 'invoices', maxItems: 3 });
+    expect(out.map((o) => o.json.deferrals)).toEqual([30, 0, undefined]);
+    expect(Object.keys(out[0].json).slice(0, 5)).toEqual(['id', 'queue', 'reference', 'attempt', 'deferrals']);
+    expect(out[2].json).not.toHaveProperty('deferrals');
   });
 
   it('an empty queue gives no item', async () => {
@@ -461,12 +469,12 @@ describe('Extend Queue Item Lock and Defer Queue Item', () => {
   });
 
   it('Defer sends the lock token and the time in UTC, and is sent once', async () => {
-    const c = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferUntil: at('2026-12-10T09:00:00Z') }));
+    const c = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 1, deferUntil: at('2026-12-10T09:00:00Z') }));
     const [out] = await run('deferQueueItem', c, newClientKey(), { ...held, deferUntil: '2026-12-10T10:00:00+01:00' });
     const protocol = await loadControlProtocol();
     expect(c.seen[0].path).toBe(`/v1/items/${ITEM}/defer`);
     expect(protocol.queue.parseDefer(c.seen[0].text)).toEqual({ lockToken: TOKEN, until: '2026-12-10T09:00:00.000Z' });
-    expect(out[0].json).toMatchObject({ status: 'deferred', deferUntil: at('2026-12-10T09:00:00Z') });
+    expect(out[0].json).toMatchObject({ status: 'deferred', deferrals: 1, deferUntil: at('2026-12-10T09:00:00Z') });
 
     const lost = await control(() => 'drop');
     const [items] = await run('deferQueueItem', lost, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z' }, { continueOnFail: true });
@@ -478,6 +486,51 @@ describe('Extend Queue Item Lock and Defer Queue Item', () => {
     const c = await control(() => ok({}));
     await expect(run('deferQueueItem', c, newClientKey(), { ...held, deferUntil: 'next week' })).rejects.toThrow('Defer Until must be a date and time.');
     expect(c.seen).toEqual([]);
+  });
+
+  it('Send to Review After (Deferrals): sent as maxDeferrals; the output says what RPA Control did, deferred or review', async () => {
+    const field = queueProperties.find((p) => p.name === 'maxDeferrals')!;
+    expect(field).toMatchObject({ displayName: 'Send to Review After (Deferrals)', type: 'number', default: 0, typeOptions: { minValue: 0, maxValue: MAX_DEFERRALS_FIELD, numberPrecision: 0 } });
+    expect(field.displayOptions).toEqual({ show: { operation: ['deferQueueItem'] } });
+    const protocol = await loadControlProtocol();
+    expect(MAX_DEFERRALS_FIELD).toBe(protocol.queue.limits.maxDeferrals);
+    // Below the limit: deferred.
+    const deferred = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 4, deferUntil: at('2026-12-10T09:00:00Z') }));
+    const [first] = await run('deferQueueItem', deferred, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: 30 });
+    expect(protocol.queue.parseDefer(deferred.seen[0].text)).toEqual({ lockToken: TOKEN, until: '2026-12-10T09:00:00.000Z', maxDeferrals: 30 });
+    expect(first[0].json).toEqual({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 4, deferUntil: at('2026-12-10T09:00:00Z') });
+    // At the limit: RPA Control put it in review, and the output says so; nothing fails.
+    const review = await control(() => ok({ id: ITEM, status: 'review', attempt: 0, deferrals: 30 }));
+    const [second] = await run('deferQueueItem', review, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: 30 });
+    expect(second[0].json).toEqual({ id: ITEM, status: 'review', attempt: 0, deferrals: 30 });
+    // 0 or empty: never, and no field is sent.
+    for (const never of [0, '']) {
+      const c = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 31, deferUntil: at('2026-12-10T09:00:00Z') }));
+      await run('deferQueueItem', c, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: never });
+      expect(JSON.parse(c.seen[0].text)).not.toHaveProperty('maxDeferrals');
+    }
+    // Out of range: refused before anything is sent.
+    for (const bad of [-1, MAX_DEFERRALS_FIELD + 1, 'many']) {
+      const c = await control(() => ok({}));
+      await expect(run('deferQueueItem', c, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: bad }))
+        .rejects.toThrow('Send to Review After (Deferrals) must be a whole number from 0 (never) to 10,000.');
+      expect(c.seen).toEqual([]);
+    }
+  });
+
+  it('Send to Review After with an RPA Control older than the field: it deferred the item and ignored the field, and the node says to update RPA Control', async () => {
+    // An older RPA Control ignores a field it does not know (its parser reads lockToken and until only), and its answer
+    // has no deferrals: it is older than the count too.
+    const old = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferUntil: at('2026-12-10T09:00:00Z') }));
+    await expect(run('deferQueueItem', old, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: 30 })).rejects.toThrow(MAX_DEFERRALS_IGNORED(ITEM));
+    expect(old.seen).toHaveLength(1);
+    expect(MAX_DEFERRALS_IGNORED(ITEM)).toBe(
+      `RPA Control deferred queue item ${ITEM} but does not know Send to Review After (Deferrals): it is older than this node, so it will defer the item however often it is refused and never send it to review. Update RPA Control to the version of this node's package to use this field, or set the field to 0.`,
+    );
+    // Without the field, the same answer is a plain defer.
+    const plain = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferUntil: at('2026-12-10T09:00:00Z') }));
+    const [out] = await run('deferQueueItem', plain, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z' });
+    expect(out[0].json).toEqual({ id: ITEM, status: 'deferred', attempt: 0, deferUntil: at('2026-12-10T09:00:00Z') });
   });
 });
 

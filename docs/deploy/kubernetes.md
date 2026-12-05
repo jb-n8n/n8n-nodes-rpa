@@ -162,7 +162,7 @@ To set the credential up by hand instead: **+ → New credential → RPA Browser
    | `Could not connect to the browser server at ...` or a timeout | The NetworkPolicy doesn't admit the pod that ran it (section 5), or the service isn't Ready. |
    | `... refused the token ...` | The credential's token doesn't match the Secret, or the pods haven't restarted since a rotation. |
    | `The browser server is version X but this node needs Y` | Image and node package versions differ (section 3). |
-   | `... had no free browser session for 60 s ...` | Every session was busy for the engine's whole 60 s wait: add capacity (section 8). |
+   | `busy: No browser session of the browser service at ... was free within the wait of 300 s (no_free_session).` | Every session was in use for the run's whole **Wait for a Free Browser Session**: add capacity (section 8), or check that the scaler adds pods (section 10). |
    | A navigation timeout or a DNS error on the page | The browser's egress: `allowed_egress_cidrs`, `egress_except_cidrs`, or DNS (NodeLocal DNSCache, section 9). The examples set `egress_except_cidrs` from the VPC's and the cluster's ranges (`vpc_cidrs` in `eks-attach`). |
 
 2. **Hello world.** Open **RPA example: Hello world**, pick the credentials and run it. It takes a screenshot and extracts a table, as in step 4 of the [browser bot guide](../guides/browser-bot.md#4-run-it). Its second node, **Extract the sandbox table**, reads `http://sandbox:8080`, the repository's compose sandbox, which your cluster doesn't have: point it at a table on a page of your own, or remove it.
@@ -176,7 +176,7 @@ Every RPA run holds one browser session from its first step to its last, and eac
   - Hold 4 sessions on one pod with real workflows (or the load test in section 10) and watch `kubectl top pod` or your dashboards. Memory is usually the limit. Keep the peak under about 75 % of the limit; if it goes over, lower `sessionsPerReplica` or raise memory.
   - CPU peaks while pages load. Keep the CPU request at about what 4 loading pages use, so the scheduler places pods where they fit.
 - **`/tmp`** (`tmpVolume.sizeLimit`, 2Gi) holds Chromium's profiles, downloads and caches. A pod that writes more than the limit is **evicted at once, with no drain**, and its sessions end. Raise it for runs that download large files. With `tmpVolume.medium: Memory` it counts against the memory limit.
-- **Capacity on both sides.** Total sessions = `autoscaling.max × sessionsPerReplica` (40 by default). n8n can start at most `workers × worker concurrency` RPA runs at once; keep that at or below the browser's capacity. A run that finds every session busy waits up to 60 s, then fails `browser_unavailable` ("no free browser session"), so excess runs fail rather than hang.
+- **Capacity on both sides.** Total sessions = `autoscaling.max × sessionsPerReplica` (40 by default). n8n can start at most `workers × worker concurrency` RPA runs at once; keep that at or below the browser's capacity. A run that finds every session in use waits up to **Options → Wait for a Free Browser Session** (300 s unless set, at most 600), asking again about every second, then fails `busy` (`no_free_session`) with nothing written, so excess runs fail rather than hang. The wait comes before the run's **Max Seconds**, and a run that waits holds its n8n worker slot.
 - **Nodes.** Browser pods need room on your nodes at `autoscaling.max`: 10 pods at the default 2 vCPU request is 20 vCPU. In the managed example they share n8n's node group; raise its `node_max` together with `browser_max_replicas` (its README shows the arithmetic).
 - **Drain time** (`drainSeconds`, 600) should cover your longest run. It sets the grace period (`drainSeconds + 30`).
 
@@ -213,6 +213,12 @@ Every RPA run holds one browser session from its first step to its last, and eac
 | `keda` | Default once a Prometheus is set (`autoscaling.prometheus.serverAddress` in the chart, `autoscaling.prometheus_server` in the module) | Session utilisation: `sum(active) / sum(capacity)` over this release's pods that aren't draining, target 0.7 |
 | `hpa-cpu` | Default without Prometheus | CPU at 70 % of the request |
 | `none` | Fixed size | `replicas` (in the module, `autoscaling.min`) |
+
+**Runs that wait for a new pod.** With room on the nodes, a new pod usually serves within a few minutes of the
+release filling up (KEDA polls every 15 s, then the pod starts and turns Ready). The default **Options → Wait for a
+Free Browser Session** of 300 s covers that, so runs that meet a full release wait for the new pod instead of failing
+`busy`. When the cluster must add a node first, the scale-out takes longer: raise the wait, up to 600 s, on the nodes
+that may meet it.
 
 The chart runs at least two pods by default (`replicas: 2`, `autoscaling.min: 2`). The `k8s-browser` module and the
 examples default to one (`autoscaling.min = 1`, `min_replicas`, `browser_min_replicas`): set 2 so that a pod that

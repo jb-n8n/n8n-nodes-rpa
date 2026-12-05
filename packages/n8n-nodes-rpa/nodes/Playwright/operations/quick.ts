@@ -10,7 +10,7 @@ import { runOne, type RunOneResult } from '../execute.js';
 import { configErrorItem, failureItem } from '../output.js';
 import { checkFillForm } from '../policy.js';
 import { executionPolicy } from '../policy-gate.js';
-import { browserEndpoint, checkMaxItems, errorMessage, isObject, readCommonOptions, refuseCdpDownload, type CommonOptions } from './common.js';
+import { browserEndpoint, checkMaxItems, errorMessage, isObject, readCommonOptions, readSessionWaitMs, refuseCdpDownload, type CommonOptions } from './common.js';
 import { compileGetPage, getPageOutput } from './quick/getPage.js';
 import { compilePdf, pdfOutput } from './quick/pdf.js';
 import { compileDownload, downloadOutput } from './quick/download.js';
@@ -137,7 +137,7 @@ async function runQuickItem(ctx: NodeContext, engine: Engine, op: QuickOp, i: nu
     params = readQuickParams(ctx, i, op);
     compiled = compileQuickOp(op, params);
     common = readCommonOptions(ctx, i);
-    endpoint = await browserEndpoint(ctx, i);
+    endpoint = { ...(await browserEndpoint(ctx, i)), sessionWaitMs: readSessionWaitMs(ctx, i) };
     refuseCdpDownload(engine, endpoint, op === 'download');
   } catch (error) {
     return configFailed(ctx, error, i, paired);

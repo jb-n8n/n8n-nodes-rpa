@@ -220,7 +220,7 @@ describe('Run Steps and Sign Steps fields', () => {
     // Filtered to the entries shown for Run Steps or Sign Steps, so the quick-operation options do not change this list.
     const forRunOrSign = optionEntries.filter((o) => (o.displayOptions?.show?.['/operation'] ?? []).some((op) => op === 'runSteps' || op === 'signSteps'));
     expect(forRunOrSign.map((o) => o.name)).toEqual([
-      'timeout', 'maxSeconds', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'idPattern', 'totalPattern', 'requiredFields', 'emptyPattern',
+      'timeout', 'maxSeconds', 'waitForSession', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'idPattern', 'totalPattern', 'requiredFields', 'emptyPattern',
       'variables', 'name', 'expectedVersion', 'allowUnsignedWrites', 'deliverUnconfirmed', 'maxActions', 'maxTokens', 'showModelScreenshots', 'repairResetKey', 'codeWorkflowId', 'codeTimeout', 'breakerResetKey',
       'saveTrace', 'maxItems',
     ]);
@@ -228,6 +228,12 @@ describe('Run Steps and Sign Steps fields', () => {
     expect(option('maxItems').displayOptions?.show).toEqual({ '/operation': ALL_OPERATIONS }); // every operation, quick ones included
     expect(option('timeout')).toMatchObject({ displayName: 'Timeout (Seconds)', default: 30 });
     expect(option('maxSeconds')).toMatchObject({ default: 180, typeOptions: { minValue: 10, maxValue: 600 } });
+    expect(option('waitForSession')).toMatchObject({
+      displayName: 'Wait for a Free Browser Session (Seconds)', type: 'number', default: 300, typeOptions: { minValue: 0, maxValue: 600, numberPrecision: 0 },
+    });
+    expect(option('waitForSession').description).toBe(
+      'How long the run waits when every session of the browser service is in use, at most 600 seconds. 0 means one try and no waiting. If none is free by then, nothing runs and the item fails with no_free_session. Max Seconds starts once the run has a session.',
+    );
     expect(option('viewport')).toMatchObject({ type: 'fixedCollection', default: { size: { width: 1280, height: 800 } } });
     expect(option('allowedHosts').displayName).toBe('Also Allow These Sites');
     expect(option('totalPattern').displayName).toBe('Stated Total Pattern (Regex)');
@@ -242,6 +248,16 @@ describe('Run Steps and Sign Steps fields', () => {
     expect(option('showModelScreenshots').description).toContain('Must be set directly, not with an expression.');
     expect(option('saveTrace')).toMatchObject({ displayName: 'Debug Trace', default: 'onFailure' });
     expect(option('maxItems')).toMatchObject({ default: 100, typeOptions: { minValue: 1 } });
+  });
+  it('Wait for a Free Browser Session shows for Run Steps with browser steps and for the quick operations, never for desktop steps, Import Steps or Sign Steps', () => {
+    const entry = option('waitForSession');
+    const shown = (root: INodeParameters) => NodeHelpers.displayParameter({}, entry, { typeVersion: 2 }, d, root);
+    for (const op of [...QUICK_OPERATIONS, 'runSteps']) expect(shown({ operation: op }), op).toBe(true);
+    expect(shown({ operation: 'runSteps', runsOn: 'browser' })).toBe(true);
+    expect(shown({ operation: 'runSteps', runsOn: 'browserAndDesktop' })).toBe(true);
+    expect(shown({ operation: 'runSteps', runsOn: 'desktop' })).toBe(false);
+    // Import Steps keeps the engine's 60 s: a person waits at its form.
+    for (const op of ['importSteps', 'signSteps']) expect(shown({ operation: op, runsOn: 'browser' }), op).toBe(false);
   });
   it('ID Pattern carries its description text verbatim', () => {
     expect(option('idPattern')).toBe(ID_PATTERN_OPTION);
@@ -402,14 +418,14 @@ describe('Desktop Connection: how desktop steps reach a Windows machine', () => 
     expect((field('desktopConnection').options as INodePropertyOptions[]).map((o) => [o.name, o.value])).toEqual([['Direct', 'direct'], ['Through RPA Control', 'control']]);
   });
 
-  it('Machine or Pool and the name are typed in; Wait for a Free Machine is 300 seconds unless set, at most 3,600', () => {
+  it('Machine or Pool and the name are typed in; Wait for a Free Machine is 300 seconds unless set, at most 3,600, and says the wait and the run last 600 seconds at most', () => {
     expect(field('controlTarget')).toMatchObject({ displayName: 'Machine or Pool', type: 'options', default: 'pool', noDataExpression: true });
     expect((field('controlTarget').options as INodePropertyOptions[]).map((o) => [o.name, o.value])).toEqual([['A Pool', 'pool'], ['One Machine', 'machine']]);
     expect(field('pool')).toMatchObject({ displayName: 'Pool Name', type: 'string', default: '', required: true, noDataExpression: true });
     expect(field('machine')).toMatchObject({ displayName: 'Machine Name', type: 'string', default: '', required: true, noDataExpression: true });
     expect(field('waitForMachine')).toMatchObject({ displayName: 'Wait for a Free Machine (Seconds)', type: 'number', default: 300, typeOptions: { minValue: 0, maxValue: 3600, numberPrecision: 0 } });
     expect(field('waitForMachine').description).toBe(
-      'How long the run waits when every machine it may use is busy, at most 3,600 seconds. If none is free by then, nothing runs and the item fails with no_free_machine. The steps still get Options → Max Seconds after the wait, within 10 minutes in all.',
+      'How long the run waits when every machine it may use is busy. If none is free by then, nothing runs and the item fails with no_free_machine. The wait and the run together last at most 600 seconds, whatever this field says (it takes up to 3,600): the steps get Options → Max Seconds after the wait, or what is left of the 600 seconds when that is less.',
     );
   });
 

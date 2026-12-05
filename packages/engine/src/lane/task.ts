@@ -1,7 +1,6 @@
 import { agentLane, finishLane } from './agent-lane.js';
 import type { ChatMessage, ChatModel } from '../agent/model.js';
 import type { Session } from '../browser/session.js';
-import { PolicyError } from '../steps/errors.js';
 import { lastCodeWindowOf } from '../steps/handlers/auth.js';
 import { extractsFields } from '../compile/compile.js';
 import type { FileEvidence, Proposal } from '../proposal/proposal.js';
@@ -21,7 +20,7 @@ import type {
   StepOutput, Violation,
 } from '../types.js';
 import {
-  CANCELLED, codeSettings, laneFailure, laneMasker, openLaneRuntime, startScriptLane, takesCodeFromWorkflow, traceOn,
+  CANCELLED, codeSettings, laneFailure, laneMasker, openFailure, openLaneRuntime, startScriptLane, takesCodeFromWorkflow, traceOn,
   type LaneFailure, type LaneRuntime, type LaneSuccess,
 } from './script-lane.js';
 import { openStartPage, startPageFailure } from './start-page.js';
@@ -375,7 +374,8 @@ async function firstRun(input: TaskInput, repair: RepairInput, t0: number, kind:
     });
   } catch (err) {
     if (input.signal?.aborted) return fail('incomplete', CANCELLED);
-    return fail(err instanceof PolicyError ? 'policy_violation' : 'browser_unavailable', (err as Error).message);
+    const { code, ...cause } = openFailure(err);
+    return { ...fail(code, (err as Error).message), ...cause };
   }
   try {
     const { session } = runtime;

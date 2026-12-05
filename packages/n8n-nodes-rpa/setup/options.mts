@@ -222,6 +222,8 @@ export const WORKFLOW_NEW_USAGE = [
   '                                                    the same reference',
   '                           queue-work-items         one desktop bot that works the queue item by item and completes',
   '                                                    each one: done, a business failure or a system failure',
+  '                           queue-work-items-browser one browser bot that works the queue item by item and completes',
+  '                                                    each one: done, a business failure or a system failure',
   "  --bot <name>           the name the bot's steps were imported under (letters and digits of any script, spaces and _ . -).",
   '  --format code|json     Workflow SDK code (the default) or workflow JSON.',
   '  --out <file>           write it to this new file (never over one) instead of printing it.',

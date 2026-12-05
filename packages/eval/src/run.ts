@@ -14,6 +14,8 @@ export { TOTAL_PATTERN } from './fixtures.js';
 /** Run Steps defaults: Timeout 30 s, Max Seconds 180, Viewport 1280 × 800, Max Agent Actions 40, Max LLM Tokens 200,000. */
 export const RUN_STEPS_DEFAULTS = {
   defaultStepTimeoutMs: 30_000, budgetMs: 180_000, viewport: { width: 1280, height: 800 }, agentBudget: { maxActions: 40, maxTokens: 200_000 },
+  // Options → Wait for a Free Browser Session: the node sends its default with every browser endpoint.
+  sessionWaitMs: 300_000,
 } as const;
 
 export interface SignedSteps { steps: unknown; version: number; signature: string; approvedBy: string }
@@ -34,7 +36,7 @@ export function runStepsInput(
     },
     policy: { ...policyFor(portal), writeMode: 'fatal' },
     secrets: SECRETS,
-    endpoint: LOCAL,
+    endpoint: { ...LOCAL, sessionWaitMs: RUN_STEPS_DEFAULTS.sessionWaitMs },
     output: { ...OUTPUT },
     vars: {},
     budgetMs: RUN_STEPS_DEFAULTS.budgetMs,
