@@ -260,20 +260,18 @@ describe('Run Steps and Sign Steps fields', () => {
     // Import Steps keeps the engine's 60 s: a person waits at its form.
     for (const op of ['importSteps', 'signSteps']) expect(shown({ operation: op, runsOn: 'browser' }), op).toBe(false);
   });
-  it('on desktop, a Run Steps node offers exactly the options a desktop run reads or Import Steps passes on, in version 1 and version 2; every other Runs On offers what it did', () => {
+  it('on desktop, a Run Steps node offers exactly the options a desktop run reads, in version 1 and version 2; every other Runs On offers what it did, and Import Steps what it passes on', () => {
     // As n8n shows the Options of a stored node of each version: by its parameters as a run sees them (defaults filled in).
+    // An option of two entries (one for Run Steps, one for Import Steps) is offered once: the two never show together.
     const offered = (parameters: INodeParameters, typeVersion: number): string[] => {
       const stored: INode = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion, position: [0, 0], parameters: { operation: 'runSteps', ...parameters } };
       const root = runParameters(stored);
-      return [...new Set(optionEntries.filter((o) => NodeHelpers.displayParameter({}, o, stored, d, root)).map((o) => o.name))];
+      const names = optionEntries.filter((o) => NodeHelpers.displayParameter({}, o, stored, d, root)).map((o) => o.name);
+      expect(names, 'each option once').toEqual([...new Set(names)]);
+      return names;
     };
-    // Also Allow These Sites, Allow Private Network, One-Time Code Workflow and Code Timeout stay: one field each, and a
-    // desktop Import Steps still writes them into the workflow file's browser Run steps.
-    const DESKTOP = ['timeout', 'maxSeconds', 'allowedHosts', 'allowPrivateNetwork', 'variables', 'name', 'expectedVersion', 'allowUnsignedWrites', 'codeWorkflowId', 'codeTimeout', 'maxItems'];
-    const DESKTOP_AI_REPAIR = [
-      'timeout', 'maxSeconds', 'allowedHosts', 'allowPrivateNetwork', 'variables', 'name', 'expectedVersion', 'allowUnsignedWrites', 'maxActions', 'maxTokens', 'showModelScreenshots', 'repairResetKey',
-      'codeWorkflowId', 'codeTimeout', 'maxItems',
-    ];
+    const DESKTOP = ['timeout', 'maxSeconds', 'variables', 'name', 'expectedVersion', 'allowUnsignedWrites', 'maxItems'];
+    const DESKTOP_AI_REPAIR = ['timeout', 'maxSeconds', 'variables', 'name', 'expectedVersion', 'allowUnsignedWrites', 'maxActions', 'maxTokens', 'showModelScreenshots', 'repairResetKey', 'maxItems'];
     const IMPORT = [
       'timeout', 'maxSeconds', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'variables', 'codeWorkflowId', 'codeTimeout', 'approvedStepsWorkflowId', 'version', 'tryOnly', 'signInsPerHour',
       'approvedBeforeHandOver', 'importFormName', 'importFormAddress', 'handOverAccounts', 'handOverPool', 'breakerResetKey', 'saveTrace', 'maxItems',
@@ -286,13 +284,17 @@ describe('Run Steps and Sign Steps fields', () => {
     for (const v of [1, 2]) {
       expect(offered({ runsOn: 'desktop' }, v), `version ${v}`).toEqual(DESKTOP);
       expect(offered({ runsOn: 'desktop', aiRepair: true }, v), `version ${v}`).toEqual(DESKTOP_AI_REPAIR);
+      // Steps From → An Approved Bot also hides Name, Expected Version and Allow Unsigned Writes.
+      expect(offered({ runsOn: 'desktop', stepsFrom: 'approved' }, v), `version ${v}`).toEqual(['timeout', 'maxSeconds', 'variables', 'maxItems']);
       expect(offered({ runsOn: 'browserAndDesktop', aiRepair: true }, v), `version ${v}`).toEqual(EVERY);
       // Runs On set by an expression (only a hand-written file holds one) hides nothing, as for the credential slots.
       expect(offered({ runsOn: '={{ "desktop" }}', aiRepair: true }, v), `version ${v}`).toEqual(EVERY);
       // A browser: everything but the desktop repair's screenshots, as before.
       expect(offered({ runsOn: 'browser', aiRepair: true }, v), `version ${v}`).toEqual(EVERY.filter((n) => n !== 'showModelScreenshots'));
       // Import Steps shares Runs On: on desktop it never adopts nor tries a step list (no browser, no Site Login) and writes
-      // none of Viewport, Login Breaker Reset Key and Debug Trace into the workflow file, so they go there too.
+      // none of Viewport, Login Breaker Reset Key and Debug Trace into the workflow file, so they go there too. Also Allow
+      // These Sites, Allow Private Network, One-Time Code Workflow and Code Timeout stay: a desktop import writes them into
+      // the workflow file's browser Run steps.
       expect(offered({ operation: 'importSteps', runsOn: 'browserAndDesktop' }, v), `version ${v}`).toEqual(IMPORT);
       expect(offered({ operation: 'importSteps', runsOn: 'desktop' }, v), `version ${v}`).toEqual(IMPORT.filter((n) => !['viewport', 'breakerResetKey', 'saveTrace'].includes(n)));
     }
@@ -301,6 +303,28 @@ describe('Run Steps and Sign Steps fields', () => {
     expect(offered({ aiRepair: true }, 2)).toEqual(EVERY.filter((n) => n !== 'showModelScreenshots'));
     // The quick operations have no Runs On: a value left in a hand-written file hides none of theirs.
     expect(offered({ operation: 'extract', runsOn: 'desktop' }, 2)).toEqual(offered({ operation: 'extract' }, 2));
+  });
+  it("n8n keeps a saved Also Allow These Sites, Allow Private Network, One-Time Code Workflow and Code Timeout for a browser Run Steps node and for Import Steps, and leaves them out for a desktop Run Steps node", () => {
+    const FOUR = { allowedHosts: 'cdn.example.com', allowPrivateNetwork: true, codeWorkflowId: { __rl: true, mode: 'id', value: 'wf-code-1' }, codeTimeout: 45 };
+    const saved = (operation: string, runsOn: string): INodeParameters => ({ operation, runsOn, options: { ...FOUR, maxSeconds: 90 } });
+    // n8n's getNodeParameters as the Workflow constructor calls it before a run (defaults filled in), and as the editor
+    // saves a node (without defaults): the Options it keeps.
+    const kept = (parameters: INodeParameters, typeVersion: number, returnDefaults: boolean): INodeParameters => {
+      const n: INode = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion, position: [0, 0], parameters };
+      return NodeHelpers.getNodeParameters(d.properties, parameters, returnDefaults, false, n, d)!.options as INodeParameters;
+    };
+    for (const v of [1, 2]) {
+      for (const returnDefaults of [true, false]) {
+        const at = `version ${v}, ${returnDefaults ? 'run' : 'save'}`;
+        for (const [operation, runsOn] of [['runSteps', 'browser'], ['runSteps', 'browserAndDesktop'], ['importSteps', 'desktop'], ['importSteps', 'browser'], ['importSteps', 'browserAndDesktop']]) {
+          expect(kept(saved(operation, runsOn), v, returnDefaults), `${operation} ${runsOn}, ${at}`).toEqual({ ...FOUR, maxSeconds: 90 });
+        }
+        // A desktop Run Steps node: the four are left out, the options a desktop run reads stay.
+        expect(kept(saved('runSteps', 'desktop'), v, returnDefaults), at).toEqual({ maxSeconds: 90 });
+        // Runs On set by an expression hides nothing.
+        expect(kept(saved('runSteps', '={{ "desktop" }}'), v, returnDefaults), at).toEqual({ ...FOUR, maxSeconds: 90 });
+      }
+    }
   });
   it('ID Pattern carries its description text verbatim', () => {
     expect(option('idPattern')).toBe(ID_PATTERN_OPTION);
@@ -325,7 +349,7 @@ describe('Run Steps and Sign Steps fields', () => {
     );
     // It sits after the One-Time Code Workflow and its timeout, the other workflow Import Steps hands on.
     const names = optionEntries.map((o) => o.name);
-    expect(names.indexOf('approvedStepsWorkflowId')).toBe(names.indexOf('codeTimeout') + 1);
+    expect(names.indexOf('approvedStepsWorkflowId')).toBe(names.lastIndexOf('codeTimeout') + 1);
   });
   it('the options a new user sets say the common case first: Start URL, Variables, Login Breaker Reset Key', () => {
     expect(field('startUrl').description).toBe(

@@ -8,7 +8,7 @@ import type { Engine } from '../engine.js';
 import { executionPolicy, secretCredential } from '../policy-gate.js';
 import { acceptHmacUntilFor, checkSigningRequired, trustedKeysFor, type PolicyState } from '../policy.js';
 import { instanceKeyPems, plainBotName, STEP_VERIFY_CREDENTIAL, stepVerifyConfig } from '../step-credentials.js';
-import { FROM_APPROVED_BOT, NO_APPROVED_VERSION, readStepsFrom, type ApprovedBot } from './approvedBot.js';
+import { FROM_APPROVED_BOT, NO_APPROVED_VERSION, readStepsFrom, STEPS_FROM, type ApprovedBot } from './approvedBot.js';
 import { codeWorkflowOptions } from './codeWorkflow.js';
 import {
   asBoolean, asNumber, asString, clamp, credentialId, errorMessage, field, isExpressionText, isObject, literalBoolean, literalString, rawParameter, readCommonOptions,
@@ -323,6 +323,20 @@ export type ApprovalKeys = Pick<TrustInput, 'key' | 'verify' | 'revokedBelow' | 
   keyFromSigning?: true;
 };
 
+/**
+ * Whether this node never reads RPA Step Signing: Run Steps with Steps From → An Approved Bot, where its slot is hidden
+ * (Playwright.node.ts), also when a stored node still holds one. The workflow that runs a bot holds no key that approves
+ * steps. Sign Steps, Import Steps and This Node's Input are unchanged. An expression in Steps From never gets here: the
+ * run refuses it first (readStepsFrom).
+ */
+export function signingNotRead(ctx: NodeContext): boolean {
+  return rawParameter(ctx, 'operation') === 'runSteps' && rawParameter(ctx, STEPS_FROM) === FROM_APPROVED_BOT;
+}
+
+/** Run Steps with An Approved Bot, an HMAC (0.2) approval and no Legacy HMAC Key: what to do, as a configuration error. */
+export const HMAC_APPROVED_BOT_NEEDS_LEGACY_KEY =
+  'The approved version of this bot has an HMAC (0.2) approval. With Steps From set to An Approved Bot, Run Steps checks it only with the Legacy HMAC Key of the RPA Step Verification credential, and this node has none. Put the Signing Key of the 0.2 approvals in the Legacy HMAC Key of the RPA Step Verification credential, or approve the bot again with a key pair.';
+
 /** The policy's trusted fingerprints (trustedKeysFor) as TrustInput takes them: a list, or 'any-candidate'. */
 export function trustedSet(policy: PolicyState): string[] | 'any-candidate' {
   const trusted = trustedKeysFor(policy);
@@ -339,6 +353,8 @@ export function trustedSet(policy: PolicyState): string[] | 'any-candidate' {
  *   as in 0.2, the Signing Key of an HMAC RPA Step Signing credential on this node (one with Key Type Ed25519 holds no
  *   HMAC key and is not used); and the policy's acceptHmacUntil.
  * With the verify credential and a signed bot, its Revoked Versions floor for the bot's name (plainBotName).
+ * Run Steps with Steps From → An Approved Bot never reads RPA Step Signing (signingNotRead): an HMAC approval is then
+ * checked with the Legacy HMAC Key alone, and without one it is refused (HMAC_APPROVED_BOT_NEEDS_LEGACY_KEY).
  */
 export async function approvalKeys(ctx: NodeContext, engine: Engine, i: number, p: RunStepsParams): Promise<ApprovalKeys> {
   return approvalKeysFor(ctx, engine, i, p.signature, p.signature.trim() !== '' && p.steps.kind === 'steps' ? p.steps.raw : undefined);
@@ -364,6 +380,11 @@ export async function approvalKeysFor(ctx: NodeContext, engine: Engine, i: numbe
   const until = acceptHmacUntilFor(policy);
   const keys: ApprovalKeys = { ...floor, ...(until !== undefined ? { acceptHmacUntil: until } : {}) };
   if (verify?.legacyHmacKey) return { ...keys, key: verify.legacyHmacKey };
+  if (signingNotRead(ctx)) {
+    // No key would check it, so the engine would refuse it too; this says what to do in this mode.
+    if (raw !== undefined && signature.trim() !== '') throw new ConfigError(HMAC_APPROVED_BOT_NEEDS_LEGACY_KEY);
+    return keys;
+  }
   if (credentialId(ctx, CREDENTIALS.signing) === undefined) return keys;
   const data = await ctx.getCredentials(CREDENTIALS.signing, i);
   // An Ed25519 signing credential: its private key is not read here, and it holds no HMAC key.
@@ -389,16 +410,18 @@ const hintsGiven = new WeakMap<NodeContext, Set<string>>();
  * The execution hints of a run's approval, each at most once per execution: an HMAC approval (pw-steps/2) runs with
  * hmacDeprecated until acceptHmacUntil (after it the run refuses, and says so); SIGNING_ON_RUN_STEPS when its key came
  * from RPA Step Signing; and SIGNING_NOT_USED when RPA Step Signing is attached and its key was not used, whatever the
- * kind of approval. The credential is not read for it: attached is enough. Unsigned steps add none.
+ * kind of approval. The credential is not read for it: attached is enough. Unsigned steps add none. Where the node never
+ * reads RPA Step Signing (signingNotRead: its slot is hidden), neither of the two hints about it applies.
  */
 export function approvalHints(ctx: NodeContext, engine: Engine, p: RunStepsParams, keys: ApprovalKeys, now: Date = new Date()): void {
   if (p.signature.trim() === '') return;
   const hmac = !engine.isKeyPairSignature(p.signature);
   const until = keys.acceptHmacUntil ?? engine.ACCEPT_HMAC_UNTIL;
+  const signingHints = !signingNotRead(ctx);
   const messages = [
     ...(hmac && now.toISOString().slice(0, 10) <= until ? [engine.hmacDeprecated(until)] : []),
-    ...(keys.keyFromSigning ? [SIGNING_ON_RUN_STEPS] : []),
-    ...(!keys.keyFromSigning && credentialId(ctx, CREDENTIALS.signing) !== undefined ? [SIGNING_NOT_USED] : []),
+    ...(signingHints && keys.keyFromSigning ? [SIGNING_ON_RUN_STEPS] : []),
+    ...(signingHints && !keys.keyFromSigning && credentialId(ctx, CREDENTIALS.signing) !== undefined ? [SIGNING_NOT_USED] : []),
   ];
   let given = hintsGiven.get(ctx);
   if (!given) hintsGiven.set(ctx, (given = new Set()));

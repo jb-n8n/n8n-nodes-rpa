@@ -133,11 +133,26 @@ const LITERAL = 'Must be set directly, not with an expression.';
  * a browser (the RPA Browser and RPA Site Login slots are hidden). On Import Steps, which shares Runs On, it hides only
  * Viewport, Login Breaker Reset Key and Debug Trace: with no browser and no Site Login it never adopts nor tries a step
  * list, and it writes none of them into the workflow file. Also Allow These Sites, Allow Private Network, One-Time Code
- * Workflow and Code Timeout have no rule: a desktop import still writes them into the workflow file's browser Run steps.
- * Browser and desktop apps, A browser and a Runs On set by an expression show everything, as do the quick operations,
- * which have no Runs On. n8n leaves out the value of a hidden option, also before a run.
+ * Workflow and Code Timeout hide on Run Steps only (notOnDesktop): a desktop import still writes them into the
+ * workflow file's browser Run steps. Browser and desktop apps, A browser and a Runs On set by an expression show
+ * everything, as do the quick operations, which have no Runs On. n8n leaves out the value of a hidden option, also
+ * before a run.
  */
 const NOT_ON_DESKTOP = { '/runsOn': ['desktop'] };
+/**
+ * An option that a desktop Run Steps node does not offer and Import Steps offers whatever its Runs On, as two entries of
+ * the same name: one for Run Steps (and the quick operations it applies to) with NOT_ON_DESKTOP, and one for Import
+ * Steps as before. One entry cannot say both: n8n hides an entry when any one of its hide rules matches. The two never
+ * show together, and n8n reads every entry of a name and keeps the value of the one it shows.
+ */
+function notOnDesktop(entry: INodeProperties): INodeProperties[] {
+  const show = entry.displayOptions?.show ?? {};
+  const operations = (show['/operation'] ?? []) as string[];
+  return [
+    { ...entry, displayOptions: { show: { ...show, '/operation': operations.filter((o) => o !== 'importSteps') }, hide: NOT_ON_DESKTOP } },
+    { ...entry, displayOptions: { show: { ...show, '/operation': ['importSteps'] } } },
+  ];
+}
 /**
  * The hide rule of Name, Expected Version and Allow Unsigned Writes on Run Steps with Steps From → An Approved Bot: the
  * node then takes the name from Bot Name and the version from the approved row, and never allows unsigned writes.
@@ -208,7 +223,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     ],
     displayOptions: { ...only(BROWSER_OPERATIONS), hide: NOT_ON_DESKTOP },
   },
-  {
+  ...notOnDesktop({
     displayName: 'Also Allow These Sites',
     name: 'allowedHosts',
     type: 'string',
@@ -217,8 +232,8 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     description:
       'Extra sites the browser may open or load files from, separated by commas. Exact hosts only, no wildcards. Leave empty when a Site Login is attached: the credential sets the allowed sites.',
     displayOptions: only(BROWSER_OPERATIONS),
-  },
-  {
+  }),
+  ...notOnDesktop({
     displayName: 'Allow Private Network',
     name: 'allowPrivateNetwork',
     type: 'boolean',
@@ -226,7 +241,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     noDataExpression: true,
     description: `Whether the allowed sites may be on a private network address, such as 10.x, 192.168.x or localhost. ${LITERAL}`,
     displayOptions: only(BROWSER_OPERATIONS),
-  },
+  }),
   ID_PATTERN_OPTION,
   {
     displayName: 'Stated Total Pattern (Regex)',
@@ -352,7 +367,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
       "A repair that failed does not try again for the same steps and Goal, so that each run does not pay for it. To let it try again, change this value (for example to today's date). A new approved version of the steps, or a new Goal, tries again by itself (a Goal that is an expression counts by the expression as written, not by its value each run). Type it, not an expression.",
     displayOptions: withAiRepair,
   },
-  {
+  ...notOnDesktop({
     displayName: 'One-Time Code Workflow',
     name: 'codeWorkflowId',
     // n8n's workflow selector (as its Execute Workflow node), by list or by ID. A plain ID saved before arrives as text.
@@ -363,8 +378,8 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     description:
       'The workflow that returns the sign-in\'s one-time code when the sign-in takes it from a workflow ("source": "workflow"). It starts with an Execute Workflow Trigger, gets requestedAt and returns one item whose code field holds 6 to 10 digits; publish it first. In Import Steps, a recorded sign-in then takes its code from it (a step document sets "source" itself); give Run Steps the same workflow. Must be set directly, not with an expression.',
     displayOptions: only(['runSteps', 'importSteps']),
-  },
-  {
+  }),
+  ...notOnDesktop({
     displayName: 'Code Timeout (Seconds)',
     name: 'codeTimeout',
     type: 'number',
@@ -372,7 +387,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     typeOptions: { minValue: 1, maxValue: 300 },
     description: 'How long the sign-in waits for the One-Time Code Workflow. Max Seconds still bounds the whole run.',
     displayOptions: only(['runSteps', 'importSteps']),
-  },
+  }),
   {
     displayName: 'Approved Steps Workflow',
     name: 'approvedStepsWorkflowId',

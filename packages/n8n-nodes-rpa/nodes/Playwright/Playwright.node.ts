@@ -65,8 +65,12 @@ export class Playwright implements INodeType {
       // refuses at run time, naming RPA Browser, when it is missing (operations/common.ts browserEndpoint).
       { name: 'playwrightBrowserApi', displayName: 'RPA Browser', required: false, testedBy: 'browserTest', displayOptions: { hide: { operation: ['signSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'], runsOn: ['desktop'] } } },
       { name: 'playwrightSiteLoginApi', displayName: 'RPA Site Login', required: false, testedBy: 'siteLoginTest', displayOptions: { show: { operation: ['runSteps', 'signSteps', 'importSteps'] }, hide: { runsOn: ['desktop'] } } },
-      // Required at run time for Sign Steps (and Run Steps with a signature); n8n cannot vary `required` by operation.
-      { name: 'playwrightScriptSigningApi', displayName: 'RPA Step Signing', required: false, testedBy: 'scriptSigningTest', displayOptions: { show: { operation: ['runSteps', 'signSteps'] } } },
+      // Required at run time for Sign Steps (and Run Steps with an HMAC approval and no Legacy HMAC Key); n8n cannot vary
+      // `required` by operation. Hidden on Run Steps with Steps From → An Approved Bot, which never reads it
+      // (runStepsParams.ts signingNotRead): the workflow that runs a bot holds no key that approves steps. Only `hide`
+      // narrows it, and only on that literal value: Steps From shows on Run Steps alone (n8n drops it elsewhere), and a
+      // node saved before it, of either version, has its default (This Node's Input), so it shows and keeps the slot.
+      { name: 'playwrightScriptSigningApi', displayName: 'RPA Step Signing', required: false, testedBy: 'scriptSigningTest', displayOptions: { show: { operation: ['runSteps', 'signSteps'] }, hide: { stepsFrom: ['approved'] } } },
       // Version 2 hides it while Share Login Breaker Across Workers is off. In version 1 that field is never shown and
       // always on (description/runSteps.ts), so a version 1 node shows and keeps it as before.
       { name: 'playwrightRedisApi', displayName: 'RPA Redis', required: false, testedBy: 'guardRedisTest', displayOptions: { show: { operation: ['runSteps', 'importSteps'] }, hide: { runsOn: ['desktop'], shareAcrossWorkers: [false] } } },
