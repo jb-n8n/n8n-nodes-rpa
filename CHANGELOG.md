@@ -101,6 +101,13 @@ what it takes to run RPA Control on Kubernetes and Amazon ECS. Coming from 0.2.0
   replica opens `RPA_CONTROL_DATABASE_POOL_MAX` (10) connections and two more, for its lease and for the health check.
   The compose stack, the chart and the ECS module give RPA Control 1 GiB of memory, which holds every connection the
   service listener allows by default (`RPA_CONTROL_SERVICE_MAX_CONNECTIONS`, 8,192).
+- **Room for runs and health checks on a full service**: machines hold at most three quarters of the service
+  listener's connections (6,144 of the default 8,192); the next machine is refused `429 too_many_connections` with
+  `Retry-After` and connects when one leaves. The last 64 connections are kept for short requests, so `/healthz`, adds
+  and completes are answered and the health checks of the chart, the load balancer and compose pass on a busy service;
+  meanwhile a new upgrade is refused `429`, and a work queue claim that finds no item is answered `429 rate_limited`
+  at once instead of waiting. For a larger fleet, raise `RPA_CONTROL_SERVICE_MAX_CONNECTIONS`: the larger of machines
+  / 0.75 and machines + 2 × runs at once + connects and claims waiting + 64.
 - **The admin commands**: `control` in the image and `npx n8n-nodes-rpa control …` from another computer: `token`,
   `token list`, `token revoke`, `machines`, `approve`, `release`, `revoke`, `key create`, `key list`, `key rotate`,
   `key revoke`, `queue create`, `item resolve` and `audit`, each with `--json`. They read the break-glass admin key
