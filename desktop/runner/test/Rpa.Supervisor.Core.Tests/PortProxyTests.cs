@@ -52,6 +52,16 @@ public sealed class PortProxyTests : IAsyncLifetime
         return port;
     }
 
+    /// <summary>Keeps a port closed for the rest of the test. FreePort gives its port back, so a test that runs at the
+    /// same time could be given it and listen there. A socket that is bound and never listens refuses every connection
+    /// and keeps the port.</summary>
+    private void KeepClosed(int port)
+    {
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        _cleanup.Add(socket);
+        socket.Bind(new IPEndPoint(IPAddress.Loopback, port));
+    }
+
     private TcpListener Target(int port)
     {
         var listener = new TcpListener(IPAddress.Loopback, port);
@@ -195,6 +205,7 @@ public sealed class PortProxyTests : IAsyncLifetime
     {
         var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-11-10T08:00:00Z"));
         var setup = Start(time, readySeconds: 45, withBrowserHost: true);
+        KeepClosed(setup.BrowserTargetPort);
         var runner = Target(setup.TargetPort);
 
         var client = await Connect(setup.ListenPort);
@@ -230,6 +241,7 @@ public sealed class PortProxyTests : IAsyncLifetime
         var stateFile = Path.Combine(dir, "supervisor-state.json");
         var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-11-10T08:00:00Z"));
         var setup = Start(time, readySeconds: 45, stateFile: stateFile);
+        KeepClosed(setup.TargetPort);
         var client = await Connect(setup.ListenPort);
         var read = client.GetStream().ReadAsync(new byte[1]).AsTask();
 
