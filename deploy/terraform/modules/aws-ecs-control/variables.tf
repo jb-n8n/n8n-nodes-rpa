@@ -504,4 +504,12 @@ variable "internal_rpa_queue_module" {
     condition     = var.internal_rpa_queue_module == null || try(abspath(var.internal_rpa_queue_module) == abspath("${path.module}/../aws-ecs-queue"), false)
     error_message = "internal_rpa_queue_module is set by the aws-ecs-queue module only: remove it. For RPA Queue, use the aws-ecs-queue module."
   }
+  validation {
+    # RPA Queue has no machines: n8n, inside the VPC, is its only client, whoever sets the input.
+    condition = var.internal_rpa_queue_module == null ? true : (
+      var.load_balancer.type == "network" && var.load_balancer.internal && length(var.load_balancer.allowed_cidrs) == 0 &&
+      var.load_balancer.subnet_ids == null && !var.approve_new_machines && !var.require_policy
+    )
+    error_message = "RPA Queue takes an internal network load balancer in the task's subnets that admits no address range, and no machine switch: only n8n_security_group_ids reach it."
+  }
 }

@@ -421,3 +421,26 @@ run "refuses_the_internal_input_naming_another_folder" {
 
   expect_failures = [var.internal_rpa_queue_module]
 }
+
+run "refuses_rpa_queue_behind_an_internet_facing_load_balancer_or_with_address_ranges" {
+  command = plan
+
+  variables {
+    internal_rpa_queue_module = "../aws-ecs-queue"
+    load_balancer             = { internal = false, allowed_cidrs = ["0.0.0.0/0"] }
+  }
+
+  expect_failures = [var.internal_rpa_queue_module]
+}
+
+run "refuses_rpa_queue_with_a_machine_switch" {
+  command = plan
+
+  variables {
+    internal_rpa_queue_module = "../aws-ecs-queue"
+    load_balancer             = { allowed_cidrs = [] }
+    approve_new_machines      = true
+  }
+
+  expect_failures = [var.internal_rpa_queue_module]
+}
