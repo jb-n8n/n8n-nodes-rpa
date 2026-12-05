@@ -42,13 +42,17 @@ export const SECTIONS = Object.freeze([
   { path: '/console/sessions', label: 'Sessions' },
 ]);
 
+/** The sections of the machine side, not in the navigation with RPA_CONTROL_MACHINES=off. */
+export const MACHINE_SECTIONS = Object.freeze(['/console/machines', '/console/tokens']);
+
 /**
  * A whole page. With `session` ({ name, role, csrf }) the header has the navigation (`current`: the section's path,
- * marked aria-current) and a sign-out button.
+ * marked aria-current) and a sign-out button. machines: false leaves the machine side's sections out of it.
  */
-export function renderPage(title, body, { session, current } = {}) {
+export function renderPage(title, body, { session, current, machines = true } = {}) {
+  const sections = machines ? SECTIONS : SECTIONS.filter((s) => !MACHINE_SECTIONS.includes(s.path));
   const nav = session
-    ? html`<nav aria-label="Console"><ul>${SECTIONS.map((s) => html`<li><a href="${s.path}"${s.path === current ? html` aria-current="page"` : ''}>${s.label}</a></li>`)}</ul></nav>
+    ? html`<nav aria-label="Console"><ul>${sections.map((s) => html`<li><a href="${s.path}"${s.path === current ? html` aria-current="page"` : ''}>${s.label}</a></li>`)}</ul></nav>
 <form class="who" method="post" action="/console/logout"><span>${session.name} (${session.role})</span> <input type="hidden" name="csrf" value="${session.csrf}"><button type="submit">Sign out</button></form>`
     : '';
   return render(html`<!doctype html>

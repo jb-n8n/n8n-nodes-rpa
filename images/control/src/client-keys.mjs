@@ -50,6 +50,7 @@ export const CLIENT_KEY_ERRORS = Object.freeze({
   two_values: { status: 409, message: 'The client key has two values already: revoke the one n8n no longer uses, then rotate again.' },
   last_value: { status: 409, message: 'This is the only value of the client key: to turn the key off, revoke the key itself.' },
   form_used: { status: 409, message: 'This form was sent already: nothing else was made.' },
+  machines_off: { status: 409, message: 'The machine side of RPA Control is off (RPA_CONTROL_MACHINES=off), so a client key cannot name pools or be read-only: give it queues only, or make an audit key.' },
 });
 
 /** A change refused for a reason of CLIENT_KEY_ERRORS (`code`, `status`). */
@@ -196,19 +197,23 @@ export async function findClientKey(db, id) {
  * Makes a client key with one value. Throws ClientKeyRequestError for a wrong name, scope or expiry. A key reaches pools,
  * queues or both; an audit key (audit: true) reaches none and only posts audit events (POST /v1/audit, audit-intake.mjs);
  * a read-only key (readOnly: true) names pools and no queue, and only reads their machines and capacity (GET
- * /v1/machines, GET /v1/pools, machines-route.mjs). Its pools are stored in read_pools (migration 0015).
+ * /v1/machines, GET /v1/pools, machines-route.mjs). Its pools are stored in read_pools (migration 0015). With the
+ * machine side off (machines: false, RPA_CONTROL_MACHINES=off) a key that names pools or is read-only is refused with
+ * ClientKeyError machines_off, before anything is written.
  * @param {{ connect: Function }} pool
  * @param {{ name: unknown, pools?: unknown, queues?: unknown, audit?: unknown, readOnly?: unknown, expiresAt?: unknown,
- *   by?: { fields: object, createdBy: string }, actor?: string, guard?: (client: { query: Function }) => Promise<string | undefined>, now?: number }} request
+ *   by?: { fields: object, createdBy: string }, actor?: string, guard?: (client: { query: Function }) => Promise<string | undefined>, now?: number,
+ *   machines?: boolean }} request
  * @returns {Promise<ReturnType<typeof keyOf> & { secret: string }>} secret: not enumerable
  */
-export async function createClientKey(pool, { name, pools: poolList, queues: queueList, audit = false, readOnly = false, expiresAt, by, actor, guard, now = Date.now() }) {
+export async function createClientKey(pool, { name, pools: poolList, queues: queueList, audit = false, readOnly = false, expiresAt, by, actor, guard, now = Date.now(), machines = true }) {
   const maker = who({ by, actor });
   if (!matchesFormat('name', name)) throw new ClientKeyRequestError('name', 'name must be 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.');
   const pools = names(poolList, 'pools');
   const queues = names(queueList, 'queues');
   if (typeof audit !== 'boolean') throw new ClientKeyRequestError('audit', 'audit must be true or false.');
   if (typeof readOnly !== 'boolean') throw new ClientKeyRequestError('readOnly', 'readOnly must be true or false.');
+  if (!machines && (pools.length > 0 || readOnly === true)) throw new ClientKeyError('machines_off');
   if (audit && readOnly) throw new ClientKeyRequestError('readOnly', 'A key is an audit key or a read-only key, not both.');
   if (audit && pools.length + queues.length > 0) throw new ClientKeyRequestError('audit', 'An audit key only posts audit events: give it no pools and no queues.');
   if (readOnly && queues.length > 0) throw new ClientKeyRequestError('queues', 'A read-only key reads the machines and capacity of pools only: give it no queues.');

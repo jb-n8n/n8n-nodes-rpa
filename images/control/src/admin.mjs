@@ -53,6 +53,11 @@
 //
 // A client key is handed out bound to the address it belongs to: rpa_ck_…@<host>[:<port>] (no port: 443), from the
 // first configured public host name, as the RPA Control credential in n8n takes it. Only the bare key's hash is stored.
+//
+// With the machine side off (RPA_CONTROL_MACHINES=off) the token, machine and pool routes stay behind the admin key
+// and answer 409 machines_off (ADMIN_MESSAGES.machines_off) after the key.use event, without reading the body (the
+// connection is closed after the answer); a client key that names pools or is read-only is refused 409 machines_off
+// too (client-keys.mjs). The rest works as with on; a client key's open connections are then 0 (no worker leg).
 import { createHash } from 'node:crypto';
 import { matchesFormat, secretHash } from '../protocol/messages.mjs';
 import { readBody, utf8 } from './enroll.mjs';
@@ -72,6 +77,7 @@ export const ADMIN_MESSAGES = Object.freeze({
   unauthorized: 'The admin API needs a valid admin key: Authorization: Bearer rpa_ak_…. The key is off unless RPA Control is configured with one, and it expires.',
   name_taken: 'A queue of this name exists.',
   too_large: 'The request body is larger than the admin API accepts.',
+  machines_off: 'The machine side of RPA Control is off (RPA_CONTROL_MACHINES=off), so there are no enrollment tokens, machines or pools here.',
 });
 
 /** The 404 not_found of each admin route, naming what was not found. */
@@ -97,6 +103,8 @@ const ACTIONS = Object.freeze({
 });
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The rest of a machine action's path: <name>/(approve|release|revoke). */
+const MACHINE_ACTION = /^([^/]+)\/(approve|release|revoke)$/;
 const iso = (d) => (d === null || d === undefined ? null : d.toISOString());
 
 /**
@@ -297,6 +305,8 @@ export async function listPools({ db, workerLeg }) {
  * @param {{ workerLeg: { endKey: (keyId: string, options?: { valueId?: string }) => number }, log: any }} deps
  */
 export function endClientKeyConnections({ workerLeg, log }, keyId, valueId) {
+  // With the machine side off there is no worker leg, and so no connection to end.
+  if (workerLeg === undefined) return 0;
   let ended = 0;
   try {
     ended = workerLeg.endKey(keyId, valueId === undefined ? {} : { valueId });
@@ -314,10 +324,12 @@ export function endClientKeyConnections({ workerLeg, log }, keyId, valueId) {
  *   workerLeg: { endKey: (keyId: string, options?: { valueId?: string }) => number, valueConnections: (valueId: string) => number },
  *   audit?: { refusedAdmin: (address: string) => void }, now?: () => number }} options registry: the machine leg's
  *   registry, which lists machines and drops their legs; workerLeg: ends the connections of a revoked client key or
- *   value, and counts a value's; audit: counts refused requests (createAudit)
+ *   value, and counts a value's; audit: counts refused requests (createAudit). With config.machines 'off' neither is
+ *   used (both undefined in the service): the token, machine and pool routes answer 409 machines_off
  */
 export function adminRoutes(admin, { pool, config, log, registry, workerLeg, audit, now = Date.now }) {
   const keyConfig = config.adminKey;
+  const machinesOff = config.machines === 'off';
   if (keyConfig !== undefined && now() >= Date.parse(keyConfig.expiresAt)) {
     log.warn('the admin key expired: every admin request is refused until RPA Control is started again with RPA_CONTROL_ADMIN_KEY_EXPIRES set to a future time', { expiredAt: keyConfig.expiresAt });
   }
@@ -364,53 +376,68 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     return handler(body, ctx);
   };
 
-  // ---- tokens
-  admin.route('GET', '/v1/admin/tokens', guarded('tokens.list', async (req, res, ctx) => ctx.json(200, await listTokens(pool))));
-  admin.route(
-    'POST',
-    '/v1/admin/tokens',
-    guarded('tokens.create', withBody(async (body, ctx) => {
-      const made = await makeToken({ db: pool, log }, { pool: body.pool, uses: body.uses, hours: body.hours }, ADMIN_KEY_ACTOR);
-      return ctx.json(201, { ...made, token: made.token });
-    })),
-  );
-  const TOKEN_REVOKE = /^([^/]+)\/revoke$/;
-  admin.route('POST', { prefix: '/v1/admin/tokens/' }, guarded('tokens.revoke', async (req, res, ctx) => {
-    const m = TOKEN_REVOKE.exec(ctx.path.slice('/v1/admin/tokens/'.length));
-    const result = m ? await revokeToken({ db: pool }, m[1], ADMIN_KEY_ACTOR) : { error: 'not_found' };
-    if (result.error) return ctx.error(404, 'not_found', NOT_FOUND_MESSAGES.token);
-    return ctx.json(200, { id: result.id, pool: result.pool, ended: true });
-  }));
-
-  // ---- machines
-  admin.route('GET', '/v1/admin/machines', guarded('machines.list', async (req, res, ctx) => {
-    const machines = await registry.list();
-    return ctx.json(200, {
-      machines: machines.map((m) => ({
-        machineId: m.machineId, name: m.name, pool: m.pool, status: m.status, version: m.version, online: m.online, busy: m.busy, lastSeen: m.lastSeen,
-      })),
-      approveNewMachines: config.approveNewMachines === true,
+  if (machinesOff) {
+    // The same routes, behind the same key, each refused in one sentence that names the setting.
+    const off = (action) => guarded(action, async (req, res, ctx) => {
+      // The body is not read: the connection is closed after the answer.
+      res.shouldKeepAlive = false;
+      return ctx.error(409, 'machines_off', ADMIN_MESSAGES.machines_off);
     });
-  }));
-  // ---- pools: behind the admin key, as the machine list, and answered by the replica that leads, which holds every
-  // connection (the other passes the request on, as every admin request).
-  admin.route('GET', '/v1/admin/pools', guarded('pools.list', async (req, res, ctx) => ctx.json(200, { pools: await listPools({ db: pool, workerLeg }) })));
-  const MACHINE_ACTION = /^([^/]+)\/(approve|release|revoke)$/;
-  const machineAction = (ctx) => MACHINE_ACTION.exec(ctx.path.slice('/v1/admin/machines/'.length));
-  admin.route('POST', { prefix: '/v1/admin/machines/' }, guarded((ctx) => `machines.${machineAction(ctx)?.[2] ?? 'unknown'}`, async (req, res, ctx) => {
-    const m = machineAction(ctx);
-    const result = m ? await changeMachine({ db: pool, registry, log }, m[1], m[2], ADMIN_KEY_ACTOR) : { error: 'not_found' };
-    if (result.error === 'invalid_state') return ctx.error(409, 'invalid_state', invalidStateMessage(m[2], result.current));
-    if (result.error) return ctx.error(404, 'not_found', NOT_FOUND_MESSAGES.machine);
-    return ctx.json(200, result.machine);
-  }));
+    admin.route('GET', '/v1/admin/tokens', off('tokens.list'));
+    admin.route('POST', '/v1/admin/tokens', off('tokens.create'));
+    admin.route('POST', { prefix: '/v1/admin/tokens/' }, off('tokens.revoke'));
+    admin.route('GET', '/v1/admin/machines', off('machines.list'));
+    admin.route('GET', '/v1/admin/pools', off('pools.list'));
+    admin.route('POST', { prefix: '/v1/admin/machines/' }, off((ctx) => `machines.${MACHINE_ACTION.exec(ctx.path.slice('/v1/admin/machines/'.length))?.[2] ?? 'unknown'}`));
+  } else {
+    // ---- tokens
+    admin.route('GET', '/v1/admin/tokens', guarded('tokens.list', async (req, res, ctx) => ctx.json(200, await listTokens(pool))));
+    admin.route(
+      'POST',
+      '/v1/admin/tokens',
+      guarded('tokens.create', withBody(async (body, ctx) => {
+        const made = await makeToken({ db: pool, log }, { pool: body.pool, uses: body.uses, hours: body.hours }, ADMIN_KEY_ACTOR);
+        return ctx.json(201, { ...made, token: made.token });
+      })),
+    );
+    const TOKEN_REVOKE = /^([^/]+)\/revoke$/;
+    admin.route('POST', { prefix: '/v1/admin/tokens/' }, guarded('tokens.revoke', async (req, res, ctx) => {
+      const m = TOKEN_REVOKE.exec(ctx.path.slice('/v1/admin/tokens/'.length));
+      const result = m ? await revokeToken({ db: pool }, m[1], ADMIN_KEY_ACTOR) : { error: 'not_found' };
+      if (result.error) return ctx.error(404, 'not_found', NOT_FOUND_MESSAGES.token);
+      return ctx.json(200, { id: result.id, pool: result.pool, ended: true });
+    }));
+
+    // ---- machines
+    admin.route('GET', '/v1/admin/machines', guarded('machines.list', async (req, res, ctx) => {
+      const machines = await registry.list();
+      return ctx.json(200, {
+        machines: machines.map((m) => ({
+          machineId: m.machineId, name: m.name, pool: m.pool, status: m.status, version: m.version, online: m.online, busy: m.busy, lastSeen: m.lastSeen,
+        })),
+        approveNewMachines: config.approveNewMachines === true,
+      });
+    }));
+    // ---- pools: behind the admin key, as the machine list, and answered by the replica that leads, which holds every
+    // connection (the other passes the request on, as every admin request).
+    admin.route('GET', '/v1/admin/pools', guarded('pools.list', async (req, res, ctx) => ctx.json(200, { pools: await listPools({ db: pool, workerLeg }) })));
+    const machineAction = (ctx) => MACHINE_ACTION.exec(ctx.path.slice('/v1/admin/machines/'.length));
+    admin.route('POST', { prefix: '/v1/admin/machines/' }, guarded((ctx) => `machines.${machineAction(ctx)?.[2] ?? 'unknown'}`, async (req, res, ctx) => {
+      const m = machineAction(ctx);
+      const result = m ? await changeMachine({ db: pool, registry, log }, m[1], m[2], ADMIN_KEY_ACTOR) : { error: 'not_found' };
+      if (result.error === 'invalid_state') return ctx.error(409, 'invalid_state', invalidStateMessage(m[2], result.current));
+      if (result.error) return ctx.error(404, 'not_found', NOT_FOUND_MESSAGES.machine);
+      return ctx.json(200, result.machine);
+    }));
+
+  }
 
   // ---- client keys
   admin.route('GET', '/v1/admin/client-keys', guarded('client-keys.list', async (req, res, ctx) => {
     const keys = await listClientKeys(pool);
     // Open connections per value, as this replica (the one that leads) holds them: 0 for the old value says n8n has
     // moved to the new one.
-    for (const k of keys) for (const v of k.values) v.connections = workerLeg.valueConnections(v.id);
+    for (const k of keys) for (const v of k.values) v.connections = workerLeg === undefined ? 0 : workerLeg.valueConnections(v.id);
     return ctx.json(200, { clientKeys: keys });
   }));
   admin.route(
@@ -419,6 +446,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     guarded('client-keys.create', withBody(async (body, ctx) => {
       const made = await createClientKey(pool, {
         name: body.name, pools: body.pools, queues: body.queues, audit: body.audit, readOnly: body.readOnly, expiresAt: body.expiresAt, by: ADMIN_KEY_ACTOR, now: now(),
+        machines: !machinesOff,
       });
       log.info('client key made', { clientKeyId: made.id, pools: made.pools.length, queues: made.queues.length });
       return ctx.json(201, {
