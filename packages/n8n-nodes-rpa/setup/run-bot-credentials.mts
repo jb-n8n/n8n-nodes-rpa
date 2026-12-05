@@ -1,12 +1,12 @@
 // The setup run's credentials the bots run with: the Windows machine (a Connection Line or --desktop-runner, runner.mts),
-// the browser (--browser-url, browser.mts), RPA Control (--control, control.mts) and the Site Login (--site-login,
-// --sample-site). Only ids and names, as n8n lists them: never a value of a credential found.
+// the browser (--browser-url, browser.mts), RPA Control (--control, control.mts), RPA Queue (--queue, control.mts) and the
+// Site Login (--site-login, --sample-site). Only ids and names, as n8n lists them: never a value of a credential found.
 import { parseConnectionLine } from '../nodes/Playwright/config.js';
 import { offerBrowser } from './browser.mjs';
-import { setupControl } from './control.mjs';
+import { QUEUE_SETUP, setupControl } from './control.mjs';
 import { detail, interactive, say } from './io.mjs';
 import { browserCredentialData, clean } from './n8n-api.mjs';
-import { BROWSER, CONTROL, RUNNER, SAMPLE_SITE } from './options.mjs';
+import { BROWSER, CONTROL, QUEUE, RUNNER, SAMPLE_SITE } from './options.mjs';
 import { byNameAndId, credential, type Ref } from './ownership.mjs';
 import type { Creds } from './run-credentials.mjs';
 import type { Finds } from './run-found.mjs';
@@ -15,7 +15,7 @@ import { nameAndId } from './run-shared.mjs';
 import { askMachine, offerLine } from './runner.mjs';
 import { NODE } from './template.mjs';
 
-/** The RPA Desktop Runner, the RPA Browser, RPA Control and the Site Login this run picks, makes or keeps. */
+/** The RPA Desktop Runner, the RPA Browser, RPA Control, RPA Queue and the Site Login this run picks, makes or keeps. */
 export async function botCredentials(ctx: RunContext, finds: Finds, creds: Creds) {
   const { inputs, client, options, createIn } = ctx;
   const { SITE, DESKTOP, MACHINE, found, runners, onlyRunner, lineCandidates } = finds;
@@ -98,6 +98,8 @@ export async function botCredentials(ctx: RunContext, finds: Finds, creds: Creds
   }
   // --control: the RPA Control credential, made or kept, and tested.
   const control = inputs.control ? await setupControl(inputs, of(CONTROL), createIn(CONTROL)) : undefined;
+  // --queue: the RPA Queue credential, the same way. The form never passes it on: only the work queue nodes read it.
+  const queue = inputs.queue ? await setupControl(inputs, of(QUEUE), createIn(QUEUE), QUEUE_SETUP) : undefined;
   // The sample site's Site Login, with the sample values, when the project has none of its name (never rewritten). The
   // profile turns on Require Instance Policy in it, as on every secret it makes.
   if (SITE && options.sampleSite && !of(SITE).mine) {
@@ -108,7 +110,7 @@ export async function botCredentials(ctx: RunContext, finds: Finds, creds: Creds
   const siteMine = SITE ? of(SITE).mine : undefined;
   const siteRef: Ref | undefined = SITE && siteMine ? { id: String(siteMine.id), name: SITE.name } : undefined;
   if (SITE && !siteRef) say(`not used credential "${clean(SITE.name)}": this run does not use what it found in the shared project, so no Site Login is set. Pick one on "${NODE.importSteps}" and "${NODE.signSteps}" in n8n.`);
-  return { testsRunner, runnerRef, runnerLine, newMachine, browserRef, control, siteRef };
+  return { testsRunner, runnerRef, runnerLine, newMachine, browserRef, control, queue, siteRef };
 }
 
 export type BotCreds = Awaited<ReturnType<typeof botCredentials>>;

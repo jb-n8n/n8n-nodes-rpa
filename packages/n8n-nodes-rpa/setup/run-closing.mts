@@ -1,6 +1,6 @@
 // The setup run's last phases: the closing lines (closingLines), in the order a person acts, the form's address last;
 // then with --profile enterprise the instance policy and every step outside n8n's API (profile.mts).
-import { closingControl } from './control.mjs';
+import { closingControl, QUEUE_SETUP } from './control.mjs';
 import { entryLine } from './entry.mjs';
 import { detail, reveal, say } from './io.mjs';
 import { clean } from './n8n-api.mjs';
@@ -58,6 +58,8 @@ interface Closing {
   entry?: { id: string; name: string };
   /** --control: the RPA Control credential and its test. */
   control?: { ref: Ref; test: RunnerTest };
+  /** --queue: the RPA Queue credential and its test. */
+  queue?: { ref: Ref; test: RunnerTest };
 }
 
 /**
@@ -113,7 +115,7 @@ function allowlistOf(workflow: Record<string, any>): string | undefined {
  */
 function closingLines(inputs: Inputs, closing: Closing) {
   const { options } = inputs;
-  const { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, madeKey, verifyRef, addPublicKey, signingRef, keptLogin, showKey, runnerRef, runnerTest, runners, controls, browserRef, newMachine, approver, codeOn, entry, control } = closing;
+  const { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, madeKey, verifyRef, addPublicKey, signingRef, keptLogin, showKey, runnerRef, runnerTest, runners, controls, browserRef, newMachine, approver, codeOn, entry, control, queue } = closing;
   // How the form signs people in, as the form has it.
   const basic = formAuthentication(workflow) === FORM_AUTH.basic;
   say(madeLine());
@@ -184,6 +186,7 @@ function closingLines(inputs: Inputs, closing: Closing) {
     for (const line of closingRunner(runnerTest, runnerRef, handsOther && !newMachine)) say(line);
   }
   if (control) for (const line of closingControl(control.test, control.ref)) say(line);
+  if (queue) for (const line of closingControl(queue.test, queue.ref, QUEUE_SETUP)) say(line);
   for (const line of controlLines(workflow, handed, controls, runners, Boolean(inputs.control))) say(line);
   if (entry) say(entryLine(entry));
   if (!inputs.cli) say(keyAdvice(inputs.keyExpires));
@@ -199,7 +202,7 @@ export async function reportRun(ctx: RunContext, finds: Finds, decided: Decided,
   const { runners, controls } = finds;
   const { approver } = decided;
   const { formPassword, madeKey, formRef, signing, verifyRef, addPublicKey } = creds;
-  const { runnerRef, newMachine, browserRef, control, siteRef } = botCreds;
+  const { runnerRef, newMachine, browserRef, control, queue, siteRef } = botCreds;
   const { reused } = written;
   const { workflow, showKey, formUrl, shownUrl, shownName, formSays, runnerTest } = published;
   const keptLogin = formRef && formRef.name !== FORM.name ? formRef : undefined;
@@ -210,6 +213,7 @@ export async function reportRun(ctx: RunContext, finds: Finds, decided: Decided,
   closingLines(inputs, {
     workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, madeKey, verifyRef, addPublicKey, signingRef: signing.ref, keptLogin, showKey, runnerRef, runnerTest, runners, controls, browserRef,
     newMachine, approver: !reused ? approver : undefined, codeOn, ...(entry ? { entry } : {}), ...(control ? { control } : {}),
+    ...(queue ? { queue } : {}),
   });
 }
 
@@ -220,7 +224,7 @@ export async function profileSteps(ctx: RunContext, creds: Creds, botCreds: BotC
   const { runnerRef, browserRef, control, siteRef } = botCreds;
   // --profile enterprise: the instance policy, then every step outside n8n's API in one list (profile.mts).
   if (options.profile) {
-    const policy = profilePolicy({ fingerprint: madeKey?.fingerprint, browserUrl: inputs.browser?.href, controlUrl: inputs.control?.data.url });
+    const policy = profilePolicy({ fingerprint: madeKey?.fingerprint, browserUrl: inputs.browser?.href, controlUrl: inputs.control?.data.url, queueUrl: inputs.queue?.data.url });
     const policyStep = await placePolicy(policy, madeKey?.fingerprint, process.env);
     // What the approval workflows use of the credentials in "RPA bots": shared with "RPA approvals" by the person.
     const share = projects ? [verifyRef, browserRef, control?.ref, runnerRef, siteRef].filter((r): r is Ref => r !== undefined) : [];

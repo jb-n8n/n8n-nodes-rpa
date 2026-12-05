@@ -101,18 +101,25 @@ export async function profileProjects(client: Client, userId: string | undefined
   };
 }
 
-/** The instance policy the profile asks for, from what this run knows: its key pair, the browser, RPA Control. */
-export function profilePolicy(o: { fingerprint?: string; browserUrl?: string; controlUrl?: string }): Record<string, unknown> {
+/**
+ * The instance policy the profile asks for, from what this run knows: its key pair, the browser, RPA Control, RPA Queue.
+ * RPA Queue is listed in services.queue whenever this run makes its credential: without it, services.control set would
+ * refuse every RPA Queue address it does not list.
+ */
+export function profilePolicy(o: { fingerprint?: string; browserUrl?: string; controlUrl?: string; queueUrl?: string }): Record<string, unknown> {
   // The policy lists a service by its scheme, host and port only, without the path the credential may have.
   const origin = (url: string) => { const u = new URL(url); return `${u.protocol}//${u.host}`; };
   const browserUrl = o.browserUrl ? origin(o.browserUrl) : undefined;
   const controlUrl = o.controlUrl ? origin(o.controlUrl) : undefined;
+  const queueUrl = o.queueUrl ? origin(o.queueUrl) : undefined;
   return {
     version: 1,
     // Approvals required: Run Steps runs only approved steps, whatever a node's Require Signed Steps says.
     signing: { ...(o.fingerprint ? { trustedKeys: [o.fingerprint] } : {}), required: true },
-    ...(browserUrl || controlUrl ? {
-      services: { ...(browserUrl ? { browser: [{ url: browserUrl }] } : {}), ...(controlUrl ? { control: [{ url: controlUrl }] } : {}) },
+    ...(browserUrl || controlUrl || queueUrl ? {
+      services: {
+        ...(browserUrl ? { browser: [{ url: browserUrl }] } : {}), ...(controlUrl ? { control: [{ url: controlUrl }] } : {}), ...(queueUrl ? { queue: [{ url: queueUrl }] } : {}),
+      },
     } : {}),
     desktop: { direct: false },
   };

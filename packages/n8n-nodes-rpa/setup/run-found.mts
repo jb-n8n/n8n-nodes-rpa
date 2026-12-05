@@ -5,7 +5,7 @@ import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { say, Stop } from './io.mjs';
 import { clean } from './n8n-api.mjs';
-import { BROWSER, CONTROL, FORM, type Inputs, RUNNER, SIGNING, VERIFY } from './options.mjs';
+import { BROWSER, CONTROL, FORM, type Inputs, QUEUE, RUNNER, SIGNING, VERIFY } from './options.mjs';
 import {
   byType, leftAlone, noDesktopRunner, noSiteLogin, ownerProject, projectCredentials, type Ref, sameName, shared, useFound,
 } from './ownership.mjs';
@@ -119,7 +119,7 @@ export async function findOurs(ctx: RunContext) {
   const DESKTOP = options.desktopRunner !== undefined ? { name: options.desktopRunner, type: RUNNER.type } : undefined;
   // A line for a machine of its own: the credential a second Windows machine gets, named for it (askMachine).
   const MACHINE = inputs.line && !DESKTOP ? { name: machineName(inputs.line), type: RUNNER.type } : undefined;
-  const specs = [...(basic ? [FORM] : []), SIGNING, VERIFY, ...(DESKTOP ? [DESKTOP] : inputs.line ? [RUNNER] : []), ...(MACHINE ? [MACHINE] : []), BROWSER, ...(SITE ? [SITE] : []), ...(inputs.control ? [CONTROL] : [])];
+  const specs = [...(basic ? [FORM] : []), SIGNING, VERIFY, ...(DESKTOP ? [DESKTOP] : inputs.line ? [RUNNER] : []), ...(MACHINE ? [MACHINE] : []), BROWSER, ...(SITE ? [SITE] : []), ...(inputs.control ? [CONTROL] : []), ...(inputs.queue ? [QUEUE] : [])];
   let runners: any[] = [];
   // The project's own RPA Control credentials, for the closing lines only (controlLines): never another project's.
   let controls: any[] = [];
@@ -164,6 +164,11 @@ export async function findOurs(ctx: RunContext) {
         // RPA Control, by its type as the browser: the project's only one is kept, of several none is guessed.
         found.set(spec.name, await byType(list.items, CONTROL, sideOf(CONTROL), {
           noPick: (all) => `Your project has several RPA Control credentials, ${all}, and this command does not pick one by guess. Run this at a terminal to pick one, or delete the ones you do not use in n8n. Nothing was changed.`,
+        }));
+      } else if (spec === QUEUE) {
+        // RPA Queue, the same way.
+        found.set(spec.name, await byType(list.items, QUEUE, sideOf(QUEUE), {
+          noPick: (all) => `Your project has several RPA Queue credentials, ${all}, and this command does not pick one by guess. Run this at a terminal to pick one, or delete the ones you do not use in n8n. Nothing was changed.`,
         }));
       } else if (spec === FORM) {
         // The form's Basic Auth login: this command's "RPA import form", else the one on the form found when the project
