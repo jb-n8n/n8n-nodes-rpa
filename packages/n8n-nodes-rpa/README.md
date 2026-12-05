@@ -37,8 +37,8 @@ an official n8n product.
    `--windows` and more).
 3. **A browser**, for browser bots: point the **RPA Browser** credential at the `rpa-browser` image
    (`ghcr.io/jb-n8n/rpa-browser:0.3.0`, from the `browser-v0.3.0` tag), or a hosted endpoint.
-4. **RPA Queue**, for work queues, with the Helm chart or on Amazon ECS. New work queues and their client keys are
-   made in RPA Queue. A workflow saved on 0.3.0 keeps the RPA Control credential on its queue nodes and works unchanged.
+4. **RPA Queue**, for work queues, with the compose stack, the Helm chart or on Amazon ECS. New work queues and their
+   client keys are made in RPA Queue. A workflow saved on 0.3.0 keeps the RPA Control credential on its queue nodes and works unchanged.
 5. **RPA Control and the Windows package**, for desktop bots: RPA Control with the compose stack, the Helm chart or on
    Amazon ECS ([RPA Control: install](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/install/rpa-control.md)),
    then `Get-Rpa.ps1 -ControlUrl <address> -EnrollmentTokenFile <file>` from the GitHub Release `desktop-v0.3.0`,

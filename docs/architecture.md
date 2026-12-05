@@ -67,8 +67,8 @@ steps call it ([What the AI sees](#what-the-ai-sees)). The repaired steps go to 
 and token of the **RPA Browser** credential ([Browser bots](#browser-bots)).
 
 **RPA Queue** holds the work queues. n8n adds items and claims them with the RPA Queue credential. Every queue feeds
-the browser service or one Windows pool, with a limit on runs at once. RPA Queue has no machine side, and it does
-not connect to RPA Control. It is built from the same code as RPA Control, as a second image, with its own database,
+the browser service or one Windows pool, with a limit on runs at once. RPA Queue has no machine side, and RPA
+Control never connects to it. It is built from the same code as RPA Control, as a second image, with its own database,
 certificate, keys and settings (`RPA_QUEUE_*`). Its two listeners are those of RPA Control below, without the
 machines ([RPA Queue and RPA Control](../images/control/README.md)).
 
