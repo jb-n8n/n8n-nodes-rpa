@@ -40,7 +40,9 @@ For work that comes in bursts, put it in a work queue and let a workflow work it
 limit on runs at once says how many items run at the same time, across every queue and workflow that feeds the same
 browser service or pool: keep it at or below the machines or sessions you have. **Items at Once** on the trigger is 100
 in the patterns, so the limit decides. An item that finds no free machine or session is deferred and tried again later,
-and after 30 deferrals a person reviews it. See [Many items and long work](long-work.md#how-many-items-at-once).
+and after 30 deferrals a person reviews it. See [Many items and long work](long-work.md#how-many-items-at-once). When
+RPA Queue follows a pool's machines, it hands out no item of that pool while no machine can take it, so the item waits
+instead ([One machine that is not scaled](#one-machine-that-is-not-scaled)).
 
 The queues live in RPA Queue. A queue names what it feeds when you make it: `browser` or `pool:<name>`. The first
 queue that feeds a thing sets its limit on runs at once, and every queue that feeds it shares that limit. Set it to
@@ -158,6 +160,10 @@ Queue and no way to its admin listener.
 RPA Queue has no JSON answer of its own for demand in this release. A tool without Prometheus reads `runsWaiting` from
 RPA Control alone, which sees an item only while its run waits for a machine.
 
+When RPA Queue follows the pool's machines, it hands out nothing while no machine can take it. Then no run waits, and
+`runsWaiting` stays 0 however many items are ready. A tool that starts machines for such a pool must read its demand
+from Prometheus.
+
 ### Start machines
 
 Start machines when `runsWaiting` is above 0. Start as many as wait, less those that asked for one machine by name.
@@ -167,7 +173,8 @@ A desktop run waits up to its **Wait for a Free Machine**, and the wait and the 
 So a machine you start must be online within that wait, and the time the run waited is taken from its time to run.
 Measure how long one of your machines takes from its start until the console shows it **Online**. If that is too
 long, keep one more machine on, or send the work through a work queue. There an item that found no machine is
-deferred, tried again a minute or two later, and reaches a person only after more than half an hour.
+deferred, tried again a minute or two later, and reaches a person only after more than half an hour. When RPA Queue
+follows the pool's machines, the item is not handed out at all until a machine can take it.
 
 ### Stop a machine
 
@@ -217,9 +224,13 @@ Some work runs on one physical machine that no tool starts or stops. Give it a p
 feeds `pool:<name>` with the limit 1. Then:
 
 - It works through its queue one item at a time: the highest priority first, then the oldest.
-- While it is off, RPA Queue still hands out one item at a time. With the work queue patterns, each finds no machine,
-  is deferred, and is ready again a minute or two later. Nothing is lost, and an item deferred 30 times goes to a
-  person.
+- While it is off, what happens depends on whether RPA Queue follows the pool's machines. Nothing is lost either way.
+- **With pool following on**, RPA Queue hands out nothing to the pool while its machine is off. The items wait in the
+  queue untouched: no attempt and no deferral is spent. When the machine is back, it takes the next item within
+  seconds. Turn it on in [RPA Queue: install](../install/rpa-queue.md#8-follow-the-machines-of-a-windows-pool) or
+  [RPA Queue on Kubernetes](../install/rpa-queue-kubernetes.md#follow-the-machines-of-a-windows-pool).
+- **Without it**, RPA Queue still hands out one item at a time. The run finds no machine. With the work queue patterns
+  the item is deferred, and it is ready again a minute or two later. After 30 deferrals it goes to a person.
 - RPA: Operations mails the machine once it is offline for over 5 minutes, unless its pool is in **Pools that follow
   demand** ([RPA: Operations](../reference/templates.md#rpa-operations)).
 
@@ -242,12 +253,14 @@ feeds `pool:<name>` with the limit 1. Then:
 - Two alerts tell you that capacity is short. `RPABrowserRunsWaiting` fires when runs waited 10 minutes for a browser
   session. `RPAControlRunsWaiting` fires when runs waited 10 minutes for a machine. Both are in
   [Monitoring](../reference/monitoring.md#alerts), with what to do first.
-- Two alerts watch the work queues. `RPAQueueAtLimit` fires when one thing the queues feed was at its limit on runs at
+- Three alerts watch the work queues. `RPAQueueAtLimit` fires when one thing the queues feed was at its limit on runs at
   once for 30 minutes with more items ready: the limit, or the capacity behind it, is too small.
-  `RPAQueueNothingInProgress` fires when items were ready for 10 minutes and none was in progress: nothing claims them.
+  `RPAQueueNothingInProgress` fires when items were ready for 10 minutes, could run, and none was in progress: nothing
+  claims them. `RPAQueueCannotFollowPool` fires when RPA Queue follows a pool's machines but could not read them for
+  10 minutes while items were ready: nothing is handed out to that pool.
 - The dashboard's **Browser service** row shows sessions in use against capacity, runs waiting and the demand the
   autoscaler holds. Its **RPA Control** row shows runs waiting for a machine. Its **RPA Queue** row shows the limit,
-  the items in progress and the demand of each thing the queues feed
+  the items in progress and the demand of each thing the queues feed, and what each may run now
   ([The dashboard](../reference/monitoring.md#the-dashboard)).
 - RPA Control's metrics name no pool. To find the pool that is short, read the **Pools** table or `control pools`.
   RPA Queue's `feeds` label names each pool its queues feed.

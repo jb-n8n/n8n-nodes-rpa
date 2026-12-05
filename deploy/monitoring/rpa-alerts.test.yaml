@@ -444,14 +444,50 @@ tests:
               namespace: rpa
               job: rpa-browser-queue-admin
               feeds: pool:finance
-            exp_annotations:
+            exp_annotations: &queue-nothing-in-progress
               summary: "Items have been ready in RPA Queue for 10 minutes with none in progress"
               description: >-
-                For 10 minutes the queues that feed one thing (the label feeds) had items ready and none in progress:
-                nothing claimed them. First check that the workflow that takes these items is published and active,
-                then that n8n runs and its RPA Queue credential reaches RPA Queue. See
+                For 10 minutes the queues that feed one thing (the label feeds) had items ready, room to run them and
+                none in progress: nothing claimed them. First check that the workflow that takes these items is
+                published and active, then that n8n runs and its RPA Queue credential reaches RPA Queue. See
                 https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueuenothinginprogress
       - eval_time: 20m
+        alertname: RPAQueueNothingInProgress
+        exp_alerts: []
+
+  # RPA Queue follows pool:finance, whose one machine is off until minute 19: the replica that leads (queue-a) says it
+  # may run 0, so the 3 items ready wait and the alert stays quiet. The machine is back at 20 (may run 2) but nothing
+  # claims the items: the alert fires at 30, and clears at 35 when they are gone. queue-b does not lead: no may run.
+  - name: queue nothing in progress while a followed pool may run nothing
+    interval: 1m
+    input_series:
+      - series: 'rpa_queue_feeds_may_run{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:finance"}'
+        values: '0x19 2x21'
+      - series: 'rpa_queue_feeds_demand{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:finance"}'
+        values: '3x34 0x6'
+      - series: 'rpa_queue_feeds_demand{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-b", feeds="pool:finance"}'
+        values: '3x34 0x6'
+      - series: 'rpa_queue_feeds_in_progress{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:finance"}'
+        values: '0x41'
+      - series: 'rpa_queue_feeds_in_progress{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-b", feeds="pool:finance"}'
+        values: '0x41'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RPAQueueNothingInProgress
+        exp_alerts: []
+      - eval_time: 29m
+        alertname: RPAQueueNothingInProgress
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: RPAQueueNothingInProgress
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: rpa
+              job: rpa-browser-queue-admin
+              feeds: pool:finance
+            exp_annotations: *queue-nothing-in-progress
+      - eval_time: 36m
         alertname: RPAQueueNothingInProgress
         exp_alerts: []
 
@@ -494,6 +530,60 @@ tests:
                 https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueueatlimit
       - eval_time: 41m
         alertname: RPAQueueAtLimit
+        exp_alerts: []
+
+  # Only the replica that leads has read_up. queue-a leads and reads pool:finance until minute 9, then stops leading
+  # (stale). queue-b leads from 10: 0 until its first answer, then 1, so the change of leader fires nothing. From 20 to
+  # 34 queue-b cannot read the pool while 3 items are ready: no good read in 5 minutes from 24, so the alert fires at 29
+  # and clears at 35. pool:hr cannot be read either, but nothing is ready for it, so it never fires.
+  - name: queue cannot follow a pool
+    interval: 1m
+    input_series:
+      - series: 'rpa_queue_feeds_read_up{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:finance"}'
+        values: '1x9 stale'
+      - series: 'rpa_queue_feeds_read_up{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-b", feeds="pool:finance"}'
+        values: '_x10 0 1x8 0x14 1x5'
+      - series: 'rpa_queue_feeds_read_up{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:hr"}'
+        values: '0x9 stale'
+      - series: 'rpa_queue_feeds_read_up{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-b", feeds="pool:hr"}'
+        values: '_x10 0x30'
+      - series: 'rpa_queue_feeds_demand{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:finance"}'
+        values: '3x40'
+      - series: 'rpa_queue_feeds_demand{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-b", feeds="pool:finance"}'
+        values: '3x40'
+      - series: 'rpa_queue_feeds_in_progress{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:finance"}'
+        values: '0x40'
+      - series: 'rpa_queue_feeds_in_progress{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-b", feeds="pool:finance"}'
+        values: '0x40'
+      - series: 'rpa_queue_feeds_demand{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:hr"}'
+        values: '0x40'
+      - series: 'rpa_queue_feeds_in_progress{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", feeds="pool:hr"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: RPAQueueCannotFollowPool
+        exp_alerts: []
+      - eval_time: 28m
+        alertname: RPAQueueCannotFollowPool
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: RPAQueueCannotFollowPool
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: rpa
+              job: rpa-browser-queue-admin
+              feeds: pool:finance
+            exp_annotations:
+              summary: "RPA Queue has not been able to follow a Windows pool's machines for 10 minutes"
+              description: >-
+                For 10 minutes RPA Queue had no good read from RPA Control of what the machines of one pool (the label
+                feeds) can take, and items for that pool were ready. It hands out nothing to the pool until it can, so
+                the items wait untouched. First run control feeds list in RPA Queue: its line for the pool says why,
+                such as RPA Control out of reach or a key it refuses. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueuecannotfollowpool
+      - eval_time: 36m
+        alertname: RPAQueueCannotFollowPool
         exp_alerts: []
 
   # The oldest waiting event is 3000 s old at minute 0 and ages 60 s a minute, above 3600 s from minute 11; delivery

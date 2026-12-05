@@ -43,7 +43,7 @@ const GROUP_PREFIX = { 'rpa-browser': 'rpa_browser_', 'rpa-control': 'rpa_contro
 const REASONS = (/const REFUSAL_REASONS = Object\.freeze\(\[([^\]]*)\]\)/.exec(gate)?.[1] ?? '').match(/[a-z_]+/g) ?? [];
 /** The labels the services write, and the two the scrape writes (the chart's monitors, or a scrape config's job). */
 const LABELS = new Set(['namespace', 'job', ...[...gate.matchAll(/\{([a-z_]+)="/g), ...control.matchAll(/[{,]([a-z_]+)="/g)].map((m) => m[1])]);
-const WORDS = new Set(['sum', 'min', 'max', 'count', 'by', 'rate', 'increase', 'delta', 'absent', 'or', 'and']);
+const WORDS = new Set(['sum', 'min', 'max', 'count', 'by', 'rate', 'increase', 'delta', 'absent', 'or', 'and', 'unless', 'max_over_time']);
 
 test('the sources still expose the metrics this test reads', () => {
   assert.ok([...METRICS.keys()].filter((n) => n.startsWith('rpa_browser_')).length >= 5, 'the gate exposes fewer metrics than expected');
