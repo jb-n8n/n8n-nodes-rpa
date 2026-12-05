@@ -585,6 +585,52 @@ describe('RPA Queue in the compose stacks', () => {
     expect(page).toContain('docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control item resolve <id> --to new\n');
   });
 
+  it('following a pool\'s machines is a file of its own: one internal network for RPA Queue and RPA Control alone, the address required, the key a file in the folder RPA Queue already mounts', () => {
+    const follow = read('docker-compose.pool-follow.yml');
+    // Neither stack names it or anything of it, so a start without the file is the stack as it was.
+    for (const file of [compose, queue]) {
+      expect(file.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')).not.toMatch(/pool-follow|rpa-queue-control|RPA_QUEUE_CONTROL_(URL|KEY_FILE|CA_FILE)/);
+    }
+    // It changes two services and adds one network: no volume, secret or config of its own.
+    expect(follow.split('\n').filter((l) => /^[^\s#]/.test(l))).toEqual(['services:', 'networks:']);
+    expect(serviceNames(follow)).toEqual(['rpa-queue', 'control']);
+    // The network: internal, so RPA Queue still has no route out.
+    expect(topLevel(follow, 'networks')).toMatch(/^ {2}rpa-queue-control:.*\n {4}internal: true\n$/);
+    const rpaQueue = service(follow, 'rpa-queue');
+    const control = service(follow, 'control');
+    // Each service gains the network and nothing else: no port, volume, command, profile or image.
+    const keys = (block: string) => block.split('\n').map((l) => /^ {4}([a-z_]+):/.exec(l)?.[1]).filter((k): k is string => k !== undefined);
+    expect(keys(rpaQueue)).toEqual(['environment', 'networks']);
+    expect(keys(control)).toEqual(['networks']);
+    expect(networksOf(rpaQueue)).toEqual(['rpa-queue-control']);
+    expect(networksOf(control)).toEqual(['rpa-queue-control']);
+    // On it RPA_CONTROL_HOST is RPA Control itself, the same alias as on the network n8n reaches it on.
+    const alias = '        aliases: ["${RPA_CONTROL_HOST:-control}"]';
+    expect(control).toContain(alias);
+    expect(service(compose, 'control')).toContain(alias);
+    const env = envOf(rpaQueue);
+    expect(Object.keys(env)).toEqual(['RPA_QUEUE_CONTROL_URL', 'RPA_QUEUE_CONTROL_KEY_FILE', 'RPA_QUEUE_CONTROL_CA_FILE']);
+    // The address is required: with the file named and no address, Compose stops with a line that names the setting.
+    expect(env.RPA_QUEUE_CONTROL_URL).toMatch(/^\$\{RPA_QUEUE_CONTROL_URL:\?set RPA_QUEUE_CONTROL_URL in \.env to RPA Control's address, https:\/\/RPA_CONTROL_HOST [^}]*\}$/);
+    // The key is a file of the folder RPA Queue already mounts read-only: no value of .env, and no new mount.
+    expect(env.RPA_QUEUE_CONTROL_KEY_FILE).toBe('/run/secrets/rpa-queue/control_key');
+    expect(service(compose, 'rpa-queue')).toContain('        source: ./rpa-queue-secrets\n        target: /run/secrets/rpa-queue\n        read_only: true\n');
+    // The CA is empty unless .env names it, which RPA Queue reads as unset (the public CAs).
+    expect(env.RPA_QUEUE_CONTROL_CA_FILE).toBe('${RPA_QUEUE_CONTROL_CA_FILE:-}');
+    expect(substitute(env.RPA_QUEUE_CONTROL_CA_FILE, {})).toBe('');
+    expect(substitute(env.RPA_QUEUE_CONTROL_CA_FILE, { RPA_QUEUE_CONTROL_CA_FILE: '/run/secrets/rpa-queue/control_ca.pem' })).toBe('/run/secrets/rpa-queue/control_ca.pem');
+    // Off in .env.example, as commented lines to uncomment, and the page gives the same two.
+    const example = read('.env.example');
+    const page = read('docs/install/rpa-queue.md');
+    for (const line of ['COMPOSE_FILE=docker-compose.yml:docker-compose.pool-follow.yml', 'RPA_QUEUE_CONTROL_URL=https://rpa.example.com']) {
+      expect(example).toMatch(new RegExp(`^# ${line.replace(/[.]/g, '\\.')}$`, 'm'));
+      expect(page).toMatch(new RegExp(`^ {3}${line.replace(/[.]/g, '\\.')}$`, 'm'));
+    }
+    expect(example).not.toMatch(/^(COMPOSE_FILE|RPA_QUEUE_CONTROL_[A-Z_]+)=/m);
+    // The key and the CA certificate are kept out of git with the folder's other content.
+    expect(read('rpa-queue-secrets/.gitignore')).toMatch(/^\*\n!\.gitignore$/m);
+  });
+
   it('the setup command\'s compose example names what the stack has: the service rpa-queue, https://rpa-queue and the CA certificate where n8n mounts it', () => {
     expect(QUEUE_EXAMPLE).toContain('docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key ');
     expect(QUEUE_EXAMPLE).toContain(' setup --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem');
