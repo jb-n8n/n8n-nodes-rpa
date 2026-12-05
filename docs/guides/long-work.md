@@ -249,7 +249,9 @@ of them has waited. A pool with runs waiting and no machine free needs more mach
 
 A pool that no machine has enrolled in yet is another matter: RPA Control does not know it, the run is refused as a
 configuration error (`forbidden`), and the pattern fails the item after its three tries. Enroll the pool's first
-machine before the workflow that works the queue is published.
+machine before the workflow that works the queue is published. When RPA Queue follows the pool's machines, it hands
+out nothing to such a pool, so its items wait in the queue, and `control feeds list` says that RPA Control's answer has
+no such pool ([Scaling](scaling.md#one-machine-that-is-not-scaled)).
 
 ### Long items: extend and defer
 

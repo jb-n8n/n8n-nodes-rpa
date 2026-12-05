@@ -275,6 +275,12 @@ The alert rules and the dashboard in [Monitoring](monitoring.md) read these metr
   small for the load (the alert `RPAQueueAtLimit`). Demand above 0 with nothing in progress means nothing claims the
   items (the alert `RPAQueueNothingInProgress`). How the limit and the capacity behind it fit together is in
   [Scaling](../guides/scaling.md#work-queues-for-bursts).
+- While a pool's machine is off, it depends on whether RPA Queue follows the pool's machines. Without it, the items
+  are still handed out, their runs are refused, and the items are deferred: the `new` and `deferred` counts never
+  fall. With it, `rpa_queue_feeds_may_run` is 0 for the pool and nothing is handed out: the items wait as `new`,
+  untouched, and no attempt and no deferral is spent. `RPAQueueNothingInProgress` stays quiet then.
+  `rpa_queue_feeds_read_up` at 0 means RPA Queue cannot follow the pool, and nothing is handed out to it until it can
+  (the alert `RPAQueueCannotFollowPool`).
 - Which pool is short: RPA Control's `/metrics` holds no pool name, so the numbers per pool are where a signed-in
   person or the admin key reads them. The **Pools** table on the console's **Machines** page, `control pools` and
   `GET /v1/admin/pools` show for each pool its active machines, how many are online and free now, the runs waiting
