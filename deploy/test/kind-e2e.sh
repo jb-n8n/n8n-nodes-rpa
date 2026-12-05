@@ -811,8 +811,9 @@ within 120 reconnected || fail "the fake machine did not connect again behind RP
 within 60 online || fail "control machines does not list $MACHINE online beside RPA Queue"
 say "PASS RPA Control runs beside RPA Queue on its own database, and the fake machine is online again"
 
-# queue-key in the RPA Queue pod: a queue and a client key bound to RPA Queue's address, into a 0600 file, never printed.
-(umask 077 && k exec "deploy/$RELEASE-queue" -- /opt/rpa-queue/entrypoint.sh queue-key e2e >"$WORK/queue-key" 2>"$WORK/queue-key.err") \
+# queue-key in the RPA Queue pod: a queue that feeds the browser service (at most 2 runs at once) and a client key bound
+# to RPA Queue's address, into a 0600 file, never printed.
+(umask 077 && k exec "deploy/$RELEASE-queue" -- /opt/rpa-queue/entrypoint.sh queue-key e2e --feeds browser --limit 2 >"$WORK/queue-key" 2>"$WORK/queue-key.err") \
   || fail "queue-key failed: $(cat "$WORK/queue-key.err")"
 [ -z "${GITHUB_ACTIONS:-}" ] || printf '::add-mask::%s\n' "$(tr -d '\n' <"$WORK/queue-key")"
 grep -Eqx "rpa_ck_[A-Za-z0-9_-]+@$QUEUE_HOST" "$WORK/queue-key" || fail "queue-key printed no key bound to $QUEUE_HOST"

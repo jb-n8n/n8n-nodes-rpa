@@ -16,11 +16,12 @@
 //   key list
 //   key rotate <id> [--expires <RFC 3339 time>]
 //   key revoke <id> [--value <value id>]
-//   queue create <name>
+//   queue create <name> --feeds browser|pool:<name> [--limit <n>]
+//   feeds list | feeds set <browser|pool:name> --limit <n>
 //   item resolve <id> --to new|done|failed
 //   audit
 // RPA Queue refuses token, machines, pools, approve, release, revoke, key create --pools and key create --read-only;
-// RPA Control refuses queue create and key create --queues. The command prints the service's one sentence (exit 2).
+// RPA Control refuses queue create, feeds and key create --queues. The command prints the service's one sentence (exit 2).
 // --json prints the service's answer as it came. `help`, --help or -h prints the usage on stdout. Exit codes (as npx
 // n8n-nodes-rpa control): 0 done (and the usage asked for), 1 usage (a command that is not one, or none), 2 refused or
 // unreachable.
@@ -30,6 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { matchesFormat } from '../protocol/messages.mjs';
 import { adminKeyTexts, ConfigError, loadAdminCliConfig } from './config.mjs';
 import { PRODUCT, ROLES, setting } from './role.mjs';
+import { FEEDS_FORMS, parseFeeds, parseLimit, TARGET_TEXTS } from './targets.mjs';
 
 export const USAGE = `usage: entrypoint.sh control <command> [--json]
   token --pool <pool> [--uses <1-500>] [--hours <1-168>]   make an enrollment token (shown once)
@@ -51,19 +53,25 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
                                                            work until you revoke the old one
   key revoke <id> [--value <value id>]                     turn a client key off at once and end its connections; with
                                                            --value, end only that value (as key rotate and key list show it)
-  queue create <name>                                      make a work queue (a client key reaches it once it names it)
+  queue create <name> --feeds browser|pool:<name> [--limit <n>]
+                                                           make a work queue that feeds the browser service or one
+                                                           Windows pool (a client key reaches it once it names it);
+                                                           the first queue that feeds a thing gives its --limit
+  feeds list | feeds set <browser|pool:name> --limit <n>   what the queues feed: the most runs at once, in progress and
+                                                           ready; change the most runs at once (a lower limit stops
+                                                           no run: claims wait until fewer are in progress)
   item resolve <id> --to new|done|failed                   decide an item in review: new runs it again (a write that
                                                            went out may be made twice), done or failed ends it
   audit                                                    the audit outbox: where events go, the backlog, the last error
 A machine, pool, queue or key name is 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.
 The admin key is read from ${setting('ADMIN_KEY_FILE')}; the admin listener from ${setting('ADMIN_LISTEN')}.
 ${ROLES.queue.product} refuses token, machines, pools, approve, release, revoke and keys for pools; ${ROLES.control.product} refuses
-queue create and keys for queues.
+queue create, feeds and keys for queues.
 help, --help or -h prints this.`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SECRET_LIKE = /rpa_(?:ak|ck|et|cs|ch)_/;
-const FLAGS = new Set(['--pool', '--uses', '--hours', '--pools', '--queues', '--name', '--expires', '--value', '--to']);
+const FLAGS = new Set(['--pool', '--uses', '--hours', '--pools', '--queues', '--name', '--expires', '--value', '--to', '--feeds', '--limit']);
 const EXIT = Object.freeze({ ok: 0, usage: 1, refused: 2 });
 const TIMEOUT_MS = 30_000;
 
@@ -178,7 +186,18 @@ function request({ words, flags }) {
     if (!UUID.test(flags.value)) throw new UsageError('--value needs the id of a value, a UUID, as `key rotate` and `key list` show it');
     return ['POST', `/v1/admin/client-keys/${rest[1].toLowerCase()}/values/${flags.value.toLowerCase()}/revoke`];
   }
-  if (command === 'queue' && rest.length === 2 && rest[0] === 'create') return ['POST', '/v1/admin/queues', { name: named(rest[1], 'a queue name') }];
+  if (command === 'queue' && rest.length === 2 && rest[0] === 'create') {
+    const body = { name: named(rest[1], 'a queue name'), feeds: feedsOf(flags.feeds, 'queue create needs --feeds') };
+    const limit = limitOf(flags.limit);
+    if (limit !== undefined) body.limit = limit;
+    return ['POST', '/v1/admin/queues', body];
+  }
+  if (command === 'feeds' && rest.length === 1 && rest[0] === 'list') return ['GET', '/v1/admin/feeds'];
+  if (command === 'feeds' && rest.length === 2 && rest[0] === 'set') {
+    const feeds = feedsOf(rest[1], 'feeds set needs what the queues feed');
+    if (flags.limit === undefined) throw new UsageError('feeds set needs --limit <n>: the most runs at once');
+    return ['POST', '/v1/admin/feeds', { feeds, limit: limitOf(flags.limit) }];
+  }
   if (command === 'item' && rest.length === 2 && rest[0] === 'resolve') {
     if (!matchesFormat('queueItemId', rest[1])) throw new UsageError('an item id is 1 to 64 of A-Z a-z 0-9 _ -, as the review mail and List Review Items show it');
     if (!RESOLVE_TO.includes(flags.to)) throw new UsageError('item resolve needs --to new, done or failed: new runs the item again, done and failed end it');
@@ -192,6 +211,31 @@ export const NOT_LEADER_TEXT = `No replica of ${PRODUCT} leads just now (during 
 
 /** What `key create --read-only` prints when the answer is not a read-only key: the key is not shown. */
 export const READ_ONLY_REFUSED_TEXT = `${PRODUCT} made a client key that is not read-only, so it is not shown: the replica that leads runs an older version. Revoke the key it made (control key list shows it), and make the read-only key again once every replica runs this version.`;
+
+/** --feeds (or the word after feeds set): browser or pool:<name>, said back as given. */
+function feedsOf(text, missing) {
+  if (text === undefined) throw new UsageError(`${missing}: ${FEEDS_FORMS}`);
+  if (parseFeeds(text) === undefined) throw new UsageError(`what a queue feeds is ${FEEDS_FORMS}`);
+  return text;
+}
+
+/** --limit: the most runs at once, 1 to the service's maximum, or undefined when not given. */
+function limitOf(text) {
+  if (text === undefined) return undefined;
+  const limit = parseLimit(text);
+  if (limit === undefined) throw new UsageError(`--${TARGET_TEXTS.limit}`);
+  return limit;
+}
+
+/** What feeds list prints: one row for each thing the queues feed. */
+export function feedsText({ feeds }) {
+  if (feeds.length === 0) return 'No queue feeds anything yet: queue create <name> --feeds browser|pool:<name> --limit <n> makes the first.';
+  return [['FEEDS', 'RUNS AT ONCE', 'IN PROGRESS', 'READY', 'QUEUES'], ...feeds.map((f) => [f.feeds, f.limit, f.inProgress, f.ready, f.queues.join(',') || '-'])]
+    .map((row) => row.join('  ')).join('\n');
+}
+
+/** The refusals of queue create and feeds set that the service says in one sentence: printed as they are. */
+const FEEDS_REFUSALS = new Set(['limit_differs', 'not_found']);
 
 /** What `item resolve --to` takes: what an admin may make of an item in review. */
 const RESOLVE_TO = ['new', 'done', 'failed'];
@@ -298,7 +342,13 @@ function text(method, path, json) {
     return `Client key ${json.name} for ${keyScope(json)}. Shown this once; paste it into the ${PRODUCT} credential in n8n:\n${json.clientKey}`;
   }
   if (method === 'POST' && path === '/v1/admin/queues') {
-    return `Work queue ${json.name} is made. A client key reaches it once it names it: control key create --queues ${json.name}`;
+    return `Work queue ${json.name} is made; it feeds ${json.feeds}, which takes ${json.limit} runs at once. A client key reaches it once it names it: control key create --queues ${json.name}`;
+  }
+  if (method === 'GET' && path === '/v1/admin/feeds') return feedsText(json);
+  if (method === 'POST' && path === '/v1/admin/feeds') {
+    if (!json.changed) return `${json.feeds} takes ${json.limit} runs at once already: nothing changed.`;
+    const lower = json.limit < json.from ? ' The runs in progress go on: claims hand out nothing more until fewer are in progress.' : '';
+    return `${json.feeds} takes ${json.limit} runs at once now (it was ${json.from}).${lower}`;
   }
   if (path.startsWith('/v1/admin/items/') && path.endsWith('/resolve')) {
     const what = json.status === 'new' ? 'it is claimed again, as its next attempt' : `it is ${json.status} and is not run again`;
@@ -388,6 +438,15 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
   }
   // A refusal of the role (RPA Queue: no machine side; RPA Control: no new queues): the service's one sentence says so.
   if (res.status === 409 && (answer?.error === 'machines_off' || answer?.error === 'queues_moved') && typeof answer.message === 'string') {
+    err(answer.message);
+    return EXIT.refused;
+  }
+  // queue create without --limit for a thing nothing feeds yet: said with the flag this command takes.
+  if (res.status === 400 && answer?.error === 'limit_needed' && typeof body?.feeds === 'string') {
+    err(TARGET_TEXTS.limitNeeded(body.feeds, '--limit <n>'));
+    return EXIT.refused;
+  }
+  if (FEEDS_REFUSALS.has(answer?.error) && (path === '/v1/admin/queues' || path === '/v1/admin/feeds') && typeof answer.message === 'string') {
     err(answer.message);
     return EXIT.refused;
   }

@@ -899,7 +899,9 @@ test('masking: no event of any kind holds a secret, a key, a token, a password o
       await queueSide.listen(LOOPBACK);
       let queueKey;
       try {
-        assert.equal((await call(queueSide.address('admin'), 'POST', '/v1/admin/queues', { body: { name: 'invoices' } })).status, 201);
+        assert.equal((await call(queueSide.address('admin'), 'POST', '/v1/admin/queues', { body: { name: 'invoices', feeds: 'browser', limit: 4 } })).status, 201);
+        // A limit on runs at once changed: queue.feeds.limit.
+        assert.equal((await call(queueSide.address('admin'), 'POST', '/v1/admin/feeds', { body: { feeds: 'browser', limit: 8 } })).status, 200);
         queueKey = await call(queueSide.address('admin'), 'POST', '/v1/admin/client-keys', { body: { name: 'n8n-queues', queues: ['invoices'] } });
       } finally {
         await queueSide.close(0);

@@ -141,9 +141,20 @@ your computer, with the admin key. The key is printed once, in your terminal.
 4. Make the queue, then a key for it:
 
    ```sh
-   npx n8n-nodes-rpa control queue create invoices --admin-key-file admin-key
+   npx n8n-nodes-rpa control queue create invoices --feeds browser --limit 40 --admin-key-file admin-key
    npx n8n-nodes-rpa control key create --queues invoices --admin-key-file admin-key
    ```
+
+   - `--feeds browser` says that browser bots work the queue's items. A queue for desktop bots names its Windows pool
+     instead: `--feeds pool:<name>`. What a queue feeds never changes.
+   - `--limit 40` is the most runs at once for everything that feeds the browser service. The first queue that feeds
+     the browser sets it. Later queues for the browser leave it out, or give the same number.
+   - Set it to what the browser service takes at once at its largest: `max_tasks` times `sessions_per_task` of
+     [aws-ecs-browser](../../deploy/terraform/modules/aws-ecs-browser/README.md). 40 is the module's defaults, 10
+     tasks with 4 sessions each. Runs can then start on tasks the service adds. For a Windows pool, use the number of
+     machines in the pool.
+   - RPA Queue hands out an item only while fewer runs are in progress. The rest waits in the queue and not on an n8n
+     worker.
 
    The key looks like `rpa_ck_…@rpa-queue.internal.example.com`: the key, then `@` and RPA Queue's address. Name more
    queues with commas, for example `--queues invoices,orders`. Give each team a key of its own.

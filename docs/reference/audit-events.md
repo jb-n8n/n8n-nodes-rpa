@@ -70,6 +70,7 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `queue.item.review` | A work queue item went to `review`, where a person decides: a system failure after a write may have gone out (`reason: "submitted"`), a defer that found the item deferred as often as its claimer allows (`maxDeferrals`), so nothing ran on its last try (`reason: "deferred"`), or its lock ran out with no result (`reason: "lock_expired"`, written by the replica that leads). An alert. | `queue`, `item`, `status: "review"`, `attempt`, `reason`, `failureKind: "system"` for `submitted`, `deferrals` for `deferred`, `alert: true` |
 | `queue.item.resolve` | A work queue item left `review`: an admin decided it with the admin key (`reason: "admin"`) or on the console's Queues page (`reason: "console"`, the actor the person, with `user` and `via: "console"`), or the claimer whose lock ran out completed it after all (`reason: "late_complete"`, the actor its client key). A late complete that is a system failure after a write keeps the item in `review` and adds no event. | `queue`, `item`, `from: "review"`, `to` (`new`, `done` or `failed`), `attempt`, `reason`; through the console also `user` (`subject`, `name`, `role`) and `via` |
 | `queue.peek` | A client key read the ready items of a work queue without claiming them (a manual test in the editor). | `queue`, `watcher`, `items` (the ids it returned) |
+| `queue.feeds.limit` | The limit on runs at once of what work queues feed in RPA Queue (the browser service or one Windows pool) was set or changed. Its first limit is set with the first queue that feeds it, in the same transaction: through the admin API (`control queue create`), the console's Queues page, or `entrypoint.sh queue-key` (actor `container-command`; the key's `client-key.create` follows it, with the next number). An admin changes it with the admin key (`control feeds set`) or on the console's Queues page. A second queue for the same thing, and setting the same limit again, write none. A lower limit stops no run in progress. | `feeds` (`browser` or `pool:<name>`), `to`, and `from` for a change (absent for the first limit); through the console also `user` (`subject`, `name`, `role`) and `via` |
 
 `machine.approve`, `machine.release`, `machine.revoke`, `token.create`, `token.revoke`, `client-key.create`,
 `client-key.rotate`, `client-key.revoke-value` and `client-key.revoke` are the same event whether the change came through the admin API (or the `control` command line,
@@ -77,9 +78,10 @@ which calls it) or through the console: with the admin key, `actor` is `admin-ke
 `user:<subject>` and the event also has `user` (`subject`, `name`, `role`) and `via: "console"`. A key made with
 `entrypoint.sh queue-key` inside the RPA Queue container has `actor: "container-command"`, with no `user`, and
 `queuesMade` ([`queue-key`](../../images/control/README.md#a-key-for-work-queues-without-the-admin-key-queue-key)). The
-admin API's own `queue create` writes only its `key.use`. RPA Control makes no new queue and no key that reaches one:
-it refuses them (`409` `queues_moved`) and writes no `client-key.create` for them; with the admin key, the `key.use`
-of the refused request is written first, as for every use of the key.
+admin API's own `queue create` writes its `key.use`, and `queue.feeds.limit` when the queue is the first that feeds a
+thing. RPA Control makes no new queue and no key that reaches one: it refuses them (`409` `queues_moved`) and writes
+no `client-key.create` for them; with the admin key, the `key.use` of the refused request is written first, as for
+every use of the key.
 
 **Which admin key.** While the admin key is changed, its file holds two keys, one per line
 ([Changing the admin key](../../images/control/README.md#changing-the-admin-key)). `fingerprint` in `key.use` says

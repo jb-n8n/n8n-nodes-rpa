@@ -47,8 +47,8 @@ of their own` (or the other way round).
 
 **What RPA Queue refuses:** every path and command of the machine side ([Machine side off](#machine-side-off)).
 
-**What RPA Control refuses:** a new work queue and a client key that reaches one. `control queue create` (and
-`POST /v1/admin/queues`), `control key create --queues` (and a `queues` list in `POST /v1/admin/client-keys`), the
+**What RPA Control refuses:** a new work queue and a client key that reaches one. `control queue create` and
+`control feeds` (and `POST /v1/admin/queues`, `/v1/admin/feeds`), `control key create --queues` (and a `queues` list in `POST /v1/admin/client-keys`), the
 console's key form with queues, and `entrypoint.sh queue-key` get `409` `queues_moved` (`queue-key`: exit 2, before it
 reads a setting) and the sentence `Work queues live in RPA Queue now: RPA Control makes no new queue and no client key
 that reaches one, and serves the queues made before for this release only.` The admin API refuses after the admin key
@@ -265,7 +265,7 @@ cryptography](../../docs/reference/security.md#post-quantum-cryptography)).
 ### Metrics
 
 `GET /metrics` on the admin listener, Prometheus text, gauges and three counters. Counts and fixed names: never a machine name, a
-pool, a key's name, a token, a hash or a payload. Database numbers are read at most once per 5 seconds; when the
+pool (but in RPA Queue's `feeds` label, below), a key's name, a token, a hash or a payload. Database numbers are read at most once per 5 seconds; when the
 database cannot be read they are left out and `rpa_control_database_up` is `0`. The numbers of each pool (machines
 online and free, runs waiting, the longest wait) are on the admin API and the console instead
 ([Admin API](#admin-api)), for the people and keys that may list machines.
@@ -291,7 +291,10 @@ RPA Queue names the same series with `rpa_queue_`, and a name that starts with t
 `rpa_queue_items{queue,status}`, `rpa_queue_leader`, `rpa_queue_audit_outbox_pending`. It has no
 `rpa_queue_machines_connected`, `rpa_queue_channels_open`, `rpa_queue_runs_waiting`,
 `rpa_queue_data_channel_open_timeouts_total` or `rpa_queue_machines`: the series are absent, not `0`
-([Machine side off](#machine-side-off)).
+([Machine side off](#machine-side-off)). It has three series of its own, per thing its queues feed, label `feeds`
+(`browser` or `pool:<name>`, as a person named it): `rpa_queue_feeds_limit` (the limit on runs at once),
+`rpa_queue_feeds_in_progress` (the items in progress across its queues) and `rpa_queue_feeds_demand` (those plus the
+items ready now), what a scaler needs to size the browser service or a pool ([Runs at once](#work-queues)).
 
 ### Logs
 
@@ -377,10 +380,24 @@ deferred that often already goes to `review` instead (reason `deferred`, audit e
 its attempt given back. RPA Control sets no limit of its own: the caller names it, and the work queue patterns name 30.
 `src/queues.mjs`.
 
-`control queue create <name>` makes a queue (POST `/v1/admin/queues`), in RPA Queue only: RPA Control refuses it
+`control queue create <name> --feeds browser|pool:<name> [--limit <n>]` makes a queue (POST `/v1/admin/queues`), in RPA Queue only: RPA Control refuses it
 with `409` `queues_moved` and serves the queues made before for this release ([Two images](#two-images)). `control
 item resolve <id> --to new|done|failed` decides an item in `review` (POST `/v1/admin/items/<id>/resolve`), in either
 image: `new` runs it again, so a write that went out may be made twice; `done` and `failed` end it.
+
+**Runs at once.** Every queue RPA Queue makes feeds one thing, named when the queue is made and never changed: the
+browser service (`--feeds browser`) or one Windows pool (`--feeds pool:<name>`, the pool's name in RPA Control). Each
+thing fed has a limit on runs at once that a person sets, shared by every queue that feeds it: the first queue that
+feeds it gives the limit (`--limit <n>`, 1 to 10,000), and after that `control feeds set <browser|pool:name> --limit <n>`
+(POST `/v1/admin/feeds`), or the console's Queues page, changes it. The first limit and every change write the audit
+event `queue.feeds.limit`. `control
+feeds list` (GET `/v1/admin/feeds`) shows each with its limit, its items in progress and its items ready. A claim
+hands out an item only while the items in progress across those queues are fewer than the limit, and never more than
+its own Items at Once. When places are scarce, a free place goes to the queue whose next item has been ready longest,
+among the queues with a claim waiting that has room; a queue keeps its turn for 3 seconds after its last poll, so a
+workflow that is switched off holds no place back. A lower limit stops no run: claims hand out nothing more until fewer
+are in progress. A complete, a defer, a lock that runs out, a resolve or a raised limit wakes the waiting claims of
+every queue of that thing. The queues RPA Control made on 0.3.0 feed nothing and are claimed as before.
 
 ### Review list
 
@@ -447,15 +464,16 @@ printed. Exit codes: 0 done, 1 usage, 2 refused.
 
 ### A key for work queues without the admin key: `queue-key`
 
-`entrypoint.sh queue-key <queue>[,<queue>...] [--name <name>] [--expires <time>]` makes a client key for work queues
+`entrypoint.sh queue-key <queue>[,<queue>...] [--feeds browser|pool:<name> [--limit <n>]] [--name <name>] [--expires <time>]` makes a client key for work queues
 inside the RPA Queue container, next to the service, with the admin key off (RPA Control refuses it, see
 [Two images](#two-images)):
 
 ```sh
-docker compose exec queue /opt/rpa-queue/entrypoint.sh queue-key invoices
+docker compose exec queue /opt/rpa-queue/entrypoint.sh queue-key invoices --feeds browser --limit 4
 ```
 
-In one transaction it makes each queue named that does not exist yet, makes one client key that reaches exactly those
+In one transaction it makes each queue named that does not exist yet, feeding what `--feeds` names (with `--limit` the
+first time that thing is named, as for [Runs at once](#work-queues)), makes one client key that reaches exactly those
 queues, and writes the audit event `client-key.create` with the actor `container-command`
 ([Audit events](../../docs/reference/audit-events.md#events)). It prints the key on stdout, once, bound to the first of
 `RPA_QUEUE_PUBLIC_HOSTS` (`rpa_ck_…@<host>`). Every other line goes to stderr. The key name defaults to `n8n`. Names,
@@ -480,9 +498,10 @@ out; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
 `machines/<name>/approve`, `release` or `revoke`), `pools` (GET, below), `client-keys` (GET: each key with its values and each value's open
 connections; POST `{name, pools, queues, audit?, readOnly?, expiresAt?}` (`audit: true` with no pools or queues: an audit key; `readOnly: true` with pools and no queues: a read-only key); POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
 `client-keys/<id>/values/<value id>/revoke`, POST `client-keys/<id>/revoke`),
-`queues` (GET, POST `{name}`; GET `queues/<queue>/items?status=<status>[&after=<id>]`: a queue's items of one status,
+`queues` (GET, each with what it feeds; POST `{name}`, in RPA Queue `{name, feeds, limit?}`; GET `queues/<queue>/items?status=<status>[&after=<id>]`: a queue's items of one status,
 100 at a time by id, with `next` when there are more, each with its reference, attempts, deferrals, failure kind,
-error text and times but never its payload or result), `items` (GET `items/<id>`: one item with its payload and result; POST
+error text and times but never its payload or result), `feeds` (RPA Queue: GET, each thing the queues feed with its
+limit, queues, items in progress and ready; POST `{feeds, limit}` sets a limit on runs at once), `items` (GET `items/<id>`: one item with its payload and result; POST
 `items/<id>/resolve` `{to}`: an item in `review` becomes `new`, `done` or `failed`, with the audit event
 `queue.item.resolve`; any other status is `409` `invalid_state`) and `audit` (GET: the audit outbox, [Audit delivery](#audit-delivery)). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
 off unless `RPA_CONTROL_ADMIN_KEY_FILE` is set, always expires, and every use is an audit event `key.use`. A token or
@@ -502,7 +521,8 @@ asked for one machine by name), and how long the longest of them has waited in m
 A run whose machine is opening its data channel, and a resume, are not counted. The list has one entry per pool of the
 machines table at most, so it is never longer than the machine list. It is for the same readers as the machine list
 (the admin key, and every console role on the Machines page), and the replica that does not lead passes it on as every
-admin request. A pool's name is never in `/metrics` ([Metrics](#metrics)).
+admin request. RPA Control's `/metrics` never holds a pool's name. RPA Queue's holds the name of each pool its queues
+feed, in the `feeds` label ([Metrics](#metrics)).
 
 To end an enrollment token that leaked, `control token list` shows the tokens (id, pool, uses left, expiry, never the
 token itself): every token that can still be used, then the newest ended ones, 200 lines in all at least, and a last
@@ -579,7 +599,8 @@ The work queues and their keys are made in RPA Queue, with the same `control` co
 (RPA Control refuses both, see [Two images](#two-images)):
 
 ```sh
-docker compose exec queue /opt/rpa-queue/entrypoint.sh control queue create invoices
+docker compose exec queue /opt/rpa-queue/entrypoint.sh control queue create invoices --feeds browser --limit 4
+docker compose exec queue /opt/rpa-queue/entrypoint.sh control feeds list
 docker compose exec queue /opt/rpa-queue/entrypoint.sh control key create --queues invoices
 docker compose exec queue /opt/rpa-queue/entrypoint.sh control item resolve <id> --to failed
 ```

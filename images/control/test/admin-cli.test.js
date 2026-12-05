@@ -9,6 +9,7 @@ import { issueSecret } from '../src/secrets.mjs';
 import { adminOrigin, NOT_LEADER_TEXT, runAdminCli, USAGE } from '../src/admin-cli.mjs';
 import { ADMIN_MESSAGES } from '../src/admin.mjs';
 import { CLIENT_KEY_ERRORS } from '../src/client-keys.mjs';
+import { TARGET_TEXTS } from '../src/targets.mjs';
 import { TEST_PASSWORD } from './service-helpers.js';
 
 const ADMIN_KEY = issueSecret('adminKey').secret;
@@ -126,22 +127,68 @@ test('key create --read-only: a read-only key for pools and no queue, printed on
   assert.match(USAGE, /^ {2}key create --read-only --pools <a,b> \[--name <name>\] \[--expires <time>\]$/m);
 });
 
-test('queue create: the queue name alone, on the admin API, and how a client key reaches it', async () => {
-  const answer = () => ({ status: 201, body: { name: 'invoices', createdAt: '2026-12-03T09:00:00.000Z' } });
-  const r = await cli(['queue', 'create', 'invoices'], { answer });
+test('queue create: the queue name and what it feeds, on the admin API, and how a client key reaches it', async () => {
+  const made = { name: 'invoices', createdAt: '2026-12-03T09:00:00.000Z', feeds: 'browser', limit: 4 };
+  const answer = () => ({ status: 201, body: made });
+  const r = await cli(['queue', 'create', 'invoices', '--feeds', 'browser', '--limit', '4'], { answer });
   assert.equal(r.code, 0);
-  assert.deepEqual(r.sent, [{ url: 'http://127.0.0.1:8081/v1/admin/queues', method: 'POST', authorization: `Bearer ${ADMIN_KEY}`, body: { name: 'invoices' }, redirect: 'manual' }]);
-  assert.equal(r.out, 'Work queue invoices is made. A client key reaches it once it names it: control key create --queues invoices\n');
-  assert.deepEqual(JSON.parse((await cli(['queue', 'create', 'invoices', '--json'], { answer })).out), { name: 'invoices', createdAt: '2026-12-03T09:00:00.000Z' });
-  for (const argv of [['queue', 'create'], ['queue', 'create', '-bad'], ['queue', 'create', 'in voices'], ['queue', 'create', 'a', 'b'], ['queue', 'list']]) {
+  assert.deepEqual(r.sent, [{ url: 'http://127.0.0.1:8081/v1/admin/queues', method: 'POST', authorization: `Bearer ${ADMIN_KEY}`, body: { name: 'invoices', feeds: 'browser', limit: 4 }, redirect: 'manual' }]);
+  assert.equal(r.out, 'Work queue invoices is made; it feeds browser, which takes 4 runs at once. A client key reaches it once it names it: control key create --queues invoices\n');
+  assert.deepEqual(JSON.parse((await cli(['queue', 'create', 'invoices', '--feeds', 'browser', '--json'], { answer })).out), made);
+  // Without --limit: the limit set for what it feeds is kept.
+  assert.deepEqual((await cli(['queue', 'create', 'orders', '--feeds', 'pool:finance'], { answer })).sent[0].body, { name: 'orders', feeds: 'pool:finance' });
+  for (const argv of [['queue', 'create'], ['queue', 'create', 'invoices'], ['queue', 'create', '-bad', '--feeds', 'browser'], ['queue', 'create', 'in voices', '--feeds', 'browser'],
+    ['queue', 'create', 'a', 'b', '--feeds', 'browser'], ['queue', 'list'], ['queue', 'create', 'invoices', '--feeds', 'Browser'], ['queue', 'create', 'invoices', '--feeds', 'pool:'],
+    ['queue', 'create', 'invoices', '--feeds', 'pool:fi nance'], ['queue', 'create', 'invoices', '--feeds', 'windows'], ['queue', 'create', 'invoices', '--feeds', 'browser', '--limit', '0'],
+    ['queue', 'create', 'invoices', '--feeds', 'browser', '--limit', '10001'], ['queue', 'create', 'invoices', '--feeds', 'browser', '--limit', '2.5'], ['queue', 'create', 'invoices', '--feeds']]) {
     const refused = await cli(argv, { answer });
     assert.equal(refused.code, 1, argv.join(' '));
     assert.deepEqual(refused.sent, [], argv.join(' '));
   }
-  assert.match((await cli(['queue', 'create', 'x'.repeat(64)], { answer })).err, /a queue name is 1 to 63 of A-Z a-z 0-9 \. _ -/);
-  const taken = await cli(['queue', 'create', 'invoices'], { answer: () => ({ status: 409, body: { error: 'name_taken', message: 'That name is taken.' } }) });
+  assert.match((await cli(['queue', 'create', 'x'.repeat(64), '--feeds', 'browser'], { answer })).err, /a queue name is 1 to 63 of A-Z a-z 0-9 \. _ -/);
+  assert.equal((await cli(['queue', 'create', 'invoices'], { answer })).err, 'queue create needs --feeds: browser (the browser service) or pool:<name> (a Windows pool, by its name in RPA Control)\n');
+  assert.equal((await cli(['queue', 'create', 'invoices', '--feeds', 'browser', '--limit', '0'], { answer })).err, '--limit must be a whole number from 1 to 10000: the most runs at once.\n');
+  const taken = await cli(['queue', 'create', 'invoices', '--feeds', 'browser'], { answer: () => ({ status: 409, body: { error: 'name_taken', message: 'That name is taken.' } }) });
   assert.equal(taken.code, 2);
   assert.match(taken.err, /^RPA Control refused: name_taken/);
+  // The service's sentences: the first queue for a thing needs a limit (said with this command's flag), and a limit that differs is refused.
+  const needed = await cli(['queue', 'create', 'invoices', '--feeds', 'pool:finance'], { answer: () => ({ status: 400, body: { error: 'limit_needed', message: TARGET_TEXTS.limitNeeded('pool:finance', 'limit') } }) });
+  assert.equal(needed.code, 2);
+  assert.equal(needed.err, 'Nothing feeds pool:finance yet, so --limit <n> must come with it: the most runs at once, a whole number from 1 to 10000.\n');
+  const differs = await cli(['queue', 'create', 'invoices', '--feeds', 'browser', '--limit', '9'], { answer: () => ({ status: 409, body: { error: 'limit_differs', message: TARGET_TEXTS.limitDiffers('browser', 4) } }) });
+  assert.equal(differs.code, 2);
+  assert.equal(differs.err, 'browser takes 4 runs at once already: a new queue keeps that, and feeds set changes it.\n');
+});
+
+test('feeds list and feeds set: what the queues feed, the most runs at once, in progress and ready, on the admin API', async () => {
+  const listed = { feeds: [
+    { feeds: 'browser', limit: 4, inProgress: 3, ready: 12, queues: ['invoices', 'orders'], setAt: '2026-12-05T09:00:00.000Z', setBy: 'admin-key' },
+    { feeds: 'pool:finance', limit: 2, inProgress: 0, ready: 0, queues: [], setAt: '2026-12-05T09:00:00.000Z', setBy: 'admin-key' },
+  ] };
+  const list = await cli(['feeds', 'list'], { answer: () => ({ status: 200, body: listed }) });
+  assert.equal(list.code, 0);
+  assert.deepEqual(list.sent.map((q) => [q.method, q.url]), [['GET', 'http://127.0.0.1:8081/v1/admin/feeds']]);
+  assert.equal(list.out, 'FEEDS  RUNS AT ONCE  IN PROGRESS  READY  QUEUES\nbrowser  4  3  12  invoices,orders\npool:finance  2  0  0  -\n');
+  assert.match((await cli(['feeds', 'list'], { answer: () => ({ status: 200, body: { feeds: [] } }) })).out, /^No queue feeds anything yet/);
+
+  const answer = (q) => ({ status: 200, body: { feeds: q.body.feeds, limit: q.body.limit, from: 4, changed: q.body.limit !== 4, setAt: 'x', setBy: 'admin-key' } });
+  const lower = await cli(['feeds', 'set', 'browser', '--limit', '2'], { answer });
+  assert.equal(lower.code, 0);
+  assert.deepEqual(lower.sent, [{ url: 'http://127.0.0.1:8081/v1/admin/feeds', method: 'POST', authorization: `Bearer ${ADMIN_KEY}`, body: { feeds: 'browser', limit: 2 }, redirect: 'manual' }]);
+  assert.equal(lower.out, 'browser takes 2 runs at once now (it was 4). The runs in progress go on: claims hand out nothing more until fewer are in progress.\n');
+  assert.equal((await cli(['feeds', 'set', 'browser', '--limit', '8'], { answer })).out, 'browser takes 8 runs at once now (it was 4).\n');
+  assert.equal((await cli(['feeds', 'set', 'browser', '--limit', '4'], { answer })).out, 'browser takes 4 runs at once already: nothing changed.\n');
+  for (const argv of [['feeds'], ['feeds', 'set', 'browser'], ['feeds', 'set', '--limit', '2'], ['feeds', 'set', 'Browser', '--limit', '2'], ['feeds', 'set', 'browser', '--limit', '0'],
+    ['feeds', 'set', 'browser', 'pool:x', '--limit', '2'], ['feeds', 'list', 'browser']]) {
+    const refused = await cli(argv, { answer });
+    assert.equal(refused.code, 1, argv.join(' '));
+    assert.deepEqual(refused.sent, [], argv.join(' '));
+  }
+  assert.equal((await cli(['feeds', 'set', 'browser'], { answer })).err, 'feeds set needs --limit <n>: the most runs at once\n');
+  const unknown = await cli(['feeds', 'set', 'pool:hr', '--limit', '2'], { answer: () => ({ status: 404, body: { error: 'not_found', message: TARGET_TEXTS.notFound('pool:hr') } }) });
+  assert.equal(unknown.code, 2);
+  assert.equal(unknown.err, 'Nothing feeds pool:hr yet: it gets its limit when the first queue that feeds it is made.\n');
+  assert.match(USAGE, /^ {2}feeds list \| feeds set <browser\|pool:name> --limit <n> {3}what the queues feed/m);
 });
 
 test('item resolve: an item in review becomes new, done or failed, on the admin API; anything else is refused before it is sent', async () => {
@@ -251,7 +298,9 @@ test('RPA Queue refuses every command about tokens, machines and pools, and RPA 
     [['revoke', 'PC-01'], 'machines_off', ADMIN_MESSAGES.machines_off],
     [['key', 'create', '--pools', 'finance', '--queues', 'invoices'], 'machines_off', CLIENT_KEY_ERRORS.machines_off.message],
     [['key', 'create', '--read-only', '--pools', 'finance'], 'machines_off', CLIENT_KEY_ERRORS.machines_off.message],
-    [['queue', 'create', 'invoices'], 'queues_moved', ADMIN_MESSAGES.queues_moved],
+    [['queue', 'create', 'invoices', '--feeds', 'browser'], 'queues_moved', ADMIN_MESSAGES.queues_moved],
+    [['feeds', 'list'], 'queues_moved', ADMIN_MESSAGES.queues_moved],
+    [['feeds', 'set', 'browser', '--limit', '2'], 'queues_moved', ADMIN_MESSAGES.queues_moved],
     [['key', 'create', '--queues', 'invoices'], 'queues_moved', CLIENT_KEY_ERRORS.queues_moved.message],
   ]) {
     const r = await cli(argv, { answer: () => ({ status: 409, body: { error, message } }) });
@@ -267,7 +316,7 @@ test('RPA Queue refuses every command about tokens, machines and pools, and RPA 
     assert.equal(message.split('. ').length, 1, `one sentence: ${message}`);
   }
   assert.match(USAGE, /^RPA Queue refuses token, machines, pools, approve, release, revoke and keys for pools; RPA Control refuses$/m);
-  assert.match(USAGE, /^queue create and keys for queues\.$/m);
+  assert.match(USAGE, /^queue create, feeds and keys for queues\.$/m);
 });
 
 test('the admin listener is reached on the loopback when it listens on every address, and as configured otherwise', async () => {

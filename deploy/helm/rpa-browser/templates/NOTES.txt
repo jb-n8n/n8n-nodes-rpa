@@ -81,8 +81,10 @@ Operator guide: docs/install/rpa-control-kubernetes.md in the repository.
 
 RPA Queue is installed as {{ $queueName }} in {{ .Release.Namespace }} ({{ if eq (int $q.replicas) 2 }}two replicas, one leads{{ else }}one replica{{ end }}).
 n8n reaches it at https://{{ $queueHost }} (the Service {{ $queueName }} on 443, TLS in the pod).
-1. Make a queue and its client key (it prints the key once; the queue name here is invoices):
-  kubectl -n {{ .Release.Namespace }} exec deploy/{{ $queueName }} -- /opt/rpa-queue/entrypoint.sh queue-key invoices
+1. Make a queue and its client key (it prints the key once; the queue name here is invoices). --feeds says what works
+   the queue's items: browser, or pool:<name> for a Windows pool. --limit is the most runs at once for everything that
+   feeds it, given with the first queue that feeds it: for the browser service, its most pods times sessionsPerReplica.
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ $queueName }} -- /opt/rpa-queue/entrypoint.sh queue-key invoices --feeds browser --limit <n>
 2. Connect n8n: create an RPA Queue credential with
   RPA Queue URL:  https://{{ $queueHost }}
   Client Key:     the key from step 1
