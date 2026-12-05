@@ -1,6 +1,6 @@
-// The rpa-control/1 contract in the engine: every fixture in images/control/protocol/fixtures gives what it says, as it
-// does in RPA Control (Node) and the RPA Supervisor (C#); and the fake RPA Control the transport tests use speaks it.
-import { generateKeyPairSync, sign } from 'node:crypto';
+// The rpa-control/1 contract in the engine: every fixture of a worker's part in images/control/protocol/fixtures gives
+// what it says, as it does in RPA Control (Node) and the RPA Supervisor (C#); and the fake RPA Control the transport
+// tests use speaks it.
 import { readdirSync, readFileSync } from 'node:fs';
 import * as engine from '../src/index.js';
 import { connect as tlsConnect, type TLSSocket } from 'node:tls';
@@ -9,17 +9,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   CONTROL_AUDIT_LIMITS, CONTROL_BOT_NAME_REFUSED, CONTROL_BYTES, CONTROL_ENUMS, CONTROL_ERRORS, CONTROL_FAILURE_KINDS, CONTROL_FORMATS,
   CONTROL_HEADERS, CONTROL_LIMITS, CONTROL_MACHINE_CLOSES, CONTROL_PATHS, CONTROL_PROTOCOL, CONTROL_PURPOSES, CONTROL_QUEUE_ITEM_STATUSES,
-  CONTROL_QUEUE_LIMITS, CONTROL_QUEUE_NEXT, CONTROL_QUEUE_OUTCOMES, CONTROL_SECRET_PREFIXES, CONTROL_WORKER_LIMITS, controlConnectRequest, controlErrorAnswer, controlNameKey,
-  controlPublicKeyObject, controlReconnectAction, controlReconnectDelayMs, controlRetryAfterSeconds, controlSecretHash, controlSignedText, ControlProtocolError, encodeRunMetadata,
-  matchesControlFormat, parseConnectRequest, parseControlErrorAnswer, parseControlSecret, parseControlWorkerMessage, parseDataRequest,
-  itemPath, parseEnrollAnswer, parseEnrollRequest, parseItemPath, parseMachineMessage, parseQueueAdd, parseQueueAddAnswer, parseQueueClaim,
-  parseQueueClaimAnswer, parseQueueComplete, parseQueueDefer, parseQueueExtend, parseQueueItemAnswer, parseQueuePath, parseRunMetadata,
-  parseServiceMessage, queuePath, verifyControlSignature, type ControlConnectOptions, type ControlFormat, type ControlReconnectInput,
-  type ControlRunMetadata,
+  CONTROL_QUEUE_LIMITS, CONTROL_QUEUE_NEXT, CONTROL_QUEUE_OUTCOMES, CONTROL_SECRET_PREFIXES, CONTROL_WORKER_LIMITS, controlConnectRequest,
+  controlReconnectAction, controlReconnectDelayMs, controlRetryAfterSeconds, ControlProtocolError, encodeRunMetadata,
+  matchesControlFormat, parseControlErrorAnswer, parseControlSecret, parseControlWorkerMessage, parseRunMetadata,
+  type ControlConnectOptions, type ControlFormat, type ControlReconnectInput, type ControlRunMetadata,
 } from '../src/desktop/control-protocol.js';
 import { MAX_MESSAGE_BYTES } from '../src/desktop/client.js';
 import { resumeBackoffMs } from '../src/desktop/resumable.js';
 import { acceptKey, encodeFrame, FrameReader, newKey, OPCODE, type Frame } from '../src/desktop/ws.js';
+import { controlErrorAnswer, controlNameKey, controlSecretHash, parseConnectRequest } from './control-service.js';
 import { FakeControl, type FakeControlOptions } from './fake-control.js';
 import { FakeRunner } from './fake-runner.js';
 
@@ -39,36 +37,16 @@ function outcome(fn: () => unknown): unknown {
 }
 
 const RUNNERS: Record<string, (c: Case) => unknown> = {
-  'from-service.json': (c) => outcome(() => parseServiceMessage(textOf(c))),
-  'from-machine.json': (c) => outcome(() => parseMachineMessage(textOf(c), { authenticated: c.authenticated as boolean })),
   'run-metadata.json': (c) => outcome(() => parseRunMetadata(textOf(c))),
-  // The client key is not enumerable in the result; the fixtures name it as a field.
+  // The fake RPA Control's reading (control-service.ts). The client key is not enumerable in the result; the fixtures
+  // name it as a field.
   'connect-request.json': (c) => outcome(() => {
     const r = parseConnectRequest(c.query as string, headersOf(c));
     return { ...r, clientKey: r.clientKey };
   }),
   'worker-message.json': (c) => outcome(() => parseControlWorkerMessage(textOf(c))),
-  'data-request.json': (c) => outcome(() => parseDataRequest(c.path as string, headersOf(c))),
-  // The token is readable by name but not enumerable; the fixtures leave it out, and a test below checks it.
-  'enroll-request.json': (c) => outcome(() => parseEnrollRequest(textOf(c))),
-  'enroll-answer.json': (c) => outcome(() => parseEnrollAnswer(textOf(c))),
   'error-answer.json': (c) => outcome(() => parseControlErrorAnswer(textOf(c))),
-  'queue/path.json': (c) => outcome(() => parseQueuePath(c.path as string)),
-  'queue/item-path.json': (c) => outcome(() => parseItemPath(c.path as string)),
-  'queue/add.json': (c) => outcome(() => parseQueueAdd(textOf(c))),
-  'queue/add-answer.json': (c) => outcome(() => parseQueueAddAnswer(textOf(c))),
-  'queue/claim.json': (c) => outcome(() => parseQueueClaim(textOf(c))),
-  'queue/claim-answer.json': (c) => outcome(() => parseQueueClaimAnswer(textOf(c))),
-  'queue/complete.json': (c) => outcome(() => parseQueueComplete(textOf(c))),
-  'queue/extend.json': (c) => outcome(() => parseQueueExtend(textOf(c))),
-  'queue/defer.json': (c) => outcome(() => parseQueueDefer(textOf(c))),
-  'queue/item-answer.json': (c) => outcome(() => parseQueueItemAnswer(textOf(c))),
   'secrets.json': (c) => outcome(() => controlSecretHash(parseControlSecret(c.kind as string, c.secret))),
-  'signatures.json': (c) => {
-    const text = outcome(() => controlSignedText(c.purpose as string, c.fields)) as { value?: string; error?: unknown };
-    if (text.error) return text;
-    return { text: text.value, valid: verifyControlSignature(c.publicKey as string, text.value!, c.signature as string) };
-  },
   'reconnect.json': (c) => outcome(() => {
     if (c.op === 'delay') return controlReconnectDelayMs(c.input as Parameters<typeof controlReconnectDelayMs>[0]);
     // The leader backoff: the worker's resume waits by it.
@@ -81,11 +59,16 @@ const RUNNERS: Record<string, (c: Case) => unknown> = {
 const KEY = `rpa_ck_${'A'.repeat(43)}`;
 const OTHER_KEY = `rpa_ck_${'Q'.repeat(42)}A`;
 // audience.json is RPA Control's and the RPA Supervisor's: a worker never derives an audience. not-leader-again.json is a
-// machine's: a worker never opens a data channel.
-const NOT_A_WORKERS = ['constants.json', 'audience.json', 'not-leader-again.json'];
-// The top level and queue/ (the work queues: the service's and the workers').
+// machine's: a worker never opens a data channel. The machine leg, the data channel request, enrollment and signatures
+// are RPA Control's and the RPA Supervisor's, which run those cases (images/control/test/protocol.test.js,
+// ControlMessagesTests.cs); the work queue cases (queue/) are RPA Control's, whose module the node loads for its queues.
+const NOT_A_WORKERS = [
+  'constants.json', 'audience.json', 'not-leader-again.json', 'from-service.json', 'from-machine.json', 'data-request.json',
+  'enroll-request.json', 'enroll-answer.json', 'signatures.json',
+];
+// The top level only (the work queue cases are in queue/).
 const jsonIn = (dir: string) => readdirSync(new URL(dir, FIXTURES)).filter((f) => f.endsWith('.json')).map((f) => dir + f);
-const files = [...jsonIn(''), ...jsonIn('queue/')].filter((f) => !NOT_A_WORKERS.includes(f)).sort();
+const files = jsonIn('').filter((f) => !NOT_A_WORKERS.includes(f)).sort();
 
 describe('rpa-control/1 fixtures', () => {
   it('every fixture file has a runner, and every runner a file', () => {
@@ -132,17 +115,6 @@ describe('rpa-control/1 constants and builders', () => {
     }
   });
 
-  it('reads a control message of exactly 1 MiB and refuses one byte more as too large', () => {
-    const padded = (bytes: number) => {
-      const head = '{"type":"revoked","pad":"';
-      const tail = '"}';
-      const text = head + 'é'.repeat(Math.floor((bytes - head.length - tail.length) / 2)) + tail;
-      return text + ' '.repeat(bytes - Buffer.byteLength(text));
-    };
-    expect(parseServiceMessage(padded(1024 * 1024))).toEqual({ type: 'revoked' });
-    expect(outcome(() => parseServiceMessage(padded(1024 * 1024 + 1)))).toEqual({ error: { code: 'too_large', field: '$' } });
-  });
-
   it('builds the worker\'s request so that the service reads back what was meant, the key not enumerable', () => {
     const run: ControlRunMetadata = { workflowId: 'w1', executionId: '7', mode: 'run', bot: 'Invoice export', version: 2, hash: 'b'.repeat(64) };
     const req = controlConnectRequest({ pool: 'finance', waitMs: 5000, clientKey: KEY, policyHash: 'c'.repeat(64), run });
@@ -171,19 +143,6 @@ describe('rpa-control/1 constants and builders', () => {
     }
   });
 
-  it('verifies a signature a software P-256 key made over the text the protocol fixes, with the key as text or object', () => {
-    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const key = publicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
-    const text = controlSignedText('machine', { audience: 'rpa.example.com:443', machineId: 'm1', nonce: 'a'.repeat(64) });
-    expect(text).toBe(`rpa-control/1\nmachine\nrpa.example.com:443\nm1\n${'a'.repeat(64)}`);
-    const signature = sign('sha256', Buffer.from(text), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
-    expect(verifyControlSignature(key, text, signature)).toBe(true);
-    expect(verifyControlSignature(controlPublicKeyObject(key)!, text, signature)).toBe(true);
-    expect(verifyControlSignature(key, `${text}x`, signature)).toBe(false);
-    expect(verifyControlSignature('not a key', text, signature)).toBe(false);
-    expect(verifyControlSignature(generateKeyPairSync('ec', { namedCurve: 'SM2' }).publicKey, text, signature)).toBe(false);
-  });
-
   it('has no section of constants.json it does not read, and samples both ways for every format', () => {
     expect(Object.keys(k).sort()).toEqual([
       'auditLimits', 'botNameRefused', 'bytes', 'description', 'enums', 'errors', 'failureKinds', 'formats', 'headers', 'limits',
@@ -206,79 +165,10 @@ describe('rpa-control/1 constants and builders', () => {
     expect(CONTROL_WORKER_LIMITS).not.toHaveProperty('maxPreAuthMessageBytes');
   });
 
-  it('keeps the enrollment token of a parsed enroll request out of JSON, logs and copies', () => {
-    for (const c of read('enroll-request.json').cases.filter((x) => (x.expect as { value?: unknown }).value)) {
-      const token = (c.message as { token: string }).token;
-      const req = parseEnrollRequest(textOf(c));
-      expect(req.token).toBe(token);
-      expect(Object.keys(req)).not.toContain('token');
-      expect(JSON.stringify(req)).not.toContain(token);
-      expect(inspect(req, { depth: 5 })).not.toContain(token);
-      expect({ ...req }).not.toHaveProperty('token');
-    }
-  });
-
-  it('takes the stage flag as a boolean only; without it a message is read as before authentication', () => {
-    const auth = JSON.stringify((read('from-machine.json').cases.find((c) => (c.message as { type?: string } | undefined)?.type === 'auth' && (c.expect as { value?: unknown }).value))!.message);
-    for (const flag of [null, 0, 1, '', 'yes', 'true', 'BOTPC-01', {}, []]) {
-      expect(() => parseMachineMessage(auth, { authenticated: flag as unknown as boolean }), JSON.stringify(flag)).toThrow(TypeError);
-    }
-    expect(parseMachineMessage(auth).type).toBe('auth');
-    expect(parseMachineMessage(auth, {}).type).toBe('auth');
-    expect(outcome(() => parseMachineMessage(auth, { authenticated: true }))).toEqual({ error: { code: 'invalid_message', field: 'type' } });
-  });
-
-  it('cannot build a resume, which version 1 refuses', () => {
+  it('does not build a resume: the control client builds one itself, for a resumable channel', () => {
     const run: ControlRunMetadata = { workflowId: 'w1', executionId: '7', mode: 'run', hash: 'b'.repeat(64) };
     const withResume = { pool: 'finance', resume: 'a'.repeat(32), clientKey: KEY, run } as ControlConnectOptions;
     expect(outcome(() => controlConnectRequest(withResume))).toEqual({ error: { code: 'invalid_message', field: 'resume' } });
-  });
-
-  it('builds the queue and item paths that parseQueuePath and parseItemPath read back, for every one the fixtures accept', () => {
-    for (const c of read('queue/path.json').cases) {
-      const v = (c.expect as { value?: { queue: string; action: 'next' | 'items' } }).value;
-      if (v) expect(queuePath(v.queue, v.action)).toBe(c.path);
-    }
-    expect(queuePath('invoices')).toBe('/v1/queues/invoices/next');
-    for (const bad of ['a/b', '_q', 'q'.repeat(64), '', 'in%76oices', 'a b']) expect(outcome(() => queuePath(bad))).toEqual({ error: { code: 'invalid_message', field: 'queue' } });
-    expect(outcome(() => queuePath('invoices', 'watch' as 'next'))).toEqual({ error: { code: 'invalid_message', field: 'action' } });
-    for (const c of read('queue/item-path.json').cases) {
-      const v = (c.expect as { value?: { id: string; action: 'complete' | 'extend' | 'defer' } }).value;
-      if (v) expect(itemPath(v.id, v.action)).toBe(c.path);
-    }
-    expect(outcome(() => itemPath('9.1', 'complete'))).toEqual({ error: { code: 'invalid_message', field: 'item' } });
-    expect(outcome(() => itemPath('9001', 'release' as 'complete'))).toEqual({ error: { code: 'invalid_message', field: 'action' } });
-  });
-
-  it('reads a queue claim answer up to 16 MiB of UTF-8 bytes and refuses one byte more', () => {
-    const limit = CONTROL_QUEUE_LIMITS.maxClaimAnswerBytes;
-    expect(limit).toBe(16 * 1024 * 1024);
-    const items = Array.from({ length: 50 }, (_, i) => ({ id: `i${i}`, payload: { d: 'x'.repeat(260_000) }, attempt: 1 }));
-    const answerOf = (bytes: number) => {
-      const head = `${JSON.stringify({ items }).slice(0, -1)},"pad":"`;
-      const tail = '"}';
-      const room = bytes - Buffer.byteLength(head) - Buffer.byteLength(tail);
-      const text = head + 'é'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2) + tail;
-      expect(Buffer.byteLength(text)).toBe(bytes);
-      return text;
-    };
-    expect(parseQueueClaimAnswer(answerOf(limit)).items.length).toBe(50);
-    expect(outcome(() => parseQueueClaimAnswer(answerOf(limit + 1)))).toEqual({ error: { code: 'too_large', field: '$' } });
-  });
-
-  it('reads a queue add up to 16 MiB of UTF-8 bytes in all and refuses one byte more', () => {
-    const limit = CONTROL_QUEUE_LIMITS.maxAddBytes;
-    expect(limit).toBe(16 * 1024 * 1024);
-    const items = Array.from({ length: 64 }, () => ({ payload: { d: 'x'.repeat(262_000) } }));
-    const addOf = (bytes: number) => {
-      const head = `${JSON.stringify({ items }).slice(0, -1)},"pad":"`;
-      const room = bytes - Buffer.byteLength(head) - 2;
-      const text = `${head}${'é'.repeat(Math.floor(room / 2))}${'x'.repeat(room % 2)}"}`;
-      expect(Buffer.byteLength(text)).toBe(bytes);
-      return text;
-    };
-    expect(parseQueueAdd(addOf(limit)).items.length).toBe(64);
-    expect(outcome(() => parseQueueAdd(addOf(limit + 1)))).toEqual({ error: { code: 'too_large', field: '$' } });
   });
 
   it('makes the JSON body of a refusal, and compares names without ASCII case only', () => {

@@ -3,7 +3,8 @@
 // machine, the engine's per-process budget and its resume backoff. No sockets and no timers: the transport that uses
 // them (control-client.ts: reconnecting with resume=<channel>, writing frames under the budget) is built on top.
 //
-// Copies of this contract exist on purpose: this one (the engine is packaged and published alone), RPA Control's
+// Copies of this contract exist on purpose: this one (the engine is private, is bundled into the node package and runs
+// this typed copy itself), RPA Control's
 // constants (images/control/protocol/resumable.mjs: RPA Control only relays the frames) and the RPA Supervisor's
 // (desktop/runner/src/Rpa.Supervisor.Core/Control/ResumableFrames.cs: C#). Each checks itself against
 // images/control/protocol/fixtures/resume. A change goes to the document, the fixtures and all copies together. An

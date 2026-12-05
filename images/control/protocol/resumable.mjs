@@ -5,7 +5,8 @@
 // without reading them, so it has no frame codec.
 //
 // Copies of this contract exist on purpose: this one (RPA Control, Node), the engine's
-// (packages/engine/src/desktop/resumable.ts, published alone) and the RPA Supervisor's
+// (packages/engine/src/desktop/resumable.ts: the engine is private, is bundled into the node package and runs its own
+// typed copy) and the RPA Supervisor's
 // (desktop/runner/src/Rpa.Supervisor.Core/Control/ResumableFrames.cs: C#). Each checks itself against
 // protocol/fixtures/resume. A change goes to the document, the fixtures and all copies together. Zero dependencies.
 import { ControlProtocolError } from './errors.mjs';

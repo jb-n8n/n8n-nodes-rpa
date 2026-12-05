@@ -2,11 +2,12 @@
 // machines. docs/reference/rpa-control-protocol.md describes it; protocol/fixtures/constants.json holds the same values.
 //
 // Three copies of this contract exist on purpose: this one (RPA Control, Node), the engine's
-// (packages/engine/src/desktop/control-protocol.ts: the engine is packaged and published alone, so it cannot import
-// this file) and the RPA Supervisor's (desktop/runner/src/Rpa.Supervisor.Core/Control/ControlMessages.cs: C#). Each
-// checks itself against constants.json and the fixtures. A change goes to the document, the fixtures and all three
-// copies together. ENROLL_LIMITS, at the end, is the one exception: a limit on what RPA Control reads, which no peer
-// checks, so it is in this copy and the document only. Zero dependencies.
+// (packages/engine/src/desktop/control-protocol.ts: the engine is private and is bundled into the node package, which
+// loads this file's copy at run time, and the engine keeps its own typed copy of the worker leg) and the RPA
+// Supervisor's (desktop/runner/src/Rpa.Supervisor.Core/Control/ControlMessages.cs: C#). Each checks itself against
+// constants.json and the fixtures. A change goes to the document, the fixtures and all three copies together.
+// ENROLL_LIMITS, at the end, is the one exception: a limit on what RPA Control reads, which no peer checks, so it is in
+// this copy and the document only. Zero dependencies.
 
 export const CONTROL_PROTOCOL = 'rpa-control/1';
 

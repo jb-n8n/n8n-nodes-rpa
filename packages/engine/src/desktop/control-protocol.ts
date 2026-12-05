@@ -1,9 +1,11 @@
 // rpa-control/1, the protocol between RPA Control, the n8n workers and the Windows machines
 // (docs/reference/rpa-control-protocol.md). The engine is a worker: it builds the /v1/connect request, reads the
-// `ready` message and the error answers. The parsers for every other message are here too, for the contract tests.
+// `ready` message and the error answers. Of the other messages it keeps only the names and limits (every part of
+// constants.json), for the contract test.
 //
-// Three copies of this contract exist on purpose: this one (the engine is packaged and published alone, so it cannot
-// import RPA Control's), RPA Control's (images/control/protocol/*.mjs) and the RPA Supervisor's
+// Three copies of this contract exist on purpose: this one (the engine is private and is bundled into the node package;
+// the node loads RPA Control's .mjs copy at run time, and the engine keeps this typed copy of the worker leg), RPA
+// Control's (images/control/protocol/*.mjs) and the RPA Supervisor's
 // (desktop/runner/src/Rpa.Supervisor.Core/Control/ControlMessages.cs: C#). Each checks itself against
 // images/control/protocol/fixtures (constants.json and the cases). A change goes to the document, the fixtures and all
 // three copies together. A parser returns only the fields this version knows (others are ignored) or throws a
@@ -12,14 +14,11 @@
 //
 // Names here and in images/control/protocol/messages.mjs (the same functions; the engine's names say "control"):
 // parseControlWorkerMessage = parseWorkerMessage, parseControlErrorAnswer = parseErrorAnswer, parseControlSecret =
-// parseSecret, controlSecretHash = secretHash, controlSignedText = signedText, verifyControlSignature = verifySignature,
-// controlPublicKeyObject = publicKeyObject, controlReconnectAction = reconnectAction, controlReconnectDelayMs =
-// reconnectDelayMs, controlRetryAfterSeconds = retryAfterSeconds, controlConnectRequest = connectQuery plus the headers,
-// controlErrorAnswer = errorAnswer, controlReadyMessage = message.ready, controlNameKey = nameKey, matchesControlFormat =
-// matchesFormat, queuePath = queuePath, itemPath = itemPath, CONTROL_QUEUE_* = QUEUE_*, CONTROL_FAILURE_KINDS = FAILURE_KINDS, CONTROL_AUDIT_LIMITS = AUDIT_LIMITS,
+// parseSecret, controlReconnectAction = reconnectAction, controlReconnectDelayMs = reconnectDelayMs,
+// controlRetryAfterSeconds = retryAfterSeconds, controlConnectRequest = connectQuery plus the headers,
+// matchesControlFormat = matchesFormat, CONTROL_QUEUE_* = QUEUE_*, CONTROL_FAILURE_KINDS = FAILURE_KINDS, CONTROL_AUDIT_LIMITS = AUDIT_LIMITS,
 // CONTROL_BOT_NAME_REFUSED = BOT_NAME_REFUSED, CONTROL_MACHINE_CLOSES = MACHINE_CLOSES.
 
-import { createHash, createPublicKey, KeyObject, verify } from 'node:crypto';
 import { MAX_MESSAGE_BYTES } from './client.js';
 
 export const CONTROL_PROTOCOL = 'rpa-control/1';
@@ -197,7 +196,6 @@ export const CONTROL_PURPOSES = Object.freeze({
   enroll: Object.freeze(['audience', 'name', 'publicKey', 'tokenHash'] as const),
   'enroll-current-key': Object.freeze(['audience', 'name', 'publicKey', 'tokenHash'] as const),
 });
-export type ControlPurpose = keyof typeof CONTROL_PURPOSES;
 
 /**
  * Every error code: its HTTP status and WebSocket close code (null where it is never sent that way), who sends it, and
@@ -281,22 +279,8 @@ export class ControlProtocolError extends Error {
 
 /** A value of an open enumeration: the known ones, or any other word a later version sends (recorded, not acted on). */
 type Open<T extends string> = T | (string & {});
-export type ControlHeartbeatMode = Open<(typeof CONTROL_ENUMS.heartbeatMode)[number]>;
-export type ControlHeartbeatSession = Open<(typeof CONTROL_ENUMS.heartbeatSession)[number]>;
 export type ControlRunMode = Open<(typeof CONTROL_ENUMS.runMode)[number]>;
-export type ControlEnrollStatus = Open<(typeof CONTROL_ENUMS.enrollStatus)[number]>;
 
-export type ControlServiceMessage =
-  | { type: 'challenge'; protocol: typeof CONTROL_PROTOCOL; nonce: string }
-  | { type: 'welcome'; machineId: string; name: string; pool: string; features?: string[] }
-  | { type: 'open' | 'resume'; channel: string; nonce: string }
-  | { type: 'revoked' };
-export type ControlMachineMessage =
-  | { type: 'auth'; machineId: string; signature: string }
-  | {
-    type: 'heartbeat'; version: string; protocol: typeof CONTROL_PROTOCOL; mode: ControlHeartbeatMode; session: ControlHeartbeatSession;
-    busy: boolean; channel?: string; policyHash: string; features?: string[];
-  };
 /** The one control message a worker receives after the 101: the machine's name, the channel, the machine's features. */
 export interface ControlWorkerMessage { type: 'ready'; machine: string; channel: string; features?: string[] }
 /** What a worker declares about the run. RPA Control records it in the audit log as declared; nothing depends on it. */
@@ -312,50 +296,9 @@ export interface ControlRunMetadata {
   /** SHA-256 of the signing public key's SubjectPublicKeyInfo DER, lowercase hex. */
   keyFingerprint?: string;
 }
-/** What a worker connects to. (Resuming a channel is not in this version: a service refuses it with 400.) */
+/** What a worker connects to (control-client.ts builds a resume, resume=<channel>, itself: see resumable.ts). */
 export type ControlConnectTarget = { machine: string } | { pool: string };
-/** A parsed /v1/connect. clientKey is there but not enumerable: it stays out of JSON and logs. */
-export interface ControlConnectRequest { target: ControlConnectTarget | { resume: string }; waitMs: number; readonly clientKey: string; policyHash?: string; run: ControlRunMetadata }
-export interface ControlDataRequest { channel: string; machineId: string; signature: string }
-/** A parsed enroll request. token is there but not enumerable: it stays out of JSON, logs and copies. */
-export interface ControlEnrollRequest { readonly token: string; name: string; publicKey: string; proof: string; currentKeyProof?: string }
-export interface ControlEnrollAnswer { machineId: string; name: string; pool: string; status: ControlEnrollStatus }
 export interface ControlErrorAnswer { error: string; message: string }
-/** Open in an answer: a newer RPA Control may send a status or failureKind this version does not know (kept as given). */
-export type ControlQueueItemStatus = Open<(typeof CONTROL_QUEUE_ITEM_STATUSES)[number]>;
-export type ControlFailureKind = Open<(typeof CONTROL_FAILURE_KINDS)[number]>;
-export type ControlQueueOutcome = (typeof CONTROL_QUEUE_OUTCOMES)[number];
-export interface ControlQueueAddItem { reference?: string; payload: Record<string, unknown>; priority?: number; deferUntil?: string }
-export interface ControlQueueAdd { items: ControlQueueAddItem[] }
-export interface ControlQueueAddAnswer { added: { index: number; id: string }[]; skipped: { index: number; reference: string; id: string }[] }
-export interface ControlQueueClaim { max: number; waitMs: number; lockSeconds: number; watcher: string; limit: number; peek?: boolean }
-export interface ControlQueueItem {
-  id: string;
-  reference?: string;
-  payload: Record<string, unknown>;
-  attempt: number;
-  /** How often the item was deferred; absent from an RPA Control older than the count. */
-  deferrals?: number;
-  lockToken?: string;
-  lockedUntil?: string;
-  lockSeconds?: number;
-}
-export interface ControlQueueClaimAnswer { items: ControlQueueItem[] }
-export interface ControlQueueComplete { lockToken: string; outcome: ControlQueueOutcome; result?: Record<string, unknown>; error?: string; submitted?: boolean }
-export interface ControlQueueExtend { lockToken: string; lockSeconds: number }
-/** maxDeferrals: when the item has been deferred that often already, RPA Control puts it in review (reason deferred) instead. */
-export interface ControlQueueDefer { lockToken: string; until: string; maxDeferrals?: number }
-export interface ControlQueueItemAnswer {
-  id: string;
-  status: ControlQueueItemStatus;
-  attempt: number;
-  /** How often the item was deferred; absent from an RPA Control older than the count. */
-  deferrals?: number;
-  failureKind?: ControlFailureKind;
-  lockedUntil?: string;
-  lockSeconds?: number;
-  deferUntil?: string;
-}
 /** "parked" is a machine's only, "stop" a worker's only. */
 export type ControlReconnectAction = 'retry' | 'pending' | 'parked' | 'stop';
 /**
@@ -387,8 +330,6 @@ const BOT_NAME_REFUSED_CHAR = new RegExp(`[${CONTROL_BOT_NAME_REFUSED.map(([a, b
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const wellFormed = (s: string) => !LONE_SURROGATE.test(s);
 
-const P256_SPKI_PREFIX = Buffer.from('3059301306072a8648ce3d020106082a8648ce3d03010703420004', 'hex');
-
 const invalid = (field: string) => new ControlProtocolError('invalid_message', field);
 
 function base64url(text: unknown, bytes: number): Buffer | undefined {
@@ -399,20 +340,6 @@ function base64url(text: unknown, bytes: number): Buffer | undefined {
 
 const isSecretOf = (kind: ControlSecretKind) => (v: unknown): v is string =>
   typeof v === 'string' && v.startsWith(CONTROL_SECRET_PREFIXES[kind]) && base64url(v.slice(CONTROL_SECRET_PREFIXES[kind].length), CONTROL_BYTES.secret) !== undefined;
-const isSignature = (v: unknown): v is string => base64url(v, CONTROL_BYTES.signature) !== undefined;
-
-/** The key object of a protocol public key (uncompressed P-256 SPKI, on the curve), or undefined. Keep it to verify many. */
-export function controlPublicKeyObject(text: unknown): KeyObject | undefined {
-  const raw = base64url(text, CONTROL_BYTES.publicKey);
-  // The prefix names P-256: another curve with an OID of the same length (SM2) would otherwise be a 91-byte key too.
-  if (!raw || !raw.subarray(0, P256_SPKI_PREFIX.length).equals(P256_SPKI_PREFIX)) return undefined;
-  try {
-    return createPublicKey({ key: raw, format: 'der', type: 'spki' });
-  } catch {
-    return undefined;
-  }
-}
-const isPublicKey = (v: unknown): v is string => controlPublicKeyObject(v) !== undefined;
 
 // ---- JSON
 
@@ -450,15 +377,12 @@ function field<T>(obj: Json, name: string, ok: Check<T>, prefix = ''): T {
 }
 const optional = <T>(obj: Json, name: string, ok: Check<T>, prefix = ''): T | undefined => (Object.hasOwn(obj, name) ? field(obj, name, ok, prefix) : undefined);
 const str = (re: RegExp): Check<string> => (v): v is string => typeof v === 'string' && re.test(v);
-const exactly = <T extends string>(want: T): Check<T> => (v): v is T => v === want;
-const isBool: Check<boolean> = (v): v is boolean => typeof v === 'boolean';
 const anyString: Check<string> = (v): v is string => typeof v === 'string';
 const integer = (min: number, max: number): Check<number> => (v): v is number => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
 const enumValue = str(F.enumValue);
 const botName: Check<string> = (v): v is string => typeof v === 'string' && v.length >= 1 && v.length <= CONTROL_LIMITS.maxBotNameChars && !BOT_NAME_REFUSED_CHAR.test(v);
 const errorMessage: Check<string> = (v): v is string => typeof v === 'string' && v.length <= CONTROL_LIMITS.maxErrorMessageChars;
 const features: Check<string[]> = (v): v is string[] => Array.isArray(v) && v.length <= CONTROL_LIMITS.maxFeatures && v.every(str(F.feature));
-const isJsonObject: Check<Json> = (v): v is Json => isObject(v);
 
 /** Drops the fields that are undefined, so an absent optional field is absent in the result. */
 const defined = <T extends object>(obj: T): T => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T;
@@ -468,54 +392,6 @@ function typeOf<T extends string>(obj: Json, known: readonly T[]): T {
   const type = field(obj, 'type', anyString);
   if (!(known as readonly string[]).includes(type)) throw new ControlProtocolError('unknown_type', 'type');
   return type as T;
-}
-
-// ---- machine leg
-
-/** What a machine receives on the machine leg. */
-export function parseServiceMessage(text: unknown): ControlServiceMessage {
-  const m = decodeObject(text);
-  const type = typeOf(m, ['challenge', 'welcome', 'open', 'resume', 'revoked'] as const);
-  switch (type) {
-    case 'challenge':
-      return { type, protocol: field(m, 'protocol', exactly(CONTROL_PROTOCOL)), nonce: field(m, 'nonce', str(F.hex64)) };
-    case 'welcome':
-      return defined({
-        type,
-        machineId: field(m, 'machineId', str(F.machineId)),
-        name: field(m, 'name', str(F.name)),
-        pool: field(m, 'pool', str(F.name)),
-        features: copied(optional(m, 'features', features)),
-      });
-    case 'open':
-    case 'resume':
-      return { type, channel: field(m, 'channel', str(F.channel)), nonce: field(m, 'nonce', str(F.hex64)) };
-    default:
-      return { type };
-  }
-}
-
-/**
- * What the service receives on the machine leg: before authentication only an auth (4096 bytes), after it heartbeats.
- * `authenticated` must be a boolean (missing: false); anything else is a programming error (TypeError).
- */
-export function parseMachineMessage(text: unknown, { authenticated = false }: { authenticated?: boolean } = {}): ControlMachineMessage {
-  if (typeof authenticated !== 'boolean') throw new TypeError('parseMachineMessage: authenticated must be true or false');
-  const m = decodeObject(text, authenticated ? CONTROL_LIMITS.maxControlMessageBytes : CONTROL_LIMITS.maxPreAuthMessageBytes);
-  const type = typeOf(m, ['auth', 'heartbeat'] as const);
-  if ((type === 'auth') === authenticated) throw invalid('type');
-  if (type === 'auth') return { type, machineId: field(m, 'machineId', str(F.machineId)), signature: field(m, 'signature', isSignature) };
-  return defined({
-    type,
-    version: field(m, 'version', str(F.version)),
-    protocol: field(m, 'protocol', exactly(CONTROL_PROTOCOL)),
-    mode: field(m, 'mode', enumValue),
-    session: field(m, 'session', enumValue),
-    busy: field(m, 'busy', isBool),
-    channel: optional(m, 'channel', str(F.channel)),
-    policyHash: field(m, 'policyHash', str(F.hex64)),
-    features: copied(optional(m, 'features', features)),
-  });
 }
 
 // ---- worker leg
@@ -545,126 +421,7 @@ export function parseControlWorkerMessage(text: unknown): ControlWorkerMessage {
   });
 }
 
-const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
-
-type Headers = Record<string, string | string[] | undefined>;
-/**
- * A header's value by its lowercase name; names are compared in ASCII without case. A header given more than once
- * (two names, or a list) is refused: unauthorized for Authorization, invalid_message at the header otherwise.
- */
-function header(headers: Headers | undefined, lower: string): string | undefined {
-  let found: string | undefined;
-  for (const [k, v] of Object.entries(headers ?? {})) {
-    if (asciiLower(k) !== lower || v === undefined) continue;
-    if (found !== undefined || typeof v !== 'string') throw lower === 'authorization' ? new ControlProtocolError('unauthorized', lower) : invalid(lower);
-    found = v;
-  }
-  return found;
-}
-
-const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-function runHeader(value: string | undefined): ControlRunMetadata {
-  if (value === undefined) throw invalid('x-rpa-run');
-  if (value.length > CONTROL_LIMITS.maxRunHeaderChars) throw new ControlProtocolError('too_large', 'x-rpa-run');
-  if (!F.base64url.test(value) || value.length % 4 === 1) throw invalid('x-rpa-run');
-  const raw = Buffer.from(value, 'base64url');
-  if (raw.toString('base64url') !== value) throw invalid('x-rpa-run');
-  let text: string;
-  try {
-    text = UTF8.decode(raw);
-  } catch {
-    throw invalid('x-rpa-run');
-  }
-  try {
-    return parseRunMetadata(text);
-  } catch (e) {
-    if (!(e instanceof ControlProtocolError)) throw e;
-    throw invalid(e.field === '$' ? 'x-rpa-run' : `x-rpa-run.${e.field}`);
-  }
-}
-
-/** The client key of a request (`Bearer`, case-sensitive), or throws unauthorized. Looked up before anything else. */
-export function parseClientKey(headers: Headers): string {
-  const bearer = F.bearer.exec(header(headers, 'authorization') ?? '');
-  if (!bearer || !isSecretOf('clientKey')(bearer[1])) throw new ControlProtocolError('unauthorized', 'authorization');
-  return bearer[1];
-}
-
-const TARGETS = ['machine', 'pool', 'resume'] as const;
-const QUERY_NAMES: readonly string[] = [...TARGETS, 'waitMs'];
-
-/** A secret in a parsed result: readable by name, but not enumerable, so it stays out of JSON, logs and copies. */
-function withSecret<T extends object>(obj: T, name: string, value: string): T {
-  return Object.defineProperty(obj, name, { value, enumerable: false });
-}
-
-/**
- * A worker's /v1/connect: the query without "?" (values taken as written, never percent-decoded; a parameter this
- * version does not know is ignored, with or without "=") and the headers. Checked in this order: Authorization
- * (unauthorized), the query, the target, waitMs, X-RPA-Policy-Hash, X-RPA-Run. `resume` is parsed; a service
- * that does not support resuming (version 1) refuses it with 400 invalid_message.
- */
-export function parseConnectRequest(query: string, headers: Headers): ControlConnectRequest {
-  const clientKey = parseClientKey(headers);
-  const q: Record<string, string> = {};
-  for (const part of String(query ?? '').split('&')) {
-    if (part === '') continue;
-    const at = part.indexOf('=');
-    const name = at < 0 ? part : part.slice(0, at);
-    if (!QUERY_NAMES.includes(name)) continue;
-    if (at < 0 || Object.hasOwn(q, name)) throw invalid(name);
-    q[name] = part.slice(at + 1);
-  }
-  const given = TARGETS.filter((t) => Object.hasOwn(q, t));
-  if (given.length !== 1) throw invalid('target');
-  const [kind] = given;
-  if (!(kind === 'resume' ? F.channel : F.name).test(q[kind])) throw invalid(kind);
-  let waitMs: number = CONTROL_LIMITS.defaultWaitMs;
-  if (Object.hasOwn(q, 'waitMs')) {
-    if (!F.waitMs.test(q.waitMs) || Number(q.waitMs) > CONTROL_LIMITS.maxWaitMs) throw invalid('waitMs');
-    waitMs = Number(q.waitMs);
-  }
-  const policyHash = header(headers, 'x-rpa-policy-hash');
-  if (policyHash !== undefined && !F.hex64.test(policyHash)) throw invalid('x-rpa-policy-hash');
-  const run = runHeader(header(headers, 'x-rpa-run'));
-  const result = defined({ target: { [kind]: q[kind] } as ControlConnectRequest['target'], waitMs, policyHash, run });
-  return withSecret(result, 'clientKey', clientKey) as ControlConnectRequest;
-}
-
-/** A machine's upgrade request for a data channel: the request path (no query) and the headers. */
-export function parseDataRequest(path: string, headers: Headers): ControlDataRequest {
-  const auth = F.signatureAuthorization.exec(header(headers, 'authorization') ?? '');
-  if (!auth || !isSignature(auth[2])) throw new ControlProtocolError('unauthorized', 'authorization');
-  const m = F.dataPath.exec(typeof path === 'string' ? path : '');
-  if (!m) throw invalid('channel');
-  return { channel: m[1], machineId: auth[1], signature: auth[2] };
-}
-
-// ---- enrollment, errors, secrets
-
-/** The body of POST /v1/enroll. The token is in the result, but not enumerable (see withSecret). */
-export function parseEnrollRequest(text: unknown): ControlEnrollRequest {
-  const r = decodeObject(text);
-  const token = field(r, 'token', isSecretOf('enrollmentToken'));
-  return withSecret(defined({
-    name: field(r, 'name', str(F.name)),
-    publicKey: field(r, 'publicKey', isPublicKey),
-    proof: field(r, 'proof', isSignature),
-    currentKeyProof: optional(r, 'currentKeyProof', isSignature),
-  }), 'token', token) as ControlEnrollRequest;
-}
-
-/** A status other than `active` counts as not active. */
-export function parseEnrollAnswer(text: unknown): ControlEnrollAnswer {
-  const a = decodeObject(text);
-  return {
-    machineId: field(a, 'machineId', str(F.machineId)),
-    name: field(a, 'name', str(F.name)),
-    pool: field(a, 'pool', str(F.name)),
-    status: field(a, 'status', enumValue),
-  };
-}
+// ---- errors, secrets
 
 /**
  * The JSON body of every refusal over HTTP. A code this version does not know is kept as it is. A body that is not one
@@ -680,234 +437,6 @@ export function parseControlSecret(kind: string, secret: unknown): string {
   if (!Object.hasOwn(CONTROL_SECRET_PREFIXES, kind)) throw invalid('kind');
   if (!isSecretOf(kind as ControlSecretKind)(secret)) throw invalid('secret');
   return secret as string;
-}
-
-/** How secrets are stored and compared: SHA-256 of the whole text (prefix included), lowercase hex. */
-export function controlSecretHash(secret: string): string {
-  return createHash('sha256').update(secret, 'utf8').digest('hex');
-}
-
-// ---- work queues
-
-/** A queue path, as written (never percent-decoded): { queue, action }, action next (claim) or items (add). */
-export function parseQueuePath(path: string): { queue: string; action: 'next' | 'items' } {
-  const m = F.queuePath.exec(typeof path === 'string' ? path : '');
-  if (!m) throw invalid('queue');
-  return { queue: m[1], action: m[2] as 'next' | 'items' };
-}
-
-/** An item path: { id, action }, action complete, extend or defer. */
-export function parseItemPath(path: string): { id: string; action: 'complete' | 'extend' | 'defer' } {
-  const m = F.itemPath.exec(typeof path === 'string' ? path : '');
-  if (!m) throw invalid('item');
-  return { id: m[1], action: m[2] as 'complete' | 'extend' | 'defer' };
-}
-
-/** The path of a queue's claim (next) or add (items), POST: the builder parseQueuePath reads back. */
-export function queuePath(queue: string, action: 'next' | 'items' = 'next'): string {
-  if (typeof queue !== 'string' || !F.name.test(queue)) throw invalid('queue');
-  if (action !== 'next' && action !== 'items') throw invalid('action');
-  return `${CONTROL_PATHS.queues}${queue}/${action}`;
-}
-
-/** The path of what a claimer does with an item, POST: the builder parseItemPath reads back. */
-export function itemPath(id: string, action: 'complete' | 'extend' | 'defer'): string {
-  if (typeof id !== 'string' || !F.queueItemId.test(id)) throw invalid('item');
-  if (!['complete', 'extend', 'defer'].includes(action)) throw invalid('action');
-  return `${CONTROL_PATHS.items}${id}/${action}`;
-}
-
-/** No U+0000 in any string or key: PostgreSQL stores neither text nor JSON with one. */
-function noNul(value: unknown): boolean {
-  if (typeof value === 'string') return !value.includes('\0');
-  if (value === null || typeof value !== 'object') return true;
-  const items: unknown[] = Array.isArray(value) ? value : Object.entries(value).flat();
-  return items.every(noNul);
-}
-/** A JSON object up to maxBytes as compact JSON text; over is too_large at the field. */
-function jsonObject(obj: Json, name: string, maxBytes: number, prefix = ''): Json {
-  const v = field(obj, name, (x): x is Json => isJsonObject(x) && noNul(x), prefix);
-  if (Buffer.byteLength(JSON.stringify(v), 'utf8') > maxBytes) throw new ControlProtocolError('too_large', prefix + name);
-  return v;
-}
-/** C0, DEL, C1 and the two line separators: a reference holds none of them. */
-const REFERENCE_REFUSED = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-const isReference: Check<string> = (v): v is string => typeof v === 'string' && !REFERENCE_REFUSED.test(v)
-  && [...v].length >= 1 && [...v].length <= CONTROL_QUEUE_LIMITS.maxReferenceChars;
-const isLockSeconds = integer(CONTROL_QUEUE_NEXT.minLockSeconds, CONTROL_QUEUE_NEXT.maxLockSeconds);
-/** An item's deferrals: how often it was deferred, 0 or more. */
-const isDeferrals = integer(0, CONTROL_LIMITS.maxRunVersion);
-const oneOf = <T extends string>(list: readonly T[]): Check<T> => (v): v is T => (list as readonly unknown[]).includes(v);
-
-/** The body of POST /v1/queues/<queue>/items: 1 to maxAddItems items, at most maxAddBytes in all. */
-export function parseQueueAdd(text: unknown): ControlQueueAdd {
-  const r = decodeObject(text, CONTROL_QUEUE_LIMITS.maxAddBytes);
-  const items = field(r, 'items', (v): v is unknown[] => Array.isArray(v) && v.length >= 1 && v.length <= CONTROL_QUEUE_LIMITS.maxAddItems);
-  return {
-    items: items.map((item, at) => {
-      const p = `items.${at}.`;
-      if (!isObject(item)) throw invalid(`items.${at}`);
-      return defined({
-        reference: optional(item, 'reference', isReference, p),
-        payload: jsonObject(item, 'payload', CONTROL_QUEUE_LIMITS.maxPayloadBytes, p),
-        priority: optional(item, 'priority', integer(0, CONTROL_QUEUE_LIMITS.maxPriority), p),
-        deferUntil: optional(item, 'deferUntil', isTime, p),
-      });
-    }),
-  };
-}
-
-const isIndex = integer(0, CONTROL_QUEUE_LIMITS.maxAddItems - 1);
-
-/** The 200 answer of an add: the items added, and those skipped because the queue holds their reference already. */
-export function parseQueueAddAnswer(text: unknown): ControlQueueAddAnswer {
-  const a = decodeObject(text);
-  const list = <T>(name: string, read: (x: Json, p: string) => T): T[] =>
-    field(a, name, (v): v is unknown[] => Array.isArray(v) && v.length <= CONTROL_QUEUE_LIMITS.maxAddItems).map((x, at) => {
-      if (!isObject(x)) throw invalid(`${name}.${at}`);
-      return read(x, `${name}.${at}.`);
-    });
-  return {
-    added: list('added', (x, p) => ({ index: field(x, 'index', isIndex, p), id: field(x, 'id', str(F.queueItemId), p) })),
-    skipped: list('skipped', (x, p) => ({
-      index: field(x, 'index', isIndex, p), reference: field(x, 'reference', isReference, p), id: field(x, 'id', str(F.queueItemId), p),
-    })),
-  };
-}
-
-/** The body of POST /v1/queues/<queue>/next. */
-export function parseQueueClaim(text: unknown): ControlQueueClaim {
-  const r = decodeObject(text);
-  return defined({
-    max: field(r, 'max', integer(1, CONTROL_QUEUE_NEXT.maxItems)),
-    waitMs: field(r, 'waitMs', integer(0, CONTROL_QUEUE_NEXT.maxWaitMs)),
-    lockSeconds: field(r, 'lockSeconds', isLockSeconds),
-    watcher: field(r, 'watcher', str(F.watcher)),
-    limit: field(r, 'limit', integer(1, CONTROL_QUEUE_NEXT.maxLimit)),
-    peek: optional(r, 'peek', isBool),
-  });
-}
-
-const LOCK_FIELDS = ['lockToken', 'lockedUntil', 'lockSeconds'];
-
-function queueItem(item: unknown, at: number): ControlQueueItem {
-  const p = `items.${at}.`;
-  if (!isObject(item)) throw invalid(`items.${at}`);
-  const id = field(item, 'id', str(F.queueItemId), p);
-  const reference = optional(item, 'reference', isReference, p);
-  const payload = jsonObject(item, 'payload', CONTROL_QUEUE_LIMITS.maxPayloadBytes, p);
-  const attempt = field(item, 'attempt', integer(1, CONTROL_LIMITS.maxRunVersion), p);
-  // How often the item was deferred; absent from an RPA Control older than the count.
-  const deferrals = optional(item, 'deferrals', isDeferrals, p);
-  // A claimed item holds a lock (all three fields); a peeked one holds none.
-  const locked = LOCK_FIELDS.some((f) => Object.hasOwn(item, f));
-  const lock = locked ? {
-    lockToken: field(item, 'lockToken', str(F.lockToken), p),
-    lockedUntil: field(item, 'lockedUntil', isTime, p),
-    lockSeconds: field(item, 'lockSeconds', isLockSeconds, p),
-  } : {};
-  return defined({ id, reference, payload, attempt, deferrals, ...lock });
-}
-
-/** The 200 answer of a claim: up to maxItems items, none when nothing was ready within waitMs. */
-export function parseQueueClaimAnswer(text: unknown): ControlQueueClaimAnswer {
-  const a = decodeObject(text, CONTROL_QUEUE_LIMITS.maxClaimAnswerBytes);
-  const items = field(a, 'items', (v): v is unknown[] => Array.isArray(v) && v.length <= CONTROL_QUEUE_NEXT.maxItems);
-  return { items: items.map(queueItem) };
-}
-
-/**
- * The body of POST /v1/items/<id>/complete. outcome done, business (a final failure) or system (tried again unless
- * submitted). error only with a failure; submitted only with system: true when a write may have gone out.
- */
-export function parseQueueComplete(text: unknown): ControlQueueComplete {
-  const r = decodeObject(text);
-  const lockToken = field(r, 'lockToken', str(F.lockToken));
-  const outcome = field(r, 'outcome', oneOf(CONTROL_QUEUE_OUTCOMES));
-  const result = Object.hasOwn(r, 'result') ? jsonObject(r, 'result', CONTROL_QUEUE_LIMITS.maxResultBytes) : undefined;
-  let error: string | undefined;
-  if (Object.hasOwn(r, 'error')) {
-    if (outcome === 'done') throw invalid('error');
-    error = field(r, 'error', (v): v is string => typeof v === 'string' && noNul(v));
-    if (error.length > CONTROL_QUEUE_LIMITS.maxErrorChars) throw new ControlProtocolError('too_large', 'error');
-  }
-  if (Object.hasOwn(r, 'submitted') && outcome !== 'system') throw invalid('submitted');
-  return defined({ lockToken, outcome, result, error, submitted: optional(r, 'submitted', isBool) });
-}
-
-/** The body of POST /v1/items/<id>/extend: the lock asked for from now (RPA Control grants at most the queue's setting). */
-export function parseQueueExtend(text: unknown): ControlQueueExtend {
-  const r = decodeObject(text);
-  return { lockToken: field(r, 'lockToken', str(F.lockToken)), lockSeconds: field(r, 'lockSeconds', isLockSeconds) };
-}
-
-/**
- * The body of POST /v1/items/<id>/defer: not before `until` (RPA Control checks it against its clock), or to review
- * when the item was deferred maxDeferrals times already.
- */
-export function parseQueueDefer(text: unknown): ControlQueueDefer {
-  const r = decodeObject(text);
-  const lockToken = field(r, 'lockToken', str(F.lockToken));
-  const until = field(r, 'until', isTime);
-  return defined({ lockToken, until, maxDeferrals: optional(r, 'maxDeferrals', integer(1, CONTROL_QUEUE_LIMITS.maxDeferrals)) });
-}
-
-/**
- * The 200 answer of complete, extend and defer: the item's status and attempt, its deferrals (absent from an RPA Control
- * older than the count), its lock while in_progress (the lock
- * fields but the token), its failureKind once failed or in review by a failure, its time while deferred. status and
- * failureKind are open enumerations: a value this version does not know, in the queueEnumValue format, is kept as given
- * (a newer RPA Control applied the write; the client reports what it says).
- */
-export function parseQueueItemAnswer(text: unknown): ControlQueueItemAnswer {
-  const a = decodeObject(text);
-  const id = field(a, 'id', str(F.queueItemId));
-  const status = field(a, 'status', str(F.queueEnumValue));
-  return defined({
-    id,
-    status,
-    attempt: field(a, 'attempt', integer(0, CONTROL_LIMITS.maxRunVersion)),
-    deferrals: optional(a, 'deferrals', isDeferrals),
-    failureKind: optional(a, 'failureKind', str(F.queueEnumValue)),
-    lockedUntil: status === 'in_progress' ? field(a, 'lockedUntil', isTime) : undefined,
-    lockSeconds: status === 'in_progress' ? field(a, 'lockSeconds', isLockSeconds) : undefined,
-    deferUntil: status === 'deferred' ? field(a, 'deferUntil', isTime) : undefined,
-  });
-}
-
-// ---- signatures
-
-const SIGNED_FIELDS: Record<string, Check<string>> = {
-  audience: str(F.audience),
-  machineId: str(F.machineId),
-  nonce: str(F.hex64),
-  channel: str(F.channel),
-  name: str(F.name),
-  publicKey: isPublicKey,
-  tokenHash: str(F.hex64),
-};
-
-/** The exact text a machine signs: the protocol, the purpose, then its fields (audience first), joined by "\n". */
-export function controlSignedText(purpose: string, fields: unknown): string {
-  if (!Object.hasOwn(CONTROL_PURPOSES, purpose)) throw invalid('purpose');
-  if (!isObject(fields)) throw invalid('fields');
-  const values = CONTROL_PURPOSES[purpose as ControlPurpose].map((name) => field(fields, name, SIGNED_FIELDS[name]));
-  return [CONTROL_PROTOCOL, purpose, ...values].join('\n');
-}
-
-const isP256PublicKeyObject = (k: unknown): k is KeyObject => k instanceof KeyObject && k.type === 'public' && k.asymmetricKeyType === 'ec'
-  && k.asymmetricKeyDetails?.namedCurve === 'prime256v1';
-
-/** Whether `signature` (base64url r and s) is the key's ECDSA P-256 SHA-256 signature of the text. Never throws. */
-export function verifyControlSignature(publicKey: string | KeyObject, text: string, signature: string): boolean {
-  const key = typeof publicKey === 'string' ? controlPublicKeyObject(publicKey) : isP256PublicKeyObject(publicKey) ? publicKey : undefined;
-  const sig = base64url(signature, CONTROL_BYTES.signature);
-  if (!key || !sig || typeof text !== 'string') return false;
-  try {
-    return verify('sha256', Buffer.from(text, 'utf8'), { key, dsaEncoding: 'ieee-p1363' }, sig);
-  } catch {
-    return false;
-  }
 }
 
 // ---- reconnecting
@@ -1013,7 +542,7 @@ export interface ControlConnectOptions {
  */
 export function controlConnectRequest(o: ControlConnectOptions): { path: string; headers: Record<string, string> } {
   if (!isSecretOf('clientKey')(o.clientKey)) throw new ControlProtocolError('unauthorized', 'authorization');
-  // Not in version 1: the service would refuse it.
+  // Not built here: control-client.ts builds a resume itself, for a channel that runs resumable (resumable.ts).
   if ((o as { resume?: unknown }).resume !== undefined) throw invalid('resume');
   const target = defined({ machine: o.machine, pool: o.pool });
   const kinds = Object.keys(target) as (keyof typeof target)[];
@@ -1027,20 +556,3 @@ export function controlConnectRequest(o: ControlConnectOptions): { path: string;
   headers[CONTROL_HEADERS.run] = encodeRunMetadata(o.run);
   return { path: `${CONTROL_PATHS.connect}?${kind}=${target[kind]}${o.waitMs === undefined ? '' : `&waitMs=${o.waitMs}`}`, headers };
 }
-
-/** The JSON body of a refusal (the fake service in tests; RPA Control makes its own). Name only what the caller knows. */
-export function controlErrorAnswer(code: string, message: string): string {
-  const text = JSON.stringify({ error: code, message });
-  parseControlErrorAnswer(text);
-  return text;
-}
-
-/** The ready message (the fake service in tests). */
-export function controlReadyMessage(o: { machine: string; channel: string; features?: string[] }): string {
-  const text = JSON.stringify(defined({ type: 'ready', ...o }));
-  parseControlWorkerMessage(text);
-  return text;
-}
-
-/** Machine, pool and queue names are compared without ASCII case (A to Z only): the key to compare them by. */
-export const controlNameKey = (name: string): string => asciiLower(name);
