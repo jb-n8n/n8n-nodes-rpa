@@ -318,6 +318,7 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
 - **A machine that does not answer**: RPA Control counts each time a machine did not open its data channel for a run,
   in `rpa_control_data_channel_open_timeouts_total`, and logs `machine did not open its data channel`. Read the count:
   `docker compose exec control node -e "fetch('http://127.0.0.1:8081/metrics').then((r) => r.text()).then(console.log)"`.
+  To alert on it: [Monitoring](../reference/monitoring.md#rpacontroldatachannelnotopened).
 - **Back up and restore**: what to keep of RPA Control's database, its secret files and the machines, and what to do after a restore: [Backup and restore](../reference/backup-and-restore.md).
 
 Each command runs as in step 5: `docker compose exec control /opt/rpa-control/entrypoint.sh control <command>`.

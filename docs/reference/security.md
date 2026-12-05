@@ -1123,6 +1123,6 @@ a version (`pw-steps/3`, `rpa-control/1`), so a new signature algorithm is a new
   accepts it, and runs go on meanwhile. After 7 days of failed delivery in a row, the events that waited that long are
   marked abandoned: they stay in the outbox for good and are not sent again, so the SIEM's copy has a gap in `seq`.
   The RPA node's events wait only in the memory of the n8n process, unless the instance policy's `audit.required`
-  makes approvals or runs wait for the receiver. Alert when `rpa_control_audit_outbox_lag_seconds` passes an hour and
-  when `rpa_control_audit_outbox_abandoned` is above 0, and read abandoned events from the outbox with SQL (their
+  makes approvals or runs wait for the receiver. Two alerts watch it: the lag past an hour and abandoned events
+  ([Monitoring](monitoring.md#rpacontrolauditlag)). Read abandoned events from the outbox with SQL (their
   `abandoned_at` is set; [Delivery](audit-events.md#delivery)).

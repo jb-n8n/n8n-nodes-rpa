@@ -1,0 +1,334 @@
+# Unit tests for rpa-alerts.yaml: each alert fires and clears. Run with
+#   promtool test rules deploy/monitoring/rpa-alerts.test.yaml
+# Rules are evaluated every minute. An alert fires once its expression has held for its `for`, counted from the first
+# evaluation that returned it; a range [5m] at minute t holds the samples after t-5m up to t.
+rule_files:
+  - rpa-alerts.yaml
+evaluation_interval: 1m
+
+tests:
+  # Busy refusals every minute from minute 6 to 25: the rate is above 0 from 6 to 29, so the alert fires at 16 and
+  # clears at 29. The second pod and the other install refuse nothing; a token refusal is not a busy one.
+  - name: browser runs waiting
+    interval: 1m
+    input_series:
+      - series: 'rpa_browser_refused_total{namespace="rpa", job="rpa/rpa-browser", pod="a", reason="capacity"}'
+        values: '0x5 60+60x19 1200x20'
+      - series: 'rpa_browser_refused_total{namespace="rpa", job="rpa/rpa-browser", pod="b", reason="capacity"}'
+        values: '0x46'
+      - series: 'rpa_browser_refused_total{namespace="rpa", job="rpa/rpa-browser", pod="a", reason="unauthorized"}'
+        values: '0+1x46'
+      - series: 'rpa_browser_refused_total{namespace="other", job="other/rpa-browser", pod="c", reason="capacity"}'
+        values: '0x46'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: RPABrowserRunsWaiting
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: RPABrowserRunsWaiting
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: rpa
+              job: rpa/rpa-browser
+            exp_annotations:
+              summary: "Runs have waited for a free browser session for 10 minutes"
+              description: >-
+                Every session of the browser service was in use and runs kept asking for one. With scaling working, a
+                wait ends within a few minutes, so the service is at its maximum number of replicas or its autoscaler
+                does not see the demand. First compare the replica count with the autoscaler's maximum and read the
+                autoscaler's events. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpabrowserrunswaiting
+      - eval_time: 31m
+        alertname: RPABrowserRunsWaiting
+        exp_alerts: []
+
+  # Pod a drains from minute 10, pod b from 12 to 21: no capacity from 12 to 21, so the alert fires at 14 and clears
+  # at 22.
+  - name: browser every replica draining
+    interval: 1m
+    input_series:
+      - series: 'rpa_browser_sessions_capacity{namespace="rpa", job="rpa/rpa-browser", pod="a"}'
+        values: '4x31'
+      - series: 'rpa_browser_sessions_capacity{namespace="rpa", job="rpa/rpa-browser", pod="b"}'
+        values: '4x31'
+      - series: 'rpa_browser_draining{namespace="rpa", job="rpa/rpa-browser", pod="a"}'
+        values: '0x9 1x22'
+      - series: 'rpa_browser_draining{namespace="rpa", job="rpa/rpa-browser", pod="b"}'
+        values: '0x11 1x9 0x10'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: RPABrowserNoCapacity
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: RPABrowserNoCapacity
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              namespace: rpa
+              job: rpa/rpa-browser
+            exp_annotations: &no-capacity
+              summary: "The browser service has no replica that takes new sessions"
+              description: >-
+                For 2 minutes every replica was draining, or no replica reported metrics, so runs get no browser
+                session. First check that the browser pods or tasks are running and ready, and that Prometheus reaches
+                their metrics port 9464. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpabrowsernocapacity
+      - eval_time: 23m
+        alertname: RPABrowserNoCapacity
+        exp_alerts: []
+
+  # The only replica stops reporting at minute 6 (its series goes stale): no samples from 6, so the alert fires at 8.
+  - name: browser no samples
+    interval: 1m
+    input_series:
+      - series: 'rpa_browser_sessions_capacity{namespace="rpa", job="rpa/rpa-browser", pod="a"}'
+        values: '4x5 stale'
+      - series: 'rpa_browser_draining{namespace="rpa", job="rpa/rpa-browser", pod="a"}'
+        values: '0x5 stale'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RPABrowserNoCapacity
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RPABrowserNoCapacity
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: RPABrowserNoCapacity
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations: *no-capacity
+
+  # A wrong token every minute from minute 6 to 25: the alert fires at 16 and clears at 29.
+  - name: browser wrong token
+    interval: 1m
+    input_series:
+      - series: 'rpa_browser_refused_total{namespace="rpa", job="rpa/rpa-browser", pod="a", reason="unauthorized"}'
+        values: '0x5 1+1x19 20x20'
+      - series: 'rpa_browser_refused_total{namespace="rpa", job="rpa/rpa-browser", pod="a", reason="capacity"}'
+        values: '0x46'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: RPABrowserTokenRefused
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: RPABrowserTokenRefused
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: rpa
+              job: rpa/rpa-browser
+            exp_annotations:
+              summary: "The browser service refuses connections with a wrong or missing token"
+              description: >-
+                For 10 minutes the browser service refused connections whose token was wrong or missing. Most often an
+                RPA Browser credential in n8n still holds an old token. First compare the token in the credentials that
+                reach this service with the service's token. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpabrowsertokenrefused
+      - eval_time: 31m
+        alertname: RPABrowserTokenRefused
+        exp_alerts: []
+
+  # Replica a leads until minute 9, b from 20: no leader from 10 to 19, so the alert fires at 11 and clears at 20.
+  - name: control no leader
+    interval: 1m
+    input_series:
+      - series: 'rpa_control_leader{namespace="rpa", job="rpa-browser-control-admin", pod="control-a"}'
+        values: '1x9 0x20'
+      - series: 'rpa_control_leader{namespace="rpa", job="rpa-browser-control-admin", pod="control-b"}'
+        values: '0x19 1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RPAControlNotOneLeader
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RPAControlNotOneLeader
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              namespace: rpa
+              job: rpa-browser-control-admin
+            exp_annotations: &not-one-leader
+              summary: "RPA Control does not have exactly one replica leading"
+              description: >-
+                For 1 minute no replica led, two did, or no replica reported metrics. Without a leader, machines and
+                runs are answered 503 not_leader. A takeover takes 10 seconds at most. First read the replicas' logs for
+                leading and stopped leading, and check that they reach their database. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolnotoneleader
+      - eval_time: 21m
+        alertname: RPAControlNotOneLeader
+        exp_alerts: []
+
+  # The only replica stops reporting at minute 6: the alert fires at 7.
+  - name: control no samples
+    interval: 1m
+    input_series:
+      - series: 'rpa_control_leader{namespace="rpa", job="rpa-browser-control-admin", pod="control-a"}'
+        values: '1x5 stale'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RPAControlNotOneLeader
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RPAControlNotOneLeader
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RPAControlNotOneLeader
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations: *not-one-leader
+
+  # Replica a cannot read the database from minute 10 to 15: the alert fires at 12 and clears at 16.
+  - name: control database down
+    interval: 1m
+    input_series:
+      - series: 'rpa_control_database_up{namespace="rpa", job="rpa-browser-control-admin", pod="control-a"}'
+        values: '1x9 0x5 1x10'
+      - series: 'rpa_control_database_up{namespace="rpa", job="rpa-browser-control-admin", pod="control-b"}'
+        values: '1x26'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: RPAControlDatabaseDown
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: RPAControlDatabaseDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              namespace: rpa
+              job: rpa-browser-control-admin
+            exp_annotations:
+              summary: "RPA Control cannot read its database"
+              description: >-
+                For 2 minutes at least one RPA Control replica could not read its database. PostgreSQL is down or out
+                of reach, or the read took longer than 3 seconds, as with a very large backlog of work queue items.
+                First check PostgreSQL and the network path from RPA Control to it. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontroldatabasedown
+      - eval_time: 17m
+        alertname: RPAControlDatabaseDown
+        exp_alerts: []
+
+  # Two runs wait from minute 5 to 18: the alert fires at 15 and clears at 19.
+  - name: control runs waiting
+    interval: 1m
+    input_series:
+      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-a"}'
+        values: '0x4 2x13 0x11'
+      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-b"}'
+        values: '0x29'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: RPAControlRunsWaiting
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: RPAControlRunsWaiting
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: rpa
+              job: rpa-browser-control-admin
+            exp_annotations:
+              summary: "Runs have waited for a free machine for 10 minutes"
+              description: >-
+                For 10 minutes runs waited in RPA Control for a machine of their pool. A pool has too few machines for
+                its work, or its machines are offline or busy with long runs. First look at the machines in the
+                console's Machines page or with control machines. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolrunswaiting
+      - eval_time: 20m
+        alertname: RPAControlRunsWaiting
+        exp_alerts: []
+
+  # The oldest waiting event is 3000 s old at minute 0 and ages 60 s a minute, above 3600 s from minute 11; delivery
+  # catches up at 21. The alert fires at 16 and clears at 21. Both replicas read the same outbox.
+  - name: control audit lag
+    interval: 1m
+    input_series:
+      - series: 'rpa_control_audit_outbox_lag_seconds{namespace="rpa", job="rpa-browser-control-admin", pod="control-a"}'
+        values: '3000+60x20 0x10'
+      - series: 'rpa_control_audit_outbox_lag_seconds{namespace="rpa", job="rpa-browser-control-admin", pod="control-b"}'
+        values: '3000+60x20 0x10'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RPAControlAuditLag
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: RPAControlAuditLag
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: rpa
+              job: rpa-browser-control-admin
+            exp_annotations:
+              summary: "Audit events have waited more than an hour for delivery"
+              description: >-
+                The oldest audit event that waits for delivery to the audit address is more than an hour old. After 7
+                days of failed delivery, events are given up. First run control audit, which shows the last delivery
+                error, then check the audit receiver and the way to it. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolauditlag
+      - eval_time: 22m
+        alertname: RPAControlAuditLag
+        exp_alerts: []
+
+  # Hourly samples: 3 abandoned events until hour 5, 10 from hour 6. The count went up in the day before each minute
+  # from hour 6 until hour 29, when the day holds only the 10s: the alert fires at 6h and clears at 29h.
+  - name: control audit events abandoned
+    interval: 1h
+    input_series:
+      - series: 'rpa_control_audit_outbox_abandoned{namespace="rpa", job="rpa-browser-control-admin", pod="control-a"}'
+        values: '3x5 10x30'
+      - series: 'rpa_control_audit_outbox_abandoned{namespace="rpa", job="rpa-browser-control-admin", pod="control-b"}'
+        values: '3x5 10x30'
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: RPAControlAuditAbandoned
+        exp_alerts: []
+      - eval_time: 7h
+        alertname: RPAControlAuditAbandoned
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: rpa
+              job: rpa-browser-control-admin
+            exp_annotations:
+              summary: "RPA Control gave audit events up after 7 days of failed delivery"
+              description: >-
+                In the last day the count of abandoned audit events went up. They stay in RPA Control's outbox but are
+                not sent again, so the audit receiver's copy has a gap. First fix delivery (control audit shows the last
+                error), then read the abandoned events from the outbox with SQL. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolauditabandoned
+      - eval_time: 30h
+        alertname: RPAControlAuditAbandoned
+        exp_alerts: []
+
+  # One open not answered at minute 10: the 15-minute increase is above 0 from 10 to 24, so the alert fires at 10
+  # and clears at 25.
+  - name: control data channel not opened
+    interval: 1m
+    input_series:
+      - series: 'rpa_control_data_channel_open_timeouts_total{namespace="rpa", job="rpa-browser-control-admin", pod="control-a"}'
+        values: '0x9 1x30'
+      - series: 'rpa_control_data_channel_open_timeouts_total{namespace="rpa", job="rpa-browser-control-admin", pod="control-b"}'
+        values: '0x39'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RPAControlDataChannelNotOpened
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: RPAControlDataChannelNotOpened
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: rpa
+              job: rpa-browser-control-admin
+            exp_annotations:
+              summary: "A machine did not open its data channel for a run"
+              description: >-
+                In the last 15 minutes a machine did not open the data channel for a run within 10 seconds, and the run
+                went back to wait for a machine. RPA Control logs it as machine did not open its data channel, with the
+                machine id. First find that log line, then check that machine's connection to RPA Control. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontroldatachannelnotopened
+      - eval_time: 25m
+        alertname: RPAControlDataChannelNotOpened
+        exp_alerts: []
