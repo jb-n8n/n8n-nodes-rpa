@@ -194,6 +194,8 @@ Every RPA run holds one browser session from its first step to its last, and eac
 
 That can take longer than the default wait of 300 s. Set **Options → Wait for a Free Browser Session** to 600 on the Run Steps nodes (and quick operations) whose runs should ride through a scale-out, so they wait for the new task instead of failing `busy`.
 
+How this fits with n8n's workers and the Windows machines is in [Scaling](../guides/scaling.md).
+
 A deregistering task keeps reporting its capacity until SIGTERM, so the figure reads low for that window. **Follow-up idea, unverified:** the gate could poll the task metadata endpoint (`${ECS_CONTAINER_METADATA_URI_V4}/task`) and start draining when `DesiredStatus` turns `STOPPED`, which would remove that window. It isn't checked that `DesiredStatus` changes when deregistration starts.
 
 A CloudWatch alarm for runs that wait 10 minutes is in [Monitoring](../reference/monitoring.md#amazon-ecs).

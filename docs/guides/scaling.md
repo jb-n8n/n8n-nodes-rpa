@@ -1,0 +1,187 @@
+# Scaling
+
+**For:** the person who operates RPA. **What:** what scales and what waits, the browser service at a fixed size or on demand, and pools of Windows machines that follow demand.
+
+This page gives the order in which you decide things. The reference pages it links hold the details.
+
+## What scales, and what waits
+
+Three things carry RPA runs:
+
+- **n8n's own workers.** n8n scales them. Each worker runs a number of executions at once.
+- **The browser service.** It runs outside n8n. Each replica takes a number of browser sessions, and a browser run
+  holds one session from its first step to its last.
+- **Pools of Windows machines.** They run outside n8n. A machine runs one run at a time.
+
+A run that finds nothing free waits:
+
+- A browser run waits up to **Options → Wait for a Free Browser Session (Seconds)**: 300 by default, at most 600. Its
+  **Max Seconds** starts once it has a session.
+- A desktop run through RPA Control waits up to **Wait for a Free Machine (Seconds)**: 300 by default. The wait and the
+  run together last at most 600 seconds.
+
+When the wait ends with nothing free, the run fails `busy` and nothing was written. Its `details.cause` is
+`no_free_session` or `no_free_machine`.
+
+A run that waits holds its n8n worker slot for as long as it waits. More n8n workers never add sessions or machines.
+They start more runs, and those wait for the same sessions and machines. See
+[Workers and long runs](../reference/operator.md#workers-and-long-runs) and [Capacity](../reference/capacity.md).
+
+## Work queues for bursts
+
+For work that comes in bursts, put it in a work queue and let a workflow work it at a fixed rate. The patterns
+`queue-work-items` (desktop steps) and `queue-work-items-browser` (browser steps) build that workflow. Its **Items at
+Once** says how many items run at the same time: keep it at or below the machines or sessions you have. An item that
+finds no free machine or session is deferred and tried again later, and after 30 deferrals a person reviews it. See
+[Many items and long work](long-work.md#how-many-items-at-once).
+
+## The browser service
+
+The browser service runs at a fixed size or scales on demand.
+
+- **Fixed size.** On Kubernetes, `autoscaling.mode: none` and the chart's `replicas`. On Amazon ECS, the same value for
+  `min_tasks` and `max_tasks`.
+- **On demand.** The service scales on sessions in use plus runs waiting, over capacity. On Kubernetes, KEDA reads this
+  figure from Prometheus (`autoscaling.mode: keda`). On Amazon ECS, target tracking reads it from the CloudWatch metrics
+  that each replica writes. Without Prometheus, the chart scales on CPU instead (`hpa-cpu`), and CPU does not show
+  runs that wait.
+
+The runs that wait need no setting of yours. A waiting run asks again about once a second, and the service counts
+each busy answer, so the count of busy answers is about the number of runs waiting.
+
+How long a scale-out takes:
+
+- **Kubernetes.** With room on the nodes, a new pod usually serves within a few minutes. The default wait of 300 seconds
+  covers that. When the cluster must add a node first, it takes longer: raise the wait, up to 600 seconds.
+- **Amazon ECS.** Several minutes, which can be longer than the default wait. Set the wait to 600 seconds on the nodes
+  whose runs should wait for a new task.
+
+The most sessions the service holds is its maximum number of replicas times the sessions of each, 40 by default. On a
+light test page, a session used about a quarter of a GiB of memory and 0.4 of a CPU, and the defaults of 4 sessions on
+2 CPUs and 4 GiB fit them ([Capacity: Browser service](../reference/capacity.md#browser-service)). Measure your own
+sites before you change the defaults.
+
+Each runbook has the sizing and the scaling in full: Kubernetes ([Sizing](../deploy/kubernetes.md#8-sizing),
+[Drain, evictions and scaling](../deploy/kubernetes.md#10-drain-evictions-and-scaling)) and Amazon ECS
+([Sizing](../deploy/aws-ecs.md#8-sizing), [Drain and scaling](../deploy/aws-ecs.md#10-drain-and-scaling)).
+
+## Pools of Windows machines
+
+A pool is the machines enrolled with its name. Fixed is the default: the machines stay on, and you need nothing more.
+To follow demand, a tool of yours starts machines when runs wait and stops machines that are idle.
+
+### Power machines on and off, do not create and delete them
+
+A stopped machine keeps its identity and its enrollment. When it starts again, it connects to RPA Control as before.
+That needs no enrollment token and no approval. So your tool needs no key that can enroll or revoke a machine: a
+read-only key and the right to start and stop the machines are enough. A bot machine also carries its installed
+applications and their licences, which a new machine would need again.
+
+### What your tool reads
+
+Make a read-only client key for the pool on RPA Control, with `control key create --read-only --pools finance` or
+**Read-only key** in the console. It reads the machines and the capacity of its pools, and RPA Control refuses it
+everything else. Your tool sends the part of the key before the `@` to RPA Control's service listener, the address
+that n8n and the machines reach:
+
+```
+GET /v1/pools
+Authorization: Bearer rpa_ck_…
+```
+
+```json
+{ "pools": [ { "pool": "finance", "active": 4, "online": 3, "free": 0, "runsWaiting": 5,
+               "runsWaitingForMachine": 2, "longestWaitMs": 125000 } ] }
+```
+
+| Field | What it means |
+|---|---|
+| `active` | The pool's machines with the status `active`, on or off. Those not online are the ones your tool can start. |
+| `online` | Machines connected now. A machine you stopped is not online. A draining machine is. |
+| `free` | Online machines with no run and none reserved for one. A draining machine is not free. |
+| `runsWaiting` | Runs waiting now for a machine of the pool. |
+| `runsWaitingForMachine` | Of those, the runs that asked for one machine by name. Only that machine serves them. |
+| `longestWaitMs` | How long the run that has waited longest has waited, in milliseconds. `null` when none waits. |
+
+With two RPA Control replicas, the one that does not lead answers `503 not_leader`. Ask again. `GET /v1/machines` with
+the same key lists each machine with `online` and `busy`. [Pool capacity](../reference/rpa-control-protocol.md#pool-capacity)
+has the whole answer.
+
+A person reads the same numbers in the **Pools** table on the console's **Machines** page, and with `control pools`.
+
+### Start machines
+
+Start machines when `runsWaiting` is above 0. Start as many as wait, less those that asked for one machine by name.
+Count the machines you started that are not online yet, so that the next round does not start them again.
+
+A desktop run waits up to its **Wait for a Free Machine**, and the wait and the run together last at most 600 seconds.
+So a machine you start must be online within that wait, and the time the run waited is taken from its time to run.
+Measure how long one of your machines takes from its start until the console shows it **Online**. If that is too
+long, keep one more machine on, or send the work through a work queue. There an item that found no machine is
+deferred, tried again a minute or two later, and reaches a person only after more than half an hour.
+
+### Stop a machine
+
+Never stop a machine that only looks free. Between the moment your tool sees it free and the moment it stops, RPA
+Control can hand it a run. That run then ends with an unknown outcome, and its steps may have run in part
+([Through RPA Control](../reference/errors.md#through-rpa-control)). Drain the machine first:
+
+1. Pick a machine that is online and not busy (`GET /v1/machines`).
+2. On it, as an administrator or as SYSTEM, run
+   `"C:\Program Files\RPA Runner\runner\RpaSupervisor.exe" drain --timeout 600`.
+3. Stop the machine only when the command exits with 0.
+
+| Exit code | Meaning | What your tool does |
+|---|---|---|
+| `0` | No run is in progress, and the machine takes no new one. | Stop the machine now. |
+| `3` | A run did not end within `--timeout`, or the drain was cancelled. The machine takes runs again. | Leave it on. |
+| `4` | The RPA Supervisor is not installed, not running, not enrolled, or did not answer. | Leave it on and tell a person. |
+| `1` | The command did not run as an administrator. | Fix how the command runs. |
+| `2` | Wrong arguments. | Fix the command. |
+
+The drained machine takes no new run, and the run in progress goes on until it ends. A run through RPA Control lasts
+at most 600 seconds, so `--timeout 600` covers it. The drain lasts until the RPA Supervisor starts again, so a machine
+that starts again takes runs with nothing to undo. The command and its codes are in
+[Uninstall](../install/windows-fleet.md#9-uninstall) on the fleet page.
+
+### A loop that follows demand
+
+A scheduled function or script runs this every minute, for each pool:
+
+1. Read `GET /v1/pools` with the read-only key. On an error, change nothing this round.
+2. If `runsWaiting` less `runsWaitingForMachine` is above 0, start that many stopped machines, less the ones you
+   started that are not online yet. Then end the round.
+3. If no run waits, more machines are online than you keep on, and one of them is free, pick that one from
+   `GET /v1/machines`.
+4. Run the drain on it.
+5. On exit code 0, stop it. On any other code, leave it on and log the code.
+6. Never stop more than one machine a round, and never go below the machines you keep on.
+
+To run a command on a machine, use what your platform has: AWS Systems Manager Run Command, Azure Run Command, your
+management agent, or a scheduled task on the machine.
+
+### Limits
+
+- **Creating and deleting machines with demand is not supported as an unattended loop.** A new machine enrolls with a
+  token that only an RPA Control administrator makes, with the admin key or the console's `admin` role. A token lasts
+  at most 168 hours and 500 machines. A machine you delete stays listed in RPA Control until you release or revoke it.
+  For a rollout by hand, see [Enrollment tokens](../install/windows-fleet.md#4-enrollment-tokens).
+- **Never start a copy of an enrolled machine's disk.** Every copy would claim to be that one machine
+  ([Enroll at first boot](../install/windows-fleet.md#5-enroll-at-first-boot-never-image-an-enrolled-machine)).
+- **A draining machine shows as Online, busy** in the console. It is online and not free in `GET /v1/pools`.
+- **A stopped machine is offline.** RPA: Operations mails each `active` machine that is offline for over 5 minutes.
+  Put the pool's name in **Pools that follow demand** in that workflow. Its machines are then not mailed when your
+  tool stops or starts them, and every other check stays
+  ([RPA: Operations](../reference/templates.md#rpa-operations)).
+
+## What to watch
+
+- Two alerts tell you that capacity is short. `RPABrowserRunsWaiting` fires when runs waited 10 minutes for a browser
+  session. `RPAControlRunsWaiting` fires when runs waited 10 minutes for a machine. Both are in
+  [Monitoring](../reference/monitoring.md#alerts), with what to do first.
+- The dashboard's **Browser service** row shows sessions in use against capacity, runs waiting and the demand the
+  autoscaler holds. Its **RPA Control** row shows runs waiting for a machine
+  ([The dashboard](../reference/monitoring.md#the-dashboard)).
+- No metric names a pool. To find the pool that is short, read the **Pools** table or `control pools`.
+- RPA: Operations mails each work queue item that goes to review, also an item deferred too often
+  ([RPA: Operations](../reference/templates.md#rpa-operations)).

@@ -8,6 +8,9 @@ and not a bound. Two runs of the same test on the same kind of host differ: the 
 percent, and the short phases, the slowest percentiles and the times after a failure by half or more (50 claimers
 for 40 s took 468 items a second in one run and 682 in another). Read them as orders of size.
 
+How the browser service and pools of Windows machines grow with demand, and what to watch, is in
+[Scaling](../guides/scaling.md).
+
 ## What was measured
 
 The workflow `load` (`.github/workflows/load.yml`, which runs `deploy/test/control-load.sh`) on commit `f1140a14`
