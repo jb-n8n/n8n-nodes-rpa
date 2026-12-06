@@ -2,6 +2,7 @@ import type { INodeProperties } from 'n8n-workflow';
 import { MAX_SECONDS } from '../config.js';
 import { DEFAULT_FILE_TYPES, FILE_TYPES } from './download.js';
 import { locatorProperty } from './locator.js';
+import { BURSTS_BELONG_IN_A_QUEUE } from './queues.js';
 
 /** Quick operations, in menu order. */
 export const QUICK_OPERATIONS: string[] = [
@@ -200,8 +201,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     type: 'number',
     default: WAIT_FOR_SESSION_DEFAULT_S,
     typeOptions: { minValue: 0, maxValue: WAIT_FOR_SESSION_MAX_S, numberPrecision: 0 },
-    description:
-      'How long the run waits when every session of the browser service is in use, at most 600 seconds. 0 means one try and no waiting. If none is free by then, nothing runs and the item fails with no_free_session. Max Seconds starts once the run has a session.',
+    description: `How long the run waits when every session of the browser service is in use, at most 600 seconds. 0 means one try and no waiting. If none is free by then, nothing runs and the item fails with no_free_session. Max Seconds starts once the run has a session. ${BURSTS_BELONG_IN_A_QUEUE}`,
     // Browser runs only: desktop steps wait for a machine instead (Wait for a Free Machine).
     displayOptions: { show: { '/operation': [...QUICK_OPERATIONS, 'runSteps'] }, hide: { '/runsOn': ['desktop'] } },
   },

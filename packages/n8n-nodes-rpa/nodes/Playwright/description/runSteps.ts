@@ -1,5 +1,6 @@
 import type { INodeProperties } from 'n8n-workflow';
 import { RUNS_ON_DEFAULT, RUNS_ON_NAMES, RUNS_ON_OPERATIONS, SHARE_ACROSS_WORKERS, type RunsOn } from '../config.js';
+import { BURSTS_BELONG_IN_A_QUEUE } from './queues.js';
 
 const runSteps = { show: { operation: ['runSteps'] } };
 
@@ -284,8 +285,7 @@ export const desktopConnectionProperties: INodeProperties[] = [
     type: 'number',
     default: WAIT_FOR_MACHINE_DEFAULT_S,
     typeOptions: { minValue: 0, maxValue: WAIT_FOR_MACHINE_MAX_S, numberPrecision: 0 },
-    description:
-      'How long the run waits when every machine it may use is busy. If none is free by then, nothing runs and the item fails with no_free_machine. The wait and the run together last at most 600 seconds, whatever this field says (it takes up to 3,600): the steps get Options → Max Seconds after the wait, or what is left of the 600 seconds when that is less.',
+    description: `How long the run waits when every machine it may use is busy. If none is free by then, nothing runs and the item fails with no_free_machine. The wait and the run together last at most 600 seconds, whatever this field says (it takes up to 3,600): the steps get Options → Max Seconds after the wait, or what is left of the 600 seconds when that is less. ${BURSTS_BELONG_IN_A_QUEUE}`,
     displayOptions: desktopConnection({ desktopConnection: ['control'] }),
   },
   {

@@ -55,6 +55,7 @@ const SPEC_OPERATIONS = [
   { value: 'addQueueItems', action: 'Add items to a work queue' },
   { value: 'getNextQueueItem', action: 'Claim the next items of a work queue' },
   { value: 'completeQueueItem', action: 'Complete a claimed queue item' },
+  { value: 'getQueueItem', action: 'Get a queue item as it is now' },
   { value: 'extendQueueItem', action: 'Extend the lock of a claimed queue item' },
   { value: 'deferQueueItem', action: 'Give a claimed queue item back until a later time' },
   { value: 'listReviewItems', action: 'List the work queue items waiting for a person' },
@@ -269,7 +270,7 @@ describe('Run Steps and Sign Steps fields', () => {
       displayName: 'Wait for a Free Browser Session (Seconds)', type: 'number', default: 300, typeOptions: { minValue: 0, maxValue: 600, numberPrecision: 0 },
     });
     expect(option('waitForSession').description).toBe(
-      'How long the run waits when every session of the browser service is in use, at most 600 seconds. 0 means one try and no waiting. If none is free by then, nothing runs and the item fails with no_free_session. Max Seconds starts once the run has a session.',
+      "How long the run waits when every session of the browser service is in use, at most 600 seconds. 0 means one try and no waiting. If none is free by then, nothing runs and the item fails with no_free_session. Max Seconds starts once the run has a session. Work that arrives in bursts, or more work than the bots can take at once, belongs in a work queue: a waiting run holds an n8n execution and the caller's connection.",
     );
     expect(option('viewport')).toMatchObject({ type: 'fixedCollection', default: { size: { width: 1280, height: 800 } } });
     expect(option('allowedHosts').displayName).toBe('Also Allow These Sites');
@@ -523,7 +524,7 @@ describe('Desktop Connection: how desktop steps reach a Windows machine', () => 
     expect(field('machine')).toMatchObject({ displayName: 'Machine Name', type: 'string', default: '', required: true, noDataExpression: true });
     expect(field('waitForMachine')).toMatchObject({ displayName: 'Wait for a Free Machine (Seconds)', type: 'number', default: 300, typeOptions: { minValue: 0, maxValue: 3600, numberPrecision: 0 } });
     expect(field('waitForMachine').description).toBe(
-      'How long the run waits when every machine it may use is busy. If none is free by then, nothing runs and the item fails with no_free_machine. The wait and the run together last at most 600 seconds, whatever this field says (it takes up to 3,600): the steps get Options → Max Seconds after the wait, or what is left of the 600 seconds when that is less.',
+      "How long the run waits when every machine it may use is busy. If none is free by then, nothing runs and the item fails with no_free_machine. The wait and the run together last at most 600 seconds, whatever this field says (it takes up to 3,600): the steps get Options → Max Seconds after the wait, or what is left of the 600 seconds when that is less. Work that arrives in bursts, or more work than the bots can take at once, belongs in a work queue: a waiting run holds an n8n execution and the caller's connection.",
     );
   });
 
@@ -580,7 +581,7 @@ describe('credentials', () => {
     const entry = (type: string) => (d.credentials ?? []).find((c) => c.name === type)!;
     expect(entry('rpaControlApi').displayOptions).toEqual({ show: { operation: ['runSteps', 'listMachines'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } });
     expect(entry('rpaQueueApi').displayOptions).toEqual({
-      show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] },
+      show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] },
     });
     expect(shown('screenshot')).toEqual(['playwrightBrowserApi']); // quick operations take no Site Login
   });
@@ -734,7 +735,7 @@ describe('quick operations', () => {
     ['runSteps', 'Run a list of browser or desktop steps'], ['signSteps', 'Sign a repaired step list'],
     ['importSteps', 'Import steps from a recording, code or a UiPath bot'], ['listMachines', 'List the Windows machines of RPA Control'],
     ['addQueueItems', 'Add items to a work queue'], ['getNextQueueItem', 'Claim the next items of a work queue'],
-    ['completeQueueItem', 'Complete a claimed queue item'], ['extendQueueItem', 'Extend the lock of a claimed queue item'],
+    ['completeQueueItem', 'Complete a claimed queue item'], ['getQueueItem', 'Get a queue item as it is now'], ['extendQueueItem', 'Extend the lock of a claimed queue item'],
     ['deferQueueItem', 'Give a claimed queue item back until a later time'], ['listReviewItems', 'List the work queue items waiting for a person'],
   ];
 

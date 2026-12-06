@@ -750,6 +750,11 @@ decides: a run that fails with nothing written puts it back in the queue (3 atte
 sees it among the queue's failed items), one refused because no machine or browser session was free is given back for
 a minute or two without counting an attempt (after 30 such deferrals it goes to review), and one where a write may have
 gone out sends it to review ([Many items and long work](docs/guides/long-work.md)).
+To tell the sender later what happened, another workflow (a status webhook, say) reads the item with the RPA node's
+**Get Queue Item** by that reference: it says the work is done or failed only once `final` is `true`, and a reference
+the queue does not hold comes out of the node's error output as `not_found` when On Error is Continue (using error
+output). Leave **Include Payload** off unless the payload is needed: each such read is recorded in RPA Queue's audit
+trail.
 Both have AI Repair off: a change in the app fails the item's run `drift_detected`, and the steps are fixed
 and approved as in [Repairs](#repairs).
 

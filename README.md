@@ -228,7 +228,7 @@ browser, see [Where the browser runs](docs/install/README.md#where-the-browser-r
 | Page | Description |
 |---|---|
 | [Steps](docs/reference/steps.md) | Every step and its fields |
-| [Operations](docs/reference/operations.md) | The nine credentials, sixteen operations and the RPA Queue Trigger |
+| [Operations](docs/reference/operations.md) | The nine credentials, seventeen operations and the RPA Queue Trigger |
 | [Errors](docs/reference/errors.md) | Error codes and what to do about each |
 | [Templates](docs/reference/templates.md) | The workflows the package ships |
 | [Changelog](CHANGELOG.md) | Release notes |
