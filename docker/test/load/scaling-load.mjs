@@ -427,8 +427,11 @@ async function scenario(sc) {
   // sessions can do in the time, so that a job counted as done without its bot having run is seen.
   const ran = botExecutions.filter((e) => e.status === 'success' && !e.busy && !e.errorOut && e.runStepsMs !== null);
   const shortest = ran.length ? Math.min(...ran.map((e) => e.runStepsMs)) : null;
-  if (shortest !== null && firstToLastMs !== null && outcome.done * shortest > SESSIONS * firstToLastMs * 1.05) {
-    problems.push(`${outcome.done} jobs counted as done in ${secs(firstToLastMs)} s, more than ${SESSIONS} sessions can run at ${secs(shortest)} s each`);
+  // The bot's own time is the warm-up's, alone and with no wait: the shortest run of a burst may have waited. A tenth
+  // off, because Run steps takes a little longer than it holds a session.
+  const botMs = result.warmUp?.directRunStepsS ? result.warmUp.directRunStepsS * 1000 * 0.9 : null;
+  if (botMs !== null && firstToLastMs !== null && outcome.done * botMs > SESSIONS * firstToLastMs) {
+    problems.push(`${outcome.done} jobs counted as done in ${secs(firstToLastMs)} s, more than ${SESSIONS} sessions can run at ${secs(botMs)} s each`);
   }
 
   const slotWaits = botExecutions.map((e) => (e.started && e.created ? e.started - e.created : null));
