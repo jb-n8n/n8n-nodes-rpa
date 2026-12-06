@@ -216,6 +216,35 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Changed
 
+- **Every endpoint of RPA Control, RPA Queue and the browser service asks for a credential**, health and metrics
+  included. A caller without one gets a refusal and nothing else.
+  - **Health.** Each service makes a health token when it starts and writes it to a file that only its own user can
+    read (`RPA_CONTROL_HEALTH_TOKEN_FILE`, `RPA_QUEUE_HEALTH_TOKEN_FILE`, `BROWSER_GATE_HEALTH_TOKEN_FILE`, each with a
+    default under `/tmp`). `/healthz` answers only to that token and gives `401` otherwise, the same in every state.
+    Each image has a health command that reads the file: `node /opt/rpa-control/healthcheck.mjs`,
+    `node /opt/rpa-queue/healthcheck.mjs` and `node /opt/rpa-browser/gate/healthcheck.mjs`. The images' `HEALTHCHECK`,
+    the chart's readiness probes and the ECS container health checks run it. You set nothing for this.
+  - **Metrics.** `/metrics` answers only to a metrics token you make (`rpa_mt_` and at least 43 base64url characters)
+    and give as a file: `RPA_CONTROL_METRICS_TOKEN_FILE`, `RPA_QUEUE_METRICS_TOKEN_FILE`,
+    `BROWSER_GATE_METRICS_TOKEN_FILE`. Without one, RPA Control and RPA Queue answer `401` and the browser service
+    does not open its metrics port, which was open by default before. On Kubernetes each token is in a Secret of its
+    own, because the monitoring stack reads it: `control.metricsToken.existingSecret`,
+    `queue.metricsToken.existingSecret` and `metrics.token.existingSecret` in the chart, `metrics_token_secret_name`
+    in the `k8s-browser` module. The ServiceMonitors and the PodMonitor send the token, and the chart refuses a
+    monitor or KEDA without one. `deploy/scripts/rpa-secrets.sh` makes `rpa-control-metrics` and `rpa-queue-metrics`.
+    On ECS, `metrics_token_secret_arn` gives RPA Control and RPA Queue theirs. The metric names, labels, alert rules
+    and the dashboard are unchanged.
+  - **Load balancers.** A network load balancer checks TCP. An application load balancer in front of RPA Control
+    expects `401` from `/healthz`. The container's own health check decides whether a task or pod is healthy.
+  - **The browser container** starts its browser server through a launcher that answers `404` to every plain request,
+    so nothing in the container can learn the server's path. The gate checks the token before it gives any other
+    answer to an upgrade, and its limits on connections that have not authenticated apply without TLS too.
+  - **The console** of RPA Control and RPA Queue serves its stylesheet inside the page and sends a caller without a
+    session to the sign-in page for every path. A replica that does not lead checks the admin key itself before it
+    passes a request on.
+  - **Credential tests in n8n.** The RPA Control and RPA Queue credentials test with one request that carries the
+    key. Windows machines take a `401` from `/healthz` with the service's error body as proof that RPA Control
+    answers at the address.
 - The work queue patterns (`queue-work-items`, `queue-work-items-browser`) set **Items at Once** to 100, its most, so
   the limit on runs at once you give the queue decides how many items run. Lower Items at Once only to keep one
   workflow below the limit. A workflow built from a pattern earlier keeps the value it has, and the RPA Queue Trigger
@@ -354,6 +383,8 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Removed
 
+- The `aws-ecs-browser` module's input `metrics_cidrs` and the browser task's metrics port. On ECS the browser
+  service reports through the metric lines in its log stream, which CloudWatch reads.
 - **Upgrading from 0.3.0 or earlier.** This release is installed new. The work queues an install made in RPA Control
   on 0.3.0, their items and the client keys for them are not carried over, and RPA Control and RPA Queue refuse a
   database of an earlier release: start each on an empty database.

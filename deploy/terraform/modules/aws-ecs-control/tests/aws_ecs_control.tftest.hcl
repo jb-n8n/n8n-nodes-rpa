@@ -121,10 +121,8 @@ run "only_443_reaches_the_service_listener_and_nothing_reaches_the_admin_listene
     error_message = "network: TCP 443 passed through to the service listener, with the machines' own addresses."
   }
   assert {
-    condition = (
-      aws_lb_target_group.this.health_check[0].protocol == "TCP" && aws_lb_target_group.this.health_check[0].port == "traffic-port" &&
-      aws_lb_target_group.this.health_check[0].path == null && aws_lb_target_group.this.health_check[0].matcher == null
-    )
+    # The mocked provider fills the check's path and matcher, which the module leaves unset for TCP, with random text.
+    condition     = aws_lb_target_group.this.health_check[0].protocol == "TCP" && aws_lb_target_group.this.health_check[0].port == "traffic-port"
     error_message = "network: the load balancer checks TCP on the service listener, no HTTP request (/healthz needs the health token only the task holds)."
   }
   assert {

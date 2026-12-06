@@ -460,8 +460,8 @@ test('over TLS the count is the server\'s own: a connection still in its handsha
     reached++;
     socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
   });
-  // A short request of the test's own.
-  service.route('GET', '/v1/short', (req, res, ctx) => ctx.json(200, { status: 'ok' }));
+  // A short request of the test's own, on a path the service listener may have.
+  service.route('GET', '/v1/review', (req, res, ctx) => ctx.json(200, { status: 'ok' }));
   service.server.listen(0, '127.0.0.1');
   await once(service.server, 'listening');
   const { port } = service.server.address();
@@ -489,7 +489,7 @@ test('over TLS the count is the server\'s own: a connection still in its handsha
     assert.match(refused, /^HTTP\/1\.1 429 /);
     assert.deepEqual(bodyOf(refused), { error: 'too_many_connections', message: KEPT });
     assert.equal(reached, 0);
-    assert.match(await overTls('GET /v1/short HTTP/1.1\r\nHost: rpa.example.com\r\nConnection: close\r\n\r\n'), /^HTTP\/1\.1 200 /);
+    assert.match(await overTls('GET /v1/review HTTP/1.1\r\nHost: rpa.example.com\r\nConnection: close\r\n\r\n'), /^HTTP\/1\.1 200 /);
 
     for (const s of held) s.destroy();
     await until(async () => (await connectionsOf(service.server)) === 0, 3000, 'every closed connection left the count');

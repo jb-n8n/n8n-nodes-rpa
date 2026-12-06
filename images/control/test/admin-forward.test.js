@@ -265,7 +265,7 @@ test('a wrong admin key is refused by the replica that does not lead exactly as 
     assert.equal(through.headers.get('www-authenticate'), direct.headers.get('www-authenticate'));
     assert.equal((await call(b.admin, 'POST', '/v1/admin/client-keys', { key: null, body: { name: 'x' }, headers: { 'X-Forwarded-For': CALLER } })).status, 401, 'no key: 401 on that replica too');
     for (const key of [`rpa_ck_${'Mz'.repeat(21)}M`, TEST_METRICS_TOKEN, b.control.healthToken]) {
-      assert.equal((await call(b.admin, 'GET', '/v1/admin/tokens', { key })).status, 401, 'no other credential opens the admin API');
+      assert.equal((await call(b.admin, 'GET', '/v1/admin/tokens', { key, headers: { 'X-Forwarded-For': CALLER } })).status, 401, 'no other credential opens the admin API');
     }
     assert.equal(hops(a), 0, 'nothing was passed on');
     assert.deepEqual(await refusedAddresses(a, db), ['127.0.0.1'], 'the leader counted its direct caller');

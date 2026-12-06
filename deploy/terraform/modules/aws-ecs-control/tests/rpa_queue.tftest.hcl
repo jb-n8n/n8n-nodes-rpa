@@ -495,7 +495,7 @@ run "rpa_queue_checks_health_with_its_own_command_and_reads_its_metrics_token_fr
   assert {
     condition = (
       jsondecode(aws_ecs_task_definition.this.container_definitions)[0].healthCheck.command == ["CMD", "node", "/opt/rpa-queue/healthcheck.mjs"] &&
-      aws_lb_target_group.this.health_check[0].protocol == "TCP" && aws_lb_target_group.this.health_check[0].path == null
+      aws_lb_target_group.this.health_check[0].protocol == "TCP"
     )
     error_message = "RPA Queue's container check runs its own health command, and its network load balancer checks TCP."
   }
