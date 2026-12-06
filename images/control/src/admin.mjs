@@ -22,9 +22,9 @@
 //   POST /v1/admin/client-keys/<id>/values/<value id>/revoke
 //                                                  ends one value at once and the connections it opened here
 //   POST /v1/admin/client-keys/<id>/revoke        sets revoked_at once; ends the key's waiting connects and open channels here
-//   GET  /v1/admin/queues, POST /v1/admin/queues   the work queues, each with what it feeds when it feeds something;
-//                                                  { name, feeds, limit? } makes one that feeds feeds (browser or
-//                                                  pool:<name>), with limit when nothing feeds that yet (targets.mjs)
+//   GET  /v1/admin/queues, POST /v1/admin/queues   the work queues, each with what it feeds; { name, feeds, limit? }
+//                                                  makes one that feeds feeds (browser or pool:<name>), with limit
+//                                                  when nothing feeds that yet (targets.mjs)
 //   GET  /v1/admin/audit                           the audit outbox: where events go (host only), the backlog, the
 //                                                  oldest undelivered event, the abandoned ones, the last delivery and error
 //
@@ -61,9 +61,10 @@
 // closed after the answer); a client key that names pools or is read-only is refused 409 machines_off too
 // (client-keys.mjs). A client key's open connections are then 0 (no worker leg).
 //
-// RPA Control (role.mjs: no new queues) answers POST /v1/admin/queues the same way with 409 queues_moved
-// (ADMIN_MESSAGES.queues_moved), and refuses a client key that names queues with 409 queues_moved (client-keys.mjs). The
-// queues it holds stay readable and workable: the list, the items, item resolve, the review list.
+// RPA Control (role.mjs: no work queues) is the mirror image: it keeps the routes of the work queues behind the admin
+// key (the queue list and create here; a queue's items, an item, item resolve and what queues feed, which RPA Queue's
+// queues.mjs adds) and answers them 409 queues_off (ADMIN_MESSAGES.queues_off) after the key.use event, without reading
+// the body; a client key that names queues is refused 409 queues_off too (client-keys.mjs).
 import { createHash } from 'node:crypto';
 import { matchesFormat, secretHash } from '../protocol/messages.mjs';
 import { readBody, utf8 } from './enroll.mjs';
@@ -72,7 +73,7 @@ import {
   boundClientKey, CLIENT_KEY_ERRORS, ClientKeyError, ClientKeyRequestError, createClientKey, listClientKeys, revokeClientKey, revokeClientKeyValue, rotateClientKey,
 } from './client-keys.mjs';
 import { foldName, foldSql } from './names.mjs';
-import { IMAGE_ROLE, NO_MACHINES, QUEUES_MOVED } from './role.mjs';
+import { IMAGE_ROLE, NO_MACHINES, NO_QUEUES } from './role.mjs';
 import { isSecret, sameHash } from './secrets.mjs';
 import { FeedsRefusal, makeQueue, parseFeeds, parseLimit, QUEUE_NAME_TAKEN, TARGET_TEXTS } from './targets.mjs';
 import { createToken, endToken, listTokens, TokenRequestError } from './tokens.mjs';
@@ -88,7 +89,7 @@ export function adminMessages(role) {
     name_taken: QUEUE_NAME_TAKEN,
     too_large: 'The request body is larger than the admin API accepts.',
     machines_off: NO_MACHINES,
-    queues_moved: QUEUES_MOVED,
+    queues_off: NO_QUEUES,
   });
 }
 /** The image's (adminRoutes uses those of the role of its config). */
@@ -340,13 +341,14 @@ export function endClientKeyConnections({ workerLeg, log }, keyId, valueId) {
  *   registry, which lists machines and drops their legs; workerLeg: ends the connections of a revoked client key or
  *   value, and counts a value's; audit: counts refused requests (createAudit). In RPA Queue (config.role, this image's
  *   when the config has none) neither is used (both undefined in the service): the token, machine and pool routes
- *   answer 409 machines_off. In RPA Control queue create answers 409 queues_moved.
+ *   answer 409 machines_off. In RPA Control the routes of the work queues answer 409 queues_off.
  */
 export function adminRoutes(admin, { pool, config, log, registry, workerLeg, audit, now = Date.now }) {
   const keyConfig = config.adminKey;
   const role = config.role ?? IMAGE_ROLE;
   const texts = adminMessages(role);
   const machinesOff = !role.machines;
+  const queuesOff = !role.workQueues;
   if (keyConfig !== undefined && now() >= Date.parse(keyConfig.expiresAt)) {
     log.warn(`the admin key expired: every admin request is refused until ${role.product} is started again with ${role.settingsPrefix}ADMIN_KEY_EXPIRES set to a future time`, { expiredAt: keyConfig.expiresAt });
   }
@@ -393,7 +395,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     return handler(body, ctx);
   };
 
-  /** A route behind the key that is refused in one sentence (code: machines_off or queues_moved), after its key.use event. */
+  /** A route behind the key that is refused in one sentence (code: machines_off or queues_off), after its key.use event. */
   const refusedRoute = (code, action) => guarded(action, async (req, res, ctx) => {
     // The body is not read: the connection is closed after the answer.
     res.shouldKeepAlive = false;
@@ -466,7 +468,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     guarded('client-keys.create', withBody(async (body, ctx) => {
       const made = await createClientKey(pool, {
         name: body.name, pools: body.pools, queues: body.queues, audit: body.audit, readOnly: body.readOnly, expiresAt: body.expiresAt, by: ADMIN_KEY_ACTOR, now: now(),
-        machines: role.machines, newQueues: role.newQueues,
+        machines: role.machines, workQueues: role.workQueues,
       });
       log.info('client key made', { clientKeyId: made.id, pools: made.pools.length, queues: made.queues.length });
       return ctx.json(201, {
@@ -516,15 +518,26 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   admin.route('GET', '/v1/admin/audit', guarded('audit.status', async (req, res, ctx, used) => ctx.json(200, await auditStatus(pool, config.audit, { except: used.id }))));
 
   // ---- queues
-  // A queue that feeds nothing (RPA Control's) is listed as before, without feeds.
+  if (queuesOff) {
+    // The same routes, behind the same key, each refused in one sentence (the action as RPA Queue's event names it).
+    const off = (action) => refusedRoute('queues_off', action);
+    admin.route('GET', '/v1/admin/queues', off('queues.list'));
+    admin.route('POST', '/v1/admin/queues', off('queues.create'));
+    admin.route('GET', { prefix: '/v1/admin/queues/' }, off('queues.items'));
+    admin.route('GET', { prefix: '/v1/admin/items/' }, off('items.read'));
+    admin.route('POST', { prefix: '/v1/admin/items/' }, off('items.resolve'));
+    admin.route('GET', '/v1/admin/feeds', off('feeds.list'));
+    admin.route('POST', '/v1/admin/feeds', off('feeds.set'));
+    return { guarded, withBody };
+  }
   admin.route('GET', '/v1/admin/queues', guarded('queues.list', async (req, res, ctx) => {
     const { rows } = await pool.query(`SELECT name, created_at, target FROM queues ORDER BY ${foldSql('name')}`);
-    return ctx.json(200, { queues: rows.map((r) => ({ name: r.name, createdAt: iso(r.created_at), ...(r.target == null ? {} : { feeds: r.target }) })) });
+    return ctx.json(200, { queues: rows.map((r) => ({ name: r.name, createdAt: iso(r.created_at), feeds: r.target })) });
   }));
   admin.route(
     'POST',
     '/v1/admin/queues',
-    !role.newQueues ? refusedRoute('queues_moved', 'queues.create') : guarded('queues.create', withBody(async (body, ctx) => {
+    guarded('queues.create', withBody(async (body, ctx) => {
       if (!matchesFormat('name', body.name)) throw new BadRequest('name', 'name must be 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.');
       const feeds = parseFeeds(body.feeds);
       if (feeds === undefined) throw new BadRequest('feeds', TARGET_TEXTS.feeds(role.product));

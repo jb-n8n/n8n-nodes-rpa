@@ -15,9 +15,8 @@
 // RPA Queue has no machine side: there is no Machines or Enrollment tokens page, no link to them and no line about
 // machines waiting for approval; their paths are answered as any other unknown console path.
 //
-// RPA Control makes no new work queue: its Queues page and the links to it (the home page, the navigation) are there
-// only while it holds at least one queue (made before, on 0.3.0), read at each request (queuesShown); without one the
-// Queues paths are answered as any other unknown console path. The page then says the queues are deprecated.
+// RPA Control has no work queues: there is no Queues page and no link to it, and the Client keys page makes no key for
+// queues; the Queues paths are answered as any other unknown console path.
 //
 // The pages register through route(method, path, { role }, handler) and get, in this order: a session (no session:
 // a GET goes to sign-in and comes back, anything else answers 401), for any method but GET, HEAD and OPTIONS the
@@ -56,16 +55,6 @@ import { IMAGE_ROLE } from '../role.mjs';
 
 /** The page of an unknown console path, in the frame of the service named product. */
 const notFoundPage = (product) => renderPage('Not found', html`<p>There is no such page. Go to the <a href="/console">console</a>.</p>`, { product });
-
-/**
- * Whether the console shows the Queues page and its links: always in RPA Queue; in RPA Control (role.newQueues false)
- * only while at least one work queue exists.
- */
-export async function queuesShown(pool, role) {
-  if (role.newQueues) return true;
-  const { rows } = await pool.query('SELECT EXISTS (SELECT 1 FROM queues) AS any');
-  return rows[0]?.any === true;
-}
 
 export { escapeHtml, html, htmlText, renderPage } from './html.mjs';
 
@@ -161,8 +150,8 @@ const userOf = (s) => ({ subject: s.subject, name: s.name, role: s.role });
  *   writes, the same handle as the admin API (in the service the leader's checked writes, leader.mjs fenced: query and
  *   connect); registry and workerLeg: the machine leg's registry and the worker leg, which the pages read live state
  *   from and whose connections an action ends (pages/pages.mjs; both undefined in RPA Queue); queues: the work queues
- *   (queues.mjs createQueues), whose resolve the Queues page calls (without them there is no Queues page). config.role:
- *   the image's when the config has none.
+ *   (queues.mjs createQueues), whose resolve the Queues page calls (undefined in RPA Control: without them there is no
+ *   Queues page). config.role: the image's when the config has none.
  */
 export function consoleRoutes(admin, { pool, config, log, audit, registry, workerLeg, queues, now = Date.now }) {
   const settings = config.console;
@@ -170,6 +159,8 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
   // The service the console belongs to: every page takes its name and its sections from here, never from the image.
   const role = config.role ?? IMAGE_ROLE;
   const machines = role.machines;
+  // The Queues page and its links: RPA Queue's, with its work queues.
+  const withQueues = role.workQueues && queues !== undefined;
   const PRODUCT = role.product;
   /** A page in the console's frame, named for this service. */
   const page = (title, body, options = {}) => renderPage(title, body, { ...options, product: PRODUCT });
@@ -268,8 +259,6 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
       }
       const session = found;
       const shown = { ...userOf(session), csrf: csrfToken(session.secret) };
-      // Whether this page's frame links the Queues page (RPA Control: only while a work queue exists).
-      const withQueues = queues !== undefined && await queuesShown(pool, role);
       const framed = (title, body) => page(title, body, { session: shown, machines, queues: withQueues });
       let form;
       if (!safeMethod) {
@@ -294,10 +283,6 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
       Object.defineProperty(ctx, 'secret', { value: session.secret, enumerable: false });
       ctx.form = form;
       /** A page in the console's frame; current: the section's path for the navigation. */
-      /** Whether the Queues page is there (queuesShown). */
-      ctx.queuesShown = withQueues;
-      /** The answer to an unknown console path, for a page that is not there now. */
-      ctx.notFound = () => send(res, 404, notFoundPage(PRODUCT));
       ctx.page = (status, title, body, { current } = {}) => send(res, status, page(title, body, { session: shown, current, machines, queues: withQueues }));
       ctx.redirect = (location, cookies) => redirect(res, location, cookies);
       return handler(req, res, ctx);
@@ -377,7 +362,7 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
 ${machines ? html`<li><a href="/console/machines">Machines</a>: which pool has machines free and runs waiting; approve, release and revoke machines, and see what they run.</li>
 <li><a href="/console/tokens">Enrollment tokens</a>: make a token for new machines of a pool, or end one.</li>
 ` : ''}<li><a href="/console/client-keys">Client keys</a>: the keys n8n uses to reach ${PRODUCT}.</li>
-${!ctx.queuesShown ? '' : html`<li><a href="/console/queues">Queues</a>: the work queues, their items in each status, and the items in review.</li>
+${!withQueues ? '' : html`<li><a href="/console/queues">Queues</a>: the work queues, their items in each status, and the items in review.</li>
 `}<li><a href="/console/sessions">Sessions</a>: who is signed in to the console.</li>
 </ul>`);
   });

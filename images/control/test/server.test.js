@@ -16,8 +16,8 @@ import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import { loadMigrations, migrate, MigrationError } from '../src/db.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { createControl, createPool, runMain, sayQueuesDeprecated, start } from '../src/server.mjs';
-import { QUEUES_DEPRECATED, ROLES } from '../src/role.mjs';
+import { createControl, createPool, runMain, start } from '../src/server.mjs';
+import { ROLES } from '../src/role.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { startPgStub } from './pg-stub.js';
 import { fakePool, get, LOOPBACK, memoryLog, raw, TEST_PASSWORD, testConfig, upgradeRequest } from './service-helpers.js';
@@ -102,7 +102,10 @@ test('start: with a database at the schema of this build, both listeners serve /
     assert.equal(started.requirePolicy, false, 'the switches in force: requirePolicy');
     assert.equal(started.approveNewMachines, true, 'the switches in force: approveNewMachines (RPA_CONTROL_APPROVE_NEW_MACHINES=1)');
     assert.equal(started.role, 'control', 'the role that runs: a checkout is RPA Control');
-    assert.equal(entries().some((e) => e.msg === QUEUES_DEPRECATED), false, 'no queue made before: nothing to say about queues');
+    // RPA Control has no work queues: a queue path does not exist.
+    const add = await get(control.address('service'), '/v1/queues/invoices/items', { method: 'POST', body: '{}' });
+    assert.deepEqual([add.status, JSON.parse(add.body).error], [404, 'not_found']);
+    assert.equal(control.queues, undefined, 'no work queues');
   } finally {
     await control?.close(100);
     await stub.close();
@@ -129,7 +132,7 @@ test('start: a database of the other service is refused before the service start
 });
 
 test('start: RPA Queue says its role in the start line, serves /healthz, and enrollment is a path that does not exist', { timeout: 10_000 }, async () => {
-  const stub = await startPgStub({ queuesMade: 2, owner: 'queue' });
+  const stub = await startPgStub({ owner: 'queue' });
   const { log, entries } = memoryLog();
   let control;
   try {
@@ -144,7 +147,6 @@ test('start: RPA Queue says its role in the start line, serves /healthz, and enr
     assert.equal('approveNewMachines' in started, false);
     assert.equal(started.controlUrl, null, 'no RPA_QUEUE_CONTROL_URL: no pool\'s machines followed');
     assert.equal(control.poolRead.following, false);
-    assert.equal(entries().some((e) => e.msg === QUEUES_DEPRECATED), false, 'RPA Queue makes queues: nothing deprecated');
     for (const which of ['service', 'admin']) assert.equal((await get(control.address(which), '/healthz')).status, 200, which);
     assert.equal(control.registry, undefined, 'no machine registry');
     const enroll = await get(control.address('service'), '/v1/enroll', { method: 'POST', body: '{}' });
@@ -153,31 +155,6 @@ test('start: RPA Queue says its role in the start line, serves /healthz, and enr
     await control?.close(100);
     await stub.close();
   }
-});
-
-test('start: RPA Control that holds work queues made before says once that they are deprecated', { timeout: 10_000 }, async () => {
-  const stub = await startPgStub({ queuesMade: 2 });
-  const { log, entries } = memoryLog();
-  let control;
-  try {
-    control = await start(testConfig({}, stub.url()), { log, listen: LOOPBACK });
-    const said = entries().filter((e) => e.msg === QUEUES_DEPRECATED);
-    assert.equal(said.length, 1, 'one line');
-    assert.equal(said[0].level, 'warn');
-    assert.equal(Number(said[0].queues), 2);
-    assert.match(QUEUES_DEPRECATED, /^Work queues inside RPA Control are deprecated: new queues are made in RPA Queue/);
-  } finally {
-    await control?.close(100);
-    await stub.close();
-  }
-});
-
-test('sayQueuesDeprecated: nothing without a queue, and a failed count is logged and changes nothing', async () => {
-  const { log, entries } = memoryLog();
-  await sayQueuesDeprecated({ query: async () => ({ rows: [{ n: 0 }] }) }, log);
-  assert.equal(entries().length, 0);
-  await sayQueuesDeprecated({ query: async () => { throw Object.assign(new Error('gone'), { code: '57P01' }); } }, log);
-  assert.deepEqual(entries().map((e) => e.msg), ['could not count the work queues']);
 });
 
 test('start: the lease connection, once broken, connects again within a renewal\'s second, so the renewal after it fits before the fence', { timeout: 20_000 }, async () => {

@@ -299,7 +299,7 @@ test('when no replica leads (a takeover, or no database) or the leader cannot be
   assert.match(busy.err, /^RPA Control refused: unavailable/);
 });
 
-test('RPA Queue refuses every command about tokens, machines and pools, and RPA Control queue create and keys for queues: the service\'s one sentence, exit 2', async () => {
+test('RPA Queue refuses every command about tokens, machines and pools, and RPA Control every command about work queues and keys for queues: the service\'s one sentence, exit 2', async () => {
   for (const [argv, error, message] of [
     [['token', '--pool', 'finance'], 'machines_off', ADMIN_MESSAGES.machines_off],
     [['token', 'list'], 'machines_off', ADMIN_MESSAGES.machines_off],
@@ -311,10 +311,11 @@ test('RPA Queue refuses every command about tokens, machines and pools, and RPA 
     [['revoke', 'PC-01'], 'machines_off', ADMIN_MESSAGES.machines_off],
     [['key', 'create', '--pools', 'finance', '--queues', 'invoices'], 'machines_off', CLIENT_KEY_ERRORS.machines_off.message],
     [['key', 'create', '--read-only', '--pools', 'finance'], 'machines_off', CLIENT_KEY_ERRORS.machines_off.message],
-    [['queue', 'create', 'invoices', '--feeds', 'browser'], 'queues_moved', ADMIN_MESSAGES.queues_moved],
-    [['feeds', 'list'], 'queues_moved', ADMIN_MESSAGES.queues_moved],
-    [['feeds', 'set', 'browser', '--limit', '2'], 'queues_moved', ADMIN_MESSAGES.queues_moved],
-    [['key', 'create', '--queues', 'invoices'], 'queues_moved', CLIENT_KEY_ERRORS.queues_moved.message],
+    [['queue', 'create', 'invoices', '--feeds', 'browser'], 'queues_off', ADMIN_MESSAGES.queues_off],
+    [['feeds', 'list'], 'queues_off', ADMIN_MESSAGES.queues_off],
+    [['feeds', 'set', 'browser', '--limit', '2'], 'queues_off', ADMIN_MESSAGES.queues_off],
+    [['item', 'resolve', '42', '--to', 'done'], 'queues_off', ADMIN_MESSAGES.queues_off],
+    [['key', 'create', '--queues', 'invoices'], 'queues_off', CLIENT_KEY_ERRORS.queues_off.message],
   ]) {
     const r = await cli(argv, { answer: () => ({ status: 409, body: { error, message } }) });
     assert.equal(r.code, 2, argv.join(' '));
@@ -323,13 +324,13 @@ test('RPA Queue refuses every command about tokens, machines and pools, and RPA 
     assert.equal(r.sent.length, 1, 'sent once: the service decides, not the command line');
   }
   assert.equal(ADMIN_MESSAGES.machines_off, 'RPA Queue holds the work queues only, so it has no enrollment tokens, machines or pools: those are in RPA Control.');
-  assert.equal(ADMIN_MESSAGES.queues_moved, 'Work queues live in RPA Queue now: RPA Control makes no new queue and no client key that reaches one, and serves the queues made before for this release only.');
-  assert.equal(CLIENT_KEY_ERRORS.queues_moved.message, ADMIN_MESSAGES.queues_moved);
-  for (const message of [ADMIN_MESSAGES.machines_off, CLIENT_KEY_ERRORS.machines_off.message, ADMIN_MESSAGES.queues_moved]) {
+  assert.equal(ADMIN_MESSAGES.queues_off, 'RPA Control connects Windows machines only, so it has no work queues: those are in RPA Queue.');
+  assert.equal(CLIENT_KEY_ERRORS.queues_off.message, 'RPA Control connects Windows machines only, so a client key here names pools, or is an audit key or a read-only key: keys for work queues are in RPA Queue.');
+  for (const message of [ADMIN_MESSAGES.machines_off, CLIENT_KEY_ERRORS.machines_off.message, ADMIN_MESSAGES.queues_off, CLIENT_KEY_ERRORS.queues_off.message]) {
     assert.equal(message.split('. ').length, 1, `one sentence: ${message}`);
   }
   assert.match(USAGE, /^RPA Queue refuses token, machines, pools, approve, release, revoke and keys for pools; RPA Control refuses$/m);
-  assert.match(USAGE, /^queue create, feeds and keys for queues\.$/m);
+  assert.match(USAGE, /^queue create, feeds, item resolve and keys for queues\.$/m);
 });
 
 test('the admin listener is reached on the loopback when it listens on every address, and as configured otherwise', async () => {

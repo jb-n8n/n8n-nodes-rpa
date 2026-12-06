@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadMigrations, migrate, migrationsDir, MigrationError, OWNER_KEY, verifySchema } from '../src/db.mjs';
+import { earlierMessage, loadMigrations, migrate, migrationsDir, MigrationError, OWNER_KEY, verifySchema } from '../src/db.mjs';
 import { ROLES } from '../src/role.mjs';
 import { dbSkip, inSchema, newPool, schemaName, withSchema } from './helpers.js';
 
@@ -27,8 +27,8 @@ async function ownerRow(pool, schema) {
 const applied = async (pool, schema) =>
   (await inSchema(pool, schema, (c) => c.query('SELECT count(*)::int AS n FROM schema_migrations'))).rows[0].n;
 
-/** A database as 0.3.0 left it: every migration before 0016 applied by a runner that recorded no owner. */
-async function release030(pool, schema) {
+/** A database as an earlier release left it: every migration before 0016 applied by a runner that recorded no owner. */
+async function earlierRelease(pool, schema) {
   const files = {};
   const dir = await mkdtemp(join(tmpdir(), 'rpa-control-owner-'));
   for (const m of await loadMigrations(migrationsDir)) {
@@ -36,7 +36,7 @@ async function release030(pool, schema) {
   }
   for (const [name, sql] of Object.entries(files)) await writeFile(join(dir, name), sql);
   await migrate(pool, { ...quiet, schema, dir, role: ROLES.control });
-  // This version's runner wrote the row after 0001; the 0.3.0 runner did not, and nothing kept it before 0016.
+  // This version's runner wrote the row after 0001; an earlier release's runner did not, and nothing kept it before 0016.
   await inSchema(pool, schema, (c) => c.query('DELETE FROM settings WHERE key = $1', [OWNER_KEY]));
   assert.deepEqual(await ownerRow(pool, schema), []);
   return Object.keys(files).length;
@@ -60,22 +60,36 @@ for (const role of [ROLES.queue, ROLES.control]) {
   });
 }
 
-test('a database 0.3.0 migrated is RPA Control\'s: RPA Control migrates it and records itself, RPA Queue refuses it before anything', { skip: dbSkip }, async () => {
-  for (const first of [ROLES.queue, ROLES.control]) {
+test('a database of an earlier release (migrations applied, no owner row) is refused by both services, in either step, before anything, and nothing is written', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    const before = await earlierRelease(pool, schema);
+    for (const role of [ROLES.queue, ROLES.control]) {
+      const earlier = (err) => {
+        assert.ok(err instanceof MigrationError, `a MigrationError, got ${err}`);
+        assert.equal(err.code, 'earlier');
+        assert.equal(err.message, `the database is from an earlier release that this one does not upgrade: start ${role.product} on an empty database`);
+        assert.equal(err.message, earlierMessage(role));
+        return true;
+      };
+      // Refused before the schema is compared (it is behind this build) and before any migration runs.
+      await assert.rejects(verifySchema(pool, { ...quiet, schema, role }), earlier);
+      await assert.rejects(migrate(pool, { ...quiet, schema, role }), earlier);
+      assert.equal(await applied(pool, schema), before, `${role.product}: nothing applied`);
+      assert.deepEqual(await ownerRow(pool, schema), [], `${role.product}: and no owner written`);
+    }
+  });
+});
+
+test('an empty database still works for both services after the refusal of an earlier one: the first migration records the owner, the start check passes', { skip: dbSkip }, async () => {
+  for (const role of [ROLES.queue, ROLES.control]) {
     await withSchema(async (pool, schema) => {
-      const before = await release030(pool, schema);
-      // Behind this build, it is still refused by RPA Queue as RPA Control's, before the schema is looked at.
-      await assert.rejects(verifySchema(pool, { ...quiet, schema, role: ROLES.queue }), refused(ROLES.control, ROLES.queue));
-      await assert.rejects(verifySchema(pool, { ...quiet, schema, role: ROLES.control }), { code: 'behind' });
-      if (first === ROLES.queue) {
-        await assert.rejects(migrate(pool, { ...quiet, schema, role: ROLES.queue }), refused(ROLES.control, ROLES.queue));
-        assert.equal(await applied(pool, schema), before, 'nothing applied');
-        assert.deepEqual(await ownerRow(pool, schema), [], 'and nothing written');
-      }
-      const r = await migrate(pool, { ...quiet, schema, role: ROLES.control });
-      assert.deepEqual(r.applied.map((m) => m.version), (await loadMigrations()).map((m) => m.version).filter((v) => v > before));
-      assert.deepEqual(await ownerRow(pool, schema), [{ owner: 'control', updated_by: 'migration' }]);
-      await assert.rejects(migrate(pool, { ...quiet, schema, role: ROLES.queue }), refused(ROLES.control, ROLES.queue));
+      // Nothing applied yet: no settings table, no refusal; verifySchema says behind, as before.
+      await assert.rejects(verifySchema(pool, { ...quiet, schema, role }), { code: 'behind' });
+      const files = (await loadMigrations()).length;
+      const r = await migrate(pool, { ...quiet, schema, role });
+      assert.equal(r.applied.length, files);
+      assert.deepEqual(await ownerRow(pool, schema), [{ owner: role.name, updated_by: 'migration' }]);
+      assert.deepEqual(await verifySchema(pool, { ...quiet, schema, role }), { current: files, ahead: [] });
     });
   }
 });

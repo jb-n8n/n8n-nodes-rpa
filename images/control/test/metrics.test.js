@@ -1,4 +1,5 @@
-// /metrics: Prometheus text from fixed names, counts only. The text-format tests use a stand-in pool, the timeout test
+// /metrics: Prometheus text from fixed names, counts only. RPA Control's series and, with the feeds option (RPA Queue),
+// the work queues' (queue items and what queues feed). The text-format tests use a stand-in pool, the timeout test
 // the stand-in Postgres server of pg-stub.js; the tests that seed secrets into every table and that read the plans of
 // the outbox's queries need Postgres: they are skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is not set,
 // and run in CI's control-db job (Postgres 16 and 17, direct and through PgBouncer), where RPA_CONTROL_REQUIRE_DB=1
@@ -12,7 +13,7 @@ import { migrate } from '../src/db.mjs';
 import { createMetrics, METRIC_NAMES, metricName, metricNames, metricsRoute } from '../src/metrics.mjs';
 import { ROLES } from '../src/role.mjs';
 import { createControl, createPool } from '../src/server.mjs';
-import { dbSkip, withDatabase } from './helpers.js';
+import { dbSkip, makeQueues, withDatabase } from './helpers.js';
 import { startPgStub } from './pg-stub.js';
 import { get, LOOPBACK, memoryLog, testConfig } from './service-helpers.js';
 
@@ -20,7 +21,7 @@ import { get, LOOPBACK, memoryLog, testConfig } from './service-helpers.js';
  * A stand-in pool whose clients answer the statistics transaction by the table each query reads. Records the
  * statements and how each client was released (true: destroyed).
  */
-function fakePool({ fail = false, queues = [], machines = [], outbox = { pending: 0, abandoned: 0, lag: null } } = {}) {
+function fakePool({ fail = false, queues = [], feeds = [], machines = [], outbox = { pending: 0, abandoned: 0, lag: null } } = {}) {
   const pool = {
     connects: 0,
     statements: [],
@@ -33,6 +34,7 @@ function fakePool({ fail = false, queues = [], machines = [], outbox = { pending
           if (/^(BEGIN|SET LOCAL|COMMIT)/.test(text)) return { rows: [] };
           if (fail) throw Object.assign(new Error('the database system is shutting down'), { code: '57P03' });
           if (/FROM machines/.test(text)) return { rows: machines };
+          if (/FROM queue_targets/.test(text)) return { rows: feeds };
           if (/FROM queues/.test(text)) return { rows: queues };
           if (/FROM audit_outbox/.test(text)) return { rows: [outbox] };
           throw new Error(`unexpected query ${text}`);
@@ -91,14 +93,15 @@ test('the live numbers come from what later parts provide; until then they are 0
   assert.equal(value(s, 'rpa_control_channels_open'), 0, 'a source that throws counts 0 and does not break the scrape');
 });
 
-test('the database numbers: machines by status, queue items by queue and status, the outbox', async () => {
+test('the database numbers: machines by status and the outbox in RPA Control; queue items by queue and status in RPA Queue', async () => {
+  const queues = [
+    { queue: 'invoices', status: 'new', n: '7' },
+    { queue: 'invoices', status: 'in_progress', n: '2' },
+    { queue: 'odd "name"\\\nx', status: 'review', n: '1' },
+  ];
   const pool = fakePool({
     machines: [{ status: 'active', n: '4' }, { status: 'pending', n: '1' }],
-    queues: [
-      { queue: 'invoices', status: 'new', n: '7' },
-      { queue: 'invoices', status: 'in_progress', n: '2' },
-      { queue: 'odd "name"\\\nx', status: 'review', n: '1' },
-    ],
+    queues,
     outbox: { pending: '12', abandoned: '1', lag: '42.5' },
   });
   const metrics = createMetrics({ pool, cacheMs: 0 });
@@ -108,12 +111,29 @@ test('the database numbers: machines by status, queue items by queue and status,
   assert.equal(value(s, 'rpa_control_machines', 'status="pending"'), 1);
   assert.equal(value(s, 'rpa_control_machines', 'status="revoked"'), 0, 'every status, also when 0');
   assert.equal(value(s, 'rpa_control_machines', 'status="released"'), 0);
-  assert.equal(value(s, 'rpa_control_queue_items', 'queue="invoices",status="new"'), 7);
-  assert.equal(value(s, 'rpa_control_queue_items', 'queue="invoices",status="in_progress"'), 2);
-  assert.equal(value(s, 'rpa_control_queue_items', 'queue="odd \\"name\\"\\\\\\nx",status="review"'), 1, 'label values escaped');
   assert.equal(value(s, 'rpa_control_audit_outbox_pending'), 12);
   assert.equal(value(s, 'rpa_control_audit_outbox_abandoned'), 1);
   assert.equal(value(s, 'rpa_control_audit_outbox_lag_seconds'), 42.5);
+  // RPA Queue's work queues: their items by queue and status.
+  const q = parse(await createMetrics({ pool: fakePool({ queues }), cacheMs: 0, machines: false, feeds: true, prefix: ROLES.queue.metricsPrefix }).render(), metricNames('rpa_queue_'));
+  assert.equal(value(q, 'rpa_queue_items', 'queue="invoices",status="new"'), 7);
+  assert.equal(value(q, 'rpa_queue_items', 'queue="invoices",status="in_progress"'), 2);
+  assert.equal(value(q, 'rpa_queue_items', 'queue="odd \\"name\\"\\\\\\nx",status="review"'), 1, 'label values escaped');
+});
+
+test('RPA Control: the work queues\' series are absent, not 0, and neither the queues nor what they feed is read', async () => {
+  const pool = fakePool({ queues: [{ queue: 'invoices', status: 'new', n: '7' }], feeds: [{ name: 'browser', run_limit: 4, in_progress: '1', ready: '2' }] });
+  const text = await createMetrics({ pool, cacheMs: 0, machines: ROLES.control.machines, feeds: ROLES.control.workQueues, prefix: ROLES.control.metricsPrefix }).render();
+  const s = parse(text, metricNames('rpa_control_'));
+  assert.equal(value(s, 'rpa_control_database_up'), 1);
+  for (const name of ['rpa_control_queue_items', 'rpa_control_items', 'rpa_control_feeds_limit', 'rpa_control_feeds_in_progress', 'rpa_control_feeds_demand', 'rpa_control_feeds_may_run', 'rpa_control_feeds_read_up']) {
+    assert.equal(s.filter((x) => x.name === name).length, 0, `${name}: no sample`);
+    assert.doesNotMatch(text, new RegExp(`^# (?:HELP|TYPE) ${name} `, 'm'), `${name}: no HELP or TYPE line`);
+  }
+  assert.doesNotMatch(text, /invoices|browser|queue=|feeds=/, 'no queue and nothing a queue feeds');
+  assert.equal(pool.statements.filter((t) => /\bqueues\b|queue_targets|\bitems\b/.test(t)).length, 0, 'no read of the queues, their items or what they feed');
+  // Its names hold no series of the work queues either.
+  assert.ok(metricNames(ROLES.control.metricsPrefix).every((n) => !/queue|items|feeds/.test(n)), metricNames(ROLES.control.metricsPrefix).join(' '));
 });
 
 test('without an audit address nothing waits for delivery: pending and lag are 0 and not read, abandoned events are counted', async () => {
@@ -141,7 +161,7 @@ test('without an audit address nothing waits for delivery: pending and lag are 0
 
 test('RPA Queue: rpa_queue_ names, and the machine side\'s series are absent, not 0, and the machines table is not read', async () => {
   const pool = fakePool({ machines: [{ status: 'active', n: '4' }], queues: [{ queue: 'invoices', status: 'new', n: '7' }] });
-  const metrics = createMetrics({ pool, cacheMs: 0, machines: ROLES.queue.machines, prefix: ROLES.queue.metricsPrefix });
+  const metrics = createMetrics({ pool, cacheMs: 0, machines: ROLES.queue.machines, feeds: ROLES.queue.workQueues, prefix: ROLES.queue.metricsPrefix });
   metrics.provide({ leader: () => true, auditDelivered: () => 2 });
   const text = await metrics.render();
   const s = parse(text, metricNames('rpa_queue_'));
@@ -164,10 +184,13 @@ test('RPA Queue: rpa_queue_ names, and the machine side\'s series are absent, no
   metrics.provide({ machinesConnected: () => 3, runsWaiting: () => 5 });
   const again = parse(await metrics.render(), metricNames('rpa_queue_'));
   assert.equal(again.filter((x) => x.name === 'rpa_queue_machines_connected' || x.name === 'rpa_queue_runs_waiting').length, 0);
-  // RPA Control, the default in a checkout, has them.
-  const on = parse(await createMetrics({ pool: fakePool(), cacheMs: 0 }).render());
+  // RPA Control, the default in a checkout, has them, and no queue items.
+  const control = fakePool({ queues: [{ queue: 'invoices', status: 'new', n: '7' }] });
+  const on = parse(await createMetrics({ pool: control, cacheMs: 0 }).render());
   assert.equal(value(on, 'rpa_control_runs_waiting'), 0);
   assert.equal(value(on, 'rpa_control_machines', 'status="active"'), 0);
+  assert.equal(on.filter((x) => x.name === 'rpa_control_queue_items').length, 0);
+  assert.equal(control.statements.filter((t) => /FROM queues/.test(t)).length, 0, 'no read of the queues');
 });
 
 test('metric names: the prefix and the part, the prefix\'s own word not repeated; this image\'s names are RPA Control\'s', () => {
@@ -181,6 +204,10 @@ test('metric names: the prefix and the part, the prefix\'s own word not repeated
   assert.equal(new Set(queue).size, queue.length, 'no two series share a name');
   assert.ok(queue.every((n) => /^rpa_queue_[a-z_]+$/.test(n)), queue.join(' '));
   assert.ok(queue.includes('rpa_queue_items') && queue.includes('rpa_queue_leader'));
+  // RPA Control has no work queues: no queue items and no feeds series among its names.
+  const control = metricNames(ROLES.control.metricsPrefix);
+  assert.ok(!control.includes('rpa_control_queue_items') && control.includes('rpa_control_machines'), control.join(' '));
+  assert.ok(control.every((n) => !/_feeds_/.test(n)), control.join(' '));
 });
 
 test('a database that fails: database_up 0, the live numbers shown, no error text', async () => {
@@ -353,28 +380,33 @@ test('metrics carry no secret and no name of one: tokens, keys, hashes, machine 
       `pool-${marker}`,
       `admin-${marker}`,
     ]);
-    await pool.query(`INSERT INTO queues (name) VALUES ('invoices'), ('empty')`);
+    await makeQueues(pool, ['invoices', 'empty']);
     await pool.query(`INSERT INTO items (queue, reference, payload) VALUES ('invoices', $1, $2), ('invoices', NULL, '{}')`, [`ref-${marker}`, JSON.stringify({ secret: marker, token })]);
     await pool.query(`INSERT INTO audit_outbox (source, source_instance, source_seq, event, created_at) VALUES ($1, gen_random_uuid(), 0, $2, now() - interval '90 seconds')`, [
       `source-${marker}`,
       JSON.stringify({ type: 'bot.run', note: marker }),
     ]);
 
-    const metrics = createMetrics({ pool, cacheMs: 0 });
-    const text = await metrics.render();
+    // RPA Control's scrape (the machines) and RPA Queue's (the work queues and what they feed), on the same rows.
+    const text = await createMetrics({ pool, cacheMs: 0 }).render();
+    const queueText = await createMetrics({ pool, cacheMs: 0, machines: false, feeds: true, prefix: ROLES.queue.metricsPrefix }).render();
     const s = parse(text);
+    const q = parse(queueText, metricNames('rpa_queue_'));
     for (const needle of [marker, token, clientKey, sha(token), sha(clientKey), 'rpa_et_', 'rpa_ck_', 'pool-', 'machine-', 'admin-']) {
       assert.ok(!text.includes(needle), `no ${needle} in the metrics`);
+      assert.ok(!queueText.includes(needle), `no ${needle} in RPA Queue's metrics`);
     }
-    // The only label names are status and queue; the only queue names are the queues'.
-    for (const { labels } of s) {
-      for (const pair of labels === '' ? [] : labels.split(/,(?=[a-z]+=)/)) assert.match(pair, /^(status|queue)="[a-z_]+"$/);
+    // The only label names are status, queue and feeds; the only queue names are the queues', the only feeds browser.
+    for (const { labels } of [...s, ...q]) {
+      for (const pair of labels === '' ? [] : labels.split(/,(?=[a-z]+=)/)) assert.match(pair, /^(status|queue|feeds)="[a-z_]+"$/);
     }
     assert.equal(value(s, 'rpa_control_database_up'), 1);
     assert.equal(value(s, 'rpa_control_machines', 'status="active"'), 1);
     assert.equal(value(s, 'rpa_control_machines', 'status="pending"'), 1);
-    assert.equal(value(s, 'rpa_control_queue_items', 'queue="invoices",status="new"'), 2);
-    assert.equal(value(s, 'rpa_control_queue_items', 'queue="empty",status="new"'), 0, 'a queue with no items shows 0');
+    assert.equal(s.filter((x) => x.name === 'rpa_control_queue_items').length, 0, 'RPA Control shows no queue');
+    assert.equal(value(q, 'rpa_queue_items', 'queue="invoices",status="new"'), 2);
+    assert.equal(value(q, 'rpa_queue_items', 'queue="empty",status="new"'), 0, 'a queue with no items shows 0');
+    assert.equal(value(q, 'rpa_queue_feeds_demand', 'feeds="browser"'), 2);
     assert.equal(value(s, 'rpa_control_audit_outbox_pending'), 1);
     assert.ok(value(s, 'rpa_control_audit_outbox_lag_seconds') >= 89, 'lag is the age of the oldest undelivered event');
   });

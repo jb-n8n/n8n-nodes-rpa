@@ -2,11 +2,11 @@
 // audit events delivered, audit deliveries failed).
 //
 // Fixed metric names with the image's prefix (role.mjs: rpa_queue_ in RPA Queue, rpa_control_ in RPA Control; written
-// below with rpa_control_), label names status and queue, and in RPA Queue feeds, counts only. Never a machine name, a
+// below with rpa_control_), label names status, and in RPA Queue queue and feeds, counts only. Never a machine name, a
 // client key's name, a token, a hash, a payload or a reference, and never an error text: a scrape that cannot reach the
 // database shows rpa_control_database_up 0 and leaves the database numbers out rather than show stale ones. The one
 // label that holds a pool's name is RPA Queue's feeds (pool:<name>, as a person named what a queue feeds); RPA Control
-// names no pool.
+// names no pool and no queue.
 //
 // Live numbers (connected machines, open channels, waiting runs, opens a machine did not answer in time, audit
 // deliveries, the leader flag, the service listener's open connections) come from the parts that hold them, through
@@ -26,19 +26,22 @@
 // rpa_control_machines_connected, rpa_control_channels_open, rpa_control_runs_waiting,
 // rpa_control_data_channel_open_timeouts_total and rpa_control_machines, whose read of the machines table is not made.
 //
-// RPA Queue (role.newQueues) has three series of its own, per thing its queues feed (targets.mjs), label feeds (browser
+// Without the work queues (RPA Control) their series are not in a scrape at all: rpa_queue_items, whose read of the
+// queues and items is not made, and the feeds series below.
+//
+// RPA Queue (role.workQueues) has three series of its own, per thing its queues feed (targets.mjs), label feeds (browser
 // or pool:<name>), read with the queue items: rpa_queue_feeds_limit (the limit on runs at once), rpa_queue_feeds_in_progress
 // (the items in progress across the queues that feed it) and rpa_queue_feeds_demand (those plus the items ready now;
 // deferred items and items in review are left out). What a browser autoscaler or a tool that powers machines on reads.
-// RPA Control, whose queues feed nothing, has none of them. Two more come from the replica's own memory (pool-read.mjs):
+// Two more come from the replica's own memory (pool-read.mjs):
 // rpa_queue_feeds_may_run (the most runs at once now: the limit, or for a Windows pool whose machines are followed the
 // smaller of the limit and what they can take now) and rpa_queue_feeds_read_up (for a followed pool only: 1 when it
 // has a good answer of the last freshMs, else 0). Only the replica that leads reads the pools: on the other both have no sample, so an
 // alert on read_up 0 fires for the replica that leads alone.
 //
 // A name is the prefix and the series' own part: rpa_control_leader, rpa_queue_leader. A part that starts with the
-// prefix's own word does not repeat it: queue_items is rpa_control_queue_items in RPA Control and rpa_queue_items in RPA
-// Queue (metricName).
+// prefix's own word does not repeat it: queue_items, written below as rpa_control_queue_items, is rpa_queue_items
+// (metricName).
 import { sendError } from './http.mjs';
 import { IMAGE_ROLE, ROLES } from './role.mjs';
 import { TARGET_COUNTS_SQL } from './targets.mjs';
@@ -87,9 +90,11 @@ const FEEDS_HELP = {
   feeds_may_run: 'The most runs at once now, by feeds: the limit, or for a Windows pool whose machines are followed the smaller of the limit and what they can take now (on the replica that leads).',
   feeds_read_up: '1 when a followed Windows pool has a good answer from RPA Control of the last 15 seconds, else 0, by feeds (on the replica that leads).',
 };
-/** Every series' name with a prefix (RPA Queue's has its own feeds series too). */
+/** The series of the work queues among HELP's: in RPA Queue only. */
+const QUEUE_SERIES = 'rpa_control_queue_items';
+/** Every series' name with a prefix (RPA Queue's has the queue items and its own feeds series too). */
 export const metricNames = (prefix) => Object.freeze([
-  ...Object.keys(HELP).map((name) => renamed(prefix, name)),
+  ...Object.keys(HELP).filter((name) => prefix === ROLES.queue.metricsPrefix || name !== QUEUE_SERIES).map((name) => renamed(prefix, name)),
   ...(prefix === ROLES.queue.metricsPrefix ? Object.keys(FEEDS_HELP).map((part) => metricName(prefix, part)) : []),
 ]);
 /** Every series' name in this image. */
@@ -157,8 +162,8 @@ export const METRICS_DEFAULTS = Object.freeze({ cacheMs: 5_000, timeoutMs: 3_000
  *   follow?: { knows: boolean, view: Function } }} options audit: config.audit; with no
  *   endpoint (no audit address) nothing waits for delivery, so the pending and lag gauges are 0 and not read. Without
  *   the option the outbox is read as with an audit address. machines: false in RPA Queue (config.role.machines), which
- *   leaves the machine side's series out (default true). feeds: true in RPA Queue (config.role.newQueues), which reads and
- *   shows the series per thing its queues feed (default false). prefix: the names' (config.role.metricsPrefix; default
+ *   leaves the machine side's series out (default true). feeds: true in RPA Queue (config.role.workQueues), which reads and
+ *   shows the queue items and the series per thing its queues feed (default false: neither is read or shown). prefix: the names' (config.role.metricsPrefix; default
  *   this image's). follow: RPA Queue's read of the pools' machines (pool-read.mjs), for what may run now and whether a
  *   followed pool's read is good (without it: the limit, and no followed pool).
  */
@@ -181,7 +186,7 @@ export function createMetrics({
       await q('BEGIN READ ONLY');
       await q(`SET LOCAL statement_timeout = ${Math.trunc(timeoutMs)}`);
       const machines = machineSide ? (await q(QUERIES.machines)).rows : undefined;
-      const queues = await q(QUERIES.queues, [QUEUE_STATUSES]);
+      const queues = feedsSide ? (await q(QUERIES.queues, [QUEUE_STATUSES])).rows : undefined;
       const feeds = feedsSide ? (await q(TARGET_COUNTS_SQL)).rows : undefined;
       const outbox = { pending: 0, abandoned: (await q(OUTBOX_QUERIES.abandoned)).rows[0]?.abandoned, lag: 0 };
       if (delivers) {
@@ -190,7 +195,7 @@ export function createMetrics({
         outbox.lag = (await q(OUTBOX_QUERIES.lag)).rows[0]?.lag ?? 0;
       }
       await q('COMMIT');
-      return { machines, queues: queues.rows, feeds, outbox };
+      return { machines, queues, feeds, outbox };
     } catch (err) {
       failed = true;
       throw err;
@@ -273,10 +278,12 @@ export function createMetrics({
           const byStatus = new Map(db.machines.map((r) => [r.status, r.n]));
           gauge('rpa_control_machines', MACHINE_STATUSES.map((s) => [`{status="${s}"}`, byStatus.get(s) ?? 0]));
         }
-        gauge(
-          'rpa_control_queue_items',
-          db.queues.filter((r) => QUEUE_STATUSES.includes(r.status)).map((r) => [`{queue="${label(r.queue)}",status="${r.status}"}`, r.n]),
-        );
+        if (db.queues) {
+          gauge(
+            QUEUE_SERIES,
+            db.queues.filter((r) => QUEUE_STATUSES.includes(r.status)).map((r) => [`{queue="${label(r.queue)}",status="${r.status}"}`, r.n]),
+          );
+        }
         if (db.feeds) {
           const of = (r) => `{feeds="${label(r.name)}"}`;
           feedsGauge('feeds_limit', db.feeds.map((r) => [of(r), r.run_limit]));

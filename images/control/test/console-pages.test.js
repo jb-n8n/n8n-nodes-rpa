@@ -1,4 +1,5 @@
-// The console's pages: Machines, Enrollment tokens, Client keys, Queues and Sessions. Without a database: escaping of hostile
+// RPA Control's console pages: Machines, Enrollment tokens, Client keys and Sessions (RPA Queue's Queues page is
+// console-queues.test.js). Without a database: escaping of hostile
 // names, quotes and control characters; the words for states; the list query and the pager; what each role sees; the
 // confirm pages' words. With a database (skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is not set; CI's
 // control-db job sets it): each action by role (allowed, refused with 403, refused without the CSRF token), the same
@@ -547,6 +548,10 @@ test('client keys: a key and a second value made and shown once; ending a value 
     assertPage(await post(base, '/console/client-keys', a, fields, { csrf: null }), 403, 'no CSRF token');
     assertPage(await post(base, '/console/client-keys', a, { ...fields, pools: '' }), 400, 'no pool and no queue');
     assertPage(await post(base, '/console/client-keys', a, { ...fields, expires: '2001-01-01' }), 400, 'an expiry in the past');
+    // RPA Control has no work queues: a key that names one is refused in one sentence, with the form (queues_off).
+    const withQueue = await post(base, '/console/client-keys', a, { ...fields, queues: 'invoices' });
+    assertPage(withQueue, 409, 'a key that names a queue');
+    assert.match(withQueue.body, /so a client key here names pools, or is an audit key or a read-only key: keys for work queues are in RPA Queue\. Nothing was made\./);
     const made = await post(base, '/console/client-keys', a, fields);
     assertPage(made, 201, 'the key, shown');
     const key = made.body.match(/rpa_ck_[A-Za-z0-9_-]{43}@rpa\.example\.com/)[0];
@@ -556,6 +561,7 @@ test('client keys: a key and a second value made and shown once; ending a value 
     const list = await page(base, '/console/client-keys', a);
     assert.match(list.body, /<h1>Client keys \(1\)<\/h1>/);
     assert.match(list.body, /finance, hr/);
+    assert.doesNotMatch(list.body, /name="queues"|<th scope="col">Queues<\/th>/, 'no Queues field and no Queues column');
     const bare = key.split('@')[0];
     const outbox = JSON.stringify((await pool.query('SELECT event FROM audit_outbox')).rows);
     for (const text of [mem.text(), outbox, list.body, JSON.stringify((await pool.query('SELECT * FROM sessions')).rows)]) assert.ok(!text.includes(bare));

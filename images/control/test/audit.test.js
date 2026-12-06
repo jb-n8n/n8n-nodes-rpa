@@ -890,32 +890,37 @@ test('masking: no event of any kind holds a secret, a key, a token, a password o
       assert.equal((await call(admin, 'GET', '/v1/admin/tokens', { key: issueSecret('adminKey').secret })).status, 401);
       await until(async () => (await outbox(pool, "event->>'event' = 'machine.disconnect'")).length > 0, 5000, 'the disconnect');
       await control.audit.flushRefused();
-      // The work queues: a business failure, a system failure after a write (review), an admin's resolve, a peek. The
-      // queue and its key are made in RPA Queue (RPA Control makes neither) on the same database; RPA Control serves them.
+      // The work queues: a business failure, a system failure after a write (review), an admin's resolve, a peek. They are
+      // RPA Queue's (RPA Control has none), on the same database: its events go to the same outbox.
       const queueSide = createControl({
         config: settings({ RPA_QUEUE_ADMIN_KEY_FILE: '/run/secrets/admin-key', RPA_QUEUE_ADMIN_KEY_EXPIRES: FUTURE }, {}, ROLES.queue),
         pool, log: memoryLog().log, deliverAudit: false,
       });
       await queueSide.listen(LOOPBACK);
       let queueKey;
+      let one;
+      let two;
       try {
-        assert.equal((await call(queueSide.address('admin'), 'POST', '/v1/admin/queues', { body: { name: 'invoices', feeds: 'browser', limit: 4 } })).status, 201);
+        const queueAdmin = queueSide.address('admin');
+        const queueService = queueSide.address('service');
+        assert.equal((await call(queueAdmin, 'POST', '/v1/admin/queues', { body: { name: 'invoices', feeds: 'browser', limit: 4 } })).status, 201);
         // A limit on runs at once changed: queue.feeds.limit.
-        assert.equal((await call(queueSide.address('admin'), 'POST', '/v1/admin/feeds', { body: { feeds: 'browser', limit: 8 } })).status, 200);
-        queueKey = await call(queueSide.address('admin'), 'POST', '/v1/admin/client-keys', { body: { name: 'n8n-queues', queues: ['invoices'] } });
+        assert.equal((await call(queueAdmin, 'POST', '/v1/admin/feeds', { body: { feeds: 'browser', limit: 8 } })).status, 200);
+        queueKey = await call(queueAdmin, 'POST', '/v1/admin/client-keys', { body: { name: 'n8n-queues', queues: ['invoices'] } });
+        assert.equal(queueKey.status, 201);
+        const qk = queueKey.json.clientKey.split('@')[0];
+        assert.equal((await call(queueService, 'POST', '/v1/queues/invoices/items', { key: qk, body: { items: [{ payload: {} }, { payload: {} }] } })).status, 200);
+        const claim = { max: 2, waitMs: 0, lockSeconds: 60, watcher: 'w1', limit: 2 };
+        [one, two] = (await call(queueService, 'POST', '/v1/queues/invoices/next', { key: qk, body: claim })).json.items;
+        assert.equal((await call(queueService, 'POST', `/v1/items/${one.id}/complete`, { key: qk, body: { lockToken: one.lockToken, outcome: 'business' } })).status, 200);
+        assert.equal((await call(queueService, 'POST', `/v1/items/${two.id}/complete`, { key: qk, body: { lockToken: two.lockToken, outcome: 'system', submitted: true } })).status, 200);
+        assert.equal((await call(queueAdmin, 'POST', `/v1/admin/items/${two.id}/resolve`, { body: { to: 'failed' } })).status, 200);
+        assert.equal((await call(queueService, 'POST', '/v1/queues/invoices/next', { key: qk, body: { ...claim, peek: true } })).status, 200);
+        await until(async () => (await outbox(pool, "event->>'event' = 'queue.peek'")).length > 0, 5000, 'the peek');
       } finally {
         await queueSide.close(0);
       }
-      assert.equal(queueKey.status, 201);
       const qk = queueKey.json.clientKey.split('@')[0];
-      assert.equal((await call(service, 'POST', '/v1/queues/invoices/items', { key: qk, body: { items: [{ payload: {} }, { payload: {} }] } })).status, 200);
-      const claim = { max: 2, waitMs: 0, lockSeconds: 60, watcher: 'w1', limit: 2 };
-      const [one, two] = (await call(service, 'POST', '/v1/queues/invoices/next', { key: qk, body: claim })).json.items;
-      assert.equal((await call(service, 'POST', `/v1/items/${one.id}/complete`, { key: qk, body: { lockToken: one.lockToken, outcome: 'business' } })).status, 200);
-      assert.equal((await call(service, 'POST', `/v1/items/${two.id}/complete`, { key: qk, body: { lockToken: two.lockToken, outcome: 'system', submitted: true } })).status, 200);
-      assert.equal((await call(admin, 'POST', `/v1/admin/items/${two.id}/resolve`, { body: { to: 'failed' } })).status, 200);
-      assert.equal((await call(service, 'POST', '/v1/queues/invoices/next', { key: qk, body: { ...claim, peek: true } })).status, 200);
-      await until(async () => (await outbox(pool, "event->>'event' = 'queue.peek'")).length > 0, 5000, 'the peek');
       // A replica takes the lease (control.failover), then gives it up.
       const lead = createLeader({ pool, log: memoryLog().log });
       await lead.tick();
