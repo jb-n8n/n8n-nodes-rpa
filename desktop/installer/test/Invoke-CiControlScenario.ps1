@@ -34,6 +34,11 @@
 #      no output, log or connection.json (and, as a planted value, in no PowerShell log and no command line).
 #   6. The scenario as an n8n worker against that install: the worker leg with the client key, RPA Control's ready, then
 #      every step goes worker -> RPA Control -> supervisor (which signs the bot user in) -> runner and back.
+#   6b. The hand-over from run to run on that machine (the scenario's --handover): Notepad allowed (ci-policy-notepad.json;
+#      the scenario above checks that the policy refuses it), then three runs back to back, the second and third waiting
+#      in RPA Control's line, each leaving Notepad with unsaved text, which the runner stops after its close wait. Every
+#      run is done, none is answered runner_busy, each begins within seconds of the one before, and the runner's log
+#      shows Notepad stopped each time.
 #   7. RpaSupervisor.exe drain on that machine, idle after the scenario: it says the machine can be stopped (exit 0)
 #      and RPA Control lists it busy; drain --cancel (exit 0) makes it free again.
 #
@@ -370,6 +375,31 @@ $line | & dotnet $Scenario --describe-input
   Assert ($after -gt $tunnels) "the data channels went through the proxy too ($($after - $tunnels) more tunnels)"
   Assert (-not (& $proxyLeaked ($log -join "`n"))) "the supervisor log holds no proxy password"
   Assert (-not ($log -join "`n").Contains($clientKey)) 'the supervisor log holds no client key'
+
+  # ---- 6b. Three runs back to back on that machine, each leaving Notepad with unsaved text
+  # Notepad answers the runner's close request with its question whether to save, so the runner stops it after its close
+  # wait (3 s), and RPA Control gives the machine to the next waiting run while that is going on. The bot user is signed
+  # out first, so that the runner of the next sign-in reads the policy that allows Notepad.
+  $notepad = Join-Path ([Environment]::SystemDirectory) 'notepad.exe'
+  $output = @('n' | & (Join-Path $Install 'runner\RpaPolicy.exe') apply (Join-Path $Workspace 'desktop\installer\test\ci-policy-notepad.json') --yes)
+  Assert ($LASTEXITCODE -eq 0) 'RpaPolicy.exe allows Notepad'
+  foreach ($session in Get-BotSessions) {
+    if ($session -match '\s(\d+)\s+(Active|Disc)\s') { & (Join-Path ([Environment]::SystemDirectory) 'logoff.exe') $Matches[1] }
+  }
+  for ($i = 0; $i -lt 60 -and (Get-BotSessions).Count -gt 0; $i++) { Start-Sleep -Seconds 1 }
+  Assert ((Get-BotSessions).Count -eq 0) "$OutboundUser has no session before the hand-over runs"
+  $global:LASTEXITCODE = 0
+  # runner.log and its earlier days (runner-<date>.log), not the runner's console output, which starts again with it.
+  function Get-NotepadStops { @(Get-ChildItem -LiteralPath (Join-Path $data 'logs') -Filter 'runner*.log' -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'runner.log' -or $_.Name -match '^runner-\d+\.log$' } | ForEach-Object { Get-Content -LiteralPath $_.FullName -ErrorAction SilentlyContinue } | Select-String 'did not close in 3 seconds and was stopped').Count }
+  $stopsBefore = Get-NotepadStops
+  $env:RPA_CONTROL_CLIENT_KEY = $clientKey
+  & dotnet $Scenario --control $controlUrl --pool $Pool --handover $notepad --out "$Out\control-handover"
+  $code = $LASTEXITCODE
+  $env:RPA_CONTROL_CLIENT_KEY = $null
+  Get-Content (Join-Path $data 'supervisor\supervisor.log') -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host "  log | $_" }
+  Assert ($code -eq 0) "three runs back to back on $OutboundName are done, none answered runner_busy, each began within seconds of the one before (exit code $code)"
+  $stops = (Get-NotepadStops) - $stopsBefore
+  Assert ($stops -ge 3) "the runner's log shows Notepad stopped after the close wait in each run ($stops times), so each hand-over came during a close-down"
 
   # ---- 7. Taking the machine out of work: RpaSupervisor.exe drain, then drain --cancel
   $supervisorExe = Join-Path $Install 'runner\RpaSupervisor.exe'

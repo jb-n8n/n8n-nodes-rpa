@@ -30,7 +30,7 @@ import { newRunState, runSteps, type StepContext } from '../steps/run.js';
 import type { DesktopScript, DesktopTable, DownloadedFile, ErrorCode, PortalPolicy, RunState, Script, Step, StepLogEntry, StepOutput } from '../types.js';
 import { connectRunner, helloRefusal, RUNNER_CONNECT_TIMEOUT_MS, type Lease, type RunnerClient, type RunnerEndpoint } from './client.js';
 import {
-  CONTROL_FIRST_HELLO_MS, CONTROL_NOTHING_RAN, ControlConnectError, controlMachineNotReady, controlOutcomeUnknown, ControlTransport, type ControlClock, type ControlEndpoint,
+  CONTROL_BUSY_RETRY_MS, CONTROL_FIRST_HELLO_MS, CONTROL_NOTHING_RAN, ControlConnectError, controlMachineNotReady, controlOutcomeUnknown, ControlTransport, type ControlClock, type ControlEndpoint,
 } from './control-client.js';
 import { CONTROL_LIMITS } from './control-protocol.js';
 import type { ResumeBudget } from './resumable.js';
@@ -76,8 +76,9 @@ export interface DesktopTaskInput {
   signal?: AbortSignal;
   /**
    * Direct connection: how long run.begin retries a busy runner (default: the lease plus 15 s, defaultBusyWaitMs; never
-   * past the budget). 0: fail at the first refusal. Through RPA Control a busy runner is not waited for: the connection
-   * closes with runner_busy and RPA Control is asked again, within the control's waitMs.
+   * past the budget). 0: fail at the first refusal. Through RPA Control it does not apply: run.begin is tried again on the
+   * machine RPA Control gave the run for CONTROL_BUSY_WAIT_MS, then the connection closes with runner_busy and RPA Control
+   * is asked again, within the control's waitMs.
    */
   busyWaitMs?: number;
   /** The run's lease on the runner, renewed every third of it (5000..600000; default 30 s, through RPA Control 60 s). */
@@ -326,6 +327,21 @@ function maskedTable(t: DesktopTable, masker: Masker): DesktopTable {
   const columns = tableHeaders(t.columns.map((c) => masker.mask(c)));
   const rows = t.rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, masker.mask(r[t.columns[i]] ?? '')])));
   return { columns, rows, rowCount: t.rowCount, ...(t.hiddenColumns ? { hiddenColumns: [...t.hiddenColumns] } : {}) };
+}
+
+/**
+ * Through RPA Control: run.begin on the machine RPA Control made ready, sent again while its runner answers busy and the
+ * transport allows it (busyAgain), never past the run's deadline; then RunnerBusyError.
+ */
+async function beginOnMachine(client: RunnerClient, transport: ControlTransport, id: string, leaseMs: number, deadline: number): Promise<void> {
+  for (;;) {
+    try {
+      await client.call('run.begin', { runId: id, leaseMs });
+      return;
+    } catch (err) {
+      if (!(err instanceof RunnerBusyError) || Date.now() + CONTROL_BUSY_RETRY_MS >= deadline || !(await transport.busyAgain())) throw err;
+    }
+  }
 }
 
 /** run.begin with this id, retrying a busy runner until busyUntil (then RunnerBusyError). */
@@ -684,17 +700,17 @@ async function runDesktop(
         if (!session?.interactive || session.locked) return fail('runner_unavailable', desktopNotInteractive(session?.locked === true), ids);
         try {
           // If this call times out after the runner began the run, runId stays unset and no run.end is sent: the runner's
-          // lease (leaseMs) frees it. Through RPA Control a busy runner is not waited for on this connection, and the lease
-          // is a resumable channel's window once the machine has run.begin.
+          // lease (leaseMs) frees it. Through RPA Control a busy runner is tried again on this connection for a few
+          // seconds only, and the lease is a resumable channel's window once the machine has run.begin.
           beginSent = true;
           transport?.runLease(leaseMs);
-          await beginRun(client, id, leaseMs, transport ? 0 : busyUntil);
+          await (transport ? beginOnMachine(client, transport, id, leaseMs, deadline) : beginRun(client, id, leaseMs, busyUntil));
           break;
         } catch (err) {
           if (!(err instanceof RunnerBusyError)) throw err;
           if (!transport) return fail('busy', RUNNER_BUSY, ids);
-          // No step was sent: close with runner_busy and ask RPA Control again (it skips that machine until its next
-          // heartbeat).
+          // Still busy, and no step was sent: close with runner_busy and ask RPA Control again (it skips that machine
+          // until its next heartbeat).
           await transport.busy(client);
           delete via.machine;
           delete via.channel;

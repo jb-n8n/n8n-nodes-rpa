@@ -11,7 +11,9 @@ Three things carry RPA runs:
 - **n8n's own workers.** n8n scales them. Each worker runs a number of executions at once.
 - **The browser service.** It runs outside n8n. Each replica takes a number of browser sessions, and a browser run
   holds one session from its first step to its last.
-- **Pools of Windows machines.** They run outside n8n. A machine runs one run at a time.
+- **Pools of Windows machines.** They run outside n8n. A machine runs one run at a time. When a run ends, the machine
+  takes the next waiting run within a few seconds: its runner first closes the apps of the run that ended, and stops
+  an app that has not closed after 3 seconds (an app that asks to save its changes, for example).
 
 A run that finds nothing free waits:
 

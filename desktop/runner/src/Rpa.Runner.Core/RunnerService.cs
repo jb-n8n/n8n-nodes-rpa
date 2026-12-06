@@ -89,7 +89,7 @@ public sealed class RunnerService
     private JsonNode Dispatch(string method, Params p, CancellationToken ct) => method switch
     {
         "hello" => Hello(),
-        "run.begin" => RunBegin(p),
+        "run.begin" => RunBegin(p, ct),
         "run.heartbeat" => RunHeartbeat(p),
         "run.end" => RunEnd(p),
         "app.launch" => WithRun(p, ct, AppLaunch),
@@ -121,12 +121,12 @@ public sealed class RunnerService
         };
     }
 
-    private JsonNode RunBegin(Params p)
+    private JsonNode RunBegin(Params p, CancellationToken ct)
     {
         var runId = p.ReqString("runId");
         var lease = p.ReqLong("leaseMs", RunManager.MinLeaseMs, RunManager.MaxLeaseMs);
         RequireSession();
-        var run = _runs.Begin(runId, lease);
+        var run = _runs.Begin(runId, lease, ct);
         return new JsonObject { ["exportDir"] = run.ExportDir };
     }
 

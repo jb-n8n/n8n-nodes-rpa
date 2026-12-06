@@ -421,7 +421,7 @@ internal sealed class ResumableChannel
                     ArrayPool<byte>.Shared.Return(buffer);
                     break;
                 }
-                _watch.FromRunner();
+                _watch.FromRunner(buffer.AsSpan(0, received.Count), received.MessageType, received.EndOfMessage);
                 parts.Add((buffer, received.Count));
                 length += received.Count;
                 if (length > MaxMessageBytes)

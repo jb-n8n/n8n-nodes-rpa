@@ -649,7 +649,10 @@ otherwise). Methods: `hello`, `run.begin` (`{ runId, leaseMs }`, 5000 to 600000)
 `reserveFor` and `reserveMs` up to 30000: until then `run.begin` is busy for every other run id, so a repair's proof
 takes the runner next),
 `app.launch`, `snapshot`, `isVisible`, `resolve`, `act`, `windows`, `file.retrieve`, `screenshot`, `clipboard.read`, `look`, `table.read`. One run at a time; a lease that
-expires ends the run as `run.end` does (its apps closed, its export directory deleted). Requests on one connection
+expires ends the run as `run.end` does (its apps closed, its export directory deleted). `run.end` answers at once and
+the runner closes the run's apps after it: it asks them to close and stops any still open after 3 seconds. A
+`run.begin` that comes meanwhile waits for that, up to 8 seconds, and then begins. It is `runner_busy` only while
+another run or a reservation holds the runner, or when the close-down takes longer. Requests on one connection
 are handled concurrently, so a `run.heartbeat` is answered while an `act` or `file.retrieve` is still running. The lease is also renewed when
 any request for the run finishes, and never expires while one is in progress.
 

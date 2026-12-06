@@ -25,6 +25,9 @@ public sealed class RpcClient : IAsyncDisposable
 
     private RpcClient(ClientWebSocket ws) => _ws = ws;
 
+    /// <summary>Through RPA Control: the machine its ready named.</summary>
+    public string? Machine { get; private set; }
+
     public static async Task<RpcClient> ConnectAsync(Uri url, string token, string fingerprint)
     {
         var ws = Create(token, fingerprint);
@@ -72,6 +75,7 @@ public sealed class RpcClient : IAsyncDisposable
         var client = new RpcClient(ws);
         var ready = await client.ReceiveAsync(cts.Token);
         if (ready["type"]?.GetValue<string>() != "ready") throw new InvalidOperationException("RPA Control's first message is not ready");
+        client.Machine = ready["machine"]?.GetValue<string>();
         Console.WriteLine($"    RPA Control: ready, machine {ready["machine"]}, channel {ready["channel"]}");
         return client;
     }

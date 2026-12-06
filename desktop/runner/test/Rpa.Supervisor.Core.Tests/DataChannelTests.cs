@@ -700,7 +700,7 @@ public sealed class DataChannelTests : IAsyncLifetime
         Assert.Equal(TimeSpan.FromSeconds(60), watch.Remaining);
         _time.Advance(TimeSpan.FromSeconds(20));
         Assert.Equal(TimeSpan.FromSeconds(40), watch.Remaining);
-        watch.FromRunner();
+        watch.FromRunner(Utf8(BeginOk), WebSocketMessageType.Text, true);
         Assert.Equal(TimeSpan.FromSeconds(60), watch.Remaining);
 
         watch.ToRunner(Utf8("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"run.end\",\"params\":{\"runId\":\"r1\",\"reserveFor\":\"p\",\"reserveMs\":30000}}"),
@@ -712,6 +712,75 @@ public sealed class DataChannelTests : IAsyncLifetime
         // A lease longer than the runner takes counts as the runner's longest.
         watch.ToRunner(Utf8(RunBegin(10_000_000)), WebSocketMessageType.Text, true);
         Assert.Equal(TimeSpan.FromMinutes(10), watch.Remaining);
+    }
+
+    // The runner's answers to RunBegin (id 2).
+    private const string BeginOk = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"exportDir\":\"C:\\\\x\"}}";
+    private const string BeginBusy = "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32001,\"message\":\"runner_busy: another run holds the lock\",\"data\":{\"name\":\"runner_busy\"}}}";
+
+    [Fact]
+    public void A_run_begin_the_runner_refused_holds_nothing_and_one_it_answered_holds_the_lease()
+    {
+        // Refused (busy): no run began, so nothing holds the machine once the channel ends.
+        var refused = new RunWatch(_time);
+        refused.ToRunner(Utf8(RunBegin(60_000)), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.FromSeconds(60), refused.Remaining);
+        Assert.True(refused.LeaseNamed);
+        refused.FromRunner(Utf8(BeginBusy), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.Zero, refused.Remaining);
+        Assert.False(refused.LeaseNamed);
+
+        // Tried again and answered: the lease holds from the answer.
+        refused.ToRunner(Utf8(RunBegin(60_000)), WebSocketMessageType.Text, true);
+        refused.FromRunner(Utf8(BeginOk), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.FromSeconds(60), refused.Remaining);
+        Assert.True(refused.LeaseNamed);
+        // A later error (of another request) changes nothing.
+        refused.FromRunner(Utf8(BeginBusy.Replace("\"id\":2", "\"id\":3", StringComparison.Ordinal)), WebSocketMessageType.Text, true);
+        refused.FromRunner(Utf8(BeginBusy), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.FromSeconds(60), refused.Remaining);
+
+        // Not answered yet (the channel dropped while run.begin was under way): the lease holds.
+        var pending = new RunWatch(_time);
+        pending.ToRunner(Utf8(RunBegin(60_000)), WebSocketMessageType.Text, true);
+        pending.FromRunner(Utf8(BeginBusy.Replace("\"id\":2", "\"id\":9", StringComparison.Ordinal)), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.FromSeconds(60), pending.Remaining);
+
+        // A refusal in parts is read; one that began before the run.begin is not.
+        var split = new RunWatch(_time);
+        split.ToRunner(Utf8(RunBegin(60_000)), WebSocketMessageType.Text, true);
+        var busy = Utf8(BeginBusy);
+        split.FromRunner(busy.AsSpan(0, 10), WebSocketMessageType.Text, false);
+        split.FromRunner(busy.AsSpan(10), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.Zero, split.Remaining);
+        var early = new RunWatch(_time);
+        early.FromRunner(busy.AsSpan(0, 10), WebSocketMessageType.Text, false);
+        early.ToRunner(Utf8(RunBegin(60_000)), WebSocketMessageType.Text, true);
+        early.FromRunner(busy.AsSpan(10), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.FromSeconds(60), early.Remaining);
+    }
+
+    [Fact]
+    public async Task A_channel_whose_run_begin_the_runner_refused_frees_the_machine_when_it_closes()
+    {
+        var (channels, session, control, runner) = Make();
+        var changes = 0;
+        channels.BusyChanged += () => Interlocked.Increment(ref changes);
+        session.Ready.SetResult();
+        var serve = channels.ServeAsync(Request(), () => { }, CancellationToken.None);
+        var (_, service) = await Patience.Next(control.Opened.Reader);
+        var runnerEnd = await Patience.Next(runner.Runners.Reader);
+        var begin = RunBegin(60_000);
+        await SendText(service, begin);
+        Assert.Equal(begin, await ReceiveText(runnerEnd));
+        await SendText(runnerEnd, BeginBusy);
+        Assert.Equal(BeginBusy, await ReceiveText(service));
+
+        // The worker closes (runner_busy) and asks RPA Control again: the machine is free at once, for the next run.
+        await service.CloseOutputAsync(WebSocketCloseStatus.EndpointUnavailable, null, CancellationToken.None);
+        await serve.WaitAsync(Patience.Limit);
+        Assert.False(channels.Busy);
+        Assert.Equal(2, Volatile.Read(ref changes));
     }
 
     [Fact]
