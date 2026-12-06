@@ -207,7 +207,7 @@ directly is refused: switch it with `rpa enroll` first ([section 5 of the Window
 The properties give what `-Proxy`, `-ProxyCredential` and `-ControlCa` give the installer by hand; the
 [proxy guide](windows-proxy.md) has the rules, what the machine says, and what to do when it is refused. The install
 checks the route before its first step, so a proxy or a CA that would fail refuses the install before anything
-changes. An upgrade keeps the machine's route; to change it, run `rpa set-route` on the machine
+changes. The check sends no credential: RPA Control refuses it, and that refusal says RPA Control answers. An upgrade keeps the machine's route; to change it, run `rpa set-route` on the machine
 ([Changing the route](windows-proxy.md#6-changing-the-route)), which needs no token.
 
 - **Proxy**: without `PROXY`, the machine takes its WinHTTP proxy (`netsh winhttp show proxy`), else goes directly.

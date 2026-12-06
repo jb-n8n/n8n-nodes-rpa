@@ -25,9 +25,10 @@
 #                  n8n's runs to it: the install makes no inbound firewall rule, the runner and the RPA Supervisor
 #                  listen on 127.0.0.1 only, and its last step enrolls the machine (RpaSupervisor.exe enroll, as rpa
 #                  enroll does) under this computer's name, or -Name. Before the first step it checks that RPA Control
-#                  answers at <address>/healthz with a certificate this machine trusts (it sends no token), and refuses
-#                  when it does not. It is unattended (-Unattended, Windows Server 2019 or later; the default there for
-#                  a new bot user) and has no browser; -AllowFrom, -AllowFromAnyAddress and -WithBrowser are refused. On
+#                  answers at <address> with a certificate this machine trusts: it asks /healthz without a credential,
+#                  and RPA Control's refusal (401) says it answers. It refuses when RPA Control does not answer. It is
+#                  unattended (-Unattended, Windows Server 2019 or later; the default there for a new bot user) and
+#                  has no browser; -AllowFrom, -AllowFromAnyAddress and -WithBrowser are refused. On
 #                  a machine with RPA installed it is refused: there rpa enroll switches the install. An upgrade keeps a
 #                  machine dialing out without -ControlUrl.
 #   -EnrollmentTokenFile  A file whose one line is the enrollment token RPA Control made for this machine (control

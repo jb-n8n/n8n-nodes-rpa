@@ -12,8 +12,8 @@ public sealed record RouteChangeResult(bool Changed, IReadOnlyList<string> Lines
 /// then cannot reach RPA Control fails the check). A pinned CA is never left out: on a machine that pins one, the CA to
 /// pin must be given again (the same keeps the pin, another replaces it), and set-route never stops pinning (PinRefusal),
 /// so a pin is not lost to a forgotten parameter where the trusted roots would let the check pass. The new route is
-/// checked first (GET /healthz through it, ControlReach, as the installer checks before its
-/// first step); when RPA Control does not answer by it, nothing is written. Then connection.json is written once, with
+/// checked first (GET /healthz through it without a credential, ControlReach, as the installer checks before its
+/// first step: RPA Control's refusal says it answers); when RPA Control does not answer by it, nothing is written. Then connection.json is written once, with
 /// only the route fields changed and the proxy's credentials protected as enrollment protects them.
 /// </summary>
 public static class RouteChange

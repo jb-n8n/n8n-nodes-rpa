@@ -342,10 +342,20 @@ public sealed record ReachProblem(string Reason, string? Advice)
 }
 
 /// <summary>Whether RPA Control answers at a URL, as the installer asks before its first step: GET /healthz through the
-/// handler the RPA Supervisor will use (its proxy and its certificate rule), within 10 s, nothing else sent.</summary>
+/// handler the RPA Supervisor will use (its proxy and its certificate rule), within 10 s, with no credential and nothing
+/// else sent. A machine never has RPA Control's health token, so RPA Control refuses the call: it answers through this
+/// route when TLS took its certificate by the route's rule and the answer is 401 with RPA Control's error body, code
+/// unauthorized. Any other answer, a 200 too, is something else at that address. At most MaxBodyBytes of the body are
+/// read, and the body is never shown.</summary>
 public static class ControlReach
 {
     public static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
+
+    /// <summary>The most of an answer's body that is read: RPA Control's refusal is far shorter, and a longer body is not
+    /// RPA Control's.</summary>
+    internal const int MaxBodyBytes = 8 * 1024;
+
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     /// <summary>The kind of a failure, from the exceptions .NET threw, never from their messages.</summary>
     internal enum Failure
@@ -358,17 +368,17 @@ public static class ControlReach
         Connection,
         /// <summary>No answer within Limit.</summary>
         Timeout,
-        /// <summary>Something answered /healthz with another status than 200.</summary>
+        /// <summary>Something answered /healthz, and not with RPA Control's refusal.</summary>
         Answer,
         Other,
     }
 
-    /// <summary>Null when /healthz answered 200, else why not, in words a log may show.</summary>
+    /// <summary>Null when RPA Control answered /healthz (its refusal), else why not, in words a log may show.</summary>
     public static async Task<string?> ProblemAsync(HttpMessageInvoker http, Uri service, CancellationToken ct, TimeProvider? time = null) =>
         (await FailureAsync(http, service, ct, time))?.Reason;
 
-    /// <summary>Null when /healthz answered 200 by transport's route and certificate rule, else why not and what to do
-    /// (Advice) for the route the request took. routed is called with each route a request takes.</summary>
+    /// <summary>Null when RPA Control answered /healthz (its refusal) by transport's route and certificate rule, else why
+    /// not and what to do (Advice) for the route the request took. routed is called with each route a request takes.</summary>
     public static async Task<ReachProblem?> CheckAsync(ControlTransport transport, Uri service, Action<ControlRoute>? routed, CancellationToken ct, TimeProvider? time = null)
     {
         ControlRoute? taken = null;
@@ -413,7 +423,11 @@ public static class ControlReach
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             using var response = await http.SendAsync(request, linked.Token);
-            return response.StatusCode == HttpStatusCode.OK ? null : new Attempt(Failure.Answer, $"/healthz answered HTTP {(int)response.StatusCode}");
+            var status = (int)response.StatusCode;
+            if (response.StatusCode is not (HttpStatusCode.Unauthorized or HttpStatusCode.OK))
+                return new Attempt(Failure.Answer, $"/healthz answered HTTP {status}");
+            if (response.StatusCode == HttpStatusCode.Unauthorized && await IsRefusalAsync(response.Content, linked.Token)) return null;
+            return new Attempt(Failure.Answer, $"RPA Control did not answer at this address: something else answered /healthz (HTTP {status})");
         }
         catch (OperationCanceledException) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
         {
@@ -422,6 +436,28 @@ public static class ControlReach
         catch (Exception e) when (e is HttpRequestException or IOException or SocketException)
         {
             return new Attempt(KindOf(e), ControlConnector.Explain(e));
+        }
+    }
+
+    // Whether content is RPA Control's refusal of a call without a credential: its error body (as the protocol's error
+    // answer) with the code unauthorized, in at most MaxBodyBytes. A longer body, or one that does not parse, is not.
+    // The body is never shown. A body that breaks off throws, as the request would.
+    private static async Task<bool> IsRefusalAsync(HttpContent content, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength > MaxBodyBytes) return false;
+        await using var stream = await content.ReadAsStreamAsync(ct);
+        var buffer = new byte[MaxBodyBytes + 1];
+        var read = 0;
+        int n;
+        while (read < buffer.Length && (n = await stream.ReadAsync(buffer.AsMemory(read), ct)) > 0) read += n;
+        if (read > MaxBodyBytes) return false;
+        try
+        {
+            return ControlMessages.ParseErrorAnswer(StrictUtf8.GetString(buffer, 0, read)).Error == ControlErrors.Unauthorized;
+        }
+        catch (Exception e) when (e is ControlProtocolException or DecoderFallbackException)
+        {
+            return false;
         }
     }
 
