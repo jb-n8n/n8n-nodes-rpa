@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  CODE_REFUSED_GUIDANCE, CODE_WORKFLOW_GUIDANCE, CONFIG_GUIDANCE, GROUP_VAR_GUIDANCE, GUIDANCE, TOTP_REFUSED_GUIDANCE, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, NO_FREE_SESSION_GUIDANCE, NO_TOTP_SECRET_GUIDANCE,
+  CODE_REFUSED_GUIDANCE, CODE_WORKFLOW_GUIDANCE, CONFIG_GUIDANCE, GROUP_VAR_GUIDANCE, GUIDANCE, TOTP_REFUSED_GUIDANCE, LOCKED_AFTER_CODE_GUIDANCE, NO_FREE_SESSION_GUIDANCE, NO_TOTP_SECRET_GUIDANCE,
 } from '../nodes/Playwright/errors.js';
 import { APPROVER } from './fixtures.js';
 import { NodeHelpers, NodeOperationError, type ICredentialDataDecryptedObject, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
@@ -83,8 +83,6 @@ const many = (n: number) => Array.from({ length: n }, (_, i) => ({ json: { i } }
 
 const REDIS_CRED = { host: 'redis.internal', port: 6380, password: 'redis-pass-1' };
 const QUEUE_NEEDS_REDIS =
-  "n8n runs in queue mode, so Run Steps and Import Steps with an RPA Site Login need an RPA Redis credential: without it the login breaker and run lock would not be shared between workers. Attach an RPA Redis credential (the Redis that n8n's queue uses works).";
-const QUEUE_NEEDS_REDIS_V2 =
   "n8n runs in queue mode, so Run Steps and Import Steps with an RPA Site Login need an RPA Redis credential: without it the login breaker and run lock would not be shared between workers. Turn on Share Login Breaker Across Workers (RPA Redis) and attach an RPA Redis credential (the Redis that n8n's queue uses works).";
 
 describe('Run Steps: the guard store (Redis, queue mode)', () => {
@@ -117,26 +115,27 @@ describe('Run Steps: the guard store (Redis, queue mode)', () => {
     };
     const engine = fakeEngine(() => scriptOk());
     await executeRunSteps(
-      ctx({ items: many(2), credentials: { ...ALL, playwrightRedisApi: REDIS_CRED }, credentialIds: { ...IDS, playwrightRedisApi: 'redis-1' } }), engine, { redis, executionsMode: 'queue' },
+      ctx({ items: many(2), params: params({ shareAcrossWorkers: true }), credentials: { ...ALL, playwrightRedisApi: REDIS_CRED }, credentialIds: { ...IDS, playwrightRedisApi: 'redis-1' } }), engine,
+      { redis, executionsMode: 'queue' },
     );
     expect(opened).toEqual([REDIS_CRED, REDIS_CRED]);
     expect(closed).toEqual([1, 2]);
     expect(engine.calls).toHaveLength(2);
   });
-  it('version 2 with Share Login Breaker Across Workers off runs as version 1 without RPA Redis: the credential is never opened', async () => {
+  it('with Share Login Breaker Across Workers off the node runs without RPA Redis: the credential is never opened', async () => {
     const opened: unknown[] = [];
     const redis = async (credentials: unknown): Promise<GuardStore> => {
       opened.push(credentials);
       return memoryGuardStore();
     };
-    const withRedis = { credentials: { ...ALL, playwrightRedisApi: REDIS_CRED }, credentialIds: { ...IDS, playwrightRedisApi: 'redis-1' }, continueOnFail: true, typeVersion: 2 };
+    const withRedis = { credentials: { ...ALL, playwrightRedisApi: REDIS_CRED }, credentialIds: { ...IDS, playwrightRedisApi: 'redis-1' }, continueOnFail: true };
     const engine = fakeEngine(() => scriptOk());
     const [queued] = await executeRunSteps(ctx(withRedis), engine, { redis, executionsMode: 'queue' });
-    expect(errorOf(queued[0])).toBe(QUEUE_NEEDS_REDIS_V2);
+    expect(errorOf(queued[0])).toBe(QUEUE_NEEDS_REDIS);
     const [regular] = await executeRunSteps(ctx(withRedis), engine, { redis, executionsMode: 'regular' });
     expect(errorOf(regular[0])).toBeUndefined();
     expect(opened).toEqual([]);
-    // Turned on, it opens the credential, as version 1 always does.
+    // Turned on, it opens the credential.
     await executeRunSteps(ctx({ ...withRedis, params: params({ shareAcrossWorkers: true }) }), engine, { redis, executionsMode: 'queue' });
     expect(opened).toEqual([REDIS_CRED]);
     expect(engine.calls).toHaveLength(2);
@@ -145,7 +144,7 @@ describe('Run Steps: the guard store (Redis, queue mode)', () => {
     const redis = async (): Promise<GuardStore> => { throw new ConfigError('The Redis server could not be reached (ECONNREFUSED), so no login was tried.'); };
     const engine = fakeEngine(() => scriptOk());
     const [data] = await executeRunSteps(
-      ctx({ credentials: { ...ALL, playwrightRedisApi: REDIS_CRED }, credentialIds: { ...IDS, playwrightRedisApi: 'redis-1' }, continueOnFail: true }), engine, { redis },
+      ctx({ params: params({ shareAcrossWorkers: true }), credentials: { ...ALL, playwrightRedisApi: REDIS_CRED }, credentialIds: { ...IDS, playwrightRedisApi: 'redis-1' }, continueOnFail: true }), engine, { redis },
     );
     expect(errorOf(data[0])).toBe('The Redis server could not be reached (ECONNREFUSED), so no login was tried.');
     expect(engine.calls).toHaveLength(0);
@@ -154,7 +153,8 @@ describe('Run Steps: the guard store (Redis, queue mode)', () => {
     const store: GuardStore = { ...memoryGuardStore(), acquireLock: () => Promise.reject(new Error('The client is closed')) };
     const engine = fakeEngine(() => scriptOk());
     const [data] = await executeRunSteps(
-      ctx({ credentials: { ...ALL, playwrightRedisApi: REDIS_CRED }, credentialIds: { ...IDS, playwrightRedisApi: 'redis-1' }, continueOnFail: true }), engine, { redis: async () => store },
+      ctx({ params: params({ shareAcrossWorkers: true }), credentials: { ...ALL, playwrightRedisApi: REDIS_CRED }, credentialIds: { ...IDS, playwrightRedisApi: 'redis-1' }, continueOnFail: true }), engine,
+      { redis: async () => store },
     );
     expect(errorOf(data[0])).toContain('The client is closed');
     expect(engine.calls).toHaveLength(0);
@@ -177,16 +177,6 @@ describe('Run Steps: trust and engine input', () => {
     expect(input.endpoint).toEqual({ ...BROWSER, sessionWaitMs: 300_000 });
     expect(input.repair).toBeUndefined();
     expect(input).toMatchObject({ budgetMs: 180_000, defaultStepTimeoutMs: 30_000, viewport: { width: 1280, height: 800 }, saveTrace: 'never', vars: {} });
-  });
-  it("the node's version takes no part in the trust check: a version 2 node hands the engine the same input", async () => {
-    const inputs = [];
-    for (const typeVersion of [1, 2]) {
-      const engine = fakeEngine(() => scriptOk());
-      await executeRunSteps(ctx({ params: params({}, { name: 'items', expectedVersion: 3 }), typeVersion }), engine);
-      inputs.push(engine.calls[0]);
-    }
-    expect(inputs[1]).toEqual(inputs[0]);
-    expect(inputs[1].trust).toMatchObject({ signature: SIGNATURE, approvedBy: APPROVER, expect: { name: 'items', version: 3, siteLoginId: 'site-a' } });
   });
   it('an unsigned run without a Site Login uses the Start URL allowlist, no secrets and no output checks', async () => {
     const engine = fakeEngine(() => scriptOk());
@@ -645,40 +635,18 @@ describe('one Site Login, many accounts: a username and password set by expressi
     expect(errorOf(data[3])).toMatch(/^locked_out: The password of this account was changed earlier in this execution/);
     expect(users(engine)).toEqual(ACCOUNTS);
   });
-  // A breaker 0.1.0 opened: under the static-data key site-login:<credential id> (no account part), with no fingerprint.
-  const BEFORE = 'locked_out: A login failure on example.com before the upgrade stopped every account of this Site Login, so no login was tried.';
-  it('a breaker kept under the credential id alone (0.1.0) still stops every account, until a new reset key, and says so', async () => {
+  it('a record under the key of 0.1.0, site-login:<credential id> without an account part, is ignored: every account runs', async () => {
     const staticData: IDataObject = { [BREAKER_KEY]: { 'site-login:site-a': { code: 'account_locked', at: '2026-10-01T00:00:00.000Z', resetKey: '', message: 'locked' } } };
     const engine = fakeEngine(() => scriptOk());
     const [data] = await executeRunSteps(ctx({ items: many(3), itemCredentials: perAccount(), staticData, continueOnFail: true }), engine);
-    expect(data.map(errorOf)).toEqual([BEFORE, BEFORE, BEFORE]);
-    expect(details(data[0]).guidance).toBe(LOCKED_BEFORE_UPGRADE_GUIDANCE);
-    expect(engine.calls).toHaveLength(0);
-    const [reset] = await executeRunSteps(ctx({ params: params({}, { breakerResetKey: '2026-11-12' }), items: many(3), itemCredentials: perAccount(), staticData, continueOnFail: true }), engine);
-    expect(reset.map(errorOf)).toEqual([undefined, undefined, undefined]);
-    expect(staticData[BREAKER_KEY]).toEqual({});
-  });
-  it('a login_failed breaker 0.1.0 opened (no fingerprint): a corrected login does not clear it, and the message and guidance say what does', async () => {
-    const staticData: IDataObject = { [BREAKER_KEY]: { 'site-login:site-a': { code: 'login_failed', at: '2026-10-01T00:00:00.000Z', resetKey: '', message: 'rejected' } } };
-    const engine = rejectWrong();
-    const [data] = await executeRunSteps(ctx({ items: many(2), itemCredentials: perAccount(), staticData, continueOnFail: true }), engine);
-    expect(data.map(errorOf)).toEqual([BEFORE, BEFORE]);
-    expect(details(data[1]).guidance).toBe(LOCKED_BEFORE_UPGRADE_GUIDANCE);
-    expect(engine.calls).toHaveLength(0);
-    // A breaker of this version (its own account's key): the message is unchanged.
+    expect(data.map(errorOf)).toEqual([undefined, undefined, undefined]);
+    expect(users(engine)).toEqual(ACCOUNTS);
+    // A breaker under the account's own key still stops that account.
     const login = await loginFingerprints({ username: 'ann.north', password: 'pass-ann.north' }).create();
     const now: IDataObject = { [BREAKER_KEY]: { [siteLoginKey('site-a', 'ann.north')]: { code: 'login_failed', at: '2026-10-01T00:00:00.000Z', resetKey: '', message: 'rejected', login } } };
     const [own] = await executeRunSteps(ctx({ items: many(1), itemCredentials: perAccount(), staticData: now, continueOnFail: true }), rejectWrong());
     expect(errorOf(own[0])).toBe(LOCKED);
     expect(details(own[0]).guidance).toBe(GUIDANCE.locked_out);
-  });
-  it('a login_failed breaker kept under the credential id alone gives a different login its one try, as before', async () => {
-    const login = await loginFingerprints({ username: 'ann.north', password: WRONG }).create();
-    const staticData: IDataObject = { [BREAKER_KEY]: { 'site-login:site-a': { code: 'login_failed', at: '2026-10-01T00:00:00.000Z', resetKey: '', message: 'rejected', login } } };
-    const engine = rejectWrong();
-    const [data] = await executeRunSteps(ctx({ items: many(3), itemCredentials: perAccount(), staticData, continueOnFail: true }), engine);
-    expect(data.map(errorOf)).toEqual([undefined, undefined, undefined]);
-    expect(staticData[BREAKER_KEY]).toEqual({});
   });
 });
 
@@ -718,9 +686,9 @@ describe('Login Breaker Reset Key is literal-only and cannot reset the breaker i
   for (const [label, keyed] of literalCases) {
     it(label, async () => {
       const engine = fakeEngine(() => taskFail('login_failed', 'the site rejected the sign-in'));
-      // A breaker from an earlier execution under the old key: the new literal key resets it once.
+      // A breaker from an earlier execution under the old reset key: the new literal key resets it once.
       const staticData: IDataObject = {
-        [BREAKER_KEY]: { 'site-login:site-a': { code: 'login_failed', at: '2026-10-01T00:00:00.000Z', resetKey: 'old', message: 'rejected' } },
+        [BREAKER_KEY]: { [siteLoginKey('site-a', USER)]: { code: 'login_failed', at: '2026-10-01T00:00:00.000Z', resetKey: 'old', message: 'rejected' } },
       };
       const [data] = await executeRunSteps(ctx({ ...keyed, items: many(3), staticData, continueOnFail: true }), engine);
       expect(engine.calls).toHaveLength(1);
@@ -1014,8 +982,8 @@ describe('Run Steps: Wait for a Free Browser Session', () => {
     const base = memoryGuardStore();
     const redis = async (): Promise<GuardStore> => ({ ...base, acquireLock: (key, ttl) => { ttls.push(ttl); return base.acquireLock(key, ttl); } });
     const withRedis = { credentials: { ...ALL, playwrightRedisApi: REDIS_CRED }, credentialIds: { ...IDS, playwrightRedisApi: 'redis-1' } };
-    await executeRunSteps(ctx({ ...withRedis, params: params({}, { maxSeconds: 120, waitForSession: 200 }) }), fakeEngine(() => scriptOk()), { redis, executionsMode: 'queue' });
-    await executeRunSteps(ctx({ ...withRedis, params: params({}, { maxSeconds: 120 }) }), fakeEngine(() => scriptOk()), { redis, executionsMode: 'queue' });
+    await executeRunSteps(ctx({ ...withRedis, params: params({ shareAcrossWorkers: true }, { maxSeconds: 120, waitForSession: 200 }) }), fakeEngine(() => scriptOk()), { redis, executionsMode: 'queue' });
+    await executeRunSteps(ctx({ ...withRedis, params: params({ shareAcrossWorkers: true }, { maxSeconds: 120 }) }), fakeEngine(() => scriptOk()), { redis, executionsMode: 'queue' });
     expect(ttls).toEqual([200_000 + 120_000 + 60_000, 300_000 + 120_000 + 60_000]);
   });
   it('no free session within the wait: busy with cause no_free_session, nothing written, and guidance about capacity, never the credential', async () => {
@@ -1258,7 +1226,7 @@ describe('a repair that failed does not try again until a person acts', () => {
     let opened = 0;
     let closed = 0;
     const redis = async (): Promise<GuardStore> => { opened++; return { ...base, shared: true, close: async () => { closed++; } }; };
-    const withRedis = { credentials: { ...BROWSER_ONLY, playwrightRedisApi: REDIS_CRED }, credentialIds: { ...IDS, playwrightRedisApi: 'redis-1' }, typeVersion: 2 };
+    const withRedis = { credentials: { ...BROWSER_ONLY, playwrightRedisApi: REDIS_CRED }, credentialIds: { ...IDS, playwrightRedisApi: 'redis-1' } };
     const p = repairParams({ shareAcrossWorkers: true, requireSignedSteps: false, signature: '', approvedBy: '', startUrl: 'https://example.com/list' });
     const staticData: IDataObject = {};
     const engine = failing();
@@ -1272,7 +1240,7 @@ describe('a repair that failed does not try again until a person acts', () => {
   it('a Redis that cannot be read holds the repair (no model call) and says why; the run still runs its steps', async () => {
     const redis = async (): Promise<GuardStore> => { throw new ConfigError('The Redis server could not be reached (ECONNREFUSED), so no login was tried.'); };
     const withRedis = { credentials: { ...BROWSER_ONLY, playwrightRedisApi: REDIS_CRED }, credentialIds: { ...IDS, playwrightRedisApi: 'redis-1' } };
-    const p = repairParams({ requireSignedSteps: false, signature: '', approvedBy: '', startUrl: 'https://example.com/list' });
+    const p = repairParams({ shareAcrossWorkers: true, requireSignedSteps: false, signature: '', approvedBy: '', startUrl: 'https://example.com/list' });
     const engine = failing();
     await run(engine, { ...withRedis, params: p }, { redis });
     expect(held(engine)).toEqual(['AI Repair did not run: whether a repair of these steps already failed could not be checked (The Redis server could not be reached (ECONNREFUSED))']);
@@ -1868,7 +1836,7 @@ describe('Run Steps: desktop steps take the same approval keys', () => {
         },
       };
       const h = harness({
-        params: { operation: 'runSteps', steps: DESKTOP, startUrl: '', requireSignedSteps: true, signature, approvedBy: APPROVER, aiRepair: false, goal: '', options: {} },
+        params: { operation: 'runSteps', runsOn: 'desktop', steps: DESKTOP, startUrl: '', requireSignedSteps: true, signature, approvedBy: APPROVER, aiRepair: false, goal: '', options: {} },
         credentials: { rpaDesktopRunnerApi: runner, [VERIFY_TYPE]: verifyCredential() }, continueOnFail: true,
       });
       const [data] = await executeRunSteps(h, engine);

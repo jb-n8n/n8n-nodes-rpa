@@ -65,7 +65,7 @@
       "id": "7c3e2a10-5b4d-4e6f-9a81-000000000a03",
       "name": "Export ERP Demo line items",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [
         240,
         0

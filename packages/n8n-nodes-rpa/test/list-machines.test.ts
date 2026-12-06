@@ -59,7 +59,8 @@ describe('List Machines', () => {
     expect(OPERATION_OPTIONS.find((o) => o.value === 'listMachines')).toMatchObject({ name: 'List Machines' });
     expect(Object.keys(DISPATCH)).toContain('listMachines');
     const slot = new Playwright().description.credentials?.find((c) => c.name === 'rpaControlApi');
-    expect(slot?.displayOptions?.show).toEqual({ operation: ['runSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] });
+    // The work queue operations and List Review Items take RPA Queue instead.
+    expect(slot?.displayOptions?.show).toEqual({ operation: ['runSteps', 'listMachines'] });
     // The only credential a List Machines node shows: no browser credential is asked for or kept.
     const d = new Playwright().description;
     const shown = (d.credentials ?? []).filter((c) => NodeHelpers.displayParameter({ operation: 'listMachines' }, c, null, d)).map((c) => c.name);

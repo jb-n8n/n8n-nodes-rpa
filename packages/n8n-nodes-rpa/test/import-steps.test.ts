@@ -194,8 +194,7 @@ const drafts = (item: INodeExecutionData) => item.json.drafts as IDataObject[];
 
 describe('Import Steps: the description', () => {
   const d = new Playwright().description;
-  // Runs On is shared with Run Steps (test/runs-on.test.ts).
-  // Runs On and version 2's Share Login Breaker Across Workers are Run Steps' and Import Steps' alike (runs-on.test.ts, node-v2.test.ts).
+  // Runs On and Share Login Breaker Across Workers are Run Steps' and Import Steps' alike (runs-on.test.ts).
   const own = d.properties.filter((p) => !['options', 'runsOn', 'shareAcrossWorkers'].includes(p.name) && p.displayOptions?.show?.operation?.includes('importSteps'));
   const field = (name: string): INodeProperties => {
     const p = own.find((x) => x.name === name);
@@ -956,7 +955,7 @@ describe('Import Steps: execution', () => {
     };
     const engine = importEngine((input) => proved(input), uipathResult(3));
     const ctx = context({
-      params: params({ source: 'uipath', stepsName: 'sap-report' }),
+      params: params({ source: 'uipath', stepsName: 'sap-report', shareAcrossWorkers: true }),
       credentials: { ...CREDS, playwrightRedisApi: { host: 'redis', port: 6379, database: 1 } },
     });
     const [data, repaired] = await executeImportSteps(ctx, engine, deps);

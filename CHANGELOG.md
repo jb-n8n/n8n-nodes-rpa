@@ -73,16 +73,16 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   may run now against its limit.
 - Docs: the monitoring page lists RPA Queue's metrics and alerts. The scaling guide says where queue backlog waits, how
   the browser limit and the autoscaler's ceiling fit together, and what a tool that powers a Windows pool reads.
-- A new credential, **RPA Queue**, for the work queue service. On a new node the work queue operations, List Review
-  Items and the RPA Queue Trigger take it (node version 2.1, trigger version 1.1). A node saved on 0.3.0 still shows
-  the RPA Control credential there, and RPA Control has no work queues to answer it: add the node again. The RPA Queue
-  address is `https://` only, and its client key goes only to the address stored with it.
+- A new credential, **RPA Queue**, for the work queue service. The work queue operations, List Review Items and the
+  RPA Queue Trigger take it and no other credential. The RPA Queue address is `https://` only, and its client key goes
+  only to the address stored with it.
 - Setup: `setup --queue <url>` makes the RPA Queue credential and tests it. The client key comes from the environment
   variable `RPA_QUEUE_KEY` or from `--queue-key-file`, never from a flag, and `--queue-ca-file` gives the CA
   certificate. With no other setup option beside it, the run makes only that credential. A profile written with
   `--profile` gets `services.queue`.
-- Instance policy: `services.queue` lists the RPA Queue addresses this n8n may reach. Without it, an install that set
-  `services.control` keeps that list as the rule for RPA Queue addresses too, so an upgrade does not loosen it. With
+- Instance policy: `services.queue` lists the RPA Queue addresses this n8n may reach. A policy that sets
+  `services.control` and no `services.queue` refuses every RPA Queue credential, with a message that says to add
+  `services.queue`: a policy that limits where client keys go names RPA Queue's addresses too. With
   `audit.clientKeyFile`, `audit.url` may be an address of either list.
 - The Helm chart installs RPA Queue with `queue.enabled` (off by default): a migration job, the Deployment, a
   Service that is reachable inside the cluster only, the admin listener, a PodDisruptionBudget, a ServiceMonitor and
@@ -156,8 +156,7 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - RPA Control shows each pool's capacity: active machines, machines online and free, runs waiting and the longest
   wait. It is on the console's Machines page, in `GET /v1/admin/pools` and in `control pools`. `/metrics` stays free
   of pool names.
-- **Send to Review After (Deferrals)** on Defer Queue Item. List Review Items outputs `deferrals`. An RPA Control older
-  than this field ignores it, and the node says so: update RPA Control first.
+- **Send to Review After (Deferrals)** on Defer Queue Item. List Review Items outputs `deferrals`.
 - RPA Control: `GET /v1/pools` on the service listener gives a client key the capacity of its pools (machines online
   and free, runs waiting, the longest wait), answered by the replica that leads.
 - RPA Control: read-only client keys (`control key create --read-only --pools <p,…>`, or **Read-only key** on the
@@ -179,10 +178,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   and the other service refuses to migrate it or to start on it (migration 0016). Both refuse a database of an earlier
   release.
 - The queue patterns of `workflow new` (`queue-add-items`, `queue-work-items`, `queue-work-items-browser`) use the RPA
-  Queue Trigger 1.1 and the work queue nodes 2.1 with the RPA Queue credential. Run steps of the desktop pattern keeps
-  RPA Control for the machines. The desktop pattern asks for a 900-second lock (it was 3,600) and waits at most 30
-  seconds for a free machine, so an execution that is lost holds its item for 15 minutes and not an hour. A workflow
-  with a second Run Steps extends the lock again before it. Workflows made before keep running as they are.
+  Queue Trigger and the work queue nodes with the RPA Queue credential. Run steps of the desktop pattern keeps RPA
+  Control for the machines. The desktop pattern asks for a 900-second lock (it was 3,600) and waits at most 30 seconds
+  for a free machine, so an execution that is lost holds its item for 15 minutes and not an hour. A workflow with a
+  second Run Steps extends the lock again before it.
 - Setup: `--control` connects the Windows machines.
 - The workflow file Import Steps writes and every `workflow new` pattern run the bot with Run Steps' **Steps From**
   set to **An Approved Bot**. A bot has one node less (no **Get active steps**) and no mapped Signature, Approved By
@@ -253,13 +252,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   messages say that work queues are in RPA Queue and that RPA Control connects the Windows machines. The architecture
   page and the threat model show RPA Queue as a service of its own. The capacity page has numbers for queues that
   share a limit.
-- **RPA: Operations** mails the items in review in RPA Queue: its **List review items** reads RPA Queue. A second
-  node, **List review items (RPA Control)**, keeps mailing the items of the queues RPA Control made on 0.3.0. `setup`
-  updates an unchanged copy from 0.3.0 and moves its RPA Control credential to the second node, and `setup --alerts`
-  puts the project's RPA Queue credential on the first when there is exactly one. A copy you changed is updated only
-  when you say yes. Without its credential a list is off and sends nothing.
-- The UiPath import writes work queue nodes that read the RPA Queue credential (node version 2.1), with the credential
-  left to pick.
+- **RPA: Operations** mails the items in review in RPA Queue: its **List review items** reads RPA Queue. `setup
+  --alerts` puts the project's RPA Queue credential on it when there is exactly one. Without the credential the list
+  is off and sends nothing.
+- The UiPath import writes work queue nodes that read the RPA Queue credential, with the credential left to pick.
 - RPA Queue credential: its test says when the address is RPA Control's, and does not send the client key there. The
   two services take the same kind of key, and until now nothing said which one a credential pointed at.
 - `npx n8n-nodes-rpa control key create --queues`, for a key with no pools, says to paste the key into the RPA Queue
@@ -270,9 +266,9 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - RPA Queue Trigger: items handed out at the instant the trigger stops (a workflow switched off, n8n shutting down)
   go back to the queue. They stayed in progress until their lock ran out and then waited for a person in review.
 - The RPA node: n8n's rule for which credentials a node uses agrees with what the node reads. n8n now counts RPA
-  Control as in use on List Machines, the work queue operations and List Review Items, as it did on Run Steps through
-  RPA Control, and RPA Step Signing on Sign Steps when a Steps From value from Run Steps is left on the node. Nothing a
-  saved workflow stores changes.
+  Control as in use on List Machines, as it did on Run Steps through RPA Control, RPA Queue on the work queue
+  operations and List Review Items, and RPA Step Signing on Sign Steps when a Steps From value from Run Steps is left
+  on the node.
 - RPA Queue: a claim on a work queue (`/v1/queues/<queue>/next`) whose replica stopped leading during the claim's
   first try was answered with an empty list. It is answered `503 not_leader`, as a claim that waited is, so the client
   asks the replica that leads at once.
@@ -297,6 +293,12 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   message that says to make a key pair.
 - The stricter n8n API key of the setup command needs no Data Table scopes: they were read only to check a 0.2 key
   against 0.2 approvals.
+- **Versions 1 and 2 of the RPA node and version 1 of the RPA Queue Trigger.** Each node has one version (2.1 and 1.1)
+  and one set of fields. Gone with them: Runs On starting at "Browser and desktop apps", Signature and Approved By on
+  the main tab (they are under Settings), the RPA Redis slot while Share Login Breaker Across Workers is off, and the
+  RPA Control credential on the work queue operations, List Review Items and the trigger. A workflow that holds a node
+  of an earlier version is not carried over: add the node again.
+- The login breaker no longer reads the state it kept under the key of 0.1.0.
 - **Running bots on a Windows package of release 0.2.** The node needs the Windows package of its own release or a
   later one. It refuses an older runner before any step runs, on a direct connection and through RPA Control, with a
   message that names the version to install. Upgrade the Windows package together with the node. Gone with it: the

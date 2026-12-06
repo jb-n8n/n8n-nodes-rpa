@@ -337,7 +337,7 @@ describe('one-time-sign-in-code.json: a code from an authenticator app on the Wi
     expect(t.nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow')).toEqual([]);
     expect(JSON.stringify(t.nodes.filter((n) => n.type === 'n8n-nodes-base.dataTable'))).not.toContain(STEPS_TABLE);
     const run = byName(t, 'Read the code from the app');
-    expect(run).toMatchObject({ type: NODE_TYPE, typeVersion: 2, executeOnce: true });
+    expect(run).toMatchObject({ type: NODE_TYPE, typeVersion: 2.1, executeOnce: true });
     expect(run).not.toHaveProperty('credentials');
     expect(run.parameters).toMatchObject({
       operation: 'runSteps', runsOn: 'desktop', stepsFrom: 'approved', botName: 'authenticator-code', approvedStepsWorkflow: approvedStepsPicker(undefined), aiRepair: false,

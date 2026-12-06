@@ -19,11 +19,6 @@ export function siteLoginKey(credentialId: string, username: string): string {
   return `site-login:${credentialId}:${account}`;
 }
 
-/** The key of version 0.2.0 and earlier, the credential id only: a breaker still kept under it stops every account. */
-export function legacySiteLoginKey(credentialId: string): string {
-  return `site-login:${credentialId}`;
-}
-
 function persisted(staticData: IDataObject): Record<string, BreakerRecord> {
   const all = staticData[BREAKER_KEY];
   const out: Record<string, BreakerRecord> = {};

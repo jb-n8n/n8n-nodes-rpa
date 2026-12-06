@@ -140,7 +140,7 @@ describe('what counts as a change somebody made, and what an update keeps', () =
     expect(value(up, 'Retention days')).toBe(30);
   });
 
-  it('an update of RPA: Operations from 0.3.0: List review items reads RPA Queue now, and List review items (RPA Control) takes the RPA Control credential it held', () => {
+  it('an update of RPA: Operations from 0.3.0: List review items is at the one node version, and no second review node is added', () => {
     const ops: ShippedWorkflow = 'operations';
     const to = loadShipped(ops);
     const control = { id: 'c-control', name: 'RPA Control' };
@@ -148,16 +148,11 @@ describe('what counts as a change somebody made, and what an update keeps', () =
     expect(byName(was, 'List review items').typeVersion).toBe(2);
     byName(was, 'List review items').credentials = { rpaControlApi: control };
     const up = { nodes: keepOf(ops)(to, was), connections: {} };
+    expect(up.nodes.map((n) => n.name)).toEqual(to.nodes.map((n) => n.name));
+    expect(up.nodes.map((n) => n.name)).not.toContain('List review items (RPA Control)');
     expect(byName(up, 'List review items').typeVersion).toBe(2.1);
-    expect(byName(up, 'List review items (RPA Control)')).toMatchObject({ typeVersion: 2, credentials: { rpaControlApi: control } });
-    // Only that credential, and only from a node of the same type: nothing else of List review items is carried.
-    byName(was, 'List review items').credentials = { playwrightBrowserApi: { id: 'c-1', name: 'Picked' } };
-    expect(byName({ nodes: keepOf(ops)(to, was), connections: {} }, 'List review items (RPA Control)').credentials).toBeUndefined();
-    // A copy of this version keeps what its own List review items (RPA Control) holds, or holds nothing.
-    const now = asInstalled(to, 'w-4');
-    byName(now, 'List review items (RPA Control)').credentials = undefined;
-    byName(now, 'List review items').credentials = { rpaControlApi: control };
-    expect(byName({ nodes: keepOf(ops)(to, now), connections: {} }, 'List review items (RPA Control)').credentials).toBeUndefined();
+    // It reads RPA Queue now, whose slot is left to pick.
+    expect(byName(up, 'List review items').credentials?.rpaQueueApi).toBeUndefined();
   });
 
   describe('a Run steps that runs an approved bot (Steps From → An Approved Bot) in this version', () => {

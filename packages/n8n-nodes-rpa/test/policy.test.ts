@@ -8,14 +8,12 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import {
-  aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkQueueAddress, queueAddressNotListed, checkDirectRunner, checkFillForm, desktopEvidenceOn, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
+  aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkQueueAddress, QUEUE_LIST_MISSING, checkDirectRunner, checkFillForm, desktopEvidenceOn, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
   policyHashOf, PolicyInvalidError, readInstancePolicy, requirePolicy, signingRequiredFor, trustedKeysFor, type PolicyState,
 } from '../nodes/Playwright/policy.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
 import { allowedBrowser, REQUIRE_POLICY_FIELD, SECRET_CREDENTIALS, secretCredential, type SecretCredential } from '../nodes/Playwright/policy-gate.js';
-import { RPA_CONTROL, RPA_QUEUE } from '../nodes/Playwright/control.js';
-import { queueServiceOf } from '../nodes/Playwright/operations/queues.js';
-import { triggerServiceOf } from '../nodes/RpaQueueTrigger/RpaQueueTrigger.node.js';
+import { RPA_QUEUE } from '../nodes/Playwright/control.js';
 
 const sha256 = (b: string | Uint8Array) => createHash('sha256').update(b).digest('hex');
 const dir = mkdtempSync(join(tmpdir(), 'rpa-policy-'));
@@ -619,7 +617,7 @@ describe('instance policy: the rules', () => {
     expect(reasonOf(await read(json({ version: 1, services: { queue: {} } })))).toContain('services.queue must be a list');
   });
 
-  it('an RPA Queue address: services.queue decides when set; else services.control when set, never "any address"; else any address', async () => {
+  it('an RPA Queue address: services.queue decides when set; services.control set without it refuses every one; neither set, any address', async () => {
     const at = (url: string, caFingerprints?: string[]) => ({ url, ...(caFingerprints ? { caFingerprints } : {}) });
     // Neither list: any address.
     for (const s of [unset, await valid({}), await valid({ services: { browser: [{ url: 'wss://browser.example.com' }] } })]) {
@@ -636,26 +634,21 @@ describe('instance policy: the rules', () => {
     expect(() => checkQueueAddress(pinned, at('https://queue.example.com'))).toThrow(
       'instance policy: the RPA Queue credential must pin one of the certificate fingerprints services.queue lists for https://queue.example.com, and it pins none.',
     );
-    // services.queue absent and services.control set: one of services.control's addresses, with its pins.
-    const control = await valid({ services: { control: [{ url: 'https://rpa.example.com', fingerprints: [FP_BROWSER] }] } });
-    expect(() => checkQueueAddress(control, at('https://rpa.example.com', [FP_BROWSER]))).not.toThrow();
-    expect(() => checkQueueAddress(control, at('https://rpa.example.com'))).toThrow(
-      'instance policy: the RPA Queue credential must pin one of the certificate fingerprints services.control lists for https://rpa.example.com, and it pins none.',
-    );
-    const refusal = "instance policy: the RPA Queue credential's address https://queue.example.com is not one this n8n instance allows: with services.control set, an RPA Queue address must be listed in services.queue of the instance policy.";
-    expect(() => checkQueueAddress(control, at('https://queue.example.com', [FP_BROWSER]))).toThrow(refusal);
-    expect(() => checkQueueAddress(control, at('https://queue.example.com', [FP_BROWSER]))).toThrow(InstancePolicyError);
-    expect(`instance policy: ${queueAddressNotListed('https://queue.example.com')}`).toBe(refusal);
-    // services.control may list the host as wss:// (ws:// for localhost), as a 0.3.0 install may have written it for its
-    // RPA Control credential: the https:// (http://) RPA Queue address of that host is allowed, with that entry's pins.
-    const asWss = await valid({ services: { control: [{ url: 'wss://rpa.example.com', fingerprints: [FP_BROWSER] }, { url: 'ws://localhost:8080' }] } });
-    expect(() => checkQueueAddress(asWss, at('https://rpa.example.com', [FP_BROWSER]))).not.toThrow();
-    expect(() => checkQueueAddress(asWss, at('https://rpa.example.com'))).toThrow('and it pins none');
-    expect(() => checkQueueAddress(asWss, at('http://localhost:8080'))).not.toThrow();
-    expect(() => checkQueueAddress(asWss, at('https://rpa.example.com:8443', [FP_BROWSER]))).toThrow('must be listed in services.queue');
-    expect(() => checkQueueAddress(asWss, at('http://rpa.example.com'))).toThrow('must be listed in services.queue');
-    // services.control's own check of an RPA Control credential is unchanged: the scheme as listed.
-    expect(() => checkControlAddress(asWss, { url: 'wss://rpa.example.com', caFingerprints: [FP_BROWSER] })).not.toThrow();
+    // services.queue absent and services.control set (even empty): every RPA Queue address is refused, one that
+    // services.control lists too, in any scheme, with its pins or not.
+    const refusal = "instance policy: the instance policy sets services.control but no services.queue, so it allows no RPA Queue address: add services.queue with RPA Queue's address to the instance policy, or ask the n8n administrator.";
+    expect(`instance policy: ${QUEUE_LIST_MISSING}`).toBe(refusal);
+    const control = await valid({ services: { control: [{ url: 'https://rpa.example.com', fingerprints: [FP_BROWSER] }, { url: 'wss://wss.example.com' }, { url: 'ws://localhost:8080' }] } });
+    const emptyControl = await valid({ services: { control: [] } });
+    for (const s of [control, emptyControl]) {
+      for (const address of [at('https://rpa.example.com', [FP_BROWSER]), at('https://rpa.example.com'), at('https://wss.example.com'), at('http://localhost:8080'), at('https://queue.example.com'), at('not a url')]) {
+        expect(() => checkQueueAddress(s, address), address.url).toThrow(refusal);
+        expect(() => checkQueueAddress(s, address), address.url).toThrow(InstancePolicyError);
+      }
+    }
+    // services.control's own check of an RPA Control credential is unchanged.
+    expect(() => checkControlAddress(control, { url: 'https://rpa.example.com', caFingerprints: [FP_BROWSER] })).not.toThrow();
+    expect(() => checkControlAddress(control, { url: 'wss://wss.example.com' })).not.toThrow();
     // An empty services.queue allows none, as an empty services.control does.
     const empty = await valid({ services: { queue: [] } });
     expect(() => checkQueueAddress(empty, at('https://queue.example.com'))).toThrow('is not one of the services.queue addresses');
@@ -785,36 +778,17 @@ describe('Require Instance Policy: the one check before a secret credential is u
       for (const m of readFileSync(path, 'utf8').matchAll(/\.getCredentials\(\s*([^,)]+)/g)) reads.push(`${path.slice(nodes.length + 1)}: ${m[1].trim()}`);
     }
     // Every read names its credential type by a constant; the one that takes a type is the check itself. The work queue
-    // operations and the trigger read `service.credential`: checked below to be RPA Control's or RPA Queue's, nothing else.
+    // operations (with List Review Items, through queueClient) and the trigger read RPA Queue's, RPA_QUEUE.credential.
     const allowed = /: (CREDENTIALS\.(browser|redis|desktopRunner|signing)|STEP_VERIFY_CREDENTIAL|RPA_CONTROL_CREDENTIAL)$/;
-    const byService: Record<string, string> = {
-      [join('Playwright', 'operations', 'queues.ts')]: 'queueServiceOf',
-      [join('RpaQueueTrigger', 'RpaQueueTrigger.node.ts')]: 'triggerServiceOf',
-    };
-    expect(reads.filter((r) => !allowed.test(r)).sort()).toEqual([join('Playwright', 'policy-gate.ts: type'), ...Object.keys(byService).map((f) => `${f}: service.credential`)].sort());
+    const queueReads = [join('Playwright', 'operations', 'queues.ts'), join('RpaQueueTrigger', 'RpaQueueTrigger.node.ts')];
+    expect(reads.filter((r) => !allowed.test(r)).sort()).toEqual([join('Playwright', 'policy-gate.ts: type'), ...queueReads.map((f) => `${f}: RPA_QUEUE.credential`)].sort());
     expect(reads.join('\n')).not.toMatch(/siteLogin|secretVariables|playwrightSiteLoginApi|rpaSecretVariablesApi/);
-    // In each of those two files `service` is bound once, to what its version function gives, and never anything else.
-    for (const [file, of] of Object.entries(byService)) {
-      const text = readFileSync(join(nodes, file), 'utf8');
-      expect(text.match(/\bservice\s*=(?!=)/g), file).toEqual(['service =']);
-      expect(text, file).toMatch(new RegExp(`\\bconst service = ${of}\\((ctx\\.getNode\\(\\)|node)\\.typeVersion\\);`));
-      expect(text.match(/\b(let|var)\s+service\b|\bservice\s*[:?]\s*[A-Z{]|[{,]\s*service\s*[,}]/g), file).toBeNull();
+    // Neither file names RPA Control's credential or service: no queue request can carry an RPA Control client key.
+    for (const file of [...queueReads, join('Playwright', 'operations', 'listReviewItems.ts')]) {
+      expect(readFileSync(join(nodes, file), 'utf8'), file).not.toMatch(/\bRPA_CONTROL(_CREDENTIAL)?\b|rpaControlApi/);
     }
-    // Each version function gives one of the two frozen service objects, whatever the version...
-    const source = (file: string) => readFileSync(join(nodes, file), 'utf8');
-    expect(source(join('Playwright', 'operations', 'queues.ts'))).toContain(
-      'export const queueServiceOf = (typeVersion: number | undefined): RpaService => ((typeVersion ?? 1) >= QUEUE_CREDENTIAL_VERSION ? RPA_QUEUE : RPA_CONTROL);',
-    );
-    expect(source(join('RpaQueueTrigger', 'RpaQueueTrigger.node.ts'))).toContain(
-      'export const triggerServiceOf = (typeVersion: number | undefined): RpaService => ((typeVersion ?? 1) >= TRIGGER_QUEUE_CREDENTIAL_VERSION ? RPA_QUEUE : RPA_CONTROL);',
-    );
-    for (const v of [undefined, 0, 1, 1.1, 2, 2.1, 3, Number.NaN]) {
-      expect([RPA_CONTROL, RPA_QUEUE], String(v)).toContain(queueServiceOf(v));
-      expect([RPA_CONTROL, RPA_QUEUE], String(v)).toContain(triggerServiceOf(v));
-    }
-    // ...and their credential types are exactly RPA Control's and RPA Queue's.
-    expect(Object.isFrozen(RPA_CONTROL) && Object.isFrozen(RPA_QUEUE)).toBe(true);
-    expect([RPA_CONTROL.credential, RPA_QUEUE.credential]).toEqual(['rpaControlApi', 'rpaQueueApi']);
+    expect(Object.isFrozen(RPA_QUEUE)).toBe(true);
+    expect(RPA_QUEUE.credential).toBe('rpaQueueApi');
   });
 });
 

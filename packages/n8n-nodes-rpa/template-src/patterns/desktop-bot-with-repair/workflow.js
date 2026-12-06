@@ -111,7 +111,7 @@ const chatModel = languageModel({
 
 const runSteps = node({
   type: 'n8n-nodes-rpa.playwright',
-  version: 2,
+  version: 2.1,
   config: {
     name: 'Run steps',
     parameters: {

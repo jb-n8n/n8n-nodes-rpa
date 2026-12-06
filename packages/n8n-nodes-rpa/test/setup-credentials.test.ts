@@ -386,7 +386,7 @@ describe('--queue: the RPA Queue credential from RPA_QUEUE_KEY or a key file, st
     expect(r.out).toContain(`testing  credential "RPA Queue" (id ${queue.id}): n8n connects to RPA Queue`);
     expect(lines(r.stdout)).toContain('Made "RPA Queue".');
     expect(r.stdout).toContain(`RPA Queue is connected (credential "RPA Queue" (id ${queue.id})). The test said: ${QUEUE_CONNECTED}\n`);
-    expect(lines(r.stdout)).toContain(`Next: pick "RPA Queue" (id ${queue.id}) on the RPA Queue Trigger and the work queue nodes of your new workflows. Workflows saved on 0.3.0 keep RPA Control on theirs.`);
+    expect(lines(r.stdout)).toContain(`Next: pick "RPA Queue" (id ${queue.id}) on the RPA Queue Trigger and the work queue nodes of your workflows.`);
     expect(r.out).not.toContain('The import form is ready');
     expectNoSecrets(r.out, [key, `${key}@queue.example.com:443`]);
 

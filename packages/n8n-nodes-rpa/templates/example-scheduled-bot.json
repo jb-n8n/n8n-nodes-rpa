@@ -136,7 +136,7 @@
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000210",
       "name": "Run steps",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [900, 0],
       "executeOnce": true,
       "onError": "continueErrorOutput",

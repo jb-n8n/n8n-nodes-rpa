@@ -634,7 +634,7 @@ describe('audit: Run Steps', () => {
   it('a desktop run: bot.run start and end, surface desktop', async () => {
     vi.stubEnv('RPA_POLICY', policyWith());
     const { desktopRuns } = engineFor();
-    await exec(ctxOf({ ...RUN_STEPS, steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
+    await exec(ctxOf({ ...RUN_STEPS, runsOn: 'desktop', steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
     expect(desktopRuns).toHaveBeenCalledTimes(1);
     expect(names()).toEqual(['bot.run:start:ok', 'bot.run:end:ok']);
     expect(route.events[0]).toMatchObject({ surface: 'desktop', bot: { name: 'erp-orders', version: 1 } });
@@ -648,7 +648,7 @@ describe('audit: Run Steps', () => {
     ] as never);
     Object.assign(engine, { runDesktopSession: sessions });
     const users = ['first-user-value', 'second-user-value', 'third-user-value'];
-    const params = (i: number) => ({ ...RUN_STEPS, steps: DESKTOP, startUrl: '', oneSessionForAllItems: true, options: { saveTrace: 'never', variables: { values: [{ name: 'user', value: users[i] }] } } });
+    const params = (i: number) => ({ ...RUN_STEPS, runsOn: 'desktop', steps: DESKTOP, startUrl: '', oneSessionForAllItems: true, options: { saveTrace: 'never', variables: { values: [{ name: 'user', value: users[i] }] } } });
     await exec(ctxOf({}, { params, items: users.map(() => ({ json: {} })), credentials: { rpaDesktopRunnerApi: RUNNER } }));
     expect(sessions).toHaveBeenCalledTimes(1);
     expect(names()).toEqual(['bot.run:start:ok', 'bot.run:start:ok', 'bot.run:start:ok', 'bot.run:end:ok', 'bot.run:end:failed', 'bot.run:end:failed']);
@@ -668,7 +668,7 @@ describe('audit: Run Steps', () => {
       taskFail('not_started', 'Item 2 failed.'),
     ] as never);
     Object.assign(engine, { runDesktopSession: sessions });
-    const params = (i: number) => ({ ...RUN_STEPS, steps: DESKTOP, startUrl: '', oneSessionForAllItems: true, options: { saveTrace: 'never', variables: { values: [{ name: 'user', value: `user-${i}` }] } } });
+    const params = (i: number) => ({ ...RUN_STEPS, runsOn: 'desktop', steps: DESKTOP, startUrl: '', oneSessionForAllItems: true, options: { saveTrace: 'never', variables: { values: [{ name: 'user', value: `user-${i}` }] } } });
     const [data] = await exec(ctxOf({}, { params, items: [0, 1, 2].map(() => ({ json: {} })), credentials: { rpaDesktopRunnerApi: RUNNER } }));
     expect((sessions.mock.calls[0] as unknown[])[0]).toMatchObject({ evidence: 'take' });
     expect(data.map((d) => Object.keys(d.binary ?? {}).sort())).toEqual([[], ['controls', 'screenshot'], []]);
@@ -683,7 +683,7 @@ describe('audit: Run Steps', () => {
     desktopRuns.mockImplementation(async () => taskFail('drift_detected', 'Step 1 (Click): no element matched', {
       evidence: 'picture', screenshot: Buffer.from('Planted-png-77'), controls: 'Window: "W" (w.exe)\n  [e1] DataItem "Planted-row-77"',
     }) as never);
-    const [[item]] = await exec(ctxOf({ ...RUN_STEPS, steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
+    const [[item]] = await exec(ctxOf({ ...RUN_STEPS, runsOn: 'desktop', steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
     expect((desktopRuns.mock.calls[0] as unknown[])[0]).toMatchObject({ evidence: 'take' });
     expect(Object.keys(item.binary ?? {}).sort()).toEqual(['controls', 'screenshot']);
     expect(names()).toEqual(['bot.run:start:ok', 'bot.run:end:failed']);
@@ -692,7 +692,7 @@ describe('audit: Run Steps', () => {
     // Without one (the policy off, or none kept), no field.
     route.events.length = 0;
     desktopRuns.mockImplementation(async () => taskFail('drift_detected', 'Step 1 (Click): no element matched', { evidence: 'limit' }) as never);
-    await exec(ctxOf({ ...RUN_STEPS, steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
+    await exec(ctxOf({ ...RUN_STEPS, runsOn: 'desktop', steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
     expect(route.events[1]).not.toHaveProperty('evidence');
   });
 
@@ -731,7 +731,7 @@ describe('audit: Run Steps', () => {
     vi.stubEnv('RPA_POLICY', policyWith(undefined, { signing: { required: true } }));
     const { engine, desktopRuns } = engineFor();
     await exec(ctxOf(RUN_STEPS, { credentials: { playwrightBrowserApi: LISTED } }));
-    await exec(ctxOf({ ...RUN_STEPS, steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
+    await exec(ctxOf({ ...RUN_STEPS, runsOn: 'desktop', steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
     await exec(ctxOf({ ...RUN_STEPS, requireSignedSteps: true, options: { saveTrace: 'never', allowUnsignedWrites: true } }, { credentials: { playwrightBrowserApi: LISTED } }));
     expect(engine.calls).toHaveLength(0);
     expect(desktopRuns).not.toHaveBeenCalled();
@@ -753,7 +753,7 @@ describe('audit: Run Steps', () => {
     const { desktopRuns } = engineFor();
     const held = (input: unknown) => (input as { repair?: { held?: string } }).repair?.held;
     desktopRuns.mockImplementation((async (input: unknown) => taskFail('drift_detected', `Step 1 (Click): the control is not there (${held(input) ?? 'no reason'})`)) as never);
-    const params = { ...RUN_STEPS, steps: DESKTOP, startUrl: '', requireSignedSteps: true, aiRepair: true, goal: 'Read the orders' };
+    const params = { ...RUN_STEPS, runsOn: 'desktop', steps: DESKTOP, startUrl: '', requireSignedSteps: true, aiRepair: true, goal: 'Read the orders' };
     const [[item]] = await exec(ctxOf(params, { credentials: { rpaDesktopRunnerApi: RUNNER }, model: {} }));
     expect(desktopRuns).toHaveBeenCalledTimes(1);
     expect(held((desktopRuns.mock.calls as unknown[][])[0][0])).toBe(
@@ -782,7 +782,7 @@ describe('audit: Run Steps', () => {
     expect(item.json.error).toBe(
       'The audit receiver at siem.example.com did not accept the event of this run within 5 seconds, and the instance policy requires it (audit.required), so the run did not start. Check that siem.example.com answers 2xx from this n8n process and checks X-RPA-Signature with the key in audit.hmacKeyFile.',
     );
-    await exec(ctxOf({ ...RUN_STEPS, steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
+    await exec(ctxOf({ ...RUN_STEPS, runsOn: 'desktop', steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
     expect(desktopRuns).not.toHaveBeenCalled();
     expect(names()).toEqual(['bot.run:start:ok', 'bot.refuse:refused', 'bot.run:start:ok', 'bot.refuse:refused']);
     expect(route.events[1]).toMatchObject({ code: 'audit_not_accepted', about: route.events[0].id });
@@ -1134,7 +1134,7 @@ describe('audit: no secret in any event', () => {
       rpaSecretVariablesApi: { variables: { values: [{ name: 'pin', value: SECRETS.secretVar }] } },
     };
     await exec(ctxOf({ ...RUN_STEPS, options: { saveTrace: 'never', variables: { values: [{ name: 'customer', value: SECRETS.plainVar }] } } }, { credentials }));
-    await exec(ctxOf({ ...RUN_STEPS, steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: { ...RUNNER, token: SECRETS.runnerToken } } }));
+    await exec(ctxOf({ ...RUN_STEPS, runsOn: 'desktop', steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: { ...RUNNER, token: SECRETS.runnerToken } } }));
     await exec(signCtx());
     await exec(signCtx({ approved: false }));
     expect(route.events.length).toBeGreaterThanOrEqual(6);

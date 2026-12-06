@@ -35,8 +35,8 @@ const APPROVED_STEPS_WORKFLOW = { __rl: true, mode: 'list', value: '', cachedRes
 
 // [shared: queue item]
 // The item the RPA Queue Trigger claimed, read with .first(): one execution holds one item, read the same way by every
-// node after the trigger, however n8n pairs the items between. The trigger (version 1.1) and every work queue node
-// (version 2.1) read the RPA Queue credential; a workflow saved on 0.3.0 keeps RPA Control on its older versions.
+// node after the trigger, however n8n pairs the items between. The trigger and every work queue node read the RPA
+// Queue credential.
 const ITEM_ID = expr(`{{ $('RPA Queue Trigger').first().json.id }}`);
 const LOCK_TOKEN = expr(`{{ $('RPA Queue Trigger').first().json.lockToken }}`);
 
@@ -71,7 +71,7 @@ const extendLock = node({
 
 const runSteps = node({
   type: 'n8n-nodes-rpa.playwright',
-  version: 2,
+  version: 2.1,
   config: {
     name: 'Run steps',
     parameters: {

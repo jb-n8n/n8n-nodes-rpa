@@ -74,7 +74,7 @@ describe('example-connection-check.json (the first-day connection check)', () =>
   it('screenshots the url from Site to check with the quick operation, private networks off, no credential picked', () => {
     const n = byName(t, 'Screenshot the site');
     expect(n.type).toBe(NODE_TYPE);
-    expect(n.typeVersion).toBe(2);
+    expect(n.typeVersion).toBe(2.1);
     expect(n.parameters).toEqual({ operation: 'screenshot', url: "={{ $('Site to check').item.json.url }}", ...stamp('connectionCheck') });
     expect(loadInN8n(n).parameters).toMatchObject({ operation: 'screenshot' });
   });

@@ -10,37 +10,20 @@ export const CREDENTIALS = {
 } as const;
 
 /**
- * The node's versions. A stored node keeps its version; a new node gets the last. Version 2 shows less: Runs On starts
- * at A browser, RPA Redis shows only with Share Login Breaker Across Workers on, and Signature and Approved By are on the
- * node's Settings tab. Every parameter and credential keeps its name. Version 2.1 differs from 2 only in the credential
- * of the work queue operations and List Review Items: RPA Queue (QUEUE_CREDENTIAL_VERSION).
+ * The node's one version (Playwright.node.ts), which the import's workflow file and the templates give an RPA node too.
+ * The work queue operations and List Review Items read the RPA Queue credential; Run Steps through RPA Control and List
+ * Machines read RPA Control's, and Import Steps passes it on.
  */
-export const NODE_VERSIONS = [1, 2, 2.1];
-/** The version the import's workflow file and the templates give an RPA node. */
-export const NODE_VERSION = 2;
-/**
- * The first node version whose work queue operations and List Review Items read the RPA Queue credential (rpaQueueApi).
- * Earlier versions read RPA Control's on every operation, as a workflow saved on 0.3.0 does. Run Steps and List Machines
- * read RPA Control on every version, and Import Steps passes it on.
- */
-export const QUEUE_CREDENTIAL_VERSION = 2.1;
+export const NODE_VERSION = 2.1;
 
 /**
  * Runs On (Run Steps and Import Steps): which credential slots the node shows. It never decides where steps run: the
- * steps' own surface does. In version 1 the default shows every slot, so a node saved without it keeps every credential
- * it holds (n8n drops a credential whose slot is hidden). In version 2 the default is A browser.
+ * steps' own surface does. The default is A browser (n8n drops a credential whose slot is hidden).
  */
 export type RunsOn = 'browserAndDesktop' | 'browser' | 'desktop';
-/** Runs On's default in version 1. */
-export const RUNS_ON_DEFAULT: RunsOn = 'browserAndDesktop';
-/** Runs On's default in version 2. */
-export const RUNS_ON_DEFAULT_V2: RunsOn = 'browser';
-/** Runs On's default for a node of this version (a node without a version is version 1). */
-export const runsOnDefault = (typeVersion: number | undefined): RunsOn => ((typeVersion ?? 1) >= 2 ? RUNS_ON_DEFAULT_V2 : RUNS_ON_DEFAULT);
-/**
- * Version 2's switch for RPA Redis (Run Steps and Import Steps): off, its slot is hidden and the node runs as a version 1
- * node without the credential. Version 1 has no switch and always shows the slot.
- */
+/** Runs On's default. */
+export const RUNS_ON_DEFAULT: RunsOn = 'browser';
+/** The switch for RPA Redis (Run Steps and Import Steps): off, its slot is hidden and the node runs without the credential. */
 export const SHARE_ACROSS_WORKERS = 'shareAcrossWorkers';
 export const RUNS_ON_NAMES: Record<RunsOn, string> = { browserAndDesktop: 'Browser and desktop apps', browser: 'A browser', desktop: 'A Windows desktop app' };
 /** The operations that show Runs On. */

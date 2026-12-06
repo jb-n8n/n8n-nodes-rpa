@@ -133,7 +133,7 @@
       "id": "73d7390e-194d-429f-abb5-3fc9f0842325",
       "name": "Run steps",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [
         672,
         192

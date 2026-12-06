@@ -57,10 +57,11 @@ afterEach(async () => {
 const track = <T extends { close(): Promise<void> }>(f: T): T => { fakes.push(f); return f; };
 
 function params(steps: unknown, over: Record<string, unknown> = {}): Record<string, unknown> {
-  // A key-pair approval for the harness's instance; desktop approvals bind no Site Login.
+  // A key-pair approval for the harness's instance; desktop approvals bind no Site Login. Runs On shows every slot, so
+  // the steps alone decide where they run (its default, A browser, hides the runner slot).
   const signature = stepSignature(steps, { approvedBy: APPROVER, at: SIGNED_AT });
   return {
-    operation: 'runSteps', steps, startUrl: '', requireSignedSteps: true, signature, approvedBy: APPROVER, aiRepair: false, goal: '',
+    operation: 'runSteps', runsOn: 'browserAndDesktop', steps, startUrl: '', requireSignedSteps: true, signature, approvedBy: APPROVER, aiRepair: false, goal: '',
     options: { saveTrace: 'never', variables: VARIABLES, timeout: 2000 }, ...over,
   };
 }
@@ -508,18 +509,16 @@ describe('desktop steps through RPA Control', () => {
     expect(busy.context.machine).toBeUndefined();
   });
 
-  it('a node saved before Desktop Connection existed runs directly on the RPA Desktop Runner, version 1 and 2, and an attached RPA Control credential is not used', async () => {
+  it('a node without Desktop Connection runs directly on the RPA Desktop Runner, and an attached RPA Control credential is not used', async () => {
     const { control } = await service();
     runner = await FakeRunner.start();
-    for (const typeVersion of [1, 2]) {
-      const saved = params(DESKTOP_STEPS, { runsOn: 'desktop' });
-      const h = harness({ params: saved, typeVersion, credentials: { rpaDesktopRunnerApi: { ...runner.endpoint }, ...creds(control) }, continueOnFail: true });
-      const [data] = await executeRunSteps(h, fakeEngine(() => scriptOk()));
-      expect(data[0].json.error, String(typeVersion)).toBeUndefined();
-      expect(data[0].json).toMatchObject({ name: 'erp-orders', values: { count: '2 results' } });
-      expect(data[0].json.machine).toBeUndefined();
-    }
-    expect(runner.requests.filter((q) => q.method === 'run.begin').map((q) => q.params.leaseMs)).toEqual([30_000, 30_000]);
+    const saved = params(DESKTOP_STEPS, { runsOn: 'desktop' });
+    const h = harness({ params: saved, credentials: { rpaDesktopRunnerApi: { ...runner.endpoint }, ...creds(control) }, continueOnFail: true });
+    const [data] = await executeRunSteps(h, fakeEngine(() => scriptOk()));
+    expect(data[0].json.error).toBeUndefined();
+    expect(data[0].json).toMatchObject({ name: 'erp-orders', values: { count: '2 results' } });
+    expect(data[0].json.machine).toBeUndefined();
+    expect(runner.requests.filter((q) => q.method === 'run.begin').map((q) => q.params.leaseMs)).toEqual([30_000]);
     expect(control.requests).toHaveLength(0);
   });
 
