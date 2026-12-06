@@ -119,7 +119,7 @@ namespace Rpa.Msi
         {
           throw new TokenFileException("It is not a regular file.");
         }
-        using (var stream = new FileStream(handle, FileAccess.Read))
+        using (var stream = new System.IO.FileStream(handle, System.IO.FileAccess.Read))
         {
           string? place = PlaceProblem(path, stream.GetAccessControl());
           if (place != null) throw new TokenFileException(place);
@@ -134,7 +134,7 @@ namespace Rpa.Msi
             if (count > TokenFileLimit) throw new TokenFileException(longer);
             // As [IO.File]::ReadAllText: UTF-8 unless a byte order mark says otherwise.
             string text;
-            using (var reader = new StreamReader(new MemoryStream(bytes, 0, count), new UTF8Encoding(false), true)) text = reader.ReadToEnd();
+            using (var reader = new System.IO.StreamReader(new System.IO.MemoryStream(bytes, 0, count), new UTF8Encoding(false), true)) text = reader.ReadToEnd();
             text = text.Trim();
             if (text.Length == 0) throw new TokenFileException("The file is empty: put the enrollment token RPA Control made in it.");
             if (text.IndexOfAny(new[] { '\r', '\n' }) >= 0) throw new TokenFileException("The file holds more than one line: put only the enrollment token in it.");
@@ -153,14 +153,14 @@ namespace Rpa.Msi
       char drive = given.Length > 0 ? char.ToUpperInvariant(given[0]) : ' ';
       if (given.Length < 4 || drive < 'A' || drive > 'Z' || given[1] != ':' || given[2] != '\\' || given.IndexOf(':', 2) >= 0) throw new TokenFileException(notLocal);
       string full;
-      DriveType type;
+      System.IO.DriveType type;
       try
       {
         full = Path.GetFullPath(given);
-        type = new DriveInfo(Path.GetPathRoot(full)).DriveType;
+        type = new System.IO.DriveInfo(Path.GetPathRoot(full) ?? "").DriveType;
       }
       catch (Exception) { throw new TokenFileException(notLocal); }
-      if (type != DriveType.Fixed) throw new TokenFileException(notLocal);
+      if (type != System.IO.DriveType.Fixed) throw new TokenFileException(notLocal);
       return full;
     }
 
@@ -175,14 +175,16 @@ namespace Rpa.Msi
     {
       HashSet<string> trusted = TrustedAccounts();
       string? problem = RulesProblem(path, file, FileChangeRights, trusted);
-      for (string folder = Path.GetDirectoryName(path); problem == null && !string.IsNullOrEmpty(folder); folder = Path.GetDirectoryName(folder))
+      string? folder = Path.GetDirectoryName(path);
+      while (problem == null && folder != null && folder.Length > 0)
       {
         try
         {
-          if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) problem = folder + " is a link";
+          if ((File.GetAttributes(folder) & System.IO.FileAttributes.ReparsePoint) != 0) problem = folder + " is a link";
           else problem = RulesProblem(folder, Directory.GetAccessControl(folder, AccessControlSections.Owner | AccessControlSections.Access), FolderChangeRights, trusted);
         }
         catch (Exception) { problem = "the permissions of " + folder + " cannot be read"; }
+        folder = Path.GetDirectoryName(folder);
       }
       if (problem == null) return null;
       return problem + ". Put the file in a folder on this machine that only administrators can change, and run this again.";
