@@ -247,7 +247,9 @@ export async function runTask(given: TaskInput): Promise<TaskResult> {
   // What may go to a model: the strictest of the node (AI Repair is on, or there is no repair), the approval and the
   // instance policy. Browser steps never send a picture. With AI off the steps run without repair, as below for steps
   // repair cannot reach, and a drift says who turned it off; a first run, which is all repair, cannot run at all.
-  const ai = repair ? effectiveAi({ node: { repair: true, pictures: false }, approval: approvalAi(input.script, input.trust), policy: repair.aiPolicy }) : undefined;
+  // A first run has no steps, so no approval covers it and none limits it (the node passes none either): whatever its
+  // signature field holds, the node and the instance policy decide.
+  const ai = repair ? effectiveAi({ node: { repair: true, pictures: false }, approval: empty ? undefined : approvalAi(input.script, input.trust), policy: repair.aiPolicy }) : undefined;
   if (ai?.repairOff) {
     if (empty) {
       return ai.repairOffBy.includes('policy')
