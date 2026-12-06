@@ -26,9 +26,8 @@ export async function findProject(inputs: Inputs, start: Start) {
   const workflows = await client.listAll('/workflows');
   if (!workflows.ok) throw new Stop(`Could not list the workflows (${client.reason(workflows.response)}).`);
 
-  // The workflows of this run's names: the template's name (or the dated name), or the name up to 0.2.0. A Site Login's
-  // own form is found by its name, or by the Site Login's credential id on its node Import steps (the credential may
-  // have been renamed since).
+  // The workflows of this run's names: the template's name (or the dated name). A Site Login's own form is found by its
+  // name, or by the Site Login's credential id on its node Import steps (the credential may have been renamed since).
   const names = siteForm ? siteFormNames(options.siteLogin as string) : WORKFLOW_NAMES;
   const siteIds = new Set(siteForm ? list.items.filter((c) => c?.type === CREDENTIALS.siteLogin && c?.name === options.siteLogin).map((c) => String(c.id)) : []);
   const carriesSite = (w: any) => startsAsForm(String(w?.name ?? ''))
@@ -62,8 +61,8 @@ export async function findProject(inputs: Inputs, start: Start) {
   const sideOf = (spec: { name: string }) => (botsSide(spec) ? bots : home);
   const createIn = (spec: { name: string }) => (botsSide(spec) ? bots : projectId);
   // Every other shipped workflow the project has (RPA: Approve by email, One-time sign-in code, Operations, the examples):
-  // brought up to this version when it is an older version's copy, asked about when somebody changed it (sync.mts). With
-  // the profile, those of "RPA bots" too.
+  // one of this version is left alone, one of another version is asked about (sync.mts). With the profile, those of
+  // "RPA bots" too.
   await syncShipped({ client, workflows: workflows.items, home }, SYNCED);
   if (bots !== undefined) await syncShipped({ client, workflows: workflows.items, home: bots }, SYNCED);
   // --code-workflow: found by its name before anything is made, as a literal pick (never an expression).

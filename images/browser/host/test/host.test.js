@@ -1355,7 +1355,9 @@ test('the main block exits 0 on SIGINT and ends the browser server', { skip: WIN
 test('a start that fails after a stop was asked for ends with exit 0 and no error line; without the stop, exit 1 and the line', async (t) => {
   const whileStarting = async () => {
     const h = await spawnHost(t, {}, { cli: SILENT_CLI });
-    await until(() => existsSync(join(h.files.root, 'node_modules', 'playwright', 'started.json')) || h.child.exitCode !== null, 'the browser server to be started');
+    // The file is there a moment before its text is: wait for the text.
+    const noted = () => { try { return Boolean(h.started().pid); } catch { return false; } };
+    await until(() => noted() || h.child.exitCode !== null, 'the browser server to be started');
     return h;
   };
   const failed = await whileStarting();

@@ -8,7 +8,7 @@
 // copy's approve answers needsForm before Import for approval signs in when RPA: Approve by email signs for another
 // one. Every other node, parameter, setting and credential is the entry's, and every credential slot n8n shows on an
 // RPA node is bound by id: create_workflow_from_code fills an empty one with the project's first credential of its type
-// (n8n 2.45 gave Try steps and Import for approval the project's first RPA Step Signing of 0.2), so the copy fills it with the
+// (n8n 2.45 gave Try steps and Import for approval the project's first RPA Step Signing), so the copy fills it with the
 // entry's own credential of that type and names any it cannot (`open`). n8n's own json-to-code (@n8n/workflow-sdk
 // 0.38.1) left out the branch on Import for approval's Repaired Steps output, and validate_workflow did not notice;
 // this code declares every node, adds each one, and connects every output by number (`.connect(from, output, to,

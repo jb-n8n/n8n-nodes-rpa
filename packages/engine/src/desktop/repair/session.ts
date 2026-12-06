@@ -207,8 +207,7 @@ const MARK_OF: Record<AddedKind, ChangedStep> = { openMenu: 'expand', select: 's
 
 /**
  * Why the runner's repair and probe modes refuse this view node by its words: a write word or a destructive word in its
- * name or id, in any language of the word lists. The engine checks this itself before it asks the runner: a 0.2 runner
- * knows the English words only.
+ * name or id, in any language of the word lists. The engine checks this itself before it asks the runner.
  */
 export function wordBlock(node: TreeNode): string | undefined {
   const { item } = node;

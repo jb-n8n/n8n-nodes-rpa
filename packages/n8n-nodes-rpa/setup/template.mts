@@ -3,7 +3,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
-import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { clean } from './n8n-api.mjs';
 import { Stop } from './io.mjs';
 import { BROWSER, CONTROL, type Options, RUNNER, SIGNING, VERIFY, WORKFLOW_NAME } from './options.mjs';
@@ -15,24 +14,10 @@ const exactly = (name: string) => name.replace(/[\\^$.*+?()[\]{}|/-]/g, (c) => `
 /** Any of these names as an exact pattern, each with the date --new-workflow may add. */
 export const namesFor = (...bases: string[]) => new RegExp(`^(?:${bases.map(exactly).join('|')})${DATED}`);
 
-/** The form's name up to 0.2.0: still found, and given WORKFLOW_NAME when this command writes the form (renamedForm). */
-export const OLD_WORKFLOW_NAME = SHIPPED_WORKFLOWS.importForm.was;
-// The template's name, or the dated name --new-workflow gives; or the same with the name up to 0.2.0.
-export const WORKFLOW_NAMES = namesFor(WORKFLOW_NAME, OLD_WORKFLOW_NAME);
-/** n8n's longest workflow name. */
-const MAX_NAME = 128;
-/**
- * The name a form of the name up to 0.2.0 gets (that name, a Site Login's or a dated one, with the new name in front),
- * or undefined: for a form of another name, and for one whose new name n8n would refuse as too long (it keeps its
- * name).
- */
-export function renamedForm(name: string): string | undefined {
-  if (name !== OLD_WORKFLOW_NAME && !name.startsWith(`${OLD_WORKFLOW_NAME} (`)) return undefined;
-  const renamed = `${WORKFLOW_NAME}${name.slice(OLD_WORKFLOW_NAME.length)}`;
-  return renamed.length <= MAX_NAME ? renamed : undefined;
-}
-/** Whether a workflow's name starts with the form's name, or the form's name up to 0.2.0. */
-export const startsAsForm = (name: string) => name.startsWith(WORKFLOW_NAME) || name.startsWith(OLD_WORKFLOW_NAME);
+// The template's name, or the dated name --new-workflow gives.
+export const WORKFLOW_NAMES = namesFor(WORKFLOW_NAME);
+/** Whether a workflow's name starts with the form's name. */
+export const startsAsForm = (name: string) => name.startsWith(WORKFLOW_NAME);
 
 const TEMPLATE_URL = new URL('../templates/import-and-approve-a-bot.json', import.meta.url);
 
@@ -109,11 +94,8 @@ export function formPathTaken(workflows: any[], path: string): string | undefine
  */
 const siteNamed = (base: string, siteLogin: string, cut: number) => `${base} (${siteLogin.length > cut ? `${siteLogin.slice(0, cut - 1)}…` : siteLogin})`;
 export const siteFormName = (siteLogin: string) => siteNamed(WORKFLOW_NAME, siteLogin, 70);
-/**
- * A Site Login's own form by its name, or by the name it had up to 0.2.0, with the Site Login's name cut at 80 as it
- * was then (renamedForm keeps that cut).
- */
-export const siteFormNames = (siteLogin: string) => namesFor(siteFormName(siteLogin), siteNamed(WORKFLOW_NAME, siteLogin, 80), siteNamed(OLD_WORKFLOW_NAME, siteLogin, 80));
+/** A Site Login's own form by its name. */
+export const siteFormNames = (siteLogin: string) => namesFor(siteFormName(siteLogin));
 export const siteFormTitle = (siteLogin: string) => `Import a bot for ${siteLogin}`;
 /** The Site Login's name as the last part of an address: lowercase letters and digits joined by "-", at most 40; '' when none. */
 export function siteSlug(siteLogin: string): string {

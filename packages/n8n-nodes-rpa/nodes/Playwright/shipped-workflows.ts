@@ -1,31 +1,22 @@
 /**
- * The workflows that ship with the package (templates/<file>), by their names, with the numbered names they had up to
- * 0.2.0 (`was`). A workflow in n8n keeps the name it was imported or made with: the setup command finds the import form
- * and the coding agent access workflow by either name and gives an old-named one its new name when it writes it, and
- * every lookup by name accepts both. This is the one list of the old names; nothing else names them. A workflow first
- * shipped after 0.2.0 has none (`was` null).
+ * The workflows that ship with the package (templates/<file>), by their names.
  *
  * `id` names the shipped workflow in its stamp (below) for good: it never changes, whatever the workflow's name or file
  * becomes, and no two shipped workflows or patterns share one.
  */
 export const SHIPPED_WORKFLOWS = {
-  importForm: { id: 'import-and-approve-a-bot', name: 'RPA: Import and approve a bot', was: 'RPA: 5 Import a bot', file: 'import-and-approve-a-bot.json' },
-  approveByEmail: { id: 'approve-by-email', name: 'RPA: Approve by email', was: 'RPA: 3 Approve steps', file: 'approve-by-email.json' },
-  codingAgentAccess: { id: 'coding-agent-access', name: 'RPA: Coding agent access', was: 'RPA: 7 Agent entry', file: 'coding-agent-access.json' },
-  oneTimeCode: { id: 'one-time-sign-in-code', name: 'RPA: One-time sign-in code', was: 'RPA: 6 One-time code', file: 'one-time-sign-in-code.json' },
-  scheduledBot: { id: 'example-scheduled-bot', name: 'RPA example: Scheduled bot with self-repair', was: 'RPA: 2 Data feed', file: 'example-scheduled-bot.json' },
-  connectionCheck: { id: 'example-connection-check', name: 'RPA example: Connection check', was: 'RPA: 0 Connection check', file: 'example-connection-check.json' },
-  helloWorld: { id: 'example-hello-world', name: 'RPA example: Hello world', was: 'RPA: Hello world', file: 'example-hello-world.json' },
-  operations: { id: 'operations', name: 'RPA: Operations', was: null, file: 'operations.json' },
-  approvedSteps: { id: 'approved-steps', name: 'RPA: Approved steps', was: null, file: 'approved-steps.json' },
+  importForm: { id: 'import-and-approve-a-bot', name: 'RPA: Import and approve a bot', file: 'import-and-approve-a-bot.json' },
+  approveByEmail: { id: 'approve-by-email', name: 'RPA: Approve by email', file: 'approve-by-email.json' },
+  codingAgentAccess: { id: 'coding-agent-access', name: 'RPA: Coding agent access', file: 'coding-agent-access.json' },
+  oneTimeCode: { id: 'one-time-sign-in-code', name: 'RPA: One-time sign-in code', file: 'one-time-sign-in-code.json' },
+  scheduledBot: { id: 'example-scheduled-bot', name: 'RPA example: Scheduled bot with self-repair', file: 'example-scheduled-bot.json' },
+  connectionCheck: { id: 'example-connection-check', name: 'RPA example: Connection check', file: 'example-connection-check.json' },
+  helloWorld: { id: 'example-hello-world', name: 'RPA example: Hello world', file: 'example-hello-world.json' },
+  operations: { id: 'operations', name: 'RPA: Operations', file: 'operations.json' },
+  approvedSteps: { id: 'approved-steps', name: 'RPA: Approved steps', file: 'approved-steps.json' },
 } as const;
 
 export type ShippedWorkflow = keyof typeof SHIPPED_WORKFLOWS;
-/** The shipped workflows that had another name up to 0.2.0. */
-export type RenamedWorkflow = { [K in ShippedWorkflow]: (typeof SHIPPED_WORKFLOWS)[K]['was'] extends string ? K : never }[ShippedWorkflow];
-
-/** A shipped workflow's name as a text names it for a reader whose n8n may still hold it under its old name. */
-export const nameAndWas = (w: RenamedWorkflow): string => `${SHIPPED_WORKFLOWS[w].name} (named ${SHIPPED_WORKFLOWS[w].was} if it was imported from 0.2.0 or earlier)`;
 
 /** The id in the stamp of a workflow pattern (template-src/patterns/<folder>/workflow.json). */
 export const patternId = (folder: string): string => `pattern-${folder}`;
@@ -114,16 +105,3 @@ export function compareVersions(a: string, b: string): number | undefined {
   return 0;
 }
 
-/**
- * What each release shipped (setup/shipped-versions.json), with every workflow written out. The file holds a workflow
- * once: a release that shipped it as an earlier release did, but for its stamp, names that release instead
- * ("approve-by-email": "0.3.0"), and gets that release's workflow with its own stamp here.
- */
-export function releasesOf<W extends { nodes: Record<string, any>[] }>(file: Record<string, Record<string, W | string>>): Record<string, Record<string, W>> {
-  return Object.fromEntries(Object.entries(file).map(([version, workflows]) => [version, Object.fromEntries(Object.entries(workflows).map(([id, w]) => {
-    if (typeof w !== 'string') return [id, w];
-    const earlier = file[w]?.[id];
-    if (!earlier || typeof earlier === 'string') throw new Error(`shipped-versions.json: ${version} names ${w} for ${id}, which does not hold it`);
-    return [id, withStamp(earlier, { id, version })];
-  }))]));
-}

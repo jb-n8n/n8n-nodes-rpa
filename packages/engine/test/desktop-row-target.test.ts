@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { RowHiddenRefusedError, RowNotFoundError, RowsNotUniqueError, runnerError, RUNNER_ROW } from '../src/desktop/protocol.js';
 import { compileFix, PatchError, ROW_TARGET_NOT_REPAIRED, unrepairable } from '../src/desktop/repair/patch.js';
-import { needsRunner03, rowTargetWords } from '../src/desktop/rows.js';
+import { rowTargetWords } from '../src/desktop/rows.js';
 import { checkDesktopTrust, runDesktopTask, type DesktopTaskInput, type DesktopTaskResult } from '../src/desktop/task.js';
 import { describeDesktopStep, desktopStepChanges } from '../src/proposal/desktop.js';
 import { createMasker } from '../src/secrets/mask.js';
@@ -155,13 +155,6 @@ describe('row targets: the step format', () => {
     expect(live.read.target.uia.path[1]).toEqual({ row: { column: 'Order', equals: 'ORD-1003', cell: 'Amount' } });
     expect((step as typeof AMOUNT).read.target.uia.path[1]).toEqual({ row: { column: 'Order', equals: '{{var.order}}', cell: 'Amount' } });
     expect(() => renderLocators(step, { order: 'x hunter2-secret' }, masker)).toThrow('an input value contains a credential secret');
-  });
-
-  it('a step set with a row target, or a readTable step, needs a 0.3 runner', () => {
-    const plain = parseDesktopScript(doc([...SIGN_IN, ...SEARCH])) as DesktopScript;
-    expect(needsRunner03(plain)).toBeUndefined();
-    expect(needsRunner03(parseDesktopScript(doc([...SIGN_IN, OPEN()])))).toBe("a row target (a grid row named by a column's value)");
-    expect(needsRunner03(parseDesktopScript(doc([{ intent: 'Read', readTable: { target: uia('gridResults', 'DataGrid'), as: 'rows' } }, OPEN()])))).toBe('a readTable step');
   });
 
   it('AI repair never repairs a row step', () => {

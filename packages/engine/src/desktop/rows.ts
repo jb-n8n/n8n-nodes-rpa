@@ -2,7 +2,7 @@
 // step types, so the parser's rules, the run's gate and AI repair agree on which step names a row.
 import { hidesValue } from '../secrets/credential-field.js';
 import type { Masker } from '../secrets/mask.js';
-import type { DesktopLocator, DesktopScript, DesktopStep, UiaCond, UiaRowCond } from '../types.js';
+import type { DesktopLocator, DesktopStep, UiaCond, UiaRowCond } from '../types.js';
 
 /** The locator a step acts on (its verb's own), or undefined: waitFor, expectFile, a clipboard read, a key without a target. */
 export function actLocator(step: DesktopStep): DesktopLocator | undefined {
@@ -34,27 +34,6 @@ export function rowCondOf(step: DesktopStep): UiaRowCond | undefined {
 export function gridPartOf(loc: DesktopLocator): DesktopLocator {
   const at = loc.uia.path.findIndex((c) => c.row !== undefined);
   return at < 0 ? loc : { uia: { ...(loc.uia.window ? { window: loc.uia.window } : {}), path: loc.uia.path.slice(0, at) } };
-}
-
-/**
- * Each thing a step may use that a 0.2 runner does not do, by the words a refusal names it with. A 0.2 runner answers
- * table.read "method not found" only when the step runs, and ignores a condition key it does not know: so a step set
- * that uses one is refused before run.begin, never at its step. The next such feature adds a line.
- */
-const NEEDS_0_3: ((step: DesktopStep) => string | undefined)[] = [
-  (s) => ('readTable' in s ? 'a readTable step' : undefined),
-  (s) => (rowCondOf(s) ? 'a row target (a grid row named by a column\'s value)' : undefined),
-];
-
-/** What, in this step set, needs a 0.3 runner (the first such step's kind, in step order), or undefined. */
-export function needsRunner03(script: DesktopScript): string | undefined {
-  for (const step of script.steps) {
-    for (const need of NEEDS_0_3) {
-      const kind = need(step);
-      if (kind) return kind;
-    }
-  }
-  return undefined;
 }
 
 /** A row condition's column or cell as words: its header text quoted, or `column 2` for an index (from 0). */

@@ -154,7 +154,7 @@ export function sameName(items: any[], spec: { name: string; type: string }, hom
 
 /**
  * The credential of this type that this run's project owns (mine), whatever its name: n8n names one made by hand
- * "RPA Step Signing account", as 0.1.0's guides had people do. Exactly one: that one. Several: the one `named` names
+ * "RPA Step Signing account". Exactly one: that one. Several: the one `named` names
  * (--signing-key), else the one the person picks at a terminal; never a guess. Without a terminal: `preferId` when it
  * is one of them (the RPA Browser the form found already uses), else `noPick` says why it stops, or (undefined) none is
  * picked. Others (of this name or type, not owned by the project: another project's, or one only shared into it) are

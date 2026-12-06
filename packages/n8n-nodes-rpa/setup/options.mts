@@ -39,7 +39,7 @@ export const VERIFY = { name: 'RPA Step Verification', type: STEP_VERIFY_CREDENT
 export const RUNNER = { name: 'RPA Desktop Runner', type: CREDENTIALS.desktopRunner };
 export const BROWSER = { name: 'RPA Browser', type: CREDENTIALS.browser };
 export const CONTROL = { name: 'RPA Control', type: RPA_CONTROL_CREDENTIAL };
-/** The RPA Queue credential: what the work queue nodes of version 2.1 and the RPA Queue Trigger 1.1 read. */
+/** The RPA Queue credential: what the work queue nodes and the RPA Queue Trigger read. */
 export const QUEUE = { name: 'RPA Queue', type: RPA_QUEUE_CREDENTIAL };
 /** A pool's name as RPA Control takes it (its protocol's name format). */
 export const CONTROL_POOL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
@@ -86,7 +86,7 @@ export const USAGE = [
   '(a key pair: Sign steps holds its private key) and the RPA Step Verification credential (its public key, which Run steps',
   `check approvals with), and the workflow "${WORKFLOW_NAME}", published. Run it again at any time: it reuses what is there, fills only what is`,
   'empty on the form it finds (a credential slot, Allow Private Network) and never replaces what is set, and offers to',
-  'bring a form it made up to date after an upgrade. An archived workflow is not counted.',
+  "bring a form it made up to this version's template. An archived workflow is not counted.",
   '',
   "Two ways in. Where n8n runs (inside n8n's container, as n8n's user), it uses n8n's own command line and needs no API key.",
   'Anywhere else, or with --api-key, it uses n8n\'s public API and an API key.',
@@ -489,7 +489,7 @@ export const CLI_USAGE = [
   '',
   'With --json (every command but setup) it prints one JSON object: {"ok": true, "command": "<name>", "data": {...}}, or',
   '{"ok": false, "command": "<name>", "error": {"code", "message", "fix", "decidedBy": "agent" | "person"}}; a fix decided',
-  'by a person is one to ask them for. Exit codes (every command except setup, which keeps its own as in 0.1.0): 0 ok,',
+  'by a person is one to ask them for. Exit codes (every command except setup, which keeps its own): 0 ok,',
   '1 usage, 2 problems in the input, 4 a failed run explained (explain). check layout has its own: 0 no finding, 1 findings,',
   '2 it could not look.',
 ].join('\n');
