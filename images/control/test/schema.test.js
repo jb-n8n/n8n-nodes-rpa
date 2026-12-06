@@ -396,7 +396,7 @@ test('items: failure_kind values and the statuses that may carry one', { skip: d
   await fresh(async (q) => {
     await makeQueues({ query: q }, ['q']);
     const ins = "INSERT INTO items (queue, status, failure_kind) VALUES ('q', $1, $2)";
-    for (const s of ['failed', 'review']) for (const k of ['business', 'system', null]) await q(ins, [s, k]);
+    for (const s of ['failed', 'review']) for (const k of ['business', 'system', 'cancelled', null]) await q(ins, [s, k]);
     await refuses(q, ins, ['failed', 'other'], 'items_failure_kind_valid');
     for (const s of ['new', 'done']) await refuses(q, ins, [s, 'system'], 'items_failure_kind_status');
     await refuses(q, "INSERT INTO items (queue, status, failure_kind, defer_until) VALUES ('q', 'deferred', 'system', now())", [], 'items_failure_kind_status');

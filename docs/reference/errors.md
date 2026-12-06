@@ -276,7 +276,7 @@ The work queue operations and the RPA Queue Trigger ([operations](operations.md#
 `<code>: <message>`. On the error output, `details` has `code`, `message`, `guidance`, and `queue` or `itemId`. No
 message holds a payload, a result, an error text, the lock token, the client key or any text of the service's answer.
 Each message names RPA Queue, which this table calls "the service".
-A missing credential, an empty or bad field (Item ID, Lock Token, a payload that is not a JSON object), and an address
+A missing credential, an empty or bad field (Item ID, Lock Token, Reference, a payload that is not a JSON object), and an address
 the instance policy does not allow are configuration errors, found before anything is sent. An item from a test run of
 the trigger has no lock token: Complete, Extend and Defer refuse it.
 
@@ -289,7 +289,7 @@ the trigger has no lock token: Complete, Extend and Defer refuse it.
 | `rate_limited` | The client key holds as many waiting claims as the service allows: one key serves about 100 published queue triggers. | The trigger asks again by itself. Give some workflows another client key. |
 | `not_leader`, `internal_error` | The service was not available. With two replicas about half of the first tries reach the one that does not lead, and every operation and the trigger ask again within a fraction of a second. `not_leader` here means no replica led for about 15 seconds. Complete and Extend also ask again for up to 15 seconds after a server error; the trigger asks again by itself. | Try again. If it stays, the service's log says why. |
 | `invalid_message`, `too_large` | The service did not take the request: the node and the service may be versions that do not match. | Update both to the same version. |
-| `not_found` | The service is older than the node and has no work queues. | Update the service to the version of the node. |
+| `not_found` | Get Queue Item: the service has no such item in a queue the client key names, by its id or by its reference. On any other operation: the service is older than the node and has no work queues. | Get Queue Item: check the Item ID, or the Queue and the Reference. With On Error set to Continue (using error output), the item comes out of the error output. Otherwise, update the service to the version of the node. |
 | `not_rpa_control` | Something else answers at the address, or it answered with a redirect, which is never followed. | Check the credential's URL: the service's own address. |
 | `unreachable` | Nothing answered (Get Next Queue Item, which is not sent again: the items a lost claim took go to review when their lock runs out). | Check that the service runs, and the credential's URL. |
 

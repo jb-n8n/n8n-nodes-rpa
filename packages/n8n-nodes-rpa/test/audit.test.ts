@@ -952,7 +952,7 @@ const QUICK: Record<string, IDataObject> = {
 describe('audit: the quick operations', () => {
   it('names every operation of the node: each one that drives a browser is here, and only those', () => {
     const ops = (node.description.properties.find((p) => p.name === 'operation')?.options ?? []).map((o) => (o as { value: string }).value);
-    const others = ['runSteps', 'signSteps', 'importSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'];
+    const others = ['runSteps', 'signSteps', 'importSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'];
     expect(ops.filter((o) => !others.includes(o)).sort()).toEqual(Object.keys(QUICK).sort());
   });
 

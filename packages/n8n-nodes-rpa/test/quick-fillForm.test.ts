@@ -151,8 +151,8 @@ describe('executeQuickOp: fillForm (fake engine)', () => {
 describe('Fill and Submit Form description', () => {
   const byName = (name: string) => properties.find((p) => p.name === name);
   it('the operation list is in menu order with Fill and Submit Form in its place', () => {
-    // The filter is the identity: the list is all sixteen operations (Import Steps, List Machines, the work queues and List Review Items included).
-    const SPEC_ORDER = ['screenshot', 'getPage', 'pdf', 'extract', 'fillForm', 'download', 'runSteps', 'signSteps', 'importSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'];
+    // The filter is the identity: the list is all seventeen operations (Import Steps, List Machines, the work queues and List Review Items included).
+    const SPEC_ORDER = ['screenshot', 'getPage', 'pdf', 'extract', 'fillForm', 'download', 'runSteps', 'signSteps', 'importSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'];
     const values = (OPERATIONS.options ?? []).map((o) => (o as { value: string }).value);
     expect(values).toEqual(SPEC_ORDER.filter((v) => values.includes(v)));
     expect(values).toContain('fillForm');

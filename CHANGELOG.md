@@ -174,6 +174,19 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   name gets the answer of an id that does not exist.
 - RPA Queue: the answer of complete, extend and defer, and of the read above, has `final`: `true` when the service
   does nothing more with the item by itself (`done`, `failed`, `review`).
+- The RPA node: **Get Queue Item** reads one item of a work queue as RPA Queue has it now, by its reference or by the
+  id the add gave: its status, whether it is final, its result and error text, and its payload with **Include
+  Payload**. A workflow uses it to answer what happened to work it added. An item the queue does not hold comes out
+  of the error output as `not_found`. The node has seventeen operations now.
+- RPA Queue: `control items <queue> [--status <status>] [--after <id>]` shows a queue's items of one status, the ones
+  that wait unless `--status` says otherwise, with the reason for an item in review. It never shows a payload, a
+  result or an error text. The admin API's list gives `reason` for items in review.
+- RPA Queue: `control item cancel <id>` (`POST /v1/admin/items/<id>/cancel`) ends an item that waits, `new` or
+  `deferred`. It becomes `failed` with the new failure kind `cancelled` and is never handed out. An item a bot holds
+  cannot be cancelled, and of a cancel and a claim of one item exactly one wins. The audit event is
+  `queue.item.resolve` with `reason: "cancel"` (migration 0019).
+- RPA Queue: the metric `rpa_queue_oldest_ready_seconds` by `queue` says how long the oldest item that can be handed
+  out has waited, and the alert `RPAQueueItemWaitingLong` fires when that passes an hour for 5 minutes.
 - `deploy/scripts/rpa-secrets.sh --namespace <namespace> [--control] [--queue]` makes the Secrets of the values RPA
   generates: the browser token, and one Secret per service (`rpa-control`, `rpa-queue`) with the admin key and the
   audit signing key. It never replaces a Secret that exists and never prints a value, and it lists what is still

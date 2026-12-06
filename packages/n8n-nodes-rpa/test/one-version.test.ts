@@ -265,6 +265,7 @@ describe('the work queue operations and List Review Items send the RPA Queue cli
       completeQueueItem: { queueItemId: 'i1', lockToken: 't1', outcome: 'done' },
       extendQueueItem: { queueItemId: 'i1', lockToken: 't1', lockSeconds: 600 },
       deferQueueItem: { queueItemId: 'i1', lockToken: 't1', deferUntil: '2026-12-10T09:00:00Z' },
+      getQueueItem: { findBy: 'id', itemId: 'i1' },
     };
     for (const op of QUEUE_OPERATIONS) {
       await expect(executeQueueOperation(harness({ params: { operation: op, ...params[op] }, credentials: control }), op), op).rejects.toThrow(QUEUES_NEED_CREDENTIAL);

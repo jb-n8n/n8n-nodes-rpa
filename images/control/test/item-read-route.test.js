@@ -330,6 +330,23 @@ test('final, the review reason, the lock and the defer time follow the status', 
   });
 });
 
+test('an item an admin cancelled while it waited reads as failed, failure kind cancelled, final, by id and by reference', { skip: dbSkip }, async () => {
+  await withItems(async ({ control, keyForWeb, get, add }) => {
+    const [waiting, deferred] = await add([{ reference: 'X-1', payload: {} }, { reference: 'X-2', payload: {}, deferUntil: new Date(Date.now() + 3_600_000).toISOString() }], 'Web', keyForWeb);
+    for (const id of [waiting, deferred]) {
+      const res = await fetch(`${control.address('admin')}/v1/admin/items/${id}/cancel`, { method: 'POST', headers: { Authorization: `Bearer ${ADMIN_KEY}` } });
+      assert.equal(res.status, 200, await res.text());
+    }
+    for (const [id, reference] of [[waiting, 'X-1'], [deferred, 'X-2']]) {
+      const byId = await get(`/v1/items/${id}`, keyForWeb);
+      assert.equal(byId.status, 200, byId.text);
+      assert.deepEqual(pick(byId.body, ['status', 'final', 'failureKind', 'attempt', 'reason', 'deferUntil', 'lockedUntil', 'error']), { status: 'failed', final: true, failureKind: 'cancelled', attempt: 0 });
+      const byRef = await get(`/v1/queues/Web/items?reference=${reference}`, keyForWeb);
+      assert.deepEqual(byRef.body, byId.body);
+    }
+  });
+});
+
 test('an audit key and a read-only key are refused by name', { skip: dbSkip }, async () => {
   await withItems(async ({ keyForWeb, auditKey, readOnlyKey, get, add }) => {
     const [id] = await add([{ reference: 'R-1', payload: {} }], 'Web', keyForWeb);

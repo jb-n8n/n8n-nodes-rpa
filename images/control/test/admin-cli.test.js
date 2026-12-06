@@ -223,6 +223,73 @@ test('item resolve: an item in review becomes new, done or failed, on the admin 
   assert.equal(notInReview.err, 'RPA Control refused: invalid_state (Only an item in review can be resolved.)\n');
 });
 
+test('items: a queue\'s items of one status, one line each with the reason, never a payload, result or error text; the next page named; anything else refused before it is sent', async () => {
+  const ago = (s) => new Date(Date.now() - s * 1000).toISOString();
+  const items = [
+    { id: '7', reference: 'INV-7', status: 'review', attempts: 2, deferrals: 0, failureKind: 'system', reason: 'submitted', error: 'No answer after Save.', createdAt: ago(9000), updatedAt: ago(7300) },
+    { id: '9', status: 'review', attempts: 1, deferrals: 30, reason: 'deferred', createdAt: ago(200), updatedAt: ago(95) },
+    { id: '12', reference: 'a\u001b[2Jb', status: 'review', attempts: 1, deferrals: 0, reason: 'lock_expired', createdAt: ago(3 * 86_400), updatedAt: ago(2 * 86_400 + 5) },
+  ];
+  const answer = () => ({ status: 200, body: { queue: 'web', status: 'review', items, next: '12' } });
+  const r = await cli(['items', 'web', '--status', 'review'], { answer });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.sent, [{ url: 'http://127.0.0.1:8081/v1/admin/queues/web/items?status=review', method: 'GET', authorization: `Bearer ${ADMIN_KEY}`, body: undefined, redirect: 'manual' }]);
+  assert.equal(r.out, [
+    'ID  STATUS  ATTEMPT  SINCE  REFERENCE  REASON',
+    '7  review  2  2h  INV-7  submitted',
+    '9  review  1  1m  -  deferred',
+    '12  review  1  2d  a [2Jb  lock_expired',
+    'More items follow: control items web --status review --after 12',
+    '',
+  ].join('\n'));
+  assert.doesNotMatch(r.out, /No answer after Save/, 'the error text is for --json and the admin API, not the one-line view');
+  assert.equal(JSON.parse((await cli(['items', 'web', '--status', 'review', '--json'], { answer })).out).items[0].error, 'No answer after Save.');
+  // A failed item shows its failure kind, an item that waits nothing; the age in seconds, minutes, hours and days.
+  const line = await cli(['items', 'web', '--status', 'failed'], { answer: () => ({ status: 200, body: { queue: 'web', status: 'failed', items: [{ id: '3', status: 'failed', attempts: 0, deferrals: 0, failureKind: 'cancelled', createdAt: ago(50), updatedAt: ago(40) }] } }) });
+  assert.equal(line.out, 'ID  STATUS  ATTEMPT  SINCE  REFERENCE  REASON\n3  failed  0  40s  -  cancelled\n');
+  // Without --status: the items that can be handed out now; --after asks for the next page.
+  const plain = await cli(['items', 'Web', '--after', '12'], { answer: () => ({ status: 200, body: { queue: 'web', status: 'new', items: [] } }) });
+  assert.equal(plain.sent[0].url, 'http://127.0.0.1:8081/v1/admin/queues/Web/items?status=new&after=12');
+  assert.equal(plain.out, 'Queue web has no new item after 12.\n');
+  assert.equal((await cli(['items', 'web'], { answer: () => ({ status: 200, body: { queue: 'web', status: 'new', items: [] } }) })).out, 'Queue web has no new item.\n');
+  for (const status of ['new', 'deferred', 'in_progress', 'done', 'failed', 'review']) {
+    assert.equal((await cli(['items', 'web', '--status', status], { answer })).sent[0].url, `http://127.0.0.1:8081/v1/admin/queues/web/items?status=${status}`);
+  }
+  for (const argv of [['items'], ['items', 'web', 'more'], ['items', 'web', '--status', 'waiting'], ['items', 'web', '--status', 'NEW'], ['items', 'web', '--after', '012'], ['items', 'web', '--after', 'x'], ['items', 'a/b'], ['items', 'web', '--status']]) {
+    const refused = await cli(argv, { answer });
+    assert.equal(refused.code, 1, argv.join(' '));
+    assert.deepEqual(refused.sent, [], argv.join(' '));
+  }
+  assert.equal((await cli(['items', 'web', '--status', 'waiting'], { answer })).err, '--status is one of new, deferred, in_progress, done, failed, review\n');
+  // A queue that does not exist: the admin API's 404, said as every refusal.
+  const missing = await cli(['items', 'nope'], { answer: () => ({ status: 404, body: { error: 'not_found', message: 'There is no such queue.' } }) });
+  assert.deepEqual([missing.code, missing.out, missing.err], [2, '', 'RPA Control refused: not_found (There is no such queue.)\n']);
+  // A 5xx: its status only, nothing of its body.
+  for (const status of [500, 502, 503]) {
+    const broken = await cli(['items', 'web'], { answer: () => ({ status, body: { error: 'internal_error', message: 'detail-from-the-body' } }) });
+    assert.deepEqual([broken.code, broken.err], [2, `RPA Control refused: HTTP ${status}\n`]);
+  }
+  assert.match(USAGE, /^ {2}items <queue> \[--status <status>\] \[--after <id>\] {9}a queue's items of one status \(new unless --status says\),$/m);
+});
+
+test('item cancel: an item that waits is cancelled on the admin API, with no body; an item a bot holds is refused as the service says; a wrong id is refused before it is sent', async () => {
+  const answer = () => ({ status: 200, body: { id: '7', reference: 'INV-7', status: 'failed', failureKind: 'cancelled', attempts: 0, deferrals: 0, queue: 'invoices', createdAt: 'x', updatedAt: 'x' } });
+  const r = await cli(['item', 'cancel', '7'], { answer });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.sent, [{ url: 'http://127.0.0.1:8081/v1/admin/items/7/cancel', method: 'POST', authorization: `Bearer ${ADMIN_KEY}`, body: undefined, redirect: 'manual' }]);
+  assert.equal(r.out, 'Item 7 (reference INV-7) of queue invoices is cancelled: it is failed (cancelled) and is never handed out.\n');
+  const held = await cli(['item', 'cancel', '7'], { answer: () => ({ status: 409, body: { error: 'invalid_state', message: 'Only an item that waits can be cancelled.' } }) });
+  assert.deepEqual([held.code, held.err], [2, 'RPA Control refused: invalid_state (Only an item that waits can be cancelled.)\n']);
+  const broken = await cli(['item', 'cancel', '7'], { answer: () => ({ status: 500, body: { error: 'internal_error', message: 'detail-from-the-body' } }) });
+  assert.equal(broken.err, 'RPA Control refused: HTTP 500\n');
+  for (const argv of [['item', 'cancel'], ['item', 'cancel', '4/2'], ['item', 'cancel', '7', '8']]) {
+    const refused = await cli(argv, { answer });
+    assert.equal(refused.code, 1, argv.join(' '));
+    assert.deepEqual(refused.sent, [], argv.join(' '));
+  }
+  assert.match(USAGE, /^ {2}item cancel <id> {2,}end an item that waits \(new or deferred\): it fails as$/m);
+});
+
 test('machines, approve, release, revoke: the admin API paths, by name', async () => {
   const answer = (q) => (q.method === 'GET'
     ? { status: 200, body: { machines: [{ machineId: 'm', name: 'PC-01', pool: 'finance', status: 'active', version: '0.3.0', online: true, busy: false, lastSeen: null }] } }
@@ -315,6 +382,8 @@ test('RPA Queue refuses every command about tokens, machines and pools, and RPA 
     [['feeds', 'list'], 'queues_off', ADMIN_MESSAGES.queues_off],
     [['feeds', 'set', 'browser', '--limit', '2'], 'queues_off', ADMIN_MESSAGES.queues_off],
     [['item', 'resolve', '42', '--to', 'done'], 'queues_off', ADMIN_MESSAGES.queues_off],
+    [['items', 'invoices'], 'queues_off', ADMIN_MESSAGES.queues_off],
+    [['item', 'cancel', '42'], 'queues_off', ADMIN_MESSAGES.queues_off],
     [['key', 'create', '--queues', 'invoices'], 'queues_off', CLIENT_KEY_ERRORS.queues_off.message],
   ]) {
     const r = await cli(argv, { answer: () => ({ status: 409, body: { error, message } }) });
@@ -330,7 +399,7 @@ test('RPA Queue refuses every command about tokens, machines and pools, and RPA 
     assert.equal(message.split('. ').length, 1, `one sentence: ${message}`);
   }
   assert.match(USAGE, /^RPA Queue refuses token, machines, pools, approve, release, revoke and keys for pools; RPA Control refuses$/m);
-  assert.match(USAGE, /^queue create, feeds, item resolve and keys for queues\.$/m);
+  assert.match(USAGE, /^queue create, feeds, items, item resolve, item cancel and keys for queues\.$/m);
 });
 
 test('the admin listener is reached on the loopback when it listens on every address, and as configured otherwise', async () => {
