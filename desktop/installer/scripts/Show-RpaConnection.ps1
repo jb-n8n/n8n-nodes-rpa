@@ -12,10 +12,9 @@
 # installer's -Address, or the answer to its question behind a NAT); else, where install.json records one IP address
 # that may connect (-AllowFrom, the n8n host), the address this machine has on its route to that one, else this
 # machine's name; one line says which, and how to choose another. An IPv6 address goes in brackets.
-# A machine that dials out to RPA Control has no line: the script says so instead (rpa enroll -KeepInbound keeps them).
+# A machine that dials out to RPA Control (every unattended install) has no line: the script says so instead.
 # -Status shows whether each program listens, the mode, the bot user's sessions and, in unattended mode, the
-# supervisor's state: nothing that goes into a credential. -Short (the installer's closing lines) shows the lines only,
-# with what is wrong with them and where their address comes from: no URL, fingerprint or token line, and no mode.
+# supervisor's state: nothing that goes into a credential.
 #
 # The tokens are shown only with -ShowTokens, which needs an administrator PowerShell; without it each line holds
 # token=<hidden: run with -ShowTokens>, and the script says so. The token lines and the connection lines with a token
@@ -34,7 +33,7 @@
 # whether the RPA Supervisor is connected to RPA Control now and, when it is not, since when and why (the same file),
 # and whether Windows TLS has a post-quantum hybrid group turned on (Get-TlsEccCurve; read only: it never changes that
 # machine-wide setting).
-param([switch]$ShowTokens, [string]$Address, [switch]$Status, [switch]$Short)
+param([switch]$ShowTokens, [string]$Address, [switch]$Status)
 $ErrorActionPreference = 'Stop'
 $installDir = Split-Path -Parent $PSScriptRoot
 $hidden = '<hidden: run with -ShowTokens>'
@@ -143,10 +142,9 @@ if (-not (Test-Path -LiteralPath $installFile)) {
 }
 $install = Get-Content -Raw -LiteralPath $installFile -Encoding UTF8 | ConvertFrom-Json
 
-# A machine that dials out to RPA Control is reached through RPA Control, so it has no Connection Line: unless
-# rpa enroll -KeepInbound left its RPA Supervisor listening on more than this machine's own addresses.
-$direct = $install.mode -eq 'unattended' -and @($install.listenAddresses | Where-Object { $_ -and '127.0.0.1', '::1' -notcontains [string]$_ }).Count -gt 0
-if (-not $Status -and $install.connection -eq 'outbound' -and -not $direct) {
+# A machine that dials out to RPA Control is reached through RPA Control, so it has no Connection Line. An unattended
+# install dials out too: its RPA Supervisor listens on no address, and its runner on 127.0.0.1 only.
+if (-not $Status -and ($install.connection -eq 'outbound' -or $install.mode -eq 'unattended')) {
   Write-Output 'This machine dials out to RPA Control, which carries the runs of n8n to it: it has no Connection Line.'
   Write-Output 'In n8n, run its desktop steps with Desktop Connection: Through RPA Control.'
   exit 0
@@ -284,10 +282,6 @@ foreach ($service in $services) {
       if ($ShowTokens) { $Host.UI.WriteLine($made.Line) } else { Write-Output $made.Line }
     } else { Write-Output ('{0} connection line: {1}' -f $service.Name, $made.Problem) }
   } else { Write-Output ('{0} connection line: not known yet (the program has not started)' -f $service.Name) }
-  if ($Short) {
-    if ($listening -notcontains $service.Port) { Write-Output $notListening }
-    continue
-  }
   # With -Address, the URL for the separate fields names the same address as the line.
   $urlHosts = $addresses
   if ($givenAddress -or $recorded) { $urlHosts = @($lineHost) }
@@ -319,13 +313,12 @@ if ($Status -and $install.mode -ne 'unattended') {
 # What the unattended block below reads, for the RPA Control block after it.
 $supervisorState = $null
 $supervisorRunning = $false
-if ($install.mode -eq 'unattended' -and -not $Short) {
+if ($install.mode -eq 'unattended') {
   $supervisorDir = Join-Path $dataDir 'supervisor'
   $stateFile = Join-Path $supervisorDir 'supervisor-state.json'
   $user = [string]$install.user
-  # A machine that dials out to RPA Control is never connected to by n8n: RPA Control sends it each run.
-  if ($install.connection -eq 'outbound') { Write-Output ('Mode: unattended. The RPA Supervisor signs {0} in for each run RPA Control sends, and out {1} s after the run.' -f $user, $install.idleSeconds) }
-  else { Write-Output ('Mode: unattended. The RPA Supervisor signs {0} in when n8n connects, and out {1} s after the last connection.' -f $user, $install.idleSeconds) }
+  # An unattended machine dials out to RPA Control, which sends it each run: n8n never connects to it.
+  Write-Output ('Mode: unattended. The RPA Supervisor signs {0} in for each run RPA Control sends, and out {1} s after the run.' -f $user, $install.idleSeconds)
 
   $service = $null
   try { $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='RPA Supervisor'" -ErrorAction Stop } catch { }

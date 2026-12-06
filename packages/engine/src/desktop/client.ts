@@ -26,13 +26,14 @@ export interface RunnerEndpoint {
 }
 
 /**
- * The whole connect: the TCP connection, the TLS handshake and the upgrade. In unattended mode the RPA Supervisor takes
- * the TCP connection at once and holds it while it signs the bot user in, so the TLS handshake can take most of this.
+ * The whole connect: the TCP connection, the TLS handshake and the upgrade. n8n connects directly only to a runner that
+ * runs in a signed-in session and answers the handshake at once; through RPA Control the machine signs its bot user in
+ * after the connect (CONTROL_FIRST_HELLO_MS).
  */
 export const RUNNER_CONNECT_TIMEOUT_MS = 60_000;
 /**
- * The TCP connection alone, within the limit above. Whatever listens on the runner's port (the runner, or the RPA
- * Supervisor in unattended mode) takes it at once, so no answer in this time means nothing on n8n's way reaches it.
+ * The TCP connection alone, within the limit above. The runner takes it at once, so no answer in this time means nothing
+ * on n8n's way reaches it.
  */
 export const RUNNER_TCP_CONNECT_TIMEOUT_MS = 10_000;
 /** How long a call waits beyond the timeout it gives the runner. */

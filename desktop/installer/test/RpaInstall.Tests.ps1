@@ -103,11 +103,40 @@ BeforeAll {
   $script:SignInSteps = @('store sign-in password', 'turn on automatic sign-in', 'keep the desktop unlocked')
   $script:UnattendedSteps = @(
     'allow the bot user to sign in through Remote Desktop', 'turn on Remote Desktop', "store the bot user's password for the supervisor",
-    'register the supervisor service', 'point the firewall rules at the supervisor')
+    'register the supervisor service')
+  # What the plan says to -Unattended on a machine that does not dial out to RPA Control.
+  $script:NeedsControl = '-Unattended needs RPA Control: the RPA Supervisor signs the bot user in only for the runs RPA Control sends, and nothing on this machine listens for n8n. Give -ControlUrl and the enrollment token (-EnrollmentTokenFile) to have this machine dial out to RPA Control, or install it for a signed-in bot user: -AutoSignIn, or -UserPassword and a person signs it in.'
 
-  # The same machine after Install-Rpa.ps1 -Unattended -AllowFrom 10.0.0.5 ran on it.
+  # Install-Rpa.ps1 -Unattended -ControlUrl https://rpa.example.com -EnrollmentTokenFile C:\token.txt: a first install
+  # that dials out to RPA Control, the one way to install unattended.
+  function New-UnattendedParameters([hashtable]$Change = @{}) {
+    $merged = @{ Unattended = $true; AllowFrom = @(); WithBrowser = $false; ControlUrl = 'https://rpa.example.com'; EnrollmentTokenFile = 'C:\token.txt' }
+    foreach ($key in $Change.Keys) { $merged[$key] = $Change[$key] }
+    New-TestParameters $merged
+  }
+
+  # An upgrade of such an install, given no firewall and no browser parameter.
+  function New-OutboundUpgradeParameters([hashtable]$Change = @{}) {
+    $merged = @{ AllowFrom = @(); WithBrowser = $false }
+    foreach ($key in $Change.Keys) { $merged[$key] = $Change[$key] }
+    New-TestParameters $merged
+  }
+
+  # The same machine after an install with -Unattended ran on it (the record of an install that does not dial out, which
+  # -Unattended:$false takes back to a signed-in bot user).
   function New-UnattendedFacts([hashtable]$Change = @{}) {
     $facts = New-InstalledFacts @{ InstalledMode = 'unattended'; InstalledSupervisorSecret = $true; InstalledUnattendedChanges = $true; SupervisorDirState = New-PathState 'ours' }
+    foreach ($key in $Change.Keys) { $facts[$key] = $Change[$key] }
+    $facts
+  }
+
+  # The same machine after Install-Rpa.ps1 -Unattended -ControlUrl ... ran on it: it dials out to RPA Control, with no
+  # browser and no firewall rule.
+  function New-OutboundFacts([hashtable]$Change = @{}) {
+    $facts = New-UnattendedFacts @{
+      InstalledConnection = 'outbound'; InstalledBrowser = $false; InstalledBrowserPort = $null; InstalledAllowFrom = @('none')
+      DataFiles = @{ 'policy.json' = New-PathState 'ours'; 'token' = New-PathState 'ours'; 'browser-token' = New-PathState 'missing' }
+    }
     foreach ($key in $Change.Keys) { $facts[$key] = $Change[$key] }
     $facts
   }
@@ -229,7 +258,7 @@ Describe 'Get-RpaInstallPlan' {
       (Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts $facts).Refusals.Count | Should -Be 0
     }
 
-    # On Windows Server such an install is unattended (Context 'without a sign-in mode').
+    # On Windows Server it is refused too, with a sentence that also names -ControlUrl (Context 'without a sign-in mode').
     It 'refuses a new local user without -AutoSignIn and without -UserPassword on Windows 10 or 11' {
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-TestFacts @{ IsServer = $false })
       $plan.Refusals | Should -BeExactly @('Give -UserPassword for the new user rpa-runner, or use -AutoSignIn to have a random password stored for automatic sign-in.')
@@ -250,46 +279,45 @@ Describe 'Get-RpaInstallPlan' {
       $plan.Steps[0] | Should -BeExactly 'stop running services'
     }
 
-    # Nobody signed in: the RPA Supervisor's session of the bot user stays for the idle time after the last connection
-    # (the installer's own check of the runner among them), and the runner with it.
+    # Nobody signed in: the RPA Supervisor's session of the bot user stays for the idle time after the last run (or the
+    # installer's first sign-in), and the runner with it.
     It 'on an upgrade of an unattended install whose runner no run holds, says that the session ends by itself' {
-      $idle = 'No run is in progress: the bot user is still signed in from the last connection to the runner, and the RPA Supervisor signs that session out by itself {0} s after that connection ended. Run this again then, or add -Force.'
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-UnattendedFacts @{ RunnerRunning = $true; RunnerIdle = $true })
+      $idle = 'No run is in progress: the bot user is still signed in from the last run, and the RPA Supervisor signs that session out by itself {0} s after it ended. Run this again then, or add -Force.'
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters) -Facts (New-OutboundFacts @{ RunnerRunning = $true; RunnerIdle = $true })
       $plan.Refusals | Should -BeExactly @($idle -f 15)
       $plan.Steps.Count | Should -Be 0
-      (Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-UnattendedFacts @{ RunnerRunning = $true; RunnerIdle = $true; InstalledIdleSeconds = 40 })).Refusals | Should -BeExactly @($idle -f 40)
+      (Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters) -Facts (New-OutboundFacts @{ RunnerRunning = $true; RunnerIdle = $true; InstalledIdleSeconds = 40 })).Refusals | Should -BeExactly @($idle -f 40)
       # With -Force it goes on, and warns of no run that would fail.
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Force = $true }) -Facts (New-UnattendedFacts @{ RunnerRunning = $true; RunnerIdle = $true })
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Force = $true }) -Facts (New-OutboundFacts @{ RunnerRunning = $true; RunnerIdle = $true })
       $plan.Refusals.Count | Should -Be 0
       $plan.Warnings | Should -Not -Contain 'The runner is running; a run in progress will fail.'
       $plan.Steps[0] | Should -BeExactly 'stop running services'
     }
 
     It 'on an upgrade whose runner a run may hold, refuses as before: <Why>' -ForEach @(
-      @{ Why = 'unattended, and a run holds it'; Change = @{ InstalledMode = 'unattended'; RunnerIdle = $false } }
+      @{ Why = 'unattended, and a run holds it'; Change = @{ InstalledMode = 'unattended'; InstalledConnection = 'outbound'; InstalledBrowser = $false; RunnerIdle = $false } }
       @{ Why = 'not unattended'; Change = @{ InstalledMode = $null; RunnerIdle = $true } }
     ) {
       $Change.RunnerRunning = $true
-      (Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-UnattendedFacts $Change)).Refusals | Should -BeExactly @('The runner is running; a run in progress will fail. Use -Force to continue.')
+      (Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters) -Facts (New-UnattendedFacts $Change)).Refusals | Should -BeExactly @('The runner is running; a run in progress will fail. Use -Force to continue.')
     }
 
     # What Get-RpaMachineFacts reads for RunnerIdle: the runner's processes, install.json, the supervisor's state file
     # and the machine's TCP connections. Whatever is missing or does not fit counts as a run.
     It 'counts the runner as held by no run only in the supervisor''s session, listening, with no connection open: <Why>' -ForEach @(
       @{ Why = 'idle'; Sessions = @(3); State = '{"sessionId":3,"logonTime":"2026-11-12T21:00:00+00:00","lastFailure":null}'; Connections = @(); Idle = $true }
-      @{ Why = 'a connection to the runner'; Sessions = @(3); State = '{"sessionId":3}'; Connections = @(@{ LocalPort = 18765; State = 'Established' }); Idle = $false }
-      @{ Why = 'a connection to the browser'; Sessions = @(3); State = '{"sessionId":3}'; Connections = @(@{ LocalPort = 13000; State = 'Established' }); Idle = $false }
-      @{ Why = 'a connection elsewhere only'; Sessions = @(3); State = '{"sessionId":3}'; Connections = @(@{ LocalPort = 18765; State = 'TimeWait' }, @{ LocalPort = 3389; State = 'Established' }); Idle = $true }
+      @{ Why = 'a connection to the runner'; Sessions = @(3); State = '{"sessionId":3}'; Connections = @(@{ LocalPort = 8765; State = 'Established' }); Idle = $false }
+      @{ Why = 'a connection elsewhere only'; Sessions = @(3); State = '{"sessionId":3}'; Connections = @(@{ LocalPort = 8765; State = 'TimeWait' }, @{ LocalPort = 3389; State = 'Established' }); Idle = $true }
       @{ Why = 'a runner in another session'; Sessions = @(3, 4); State = '{"sessionId":3}'; Connections = @(); Idle = $false }
       @{ Why = 'no session in the state file'; Sessions = @(3); State = '{"sessionId":null,"lastFailure":"x"}'; Connections = @(); Idle = $false }
       @{ Why = 'a state file that does not parse'; Sessions = @(3); State = 'not json'; Connections = @(); Idle = $false }
-      @{ Why = 'no runner listening behind the supervisor'; Sessions = @(3); State = '{"sessionId":3}'; Connections = $null; Idle = $false }
-      @{ Why = 'an install.json without the inner ports'; Sessions = @(3); State = '{"sessionId":3}'; Connections = @(); Idle = $false; Old = $true }
+      @{ Why = 'no runner listening at its port'; Sessions = @(3); State = '{"sessionId":3}'; Connections = $null; Idle = $false }
+      @{ Why = 'an install.json without the runner port'; Sessions = @(3); State = '{"sessionId":3}'; Connections = @(); Idle = $false; Old = $true }
     ) {
       $runners = @($Sessions | ForEach-Object { [pscustomobject]@{ SessionId = $_ } })
-      $install = [pscustomobject]@{ runnerPort = 8765; browserPort = 3000; browser = $true; runnerInnerPort = 18765; browserInnerPort = 13000 }
-      if ($Old) { $install = [pscustomobject]@{ runnerPort = 8765; browserPort = 3000; browser = $true } }
-      $listening = @([pscustomobject]@{ LocalPort = 18765; State = 'Listen' })
+      $install = [pscustomobject]@{ runnerPort = 8765; browserPort = $null; browser = $false; mode = 'unattended'; connection = 'outbound' }
+      if ($Old) { $install = [pscustomobject]@{ browser = $false; mode = 'unattended' } }
+      $listening = @([pscustomobject]@{ LocalPort = 8765; State = 'Listen' })
       if ($null -eq $Connections) { $all = @() } else { $all = $listening + @($Connections | ForEach-Object { [pscustomobject]$_ }) }
       InModuleScope RpaInstall -Parameters @{ Runners = $runners; Install = $install; State = $State; All = $all } {
         param($Runners, $Install, $State, $All)
@@ -430,16 +458,18 @@ Describe 'Get-RpaInstallPlan' {
       $plan.Steps.Count | Should -Be 0
     }
 
-    It 'asks on an interactive install that has none, and not with -Force, -Unattended or -Address' {
+    It 'asks on an interactive install that has none, and not with -Force, -Unattended, -ControlUrl or -Address' {
       $facts = New-TestFacts
       (Get-RpaInstallPlan -Parameters (New-TestParameters @{ UserPassword = New-TestPassword }) -Facts $facts).AskAddress | Should -BeTrue
       (Get-RpaInstallPlan -Parameters (New-TestParameters @{ UserPassword = New-TestPassword; Force = $true }) -Facts $facts).AskAddress | Should -BeFalse
-      (Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; UnattendedGiven = $true }) -Facts $facts).AskAddress | Should -BeFalse
+      (Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ UnattendedGiven = $true }) -Facts $facts).AskAddress | Should -BeFalse
       (Get-RpaInstallPlan -Parameters (New-TestParameters @{ UserPassword = New-TestPassword; Address = 'rpa.corp.example' }) -Facts $facts).AskAddress | Should -BeFalse
-      # Without a mode on Windows Server the install is unattended by default: the person is there to answer YES.
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts $facts
+      # Without a mode on Windows Server an install with -ControlUrl is unattended by default, and dials out: n8n
+      # reaches it through RPA Control, at no address of this machine.
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $false }) -Facts $facts
+      $plan.Refusals | Should -BeNullOrEmpty
       $plan.Unattended | Should -BeTrue
-      $plan.AskAddress | Should -BeTrue
+      $plan.AskAddress | Should -BeFalse
       # A refused plan asks nothing.
       (Get-RpaInstallPlan -Parameters (New-TestParameters @{ UserPassword = New-TestPassword; RunnerPort = 3000 }) -Facts $facts).AskAddress | Should -BeFalse
     }
@@ -1054,7 +1084,7 @@ Describe 'Get-RpaInstallPlan' {
       $plan.Steps[0..2] | Should -BeExactly @('stop running services', 'copy program files', 'create user')
 
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts $facts
-      $plan.Refusals | Should -BeExactly @('Give -UserPassword for the new user rpa-runner, or use -AutoSignIn to have a random password stored for automatic sign-in.')
+      $plan.Refusals | Should -BeExactly @('Give -UserPassword for the new user rpa-runner (a person signs it in), or use -AutoSignIn to have a random password stored for automatic sign-in, or give -ControlUrl and the enrollment token for an unattended machine that dials out to RPA Control.')
       $plan.Steps.Count | Should -Be 0
     }
 
@@ -1237,14 +1267,11 @@ Describe 'Get-RpaInstallPlan' {
     }
 
     It '-WithBrowser on an upgrade names <Why>' -ForEach @(
-      @{ Why = 'any address'; Parameters = @{ AllowFrom = @(); AllowFromAnyAddress = $true }; Unattended = $false; Line = '  - It listens on port 3000. The firewall rule RPA-Browser-In lets any address in to it.' }
-      @{ Why = 'no firewall rule'; Parameters = @{ AllowFrom = @(); NoFirewall = $true }; Unattended = $false; Line = '  - It listens on port 3000. No firewall rule is added for it (-NoFirewall).' }
-      @{ Why = 'the RPA Supervisor in unattended mode'; Parameters = @{}; Unattended = $true
-        Line = '  - The RPA Supervisor listens on port 3000 too, and passes connections to the browser at 127.0.0.1 port 13000. The firewall rule RPA-Browser-In lets 10.0.0.5 in to it.' }
+      @{ Why = 'any address'; Parameters = @{ AllowFrom = @(); AllowFromAnyAddress = $true }; Line = '  - It listens on port 3000. The firewall rule RPA-Browser-In lets any address in to it.' }
+      @{ Why = 'no firewall rule'; Parameters = @{ AllowFrom = @(); NoFirewall = $true }; Line = '  - It listens on port 3000. No firewall rule is added for it (-NoFirewall).' }
     ) {
       $files = @{ 'policy.json' = New-PathState 'ours'; 'token' = New-PathState 'ours'; 'browser-token' = New-PathState 'missing' }
-      $change = @{ InstalledBrowser = $false; DataFiles = $files }
-      $facts = if ($Unattended) { New-UnattendedFacts $change } else { New-InstalledFacts $change }
+      $facts = New-InstalledFacts @{ InstalledBrowser = $false; DataFiles = $files }
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters $Parameters) -Facts $facts
       $plan.Refusals | Should -BeNullOrEmpty
       $plan.BrowserNotice | Should -Contain $Line
@@ -1257,8 +1284,6 @@ Describe 'Get-RpaInstallPlan' {
         '  - Its scheduled task \RPA\RPA Browser, its firewall rule RPA-Browser-In and its files are removed.'
         "  - Its token and certificate are removed from $($script:DataDir). The RPA Browser credential in n8n then stops working."
       )
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ NoBrowser = $true; WithBrowser = $false }) -Facts (New-UnattendedFacts)
-      $plan.BrowserNotice | Should -Contain '  - The RPA Supervisor no longer listens on port 3000.'
     }
 
     It 'lists nothing about the browser when <Why>' -ForEach @(
@@ -1285,15 +1310,6 @@ Describe 'Get-RpaInstallPlan' {
       $source | Should -Match ([regex]::Escape('foreach ($line in @($plan.BrowserNotice)) { Write-Host $line }'))
       $source | Should -Match ([regex]::Escape("if (`$plan.Questions.Count -gt 0 -or `$askSignIn -or `$askUnattended -or `$askBrowser) {`n  `$answer = ''"))
     }
-
-    It 'with -Unattended and without the browser names only the runner port' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; WithBrowser = $false }) -Facts (New-TestFacts @{ PortsInUse = @{ 13000 = 'node' } })
-      $plan.Refusals.Count | Should -Be 0
-      $plan.Notice[1] | Should -BeExactly '  - The service RPA Supervisor (RpaSupervisor.exe, running as SYSTEM, started with Windows) listens on port 8765.'
-      $plan.Notice | Should -Contain '  - The firewall rule for port 8765 lets connections in to the RPA Supervisor instead of the runner.'
-      $plan.Steps | Should -Contain 'point the firewall rule at the supervisor'
-      $plan.Steps | Should -Not -Contain 'point the firewall rules at the supervisor'
-    }
   }
 
   # A first install for a new bot user on Windows Server, given none of -Unattended, -AutoSignIn and -UserPassword.
@@ -1301,24 +1317,32 @@ Describe 'Get-RpaInstallPlan' {
     BeforeAll {
       $script:DefaultModeLines = @(
         'No sign-in mode was given, so this install is unattended (-Unattended): the default on Windows Server for a new bot'
-        'user. The other choices: -AutoSignIn (Windows keeps the bot user signed in), or -UserPassword (a person signs it in).'
+        'user with -ControlUrl. A machine that dials out to RPA Control always runs unattended.'
       )
     }
 
-    It 'is an unattended install, and its notice says so in its first lines and names the other choices' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-TestFacts)
+    It 'with -ControlUrl is an unattended install, and its notice says so in its first lines' {
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $false }) -Facts (New-TestFacts)
       $plan.Refusals.Count | Should -Be 0
       $plan.Unattended | Should -BeTrue
+      $plan.Outbound | Should -BeTrue
       $plan.IdleSeconds | Should -Be 15
-      $explicit = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts)
+      $explicit = Get-RpaInstallPlan -Parameters (New-UnattendedParameters) -Facts (New-TestFacts)
       $plan.Steps | Should -BeExactly $explicit.Steps
       $plan.Notice | Should -BeExactly (@($script:DefaultModeLines) + @($explicit.Notice))
       # Given explicitly, the notice is what it was.
       $explicit.Notice[0] | Should -BeExactly '-Unattended changes how this machine works:'
     }
 
+    It 'without -ControlUrl is refused before anything changes, with the sentence that names the choices' {
+      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-TestFacts)
+      $plan.Refusals | Should -BeExactly @('Give -UserPassword for the new user rpa-runner (a person signs it in), or use -AutoSignIn to have a random password stored for automatic sign-in, or give -ControlUrl and the enrollment token for an unattended machine that dials out to RPA Control.')
+      $plan.Unattended | Should -BeFalse
+      $plan.Steps.Count | Should -Be 0
+    }
+
     It 'takes -IdleSeconds, which is for -Unattended' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ IdleSeconds = 60; IdleSecondsGiven = $true }) -Facts (New-TestFacts)
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $false; IdleSeconds = 60; IdleSecondsGiven = $true }) -Facts (New-TestFacts)
       $plan.Refusals.Count | Should -Be 0
       $plan.IdleSeconds | Should -Be 60
     }
@@ -1336,28 +1360,28 @@ Describe 'Get-RpaInstallPlan' {
       @{ Why = 'the user exists'; Parameters = @{}; Facts = @{ UserExists = $true; UserSid = 'S-1-5-21-1-2-3-1001' } }
       @{ Why = 'the user is a domain user'; Parameters = @{ User = 'CORP\svc-rpa' }; Facts = @{ UserIsDomain = $true; UserExists = $true } }
       @{ Why = 'it is an upgrade (of an install whose user is gone)'; Parameters = @{}; Facts = @{ Installed = $true; UserExists = $false } }
+      @{ Why = '-ControlUrl is not given'; Parameters = @{ ControlUrl = $null; EnrollmentTokenFile = $null }; Facts = @{} }
     ) {
-      $change = @{}
+      $change = @{ Unattended = $false }
       foreach ($key in $Parameters.Keys) { $change[$key] = $Parameters[$key] }
       if ($change.UserPassword) { $change.UserPassword = New-TestPassword }
       $facts = if ($Facts.Installed) { New-InstalledFacts $Facts } else { New-TestFacts $Facts }
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters $change) -Facts $facts
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters $change) -Facts $facts
       $plan.Unattended | Should -BeFalse
       ($plan.Notice -join "`n") | Should -Not -Match 'No sign-in mode was given'
     }
 
-    It 'gathers the ports behind the RPA Supervisor too when no mode is given' {
+    It 'tells when no mode is given' {
       InModuleScope RpaInstall -Parameters @{ P = (New-TestParameters) } { Test-RpaNoModeGiven $P } | Should -BeTrue
       foreach ($change in @(@{ UserPassword = New-TestPassword }, @{ AutoSignIn = $true }, @{ UnattendedGiven = $true })) {
         InModuleScope RpaInstall -Parameters @{ P = (New-TestParameters $change) } { Test-RpaNoModeGiven $P } | Should -BeFalse
       }
-      $script:ModuleSource | Should -Match ([regex]::Escape("if (`$Parameters.Unattended -or (Test-RpaNoModeGiven `$Parameters) -or (`$install -and `$install.mode -eq 'unattended' -and -not `$Parameters.UnattendedGiven))"))
     }
   }
 
   Context '-Unattended' {
-    It 'adds the five steps in order after install.json is written, and none of the automatic sign-in steps' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ RemoteDesktopDenied = $true })
+    It 'adds the four steps in order after install.json is written, and none of the automatic sign-in steps' {
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters) -Facts (New-TestFacts @{ RemoteDesktopDenied = $true })
       $plan.Refusals.Count | Should -Be 0
       $plan.Steps | Should -BeExactly @(
         'copy program files'
@@ -1365,48 +1389,65 @@ Describe 'Get-RpaInstallPlan' {
         'protect the data directory'
         'write policy'
         'write token'
-        'write browser-token'
-        'add the runner firewall rule'
-        'add the browser firewall rule'
         'register the runner task'
-        'register the browser task'
         'write install.json'
         'allow the bot user to sign in through Remote Desktop'
         'turn on Remote Desktop'
         "store the bot user's password for the supervisor"
         'register the supervisor service'
-        'point the firewall rules at the supervisor'
         'add the Start menu shortcut'
+        'enroll this machine with RPA Control'
       )
       foreach ($step in $script:SignInSteps) { $plan.Steps | Should -Not -Contain $step }
     }
 
-    It 'turns Remote Desktop on only when it is off, and points no firewall rule anywhere with -NoFirewall' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts)
+    It 'turns Remote Desktop on only when it is off' {
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters) -Facts (New-TestFacts)
       $plan.Steps | Should -Not -Contain 'turn on Remote Desktop'
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; NoFirewall = $true; AllowFrom = @() }) -Facts (New-TestFacts @{ RemoteDesktopDenied = $true })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters) -Facts (New-TestFacts @{ RemoteDesktopDenied = $true })
       $plan.Refusals.Count | Should -Be 0
-      @($plan.Steps | Where-Object { $script:UnattendedSteps -contains $_ }) | Should -BeExactly $script:UnattendedSteps[0..3]
+      @($plan.Steps | Where-Object { $script:UnattendedSteps -contains $_ }) | Should -BeExactly $script:UnattendedSteps
+    }
+
+    # The RPA Supervisor listens on no address: it signs the bot user in only for the runs RPA Control sends.
+    It 'refuses -Unattended without -ControlUrl before anything changes: <Why>' -ForEach @(
+      @{ Why = 'a first install'; Upgrade = $false; Parameters = @{ Unattended = $true; UnattendedGiven = $true } }
+      @{ Why = 'a first install with the user''s password'; Upgrade = $false; Parameters = @{ Unattended = $true; UnattendedGiven = $true; UserPassword = 'password'; WithBrowser = $false } }
+      @{ Why = 'an upgrade of an unattended install that does not dial out'; Upgrade = $true; Parameters = @{ AllowFrom = @(); WithBrowser = $false } }
+    ) {
+      $change = @{}
+      foreach ($key in $Parameters.Keys) { $change[$key] = $Parameters[$key] }
+      if ($change.UserPassword) { $change.UserPassword = New-TestPassword }
+      $facts = New-TestFacts
+      if ($Upgrade) { $facts = New-UnattendedFacts @{ InstalledBrowser = $false; InstalledBrowserPort = $null } }
+      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters $change) -Facts $facts
+      $plan.Refusals | Should -BeExactly @($script:NeedsControl)
+      $plan.Unattended | Should -BeTrue
+      $plan.Outbound | Should -BeFalse
+      $plan.Steps.Count | Should -Be 0
     }
 
     It 'every step it lists is a step the installer has' {
       $plans = @(
-        (Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ RemoteDesktopDenied = $true }))
-        (Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-UnattendedFacts))
+        (Get-RpaInstallPlan -Parameters (New-UnattendedParameters) -Facts (New-TestFacts @{ RemoteDesktopDenied = $true }))
+        (Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters) -Facts (New-OutboundFacts))
         (Get-RpaInstallPlan -Parameters (New-TestParameters @{ UnattendedGiven = $true }) -Facts (New-UnattendedFacts))
       )
       $known = InModuleScope RpaInstall { $script:KnownSteps }
-      foreach ($plan in $plans) { foreach ($step in $plan.Steps) { $known | Should -Contain $step } }
+      foreach ($plan in $plans) {
+        $plan.Refusals | Should -BeNullOrEmpty
+        foreach ($step in $plan.Steps) { $known | Should -Contain $step }
+      }
     }
 
     It 'refuses -Unattended with -AutoSignIn before anything changes' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; AutoSignIn = $true }) -Facts (New-TestFacts)
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ AutoSignIn = $true }) -Facts (New-TestFacts)
       $plan.Refusals | Should -BeExactly @('-Unattended and -AutoSignIn cannot be used together: -AutoSignIn keeps the bot user signed in, -Unattended signs it in only for the runs. Choose one.')
       $plan.Steps.Count | Should -Be 0
     }
 
     It 'refuses -Unattended on a desktop edition of Windows, and says that it was not tested there' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ IsServer = $false })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters) -Facts (New-TestFacts @{ IsServer = $false })
       $plan.Refusals | Should -BeExactly @('-Unattended is for Windows Server 2019 or later. It was not tested on Windows 10 or 11, so the installer does not set it up there. Install without -Unattended, and have the bot user signed in (-AutoSignIn, or by hand).')
       $plan.Steps.Count | Should -Be 0
       # Without -Unattended a desktop edition is fine.
@@ -1414,7 +1455,7 @@ Describe 'Get-RpaInstallPlan' {
     }
 
     It 'takes a domain user that exists: it creates no user and grants only Remote Desktop, the tasks and the data directory' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; User = 'CORP\bot'; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true; User = 'CORP\bot'; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true })
       $plan.Refusals | Should -BeNullOrEmpty
       $plan.Steps | Should -Not -Contain 'create user'
       # Remote Desktop is on in these facts, so 'turn on Remote Desktop' is not among them.
@@ -1426,31 +1467,31 @@ Describe 'Get-RpaInstallPlan' {
     }
 
     It 'needs the password of a domain user, and says how to store the next one' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; User = 'CORP\bot' }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true; User = 'CORP\bot' }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true })
       $plan.Refusals | Should -BeExactly @("-Unattended for the domain user CORP\bot needs its password, which the RPA Supervisor signs CORP\bot in with: -UserPassword (Read-Host 'Password of CORP\bot' -AsSecureString). When your directory changes it, store the new one with rpa set-password.")
       $plan.Steps.Count | Should -Be 0
     }
 
     It 'refuses a domain user that is an administrator, as any other' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; User = 'CORP\bot'; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true; UserIsAdmin = $true })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true; User = 'CORP\bot'; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true; UserIsAdmin = $true })
       $plan.Refusals | Should -BeExactly @('CORP\bot is an administrator. The bot user must be a standard user.')
     }
 
     It 'refuses it over an install that turned automatic sign-in on for another user' {
       $facts = New-InstalledFacts @{ InstalledAutoSignInUser = 'rpa-runner'; InstalledAutoSignInForUser = $false; InstalledForUser = $false; UserExists = $true }
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ User = 'bot2'; Unattended = $true; UserPassword = New-TestPassword }) -Facts $facts
-      $plan.Refusals | Should -BeExactly @('Automatic sign-in is set up for rpa-runner. Uninstall with -RemoveData first, then install for bot2.')
+      $plan.Refusals | Should -Contain 'Automatic sign-in is set up for rpa-runner. Uninstall with -RemoveData first, then install for bot2.'
       $plan.Steps.Count | Should -Be 0
     }
 
     It 'makes a random password for a user it creates, and needs -UserPassword for an existing user' {
-      (Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts)).Refusals.Count | Should -Be 0
+      (Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true }) -Facts (New-TestFacts)).Refusals.Count | Should -Be 0
 
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ UserExists = $true })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ UserExists = $true })
       $plan.Refusals | Should -BeExactly @('-Unattended for the existing user rpa-runner needs -UserPassword: the RPA Supervisor signs rpa-runner in with it. A password the installer generated earlier is not known to anyone: set a new password for rpa-runner and pass it, or remove rpa-runner so the installer creates it again. A new password makes what the programs of rpa-runner protected with the old one unreadable (the entries of an authenticator application, the certificate of the runner), so where such data exists a new bot user (-User) is the safer way. After a new password the runner cannot read its certificate: remove it and put the new fingerprint into the n8n credential (docs/install/windows.md, section 10).')
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserExists = $true; UserPasswordWrong = $true })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserExists = $true; UserPasswordWrong = $true })
       $plan.Refusals | Should -BeExactly @('The password given for rpa-runner is not correct.')
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserExists = $true })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserExists = $true })
       $plan.Refusals.Count | Should -Be 0
       $plan.Steps | Should -Contain "store the bot user's password for the supervisor"
     }
@@ -1464,15 +1505,15 @@ Describe 'Get-RpaInstallPlan' {
         DataFiles = @{ 'policy.json' = New-PathState 'ours'; 'token' = New-PathState 'ours'; 'browser-token' = New-PathState 'missing' }
         SupervisorDirState = New-PathState 'ours'
       }
-      $text = 'rpa-runner was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it, and the password the installer generated is not known to anyone, so this install cannot sign rpa-runner in unattended. Either set a new password for rpa-runner and run this again with -Unattended -UserPassword <that password> (the runner then cannot read its certificate: remove it and put the new fingerprint into the n8n credential, docs/install/windows.md, section 10); or run Uninstall-Rpa.ps1 -RemoveData, remove rpa-runner and install again, which makes new tokens and Connection Lines. To have a person sign rpa-runner in instead, add -Unattended:$false.'
-      foreach ($change in @(@{ WithBrowser = $false }, @{ WithBrowser = $false; Force = $true }, @{ WithBrowser = $false; Unattended = $true; UnattendedGiven = $true })) {
-        $plan = Get-RpaInstallPlan -Parameters (New-TestParameters $change) -Facts $afterUninstall
+      $text = 'rpa-runner was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it, and the password the installer generated is not known to anyone, so this install cannot sign rpa-runner in unattended. Either set a new password for rpa-runner and run this again with -ControlUrl, the enrollment token and -Unattended -UserPassword <that password> (the runner then cannot read its certificate: remove it and put the new fingerprint into the n8n credential, docs/install/windows.md, section 10); or run Uninstall-Rpa.ps1 -RemoveData, remove rpa-runner and install again, which makes new tokens and Connection Lines. To have a person sign rpa-runner in instead, add -Unattended:$false.'
+      foreach ($parameters in @((New-TestParameters @{ WithBrowser = $false }), (New-TestParameters @{ WithBrowser = $false; Force = $true }), (New-UnattendedParameters @{ UnattendedGiven = $true }))) {
+        $plan = Get-RpaInstallPlan -Parameters $parameters -Facts $afterUninstall
         $plan.Refusals | Should -BeExactly @($text)
         $plan.Steps.Count | Should -Be 0
-        $plan.Unattended | Should -Be ([bool]$change.Unattended)
+        $plan.Unattended | Should -Be ([bool]$parameters.Unattended)
       }
       # The ways out it names: a new password, or the signed-in mode asked for in so many words.
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ WithBrowser = $false; Unattended = $true; UnattendedGiven = $true; UserPassword = New-TestPassword }) -Facts $afterUninstall
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ UnattendedGiven = $true; UserPassword = New-TestPassword }) -Facts $afterUninstall
       $plan.Refusals.Count | Should -Be 0
       $plan.Unattended | Should -BeTrue
       $plan.Steps | Should -Contain "store the bot user's password for the supervisor"
@@ -1489,7 +1530,7 @@ Describe 'Get-RpaInstallPlan' {
       $plan.Refusals.Count | Should -Be 0
       $plan.Unattended | Should -BeFalse
       # Under the MSI (msiexec /x ran the uninstaller), the same stop names the MSI's properties: BOTPASSWORD above all.
-      $msi = @{ WithBrowser = $false; Unattended = $true; UnattendedGiven = $true; Force = $true; FromMsi = $true }
+      $msi = @{ WithBrowser = $false; Unattended = $true; UnattendedGiven = $true; Force = $true; FromMsi = $true; AllowFrom = @(); ControlUrl = 'https://rpa.example.com'; EnrollmentTokenFile = 'C:\token.txt' }
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters $msi) -Facts $afterUninstall
       $plan.Refusals | Should -BeExactly @('rpa-runner was the bot user of an unattended install, and the uninstall removed the password stored for it: give the password of rpa-runner as BOTPASSWORD. When the installer made rpa-runner, nobody knows its password: set a new one for rpa-runner on this machine, remove runner-certificate.pfx.bin from the data directory (the runner cannot read it after a new password, and makes a new one), and give that as BOTPASSWORD.')
       $plan.Steps.Count | Should -Be 0
@@ -1506,42 +1547,42 @@ Describe 'Get-RpaInstallPlan' {
     }
 
     It 'on an upgrade of an unattended install keeps the stored password unless -UserPassword is given' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-UnattendedFacts)
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true }) -Facts (New-OutboundFacts)
       $plan.Refusals.Count | Should -Be 0
-      @($plan.Steps | Where-Object { $script:UnattendedSteps -contains $_ }) | Should -BeExactly @($script:UnattendedSteps[0], $script:UnattendedSteps[3], $script:UnattendedSteps[4])
+      @($plan.Steps | Where-Object { $script:UnattendedSteps -contains $_ }) | Should -BeExactly @($script:UnattendedSteps[0], $script:UnattendedSteps[3])
       $plan.Steps[-1] | Should -BeExactly 'start tasks'
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-UnattendedFacts)
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-OutboundFacts)
       $plan.Steps | Should -Contain "store the bot user's password for the supervisor"
       # A failed run before took the stored password away again: it is not kept.
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-UnattendedFacts @{ InstalledSupervisorSecret = $false })
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true }) -Facts (New-OutboundFacts @{ InstalledSupervisorSecret = $false })
       $plan.Refusals | Should -BeExactly @('-Unattended for the existing user rpa-runner needs -UserPassword: the RPA Supervisor signs rpa-runner in with it. A password the installer generated earlier is not known to anyone: set a new password for rpa-runner and pass it, or remove rpa-runner so the installer creates it again. A new password makes what the programs of rpa-runner protected with the old one unreadable (the entries of an authenticator application, the certificate of the runner), so where such data exists a new bot user (-User) is the safer way. After a new password the runner cannot read its certificate: remove it and put the new fingerprint into the n8n credential (docs/install/windows.md, section 10).')
     }
 
     It 'refuses -IdleSeconds without -Unattended' {
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ UserPassword = New-TestPassword; IdleSeconds = 60; IdleSecondsGiven = $true }) -Facts (New-TestFacts)
       $plan.Refusals | Should -BeExactly @('-IdleSeconds is for -Unattended only.')
-      (Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; IdleSeconds = 60; IdleSecondsGiven = $true }) -Facts (New-TestFacts)).Refusals.Count | Should -Be 0
+      (Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true; IdleSeconds = 60; IdleSecondsGiven = $true }) -Facts (New-TestFacts)).Refusals.Count | Should -Be 0
     }
 
     It 'an upgrade without -Unattended over an unattended install stays unattended and keeps idleSeconds' {
-      $facts = New-UnattendedFacts @{ InstalledIdleSeconds = 60 }
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts $facts
+      $facts = New-OutboundFacts @{ InstalledIdleSeconds = 60 }
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters) -Facts $facts
       $plan.Refusals.Count | Should -Be 0
       $plan.Unattended | Should -BeTrue
       $plan.IdleSeconds | Should -Be 60
       $plan.Steps | Should -Not -Contain 'put back what -Unattended changed'
       # The stored password is kept, as with -Unattended and no -UserPassword; nothing is asked again.
-      @($plan.Steps | Where-Object { $script:UnattendedSteps -contains $_ }) | Should -BeExactly @($script:UnattendedSteps[0], $script:UnattendedSteps[3], $script:UnattendedSteps[4])
+      @($plan.Steps | Where-Object { $script:UnattendedSteps -contains $_ }) | Should -BeExactly @($script:UnattendedSteps[0], $script:UnattendedSteps[3])
       @($plan.Notice).Count | Should -Be 0
       # -IdleSeconds given: that one.
-      (Get-RpaInstallPlan -Parameters (New-TestParameters @{ IdleSeconds = 30; IdleSecondsGiven = $true }) -Facts $facts).IdleSeconds | Should -Be 30
+      (Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ IdleSeconds = 30; IdleSecondsGiven = $true }) -Facts $facts).IdleSeconds | Should -Be 30
       # A first install takes the parameter's value (15 by default).
-      (Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts)).IdleSeconds | Should -Be 15
+      (Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true }) -Facts (New-TestFacts)).IdleSeconds | Should -Be 15
     }
 
-    It 'refuses -AutoSignIn over an unattended install, and says that -Unattended:$false -AutoSignIn goes back' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ AutoSignIn = $true; UserPassword = New-TestPassword }) -Facts (New-UnattendedFacts)
-      $plan.Refusals | Should -BeExactly @('This install was made with -Unattended, which an upgrade keeps. To use -AutoSignIn instead, run the installer with -Unattended:$false -AutoSignIn.')
+    It 'refuses -AutoSignIn over an unattended install that dials out, and says how to have a signed-in bot user' {
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ AutoSignIn = $true; UserPassword = New-TestPassword }) -Facts (New-OutboundFacts)
+      $plan.Refusals | Should -BeExactly @('This machine dials out to RPA Control, which runs it unattended, and an upgrade keeps that. Leave out -AutoSignIn. For a bot user that stays signed in, remove RPA with Uninstall-Rpa.ps1 and install it again without -ControlUrl.')
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ AutoSignIn = $true; UserPassword = New-TestPassword; UnattendedGiven = $true }) -Facts (New-UnattendedFacts)
       $plan.Refusals.Count | Should -Be 0
       $plan.Steps | Should -Contain 'put back what -Unattended changed'
@@ -1561,56 +1602,43 @@ Describe 'Get-RpaInstallPlan' {
       (Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-UnattendedFacts @{ InstalledMode = 'signedIn' })).Steps | Should -Contain 'put back what -Unattended changed'
     }
 
-    It 'refuses a port that is too high for the port behind the supervisor, two ports that would meet, and an inner port in use' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; RunnerPort = 60000 }) -Facts (New-TestFacts)
-      $plan.Refusals | Should -BeExactly @('-RunnerPort 60000 is too high for -Unattended: the runner then listens on port 60000 + 10000 on 127.0.0.1, so the highest is 55535.')
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; BrowserPort = 55536 }) -Facts (New-TestFacts)
-      $plan.Refusals | Should -BeExactly @('-BrowserPort 55536 is too high for -Unattended: the browser then listens on port 55536 + 10000 on 127.0.0.1, so the highest is 55535.')
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; RunnerPort = 8000; BrowserPort = 18000 }) -Facts (New-TestFacts)
-      $plan.Refusals | Should -BeExactly @('-RunnerPort 8000 and -BrowserPort 18000 do not work together with -Unattended: the runner and the browser then also listen on 18000 and 28000, and all four ports must differ.')
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ PortsInUse = @{ 18765 = 'httpd' } })
-      $plan.Refusals | Should -BeExactly @('Port 18765 is in use by httpd. With -Unattended the runner and the browser listen on their port + 10000 on 127.0.0.1; choose another -RunnerPort or -BrowserPort.')
-      # The installed runner and browser hold those ports on an upgrade of an unattended install.
-      (Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-UnattendedFacts @{ PortsInUse = @{ 18765 = 'RpaRunner'; 13000 = 'node' } })).Refusals.Count | Should -Be 0
-    }
-
     It 'refuses a supervisor folder that is a link or that someone other than Administrators or SYSTEM owns' {
       $folder = "$($script:DataDir)\supervisor"
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ SupervisorDirState = New-PathState 'link' })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ SupervisorDirState = New-PathState 'link' })
       $plan.Refusals | Should -BeExactly @("$folder is a link or junction. Remove it and run the installer again.")
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ SupervisorDirState = New-PathState 'theirs' })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ SupervisorDirState = New-PathState 'theirs' })
       $plan.Refusals | Should -BeExactly @("$folder exists and is owned by BOT-PC\mallory. Check what is in it, remove it, and run the installer again.")
       # Without -Unattended the folder is not used.
       (Get-RpaInstallPlan -Parameters (New-TestParameters @{ UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ SupervisorDirState = New-PathState 'theirs' })).Refusals.Count | Should -Be 0
     }
 
     It 'refuses it while the Remote Desktop service is disabled, before anything changes' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ RemoteDesktopServiceDisabled = $true })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ RemoteDesktopServiceDisabled = $true })
       $plan.Refusals | Should -BeExactly @('-Unattended needs the Remote Desktop service (TermService), which is disabled on this machine: set it to start (Set-Service TermService -StartupType Manual) and run the installer again.')
       $plan.Steps.Count | Should -Be 0
       (Get-RpaInstallPlan -Parameters (New-TestParameters @{ UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ RemoteDesktopServiceDisabled = $true })).Refusals.Count | Should -Be 0
     }
 
     It 'refuses it when Remote Desktop listens on another port than 3389' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ RemoteDesktopPort = 3390 })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ RemoteDesktopPort = 3390 })
       $plan.Refusals | Should -BeExactly @('-Unattended needs Remote Desktop on port 3389, where the RPA Supervisor connects, and this machine sets it to port 3390 (PortNumber of RDP-Tcp).')
-      (Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ RemoteDesktopPort = 3389 })).Refusals.Count | Should -Be 0
+      (Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ RemoteDesktopPort = 3389 })).Refusals.Count | Should -Be 0
     }
 
     It "warns that an expiring password stops the supervisor's sign-ins" {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserExists = $true; UserPasswordExpires = $true })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserExists = $true; UserPasswordExpires = $true })
       $plan.Warnings | Should -BeExactly @("rpa-runner's password expires; when it does, the RPA Supervisor cannot sign rpa-runner in until the new one is stored with rpa set-password.")
     }
 
     It 'shows what it changes before anything changes, the first time only, and never the password' {
       $password = New-MadeUpPassword
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; UserPassword = $password.Secure }) -Facts (New-TestFacts @{ UserExists = $true; RemoteDesktopDenied = $true })
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true; UserPassword = $password.Secure }) -Facts (New-TestFacts @{ UserExists = $true; RemoteDesktopDenied = $true })
       $plan.Notice | Should -BeExactly @(
         '-Unattended changes how this machine works:'
-        '  - The service RPA Supervisor (RpaSupervisor.exe, running as SYSTEM, started with Windows) listens on port 8765 and 3000.'
-        '    When n8n connects, it signs rpa-runner in through a Remote Desktop connection from this machine to itself,'
-        '    and signs it out again 15 s after the last connection. The runner and the browser listen on 127.0.0.1 only,'
-        '    at port 18765 and 13000.'
+        '  - The service RPA Supervisor (RpaSupervisor.exe, running as SYSTEM, started with Windows) dials out to RPA Control'
+        '    at https://rpa.example.com. For each run RPA Control sends, it signs rpa-runner in through a Remote Desktop'
+        '    connection from this machine to itself, and signs it out again 15 s after the run. No inbound firewall rule'
+        '    is made, and nothing on this machine listens on the network for RPA: the runner listens on 127.0.0.1 only.'
         '  - rpa-runner is added to the group Remote Desktop Users, unless it is a member already.'
         '  - Remote Desktop is turned on (it is off now). The installer turns on no firewall rule for Remote Desktop: the RPA'
         '    Supervisor connects from this machine to itself. Where a firewall rule that is on already, or a firewall that'
@@ -1618,15 +1646,13 @@ Describe 'Get-RpaInstallPlan' {
         '    Uninstall-Rpa.ps1 turns it off again.'
         '  - The password of rpa-runner is stored on this machine for the RPA Supervisor. An administrator of this machine'
         '    can read it.'
-        '  - The firewall rules for port 8765 and 3000 let connections in to the RPA Supervisor instead of the runner and the'
-        '    browser.'
         '  - While someone is signed in as rpa-runner, at the console or over Remote Desktop, runs are refused.'
         '  Uninstall-Rpa.ps1 puts these settings back to what they were.'
       )
       ($plan.Notice -join "`n").Contains($password.Text) | Should -BeFalse
       ($plan.Steps -join "`n").Contains($password.Text) | Should -BeFalse
       # An upgrade of an unattended install has said it all before; a signed-in install says nothing of it.
-      @((Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-UnattendedFacts)).Notice).Count | Should -Be 0
+      @((Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true }) -Facts (New-OutboundFacts)).Notice).Count | Should -Be 0
       @((Get-RpaInstallPlan -Parameters (New-TestParameters @{ UserPassword = New-TestPassword }) -Facts (New-TestFacts)).Notice).Count | Should -Be 0
     }
 
@@ -1638,19 +1664,26 @@ Describe 'Get-RpaInstallPlan' {
           foreach ($key in $Change.Keys) { $facts[$key] = $Change[$key] }
           $facts
         }
+        # The same install recorded as one that dials out to RPA Control, without the browser: -Unattended is taken only on
+        # such a machine.
+        function New-OutboundAutoSignInFacts([hashtable]$Change = @{}) {
+          $facts = New-AutoSignInFacts @{
+            InstalledConnection = 'outbound'; InstalledBrowser = $false; InstalledBrowserPort = $null; InstalledAllowFrom = @('none')
+            DataFiles = @{ 'policy.json' = New-PathState 'ours'; 'token' = New-PathState 'ours'; 'browser-token' = New-PathState 'missing' }
+          }
+          foreach ($key in $Change.Keys) { $facts[$key] = $Change[$key] }
+          $facts
+        }
       }
 
       It 'keeps the password stored for automatic sign-in, turns automatic sign-in off and signs the bot user out, in this order' {
-        $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-AutoSignInFacts)
+        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true }) -Facts (New-OutboundAutoSignInFacts)
         $plan.Refusals.Count | Should -Be 0
         $plan.Steps | Should -BeExactly @(
           'stop running services'
           'copy program files'
           'protect the data directory'
-          'add the runner firewall rule'
-          'add the browser firewall rule'
           'register the runner task'
-          'register the browser task'
           'write install.json'
           'keep the automatic sign-in password for the supervisor'
           'turn off automatic sign-in'
@@ -1658,7 +1691,6 @@ Describe 'Get-RpaInstallPlan' {
           'turn on Remote Desktop'
           'sign the bot user out'
           'register the supervisor service'
-          'point the firewall rules at the supervisor'
           'add the Start menu shortcut'
           'start tasks'
         )
@@ -1667,13 +1699,19 @@ Describe 'Get-RpaInstallPlan' {
         foreach ($step in $plan.Steps) { $known | Should -Contain $step }
       }
 
+      It 'is refused on an install that does not dial out to RPA Control' {
+        $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-AutoSignInFacts)
+        $plan.Refusals | Should -BeExactly @($script:NeedsControl)
+        $plan.Steps.Count | Should -Be 0
+      }
+
       It 'with -UserPassword stores the given password, and still turns automatic sign-in off' {
-        $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-AutoSignInFacts @{ AutoSignInPassword = $null })
+        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-OutboundAutoSignInFacts @{ AutoSignInPassword = $null })
         $plan.Refusals.Count | Should -Be 0
-        $plan.Steps[8..9] | Should -BeExactly @("store the bot user's password for the supervisor", 'turn off automatic sign-in')
+        $plan.Steps[5..6] | Should -BeExactly @("store the bot user's password for the supervisor", 'turn off automatic sign-in')
         $plan.Steps | Should -Not -Contain 'keep the automatic sign-in password for the supervisor'
         $plan.Steps | Should -Contain 'sign the bot user out'
-        $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-AutoSignInFacts @{ UserPasswordWrong = $true })
+        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-OutboundAutoSignInFacts @{ UserPasswordWrong = $true })
         $plan.Refusals | Should -BeExactly @('The password given for rpa-runner is not correct.')
       }
 
@@ -1681,25 +1719,25 @@ Describe 'Get-RpaInstallPlan' {
         @{ Why = 'missing or empty'; State = 'missing'; Text = 'Automatic sign-in of rpa-runner has no stored password that the installer can read, so -Unattended cannot keep it. Give the password of rpa-runner with -UserPassword, or install for a new bot user with -User.' }
         @{ Why = 'not accepted'; State = 'wrong'; Text = 'Windows does not accept the password stored for automatic sign-in of rpa-runner any more, so -Unattended cannot keep it. Give the password of rpa-runner with -UserPassword, or install for a new bot user with -User.' }
       ) {
-        $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-AutoSignInFacts @{ AutoSignInPassword = $State })
+        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true }) -Facts (New-OutboundAutoSignInFacts @{ AutoSignInPassword = $State })
         $plan.Refusals | Should -BeExactly @($Text)
         $plan.Steps.Count | Should -Be 0
       }
 
       It 'says that automatic sign-in goes off, that the password stays the same and that the bot user is signed out, and never the password' {
         $password = New-MadeUpPassword
-        $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-AutoSignInFacts)
+        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true }) -Facts (New-OutboundAutoSignInFacts)
         $plan.Notice | Should -Contain '  - Automatic sign-in of rpa-runner is turned off, and the settings -AutoSignIn changed go back to what they were.'
         $plan.Notice | Should -Contain '  - The password of rpa-runner stays the same: the one stored for automatic sign-in is stored for the RPA Supervisor'
         $plan.Notice | Should -Contain '    instead, so no program of rpa-runner loses data it protects with that password.'
         $plan.Notice | Should -Contain '  - rpa-runner is signed out now (every session of rpa-runner), so that the RPA Supervisor can sign it in for each run.'
         ($plan.Notice -join "`n") | Should -Not -Match 'An administrator of this machine'
-        $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; UserPassword = $password.Secure }) -Facts (New-AutoSignInFacts)
+        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true; UserPassword = $password.Secure }) -Facts (New-OutboundAutoSignInFacts)
         (($plan.Notice + $plan.Steps + $plan.Refusals + $plan.Warnings) -join "`n").Contains($password.Text) | Should -BeFalse
       }
 
       It 'a move from automatic sign-in without -Force shows its notice and question while the runner runs' {
-        $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-AutoSignInFacts @{ RunnerRunning = $true })
+        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true }) -Facts (New-OutboundAutoSignInFacts @{ RunnerRunning = $true })
         $plan.Refusals.Count | Should -Be 0
         $plan.Warnings | Should -Contain 'The runner is running; a run in progress will fail.'
         @($plan.Notice).Count | Should -BeGreaterThan 0
@@ -1772,12 +1810,6 @@ Describe 'Get-RpaInstallPlan' {
         (($plan.Notice + $plan.Steps + $plan.Refusals + $plan.Warnings) -join "`n").Contains($password.Text) | Should -BeFalse
       }
     }
-
-    It 'with -NoBrowser names only the runner port' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; NoBrowser = $true; WithBrowser = $false }) -Facts (New-TestFacts)
-      $plan.Notice[1] | Should -BeExactly '  - The service RPA Supervisor (RpaSupervisor.exe, running as SYSTEM, started with Windows) listens on port 8765.'
-      $plan.Notice[3] | Should -BeExactly '    and signs it out again 15 s after the last connection. The runner listens on 127.0.0.1 only, at port 18765.'
-    }
   }
 
   # -ControlUrl: the machine dials out to RPA Control, which carries n8n's runs to it. On a new Windows Server machine
@@ -1826,7 +1858,7 @@ Describe 'Get-RpaInstallPlan' {
         '  - The service RPA Supervisor (RpaSupervisor.exe, running as SYSTEM, started with Windows) dials out to RPA Control'
         '    at https://rpa.example.com. For each run RPA Control sends, it signs rpa-runner in through a Remote Desktop'
         '    connection from this machine to itself, and signs it out again 15 s after the run. No inbound firewall rule'
-        '    is made, and the runner listens on 127.0.0.1 only: nothing on the network reaches it.'
+        '    is made, and nothing on this machine listens on the network for RPA: the runner listens on 127.0.0.1 only.'
       )
       ($plan.Notice -join "`n") | Should -Not -Match 'listens on port|When n8n connects|firewall rule for port'
     }
@@ -1836,26 +1868,44 @@ Describe 'Get-RpaInstallPlan' {
       @{ Why = '-AllowFromAnyAddress'; Change = @{ AllowFromAnyAddress = $true; IncludePublicNetwork = $true }; Upgrade = $false; Expected = '-AllowFrom, -AllowFromAnyAddress and -IncludePublicNetwork let n8n in through the firewall, and a machine that dials out to RPA Control needs no inbound port. Leave them out.' }
       @{ Why = 'no enrollment token'; Change = @{ EnrollmentTokenFile = $null }; Upgrade = $false; Expected = "-ControlUrl needs the enrollment token RPA Control made for this machine: -EnrollmentTokenFile <file>, or -EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString)." }
       @{ Why = 'the token given twice'; Change = @{ EnrollmentToken = (New-Object Security.SecureString) }; Upgrade = $false; Expected = 'Give the enrollment token one way: -EnrollmentTokenFile or -EnrollmentToken.' }
-      @{ Why = 'a token without -ControlUrl'; Change = @{ ControlUrl = $null; AllowFrom = @('10.0.0.5') }; Upgrade = $false; Expected = '-EnrollmentToken and -EnrollmentTokenFile go with -ControlUrl, the address of RPA Control.' }
+      @{ Why = 'a token without -ControlUrl'; Change = @{ ControlUrl = $null; AllowFrom = @('10.0.0.5'); AutoSignIn = $true }; Upgrade = $false; Expected = '-EnrollmentToken and -EnrollmentTokenFile go with -ControlUrl, the address of RPA Control.' }
       @{ Why = 'an address that is not https'; Change = @{ ControlUrl = 'http://rpa.example.com' }; Upgrade = $false; Expected = "-ControlUrl http://rpa.example.com is not RPA Control's address. Give its https address, such as https://rpa.example.com." }
       @{ Why = 'an address with a path'; Change = @{ ControlUrl = 'https://rpa.example.com/v1/enroll' }; Upgrade = $false; Expected = "-ControlUrl https://rpa.example.com/v1/enroll is not RPA Control's address. Give its https address, such as https://rpa.example.com." }
       @{ Why = 'http to this machine itself'; Change = @{ ControlUrl = 'http://127.0.0.1:8090' }; Upgrade = $false; Expected = "-ControlUrl http://127.0.0.1:8090 is not RPA Control's address. Give its https address, such as https://rpa.example.com." }
       @{ Why = 'http to localhost'; Change = @{ ControlUrl = 'http://localhost:8090' }; Upgrade = $false; Expected = "-ControlUrl http://localhost:8090 is not RPA Control's address. Give its https address, such as https://rpa.example.com." }
-      @{ Why = '-Name without -ControlUrl'; Change = @{ ControlUrl = $null; EnrollmentTokenFile = $null; AllowFrom = @('10.0.0.5'); Name = 'BOTPC-01' }; Upgrade = $false; Expected = "-Name is this machine's name at RPA Control and goes with -ControlUrl." }
+      @{ Why = '-Name without -ControlUrl'; Change = @{ ControlUrl = $null; EnrollmentTokenFile = $null; AllowFrom = @('10.0.0.5'); AutoSignIn = $true; Name = 'BOTPC-01' }; Upgrade = $false; Expected = "-Name is this machine's name at RPA Control and goes with -ControlUrl." }
       @{ Why = 'a name RPA Control does not take'; Change = @{ Name = '-botpc 01' }; Upgrade = $false; Expected = '-Name -botpc 01 is not a machine name RPA Control takes: 1 to 63 of A-Z a-z 0-9 . _ - that start with a letter or a digit.' }
       @{ Why = 'a person signing the bot user in'; Change = @{ Unattended = $false; UnattendedGiven = $true; UserPassword = (New-Object Security.SecureString) }; Upgrade = $false; Expected = 'A machine that dials out to RPA Control runs unattended (-Unattended, Windows Server 2019 or later): the RPA Supervisor holds the connection and signs the bot user in for each run.' }
       @{ Why = '-WithBrowser'; Change = @{ WithBrowser = $true }; Upgrade = $false; Expected = '-WithBrowser is for a machine n8n connects to: through RPA Control n8n reaches the runner only. Leave out -WithBrowser.' }
-      @{ Why = 'an install that is there'; Change = @{}; Upgrade = $true; Expected = 'RPA is installed on this machine already, and an upgrade keeps how n8n reaches it. To have it dial out to RPA Control, run rpa enroll -ControlUrl https://rpa.example.com (rpa.cmd in the install folder; it reads the token from its input).' }
+      @{ Why = 'an install that is there'; Change = @{}; Upgrade = $true; Expected = 'RPA is installed on this machine already, and n8n connects to it directly. An upgrade keeps that. To have this machine dial out to RPA Control, remove RPA with Uninstall-Rpa.ps1 and install it again with -ControlUrl and the enrollment token.' }
       @{ Why = 'an install that dials out already, with -ControlUrl and a route'; Change = @{ Proxy = 'http://proxy.example.com:3128' }; Upgrade = $true; Outbound = $true; Expected = 'This machine is enrolled with RPA Control already, and an upgrade keeps its enrollment and its route. Upgrade it without -ControlUrl, the enrollment token, -Name, -Proxy, its credentials and -ControlCa; to change how it reaches RPA Control, run rpa set-route (rpa.cmd in the install folder), which needs no token.' }
       # The refusal that applies comes alone: nothing asks for a token these do not take.
       @{ Why = 'an install that dials out already, with -ControlUrl and -ControlCa and no token'; Change = @{ EnrollmentTokenFile = $null; ControlCa = 'C:\ca.pem' }; Upgrade = $true; Outbound = $true; Expected = 'This machine is enrolled with RPA Control already, and an upgrade keeps its enrollment and its route. Upgrade it without -ControlUrl, the enrollment token, -Name, -Proxy, its credentials and -ControlCa; to change how it reaches RPA Control, run rpa set-route (rpa.cmd in the install folder), which needs no token.' }
-      @{ Why = 'an install that is there, with -ControlUrl and no token'; Change = @{ EnrollmentTokenFile = $null }; Upgrade = $true; Expected = 'RPA is installed on this machine already, and an upgrade keeps how n8n reaches it. To have it dial out to RPA Control, run rpa enroll -ControlUrl https://rpa.example.com (rpa.cmd in the install folder; it reads the token from its input).' }
+      @{ Why = 'an install that is there, with -ControlUrl and no token'; Change = @{ EnrollmentTokenFile = $null }; Upgrade = $true; Expected = 'RPA is installed on this machine already, and n8n connects to it directly. An upgrade keeps that. To have this machine dial out to RPA Control, remove RPA with Uninstall-Rpa.ps1 and install it again with -ControlUrl and the enrollment token.' }
     ) {
       $facts = New-TestFacts
       if ($Upgrade) { $facts = New-UnattendedFacts @{ InstalledBrowser = $false; InstalledBrowserPort = $null } }
       if ($Outbound) { $facts.InstalledConnection = 'outbound' }
       $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters $Change) -Facts $facts
       $plan.Refusals | Should -BeExactly @($Expected)
+      $plan.Steps.Count | Should -Be 0
+    }
+
+    # The rows above give -AutoSignIn so that only the refusal under test is left. Without a sign-in mode a new user on
+    # Windows Server is refused as well, and that refusal comes first.
+    It 'refuses <Why> and no sign-in mode with both sentences, the sign-in mode first' -ForEach @(
+      @{ Why = 'a token without -ControlUrl'; Change = @{}; Expected = '-EnrollmentToken and -EnrollmentTokenFile go with -ControlUrl, the address of RPA Control.' }
+      @{ Why = '-Name without -ControlUrl'; Change = @{ EnrollmentTokenFile = $null; Name = 'BOTPC-01' }; Expected = "-Name is this machine's name at RPA Control and goes with -ControlUrl." }
+      @{ Why = '-Proxy without -ControlUrl'; Change = @{ EnrollmentTokenFile = $null; Proxy = 'http://proxy.example.com:3128' }; Expected = '-Proxy, -ProxyCredential, -ProxyCredentialFile and -ControlCa go with -ControlUrl, the address of RPA Control.' }
+      @{ Why = '-ControlCa without -ControlUrl'; Change = @{ EnrollmentTokenFile = $null; ControlCa = 'C:\ca.pem' }; Expected = '-Proxy, -ProxyCredential, -ProxyCredentialFile and -ControlCa go with -ControlUrl, the address of RPA Control.' }
+    ) {
+      $Change.ControlUrl = $null
+      $Change.AllowFrom = @('10.0.0.5')
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters $Change) -Facts (New-TestFacts)
+      $plan.Refusals | Should -BeExactly @(
+        'Give -UserPassword for the new user rpa-runner (a person signs it in), or use -AutoSignIn to have a random password stored for automatic sign-in, or give -ControlUrl and the enrollment token for an unattended machine that dials out to RPA Control.'
+        $Expected
+      )
       $plan.Steps.Count | Should -Be 0
     }
 
@@ -1894,8 +1944,8 @@ Describe 'Get-RpaInstallPlan' {
     }
 
     It 'refuses <Why> before anything changes' -ForEach @(
-      @{ Why = '-Proxy without -ControlUrl'; Change = @{ ControlUrl = $null; EnrollmentTokenFile = $null; AllowFrom = @('10.0.0.5'); Proxy = 'http://proxy.example.com:3128' }; Expected = '-Proxy, -ProxyCredential, -ProxyCredentialFile and -ControlCa go with -ControlUrl, the address of RPA Control.' }
-      @{ Why = '-ControlCa without -ControlUrl'; Change = @{ ControlUrl = $null; EnrollmentTokenFile = $null; AllowFrom = @('10.0.0.5'); ControlCa = 'C:\ca.pem' }; Expected = '-Proxy, -ProxyCredential, -ProxyCredentialFile and -ControlCa go with -ControlUrl, the address of RPA Control.' }
+      @{ Why = '-Proxy without -ControlUrl'; Change = @{ ControlUrl = $null; EnrollmentTokenFile = $null; AllowFrom = @('10.0.0.5'); AutoSignIn = $true; Proxy = 'http://proxy.example.com:3128' }; Expected = '-Proxy, -ProxyCredential, -ProxyCredentialFile and -ControlCa go with -ControlUrl, the address of RPA Control.' }
+      @{ Why = '-ControlCa without -ControlUrl'; Change = @{ ControlUrl = $null; EnrollmentTokenFile = $null; AllowFrom = @('10.0.0.5'); AutoSignIn = $true; ControlCa = 'C:\ca.pem' }; Expected = '-Proxy, -ProxyCredential, -ProxyCredentialFile and -ControlCa go with -ControlUrl, the address of RPA Control.' }
       @{ Why = 'a password in -Proxy'; Change = @{ Proxy = 'http://bot:s3cr3t@proxy.example.com:3128' }; Expected = "-Proxy takes the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it: give the credentials with -ProxyCredentialFile or -ProxyCredential." }
       @{ Why = 'a quote in -Proxy'; Change = @{ Proxy = 'http://proxy.example.com:3128" --ca x' }; Expected = "-Proxy takes the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it: give the credentials with -ProxyCredentialFile or -ProxyCredential." }
       @{ Why = 'credentials without -Proxy'; Change = @{ ProxyCredentialFile = 'C:\proxy.txt' }; Expected = '-ProxyCredential and -ProxyCredentialFile go with -Proxy, the proxy they are for.' }
@@ -2001,11 +2051,11 @@ Describe 'Get-RpaInstallPlan' {
     }
 
     It 'an upgrade of a machine that dials out keeps dialing out: no firewall step, no new enrollment, and -AllowFrom is refused' {
-      # A machine rpa enroll switched: its record still names the addresses its rules let in before.
-      $facts = New-UnattendedFacts @{ InstalledConnection = 'outbound'; InstalledBrowser = $false; InstalledBrowserPort = $null }
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ AllowFrom = @(); WithBrowser = $false }) -Facts $facts
+      $facts = New-OutboundFacts
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters) -Facts $facts
       $plan.Refusals | Should -BeNullOrEmpty
       $plan.Outbound | Should -BeTrue
+      $plan.Unattended | Should -BeTrue
       @($plan.Steps | Where-Object { $_ -match 'firewall|enroll' }) | Should -BeNullOrEmpty
       $plan.Steps | Should -Contain 'register the supervisor service'
       (Get-RpaInstallPlan -Parameters (New-TestParameters @{ WithBrowser = $false }) -Facts $facts).Refusals | Should -BeExactly @($script:OpensPort)
@@ -2013,12 +2063,21 @@ Describe 'Get-RpaInstallPlan' {
 
     It 'an upgrade of an install n8n connects to (connection inbound, or none recorded) keeps its rule and enrolls nothing' {
       foreach ($connection in 'inbound', $null) {
-        $facts = New-UnattendedFacts @{ InstalledConnection = $connection; InstalledBrowser = $false; InstalledBrowserPort = $null }
+        $facts = New-InstalledFacts @{ InstalledConnection = $connection; InstalledBrowser = $false; InstalledBrowserPort = $null }
         $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ AllowFrom = @(); WithBrowser = $false }) -Facts $facts
+        $plan.Refusals | Should -BeNullOrEmpty
         $plan.Outbound | Should -BeFalse
         $plan.Steps | Should -Contain 'add the runner firewall rule'
         $plan.Steps | Should -Not -Contain 'enroll this machine with RPA Control'
       }
+    }
+
+    # An install n8n connects to is not switched: it is removed and installed again with -ControlUrl.
+    It 'refuses -ControlUrl on an upgrade of an install n8n connects to, and says to remove it and install again' {
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters) -Facts (New-InstalledFacts @{ InstalledBrowser = $false; InstalledBrowserPort = $null })
+      $plan.Refusals | Should -Contain 'RPA is installed on this machine already, and n8n connects to it directly. An upgrade keeps that. To have this machine dial out to RPA Control, remove RPA with Uninstall-Rpa.ps1 and install it again with -ControlUrl and the enrollment token.'
+      $plan.Steps.Count | Should -Be 0
+      ($plan.Refusals -join "`n") | Should -Not -Match 'rpa enroll'
     }
   }
 }
@@ -3319,8 +3378,6 @@ Describe 'What the uninstaller could not put back' {
     @{ Change = @{ kind = 'secret'; key = 'L$RpaRunnerBotPassword'; name = '' }; Text = "the bot user's password stored for the RPA Supervisor (it is still stored)" }
     @{ Change = @{ kind = 'group'; key = 'S-1-5-32-555'; name = 'S-1-5-21-1-2-3-1001'; value = 'rpa-runner' }; Text = 'the membership of rpa-runner in Remote Desktop Users (it was not a member)' }
     @{ Change = @{ kind = 'service'; key = 'RPA Supervisor'; name = '' }; Text = 'the service RPA Supervisor (it was not there)' }
-    @{ Change = @{ kind = 'firewall'; key = 'RPA-Runner-In'; name = '' }; Text = 'firewall rule RPA-Runner-In (it was for the runner)' }
-    @{ Change = @{ kind = 'firewall'; key = 'RPA-Browser-In'; name = '' }; Text = 'firewall rule RPA-Browser-In (it was for the browser)' }
   ) {
     $record = New-Object psobject -Property $Change
     InModuleScope RpaInstall -Parameters @{ Record = $record } { Get-RpaChangeText $Record } | Should -BeExactly $Text
@@ -3514,49 +3571,39 @@ Describe 'install.json' {
   }
 
   # The names RPA Supervisor reads (desktop/runner/src/Rpa.Supervisor.Core/InstallFile.cs).
-  It 'with -Unattended holds what the RPA Supervisor reads: the mode, the plain user name, the ports behind it, the idle time and where it listens' {
-    $plan = @{ Steps = @('write install.json'); AllowFrom = @('10.0.0.5'); PublicNetwork = $true; Unattended = $true; IdleSeconds = 30 }
-    $record = New-TestRecord $plan $null @{ Unattended = $true; User = '.\rpa-runner' }
-    @($record.Keys) | Should -BeExactly @('version', 'user', 'runnerPort', 'browserPort', 'browser', 'autoSignIn', 'allowFrom', 'publicNetwork', 'mode', 'idleSeconds', 'runnerInnerPort', 'browserInnerPort', 'listenAddresses', 'signInChanges')
+  It 'with -Unattended holds what the RPA Supervisor reads: the mode, the plain user name, the runner port and the idle time, and no browser port' {
+    $plan = @{ Steps = @('write install.json', 'register the supervisor service', 'enroll this machine with RPA Control'); AllowFrom = $null; PublicNetwork = $false; Unattended = $true; IdleSeconds = 30; Outbound = $true; ControlUrl = 'https://rpa.example.com' }
+    $record = New-TestRecord $plan $null @{ Unattended = $true; User = '.\rpa-runner'; NoBrowser = $true; WithBrowser = $false; AllowFrom = @() }
+    @($record.Keys) | Should -BeExactly @('version', 'user', 'runnerPort', 'browserPort', 'browser', 'autoSignIn', 'allowFrom', 'publicNetwork', 'mode', 'idleSeconds', 'signInChanges')
     $record.mode | Should -BeExactly 'unattended'
     $record.user | Should -BeExactly 'rpa-runner'
     $record.idleSeconds | Should -Be 30
-    $record.runnerInnerPort | Should -Be 18765
-    $record.browserInnerPort | Should -Be 13000
-    $json = $record | ConvertTo-Json -Depth 5 | ConvertFrom-Json
-    @($json.listenAddresses) | Should -BeExactly @('0.0.0.0')
-    $json.listenAddresses.GetType().IsArray | Should -BeTrue
+    $record.runnerPort | Should -Be 8765
+    $record.browserPort | Should -BeNullOrEmpty
+    $record.browser | Should -BeFalse
+    # The runner listens at its own port: there is no port behind the RPA Supervisor, which listens on no address.
+    foreach ($field in 'runnerInnerPort', 'browserInnerPort', 'listenAddresses') { $record.Contains($field) | Should -BeFalse -Because $field }
+    # Whatever browser port the parameters hold.
+    (New-TestRecord $plan $null @{ Unattended = $true; NoBrowser = $true; BrowserPort = 3001 }).browserPort | Should -BeNullOrEmpty
   }
 
-  It 'for a machine that dials out to RPA Control holds connection outbound, nothing to let in, and the supervisor on 127.0.0.1 only' {
+  It 'for a machine that dials out to RPA Control holds connection outbound and nothing to let in' {
     $plan = @{ Steps = @('write install.json'); AllowFrom = $null; PublicNetwork = $false; Unattended = $true; IdleSeconds = 15; Outbound = $true; ControlUrl = 'https://rpa.example.com' }
     $record = New-TestRecord $plan $null @{ Unattended = $true; NoBrowser = $true; AllowFrom = @() }
     $record.connection | Should -BeExactly 'outbound'
     $record.allowFrom | Should -BeExactly 'none'
-    $json = $record | ConvertTo-Json -Depth 5 | ConvertFrom-Json
-    @($json.listenAddresses) | Should -BeExactly @('127.0.0.1')
     # An install that enrolls the machine leaves connection out until its enroll step, which sets it: the RPA
-    # Supervisor starts before that step, and must not report the machine as not enrolled meanwhile. It listens on
-    # 127.0.0.1 only all the same.
+    # Supervisor starts before that step, and must not report the machine as not enrolled meanwhile.
     $plan.Steps = @('write install.json', 'register the supervisor service', 'enroll this machine with RPA Control')
     $record = New-TestRecord $plan $null @{ Unattended = $true; NoBrowser = $true; AllowFrom = @() }
     $record.Contains('connection') | Should -BeFalse
     $record.mode | Should -BeExactly 'unattended'
-    @($record.listenAddresses) | Should -BeExactly @('127.0.0.1')
     $record.allowFrom | Should -BeExactly 'none'
-    # An upgrade of a machine rpa enroll switched keeps where its supervisor listens and what its record lets in.
-    $previous = '{ "user": "rpa-runner", "autoSignIn": false, "allowFrom": ["10.0.0.5"], "publicNetwork": true, "mode": "unattended", "connection": "outbound", "listenAddresses": ["0.0.0.0"], "signInChanges": [] }' | ConvertFrom-Json
+    # An upgrade keeps it dialing out.
+    $previous = '{ "user": "rpa-runner", "autoSignIn": false, "allowFrom": "none", "publicNetwork": false, "mode": "unattended", "connection": "outbound", "idleSeconds": 15, "signInChanges": [] }' | ConvertFrom-Json
     $record = New-TestRecord @{ Steps = @(); AllowFrom = $null; PublicNetwork = $false; Unattended = $true; IdleSeconds = 15; Outbound = $true } $previous @{ Unattended = $true; NoBrowser = $true; AllowFrom = @() }
     $record.connection | Should -BeExactly 'outbound'
-    @($record.listenAddresses) | Should -BeExactly @('0.0.0.0')
-    @($record.allowFrom) | Should -BeExactly @('10.0.0.5')
-  }
-
-  It 'with -Unattended -NoBrowser has no browser port, so that the RPA Supervisor passes on the runner port only' {
-    $record = New-TestRecord @{ Steps = @(); AllowFrom = @('10.0.0.5'); PublicNetwork = $true; Unattended = $true; IdleSeconds = 15 } $null @{ Unattended = $true; NoBrowser = $true }
-    $record.browserPort | Should -BeNullOrEmpty
-    $record.Contains('browserInnerPort') | Should -BeFalse
-    $record.runnerInnerPort | Should -Be 18765
+    $record.allowFrom | Should -BeExactly 'none'
   }
 
   It 'records the address n8n reaches this machine at when there is one, keeps it on an upgrade, and has no field without one' {
@@ -3998,13 +4045,13 @@ Describe 'A failed switch to -Unattended' {
       Layout = @{ InstallFile = $file }; Account = @{ Display = 'rpa-runner'; Name = 'rpa-runner' }; Sid = 'S-1-5-21-1-2-3-1001'
       Upgrade = $true; AutoSignInBefore = $false; Before = $before; NewChanges = @($secret); CreatedUser = $false; WroteInstallFile = $true
       Install = [ordered]@{ version = '0.3.0'; user = 'rpa-runner'; runnerPort = 8765; browserPort = $null; browser = $false; autoSignIn = $false; mode = 'unattended'
-        idleSeconds = 15; runnerInnerPort = 18765; listenAddresses = @('0.0.0.0'); signInChanges = @($secret) }
+        idleSeconds = 15; signInChanges = @($secret) }
     }
     $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
     $kept = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
     $kept.mode | Should -BeExactly 'signedIn'
     $kept.browserPort | Should -Be 3000
-    foreach ($field in 'idleSeconds', 'runnerInnerPort', 'browserInnerPort', 'listenAddresses') { $kept.PSObject.Properties.Name | Should -Not -Contain $field }
+    $kept.PSObject.Properties.Name | Should -Not -Contain 'idleSeconds'
     @($kept.signInChanges).Count | Should -Be 0
   }
 
@@ -4013,7 +4060,7 @@ Describe 'A failed switch to -Unattended' {
   It 'a failed switch back to the signed-in mode keeps that mode' {
     Mock -ModuleName RpaInstall Restore-RpaSignInChanges { @() }
     $file = Join-Path $TestDrive 'switch-back.json'
-    $before = '{ "version": "0.2.0", "user": "rpa-runner", "runnerPort": 8765, "browserPort": 3000, "browser": true, "autoSignIn": false, "mode": "unattended", "idleSeconds": 15, "runnerInnerPort": 18765, "browserInnerPort": 13000, "listenAddresses": ["0.0.0.0"], "signInChanges": [] }' | ConvertFrom-Json
+    $before = '{ "version": "0.2.0", "user": "rpa-runner", "runnerPort": 8765, "browserPort": null, "browser": false, "autoSignIn": false, "mode": "unattended", "idleSeconds": 15, "signInChanges": [] }' | ConvertFrom-Json
     $run = @{
       Layout = @{ InstallFile = $file }; Account = @{ Display = 'rpa-runner'; Name = 'rpa-runner' }; Sid = 'S-1-5-21-1-2-3-1001'
       Upgrade = $true; AutoSignInBefore = $false; Before = $before; NewChanges = @(); CreatedUser = $false; WroteInstallFile = $true; UnattendedPutBack = $true
@@ -4022,7 +4069,7 @@ Describe 'A failed switch to -Unattended' {
     $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
     $kept = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
     $kept.mode | Should -BeExactly 'signedIn'
-    foreach ($field in 'idleSeconds', 'runnerInnerPort', 'browserInnerPort', 'listenAddresses') { $kept.PSObject.Properties.Name | Should -Not -Contain $field }
+    $kept.PSObject.Properties.Name | Should -Not -Contain 'idleSeconds'
   }
 }
 
@@ -4069,7 +4116,7 @@ Describe 'Moving an install with automatic sign-in to -Unattended' {
   It 'a failed way back before the supervisor is put back leaves the install unattended, with its records' {
     Mock -ModuleName RpaInstall Restore-RpaSignInChanges { @() }
     $file = Join-Path $TestDrive 'failed-way-back.json'
-    $before = '{ "version": "0.3.0", "user": "rpa-runner", "runnerPort": 8765, "browserPort": 3000, "browser": true, "autoSignIn": false, "mode": "unattended", "idleSeconds": 15, "runnerInnerPort": 18765, "browserInnerPort": 13000, "listenAddresses": ["0.0.0.0"], "signInChanges": [] }' | ConvertFrom-Json
+    $before = '{ "version": "0.3.0", "user": "rpa-runner", "runnerPort": 8765, "browserPort": 3000, "browser": true, "autoSignIn": false, "mode": "unattended", "idleSeconds": 20, "signInChanges": [] }' | ConvertFrom-Json
     $secret = New-Object psobject -Property ([ordered]@{ kind = 'secret'; key = 'L$RpaRunnerBotPassword'; name = '' })
     $autoSecret = New-Object psobject -Property ([ordered]@{ kind = 'secret'; key = 'DefaultPassword'; name = '' })
     $run = @{
@@ -4081,7 +4128,7 @@ Describe 'Moving an install with automatic sign-in to -Unattended' {
     Should -Invoke -ModuleName RpaInstall Restore-RpaSignInChanges -Times 1 -Exactly
     $kept = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
     $kept.mode | Should -BeExactly 'unattended'
-    $kept.runnerInnerPort | Should -Be 18765
+    $kept.idleSeconds | Should -Be 20
     $kept.autoSignIn | Should -BeFalse
     @($kept.signInChanges | ForEach-Object { $_.key }) | Should -BeExactly @('L$RpaRunnerBotPassword')
   }
@@ -4089,7 +4136,7 @@ Describe 'Moving an install with automatic sign-in to -Unattended' {
   It 'a way back that failed while putting back the supervisor keeps automatic sign-in, which is set up by then' {
     Mock -ModuleName RpaInstall Restore-RpaSignInChanges { @() }
     $file = Join-Path $TestDrive 'failed-put-back.json'
-    $before = '{ "version": "0.3.0", "user": "rpa-runner", "autoSignIn": false, "mode": "unattended", "idleSeconds": 15, "runnerInnerPort": 18765, "signInChanges": [] }' | ConvertFrom-Json
+    $before = '{ "version": "0.3.0", "user": "rpa-runner", "autoSignIn": false, "mode": "unattended", "idleSeconds": 15, "signInChanges": [] }' | ConvertFrom-Json
     $service = New-Object psobject -Property ([ordered]@{ kind = 'service'; key = 'RPA Supervisor'; name = '' })
     $autoSecret = New-Object psobject -Property ([ordered]@{ kind = 'secret'; key = 'DefaultPassword'; name = '' })
     $run = @{
@@ -4105,34 +4152,31 @@ Describe 'Moving an install with automatic sign-in to -Unattended' {
     @($kept.signInChanges | ForEach-Object { $_.key }) | Should -BeExactly @('RPA Supervisor', 'DefaultPassword')
   }
 
-  It 'Install-Rpa.ps1 ends with the short commands, and after an unattended install with the connection lines; the log says when its own sign-in ends' {
+  It 'Install-Rpa.ps1 ends with the short commands and no connection line, also after an unattended install; the log says when its own sign-in ends' {
     $source = (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir 'Install-Rpa.ps1')) -replace "`r`n", "`n"
     $closing = $source.Substring($source.IndexOf("Write-Host 'RPA is installed.'"))
-    $closing | Should -Match ([regex]::Escape("& (Join-Path (Join-Path `$layout.InstallDir 'scripts') 'Show-RpaConnection.ps1') -Short -ShowTokens:`$tokens | Out-Host"))
+    $closing | Should -Not -Match 'Show-RpaConnection|Read-RpaYes'
     $layout = @{ InstallDir = 'C:\Program Files\RPA Runner'; DataDir = $script:DataDir; SupervisorDir = "$($script:DataDir)\supervisor" }
-    $parameters = New-TestParameters @{ Unattended = $true; UnattendedGiven = $true }
+    $parameters = New-UnattendedParameters @{ UnattendedGiven = $true }
     $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (New-TestFacts)
-    $ending = Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $layout -Console $true
+    $plan.Refusals | Should -BeNullOrEmpty
+    $ending = Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $layout
     $ending.Details | Should -Contain 'For how the supervisor is doing: & "C:\Program Files\RPA Runner\rpa.cmd" status'
-    $ending.Details | Should -Contain 'The installer signed rpa-runner in once, to check the runner; that session ends by itself 15 s after the check (the idle time).'
+    $ending.Details | Should -Contain 'The installer had rpa-runner signed in once, which makes its profile; that session ends by itself 15 s later (the idle time).'
     # No 110-character command any more.
     $closing | Should -Not -Match 'ExecutionPolicy Bypass -File'
     ((@($ending.Lines) + @($ending.Details)) -join "`n") | Should -Not -Match 'ExecutionPolicy Bypass -File'
   }
 
-  It 'Install-Rpa.ps1 names one token, certificate and line without the browser, and two with it' {
+  It 'Install-Rpa.ps1 names one token and certificate without the browser, and two with it' {
     $layout = @{ InstallDir = 'C:\Program Files\RPA Runner'; DataDir = $script:DataDir; SupervisorDir = "$($script:DataDir)\supervisor" }
     foreach ($with in $false, $true) {
-      $parameters = New-TestParameters @{ WithBrowser = $with }
+      $parameters = New-TestParameters @{ WithBrowser = $with; UserPassword = New-TestPassword }
       $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (New-TestFacts)
-      $details = (Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $layout -Console $true).Details
+      $details = (Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $layout).Details
       if ($with) { $details | Should -Contain "  Data:      $($script:DataDir) (policy.json, the tokens, the certificates, logs)" }
       else { $details | Should -Contain "  Data:      $($script:DataDir) (policy.json, the token, the certificate, logs)" }
     }
-    $source = (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir 'Install-Rpa.ps1')) -replace "`r`n", "`n"
-    $closing = $source.Substring($source.IndexOf("Write-Host 'RPA is installed.'"))
-    $closing | Should -Match ([regex]::Escape("`$shown = 'The connection lines could not be shown'"))
-    $closing | Should -Match ([regex]::Escape("if (-not `$browser) { `$shown = 'The connection line could not be shown' }"))
   }
 
   It 'Install-Rpa.ps1 says after a failed move that the bot user stays signed out until the next start' {
@@ -4168,7 +4212,7 @@ Describe 'Moving an install with automatic sign-in to -Unattended' {
       Layout = @{ InstallFile = $file }; Account = @{ Display = 'rpa-runner'; Name = 'rpa-runner' }; Sid = 'S-1-5-21-1-2-3-1001'; Password = (New-TestPassword)
       Upgrade = $true; AutoSignInBefore = $true; Before = $before; NewChanges = @($supervisor); CreatedUser = $false; WroteInstallFile = $true; AutoSignInTurnedOff = $true
       Install = [ordered]@{ version = '0.3.0'; user = 'rpa-runner'; runnerPort = 8765; browserPort = 3000; browser = $true; autoSignIn = $false; mode = 'unattended'
-        idleSeconds = 15; runnerInnerPort = 18765; browserInnerPort = 13000; listenAddresses = @('0.0.0.0'); signInChanges = @($supervisor) }
+        idleSeconds = 15; signInChanges = @($supervisor) }
     }
     $result = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
     @($result.NotPutBack).Count | Should -Be 0
@@ -4199,15 +4243,13 @@ Describe 'Moving an install with automatic sign-in to -Unattended' {
 Describe 'What -Unattended changed, put back' {
   BeforeAll {
     # The records an install with -Unattended leaves in install.json, in the order its steps make them: the bot user put
-    # into Remote Desktop Users, Remote Desktop turned on (it was off), the password stored, the service, the two rules.
+    # into Remote Desktop Users, Remote Desktop turned on (it was off), the password stored, the service.
     function New-UnattendedChanges {
       @(
         [ordered]@{ kind = 'group'; key = 'S-1-5-32-555'; name = 'S-1-5-21-1-2-3-1001'; value = 'rpa-runner' }
         [ordered]@{ kind = 'registry'; key = 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server'; name = 'fDenyTSConnections'; existed = $true; type = 'REG_DWORD'; value = '1' }
         [ordered]@{ kind = 'secret'; key = 'L$RpaRunnerBotPassword'; name = '' }
         [ordered]@{ kind = 'service'; key = 'RPA Supervisor'; name = '' }
-        [ordered]@{ kind = 'firewall'; key = 'RPA-Runner-In'; name = '' }
-        [ordered]@{ kind = 'firewall'; key = 'RPA-Browser-In'; name = '' }
       ) | ForEach-Object { New-Object psobject -Property $_ }
     }
   }
@@ -4217,8 +4259,6 @@ Describe 'What -Unattended changed, put back' {
     @{ What = "the bot user's stored password"; Change = @{ kind = 'secret'; key = 'L$RpaRunnerBotPassword'; name = '' }; Command = 'Remove-RpaLsaSecret'; Filter = { $Name -eq 'L$RpaRunnerBotPassword' } }
     @{ What = 'the membership in Remote Desktop Users'; Change = @{ kind = 'group'; key = 'S-1-5-32-555'; name = 'S-1-5-21-1-2-3-1001'; value = 'rpa-runner' }; Command = 'Remove-RpaGroupMember'; Filter = { $Group -eq 'S-1-5-32-555' -and $Member -eq 'S-1-5-21-1-2-3-1001' } }
     @{ What = 'Remote Desktop as it was found'; Change = @{ kind = 'registry'; key = 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server'; name = 'fDenyTSConnections'; existed = $true; type = 'REG_DWORD'; value = '1' }; Command = 'Set-RpaRegistryValue'; Filter = { $Name -eq 'fDenyTSConnections' -and $Type -eq 'REG_DWORD' -and $Value -eq '1' } }
-    @{ What = 'the runner firewall rule'; Change = @{ kind = 'firewall'; key = 'RPA-Runner-In'; name = '' }; Command = 'Set-RpaFirewallRuleProgram'; Filter = { $Name -eq 'RPA-Runner-In' -and $Program -like '*runner?RpaRunner.exe' } }
-    @{ What = 'the browser firewall rule'; Change = @{ kind = 'firewall'; key = 'RPA-Browser-In'; name = '' }; Command = 'Set-RpaFirewallRuleProgram'; Filter = { $Name -eq 'RPA-Browser-In' -and $Program -like '*browser?node.exe' } }
   ) {
     Mock -ModuleName RpaInstall $Command { }
     # A folder that Join-Path takes on every platform.
@@ -4239,7 +4279,7 @@ Describe 'What -Unattended changed, put back' {
     $run = @{ Layout = @{ InstallFile = $file }; Install = [ordered]@{ version = '0.0.0'; user = 'rpa-runner'; mode = 'signedIn'; signInChanges = @($other) + @(New-UnattendedChanges) } }
     try {
       InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaUnattended $Run 6>$null }
-      $env:RPA_TEST_ORDER | Should -BeExactly 'firewall:RPA-Browser-In;firewall:RPA-Runner-In;service:RPA Supervisor;secret:L$RpaRunnerBotPassword;registry:HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server;group:S-1-5-32-555;'
+      $env:RPA_TEST_ORDER | Should -BeExactly 'service:RPA Supervisor;secret:L$RpaRunnerBotPassword;registry:HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server;group:S-1-5-32-555;'
     } finally { $env:RPA_TEST_ORDER = $null }
     $kept = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
     @($kept.signInChanges).Count | Should -Be 1
@@ -4278,7 +4318,7 @@ Describe 'What -Unattended changed, put back' {
     Mock -ModuleName RpaInstall Restore-RpaSignInChange { $env:RPA_TEST_ORDER += '{0};' -f $Change.kind }
     try {
       $result = Invoke-RpaUninstall -Plan @{ Refusals = @() } 6>$null
-      $env:RPA_TEST_ORDER | Should -BeExactly 'firewall;firewall;service;secret;registry;group;'
+      $env:RPA_TEST_ORDER | Should -BeExactly 'service;secret;registry;group;'
       # The recorded service is not tried again by its name (one that could not be removed is listed instead); the
       # secret is removed by its name too.
       Should -Invoke -ModuleName RpaInstall Remove-RpaSupervisor -Times 0 -Exactly
@@ -4323,33 +4363,52 @@ Describe 'What -Unattended changed, put back' {
     Should -Invoke -ModuleName RpaInstall Remove-RpaGroupMember -Times 1 -Exactly -ParameterFilter { $Group -eq 'S-1-5-32-555' -and $Member -eq 'S-1-5-21-1-2-3-1001' }
     $kept = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
     @($kept.signInChanges | Where-Object { $_.kind -eq 'group' }).Count | Should -Be 0
-    @($kept.signInChanges).Count | Should -Be 5
+    @($kept.signInChanges).Count | Should -Be 3
     # The same user: nothing to take out.
     $run = @{ Layout = @{ InstallFile = $file }; Sid = 'S-1-5-21-1-2-3-1001'; Install = [ordered]@{ version = '0.0.0'; signInChanges = @(New-UnattendedChanges) } }
     InModuleScope RpaInstall -Parameters @{ Run = $run } { Remove-RpaEarlierRemoteDesktopUsers $Run }
     Should -Invoke -ModuleName RpaInstall Remove-RpaGroupMember -Times 1 -Exactly
   }
 
-  It 'the wait for the first sign-in only warns, also when the connection helper cannot be loaded' {
-    Mock -ModuleName RpaInstall Add-RpaProbeType { throw 'Unable to find type [RpaProbe].' }
-    $run = @{ Account = @{ Display = 'rpa-runner' }; Layout = @{ SupervisorDir = (Join-Path $TestDrive 'no-supervisor') } }
-    $warnings = @(InModuleScope RpaInstall -Parameters @{ Run = $run } { Wait-RpaFirstSignIn $Run 8765 6>$null 3>&1 })
+  # The installer's first sign-in goes through no connection: RpaSupervisor.exe sign-in raises the service's local
+  # signal, and the service signs the bot user in once.
+  It 'the first sign-in runs RpaSupervisor.exe sign-in of the install, and says how long it took' {
+    Mock -ModuleName RpaInstall Invoke-RpaSupervisorProgram { @{ Code = 0; Output = ''; Error = '' } }
+    $run = @{ Account = @{ Display = 'rpa-runner' }; Layout = @{ InstallDir = (Join-Path $TestDrive 'RPA Runner'); SupervisorDir = (Join-Path $TestDrive 'no-supervisor') } }
+    $said = @(InModuleScope RpaInstall -Parameters @{ Run = $run } { Wait-RpaFirstSignIn $Run 6>&1 3>&1 } | ForEach-Object { "$_" })
+    $said.Count | Should -Be 2
+    $said[0] | Should -BeExactly '    waiting for the first sign-in of rpa-runner through the RPA Supervisor (up to 120 s)'
+    $said[1] | Should -BeLike '    rpa-runner was signed in after * s'
+    Should -Invoke -ModuleName RpaInstall Invoke-RpaSupervisorProgram -Times 1 -Exactly -ParameterFilter { $Exe -like '*RPA Runner?runner?RpaSupervisor.exe' -and $Arguments -eq 'sign-in' -and $Seconds -eq 150 }
+  }
+
+  It 'the wait for the first sign-in only warns when it did not finish: <Why>' -ForEach @(
+    @{ Why = 'the program said why'; Code = '1'; Said = "The RPA Supervisor did not answer.`r`n"; Throw = $false; Failure = 'Remote Desktop refused the sign-in (made up).'; Problem = 'The RPA Supervisor did not answer' }
+    @{ Why = 'the program said nothing'; Code = '3'; Said = ''; Throw = $false; Failure = $null; Problem = 'RpaSupervisor.exe sign-in ended with 3' }
+    @{ Why = 'the program could not be run'; Code = '0'; Said = ''; Throw = $true; Failure = $null; Problem = 'Access is denied' }
+  ) {
+    $env:RPA_TEST_CODE = $Code
+    $env:RPA_TEST_ERROR = $Said
+    if ($Throw) { Mock -ModuleName RpaInstall Invoke-RpaSupervisorProgram { throw 'Access is denied.' } }
+    else { Mock -ModuleName RpaInstall Invoke-RpaSupervisorProgram { @{ Code = [int]$env:RPA_TEST_CODE; Output = ''; Error = $env:RPA_TEST_ERROR } } }
+    $supervisor = Join-Path $TestDrive ('supervisor-' + $Code)
+    New-Item -ItemType Directory -Force -Path $supervisor | Out-Null
+    if ($Failure) { Set-Content -LiteralPath (Join-Path $supervisor 'supervisor-state.json') -Value (@{ sessionId = $null; lastFailure = $Failure } | ConvertTo-Json) }
+    $run = @{ Account = @{ Display = 'rpa-runner' }; Layout = @{ InstallDir = (Join-Path $TestDrive 'RPA Runner'); SupervisorDir = $supervisor } }
+    try { $warnings = @(InModuleScope RpaInstall -Parameters @{ Run = $run } { Wait-RpaFirstSignIn $Run 6>$null 3>&1 }) }
+    finally { $env:RPA_TEST_CODE = $null; $env:RPA_TEST_ERROR = $null }
     $warnings.Count | Should -Be 1
-    "$($warnings[0])" | Should -BeLike 'The runner did not answer through the RPA Supervisor within * s (Unable to find type `[RpaProbe`].).*'
+    $expected = 'The first sign-in of rpa-runner through the RPA Supervisor did not finish within * s ({0}).' -f $Problem
+    if ($Failure) { $expected += " The supervisor's last failure: $Failure" }
+    $expected += ' The first run can still sign it in; see rpa status and *supervisor.log.'
+    "$($warnings[0])" | Should -BeLike $expected
   }
 
-  It 'the connection helper is compiled on its own, so that a window with the helpers of an earlier installer gets it' {
-    InModuleScope RpaInstall {
-      (Get-Command Add-RpaNativeTypes).Definition | Should -Not -Match 'RpaProbe'
-      (Get-Command Add-RpaProbeType).Definition | Should -Match "if \('RpaProbe' -as \[type\]\) \{ return \}"
-    }
-  }
-
-  # Add-RpaMoveTypes is reached only on the move from automatic sign-in to -Unattended, and a connection helper that
-  # does not compile gives only a warning: both are compiled here, and on Windows the move's helpers are called once.
-  It 'the helpers for the move to -Unattended and the connection helper compile' {
-    InModuleScope RpaInstall { Add-RpaMoveTypes; Add-RpaProbeType }
-    foreach ($name in 'RpaSessions', 'RpaLsaRead', 'RpaProbe') { $name -as [type] | Should -Not -BeNullOrEmpty -Because $name }
+  # Add-RpaMoveTypes is reached only on the move from automatic sign-in to -Unattended: it is compiled here, and on
+  # Windows the move's helpers are called once.
+  It 'the helpers for the move to -Unattended compile' {
+    InModuleScope RpaInstall { Add-RpaMoveTypes }
+    foreach ($name in 'RpaSessions', 'RpaLsaRead') { $name -as [type] | Should -Not -BeNullOrEmpty -Because $name }
   }
 
   It 'the helpers for the move to -Unattended find no session of an unknown user and no LSA secret of an unknown name' -Skip:($env:OS -ne 'Windows_NT') {
@@ -4498,12 +4557,11 @@ Describe 'Get-RpaAccount' {
 # A domain user as the bot user: DOMAIN\name, which must exist, is never created or changed, and gets only what a run
 # needs. CI has no domain: these are the decisions, from hand-made facts.
 Describe 'A domain bot user' {
-  It 'CORP\bot creates no user, with or without -Unattended, and through RPA Control too' {
+  It 'CORP\bot creates no user, signed in, with -AutoSignIn, or unattended through RPA Control' {
     $facts = New-TestFacts @{ UserIsDomain = $true; UserExists = $true }
     foreach ($change in @(
         @{ User = 'CORP\bot'; UserPassword = New-TestPassword }
         @{ User = 'CORP\bot'; UserPassword = New-TestPassword; AutoSignIn = $true }
-        @{ User = 'CORP\bot'; UserPassword = New-TestPassword; Unattended = $true }
         @{ User = 'CORP\bot'; UserPassword = New-TestPassword; Unattended = $true; AllowFrom = @(); WithBrowser = $false; ControlUrl = 'https://rpa.example.com'; EnrollmentTokenFile = 'C:\token.txt' })) {
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters $change) -Facts $facts
       $plan.Refusals | Should -BeNullOrEmpty
@@ -4553,7 +4611,8 @@ Describe 'A domain bot user' {
   # Uninstall takes back exactly what was granted: the records in install.json, each a change on this machine. A user
   # is removed only by the failed run that created it, and no account is ever changed: no domain account, no password.
   It 'the uninstall never deletes or changes a domain account' {
-    $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ User = 'CORP\bot'; UserPassword = New-TestPassword; Unattended = $true }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true })
+    $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ User = 'CORP\bot'; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true })
+    $plan.Refusals | Should -BeNullOrEmpty
     $plan.Steps | Should -Not -Contain 'create user'
     # Only the step 'create user' marks a user as created, and only a created user is removed.
     ([regex]::Matches($script:ModuleSource, '\$run\.CreatedUser = \$true')).Count | Should -Be 1
@@ -4715,8 +4774,8 @@ Describe 'rpa set-password' {
 }
 
 # What Install-Rpa.ps1 says when it has finished: 'RPA is installed.', what is installed in three lines, then one Next
-# block. Where everything is goes to the install log. The Connection Line follows an unattended install, with its token
-# only after a yes at a console.
+# block. Where everything is goes to the install log. No Connection Line follows: an unattended install dials out to
+# RPA Control, and a signed-in one says the command that shows the line.
 Describe "The installer's ending" {
   BeforeAll {
     $script:Layout = @{
@@ -4725,67 +4784,46 @@ Describe "The installer's ending" {
     }
     $script:Rpa = 'C:\Program Files\RPA Runner\rpa.cmd'
     $script:Log = 'C:\Program Files\RPA Runner\install.log'
-    $script:Question = 'Show the Connection Line now, to paste into the setup command? (y/N)'
-    $script:FirstNext = "Next: in n8n, run the setup command and paste this machine's Connection Line into it."
+    # A first install that dials out to RPA Control, given no sign-in mode: unattended.
+    $script:DialOut = @{ AllowFrom = @(); ControlUrl = 'https://rpa.example.com'; EnrollmentTokenFile = 'C:\token.txt' }
     # The ending of a plan made from these parameters and facts, as Install-Rpa.ps1 gets it.
-    function Get-TestEnding([hashtable]$Change = @{}, $Facts = (New-TestFacts), [bool]$Console = $true) {
+    function Get-TestEnding([hashtable]$Change = @{}, $Facts = (New-TestFacts)) {
       $merged = @{ WithBrowser = $false }
       foreach ($key in $Change.Keys) { $merged[$key] = $Change[$key] }
       $parameters = New-TestParameters $merged
       $plan = Get-RpaInstallPlan -Parameters $parameters -Facts $Facts
       $plan.Refusals | Should -BeNullOrEmpty
-      Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $script:Layout -Console $Console
+      Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $script:Layout
     }
   }
 
-  It 'after an unattended first install: what is installed in three lines, then Next, and the line is offered' {
-    $ending = Get-TestEnding
-    $ending.Lines | Should -BeExactly @(
-      '  The runner runs as rpa-runner. Nobody needs to be signed in: the RPA Supervisor signs rpa-runner in for each run.'
-      '  Firewall:  inbound TCP 8765 is open to 10.0.0.5 (rule RPA-Runner-In)'
-      ('  Where everything is, and what changed: {0}' -f $script:Log)
-      ''
-      $script:FirstNext
-    )
-    $ending.Line | Should -BeTrue
-    $ending.Ask | Should -BeTrue
-    $ending.Question | Should -BeExactly $script:Question
-    $ending.Caveat | Should -BeExactly "Close this window after you paste it, or run Clear-Host: a PowerShell transcript, or a run-command tool's history, keeps what the window shows."
+  It 'holds what is installed, the details for the install log and the log file, and nothing that offers a Connection Line' {
+    $ending = Get-TestEnding $script:DialOut
+    @($ending.Keys | Sort-Object) | Should -BeExactly @('Details', 'Lines', 'LogFile')
+    $ending.Contains('Line') | Should -BeFalse
     $ending.LogFile | Should -BeExactly $script:Log
+    ((@($ending.Lines) + @($ending.Details)) -join "`n") | Should -Not -Match 'rpa-runner://|setup command'
   }
 
-  It 'with the browser names both programs, both ports and both lines' {
-    $ending = Get-TestEnding @{ WithBrowser = $true }
-    $ending.Lines[0] | Should -BeExactly '  The runner and the browser run as rpa-runner. Nobody needs to be signed in: the RPA Supervisor signs rpa-runner in for each run.'
+  It 'with the browser names both programs and both ports' {
+    $ending = Get-TestEnding @{ WithBrowser = $true; UserPassword = (New-TestPassword) }
+    $ending.Lines[0] | Should -BeExactly '  The runner and the browser run as rpa-runner, while rpa-runner is signed in.'
     $ending.Lines[1] | Should -BeExactly '  Firewall:  inbound TCP 8765 and 3000 are open to 10.0.0.5 (rules RPA-Runner-In and RPA-Browser-In)'
-    $ending.Lines[-1] | Should -BeExactly "Next: in n8n, run the setup command and paste the runner's Connection Line into it, and the browser's into an RPA Browser credential."
-    $ending.Question | Should -BeExactly 'Show the Connection Lines now, to paste into the setup command and the RPA Browser credential? (y/N)'
-    $ending.Caveat | Should -BeExactly "Close this window after you paste them, or run Clear-Host: a PowerShell transcript, or a run-command tool's history, keeps what the window shows."
+    $ending.Lines[-1] | Should -BeExactly ('  & "{0}" connection -ShowTokens' -f $script:Rpa)
   }
 
-  # The line then follows with its token hidden, and the command that shows it, as rpa connection prints it.
-  It 'asks nothing when <Why>' -ForEach @(
-    @{ Why = '-Force is given'; Change = @{ Force = $true }; Console = $true }
-    @{ Why = '-Unattended is given'; Change = @{ Unattended = $true; UnattendedGiven = $true }; Console = $true }
-    @{ Why = 'there is no console (a remote command, or output read by a program)'; Change = @{}; Console = $false }
-  ) {
-    $ending = Get-TestEnding $Change -Console $Console
-    $ending.Line | Should -BeTrue
-    $ending.Ask | Should -BeFalse
+  It 'after a plain upgrade of an unattended install: nothing to do in n8n, which reaches it through RPA Control' {
+    $ending = Get-TestEnding @{ AllowFrom = @() } (New-OutboundFacts)
+    $ending.Lines[0] | Should -BeExactly '  The runner runs as rpa-runner. Nobody needs to be signed in: the RPA Supervisor signs rpa-runner in for each run.'
+    $ending.Lines[-1] | Should -BeExactly 'Next: nothing in n8n, which reaches this machine through RPA Control.'
   }
 
-  It 'after a plain upgrade of an unattended install offers no line: n8n keeps the one it has' {
-    $ending = Get-TestEnding @{} (New-UnattendedFacts @{ InstalledBrowser = $false; InstalledBrowserPort = $null })
-    $ending.Line | Should -BeFalse
-    $ending.Lines[-1] | Should -BeExactly ('Next: nothing in n8n, which keeps its Connection Line. To print it again: & "{0}" connection -ShowTokens' -f $script:Rpa)
-  }
-
-  It 'after a change of user says that the tokens are new, then offers the new line' {
-    $facts = New-UnattendedFacts @{ InstalledUser = 'old-bot'; InstalledForUser = $false; InstalledBrowser = $false; InstalledBrowserPort = $null; UserExists = $true; UserSid = 'S-1-5-21-1-2-3-1002' }
+  It 'after a change of user says that the tokens are new, then the command that shows them' {
+    $facts = New-InstalledFacts @{ InstalledUser = 'old-bot'; InstalledForUser = $false; InstalledBrowser = $false; InstalledBrowserPort = $null; UserExists = $true; UserSid = 'S-1-5-21-1-2-3-1002' }
     $ending = Get-TestEnding @{ Force = $true; UserPassword = (New-TestPassword) } $facts
     $ending.Lines | Should -Contain 'The runner token is new and the browser token is removed: the earlier bot user could read them.'
-    $ending.Lines[-1] | Should -BeExactly $script:FirstNext
-    $ending.Line | Should -BeTrue
+    $ending.Lines[-2] | Should -BeExactly 'Next: sign in as rpa-runner. Then, in an administrator PowerShell, run:'
+    $ending.Lines[-1] | Should -BeExactly ('  & "{0}" connection -ShowTokens' -f $script:Rpa)
   }
 
   It 'after an install a person signs in to: sign in, then the one command, with the token' {
@@ -4798,7 +4836,7 @@ Describe "The installer's ending" {
       'Next: sign in as rpa-runner (if rpa-runner is signed in already, sign out first). Then, in an administrator PowerShell, run:'
       ('  & "{0}" connection -ShowTokens' -f $script:Rpa)
     )
-    $ending.Line | Should -BeFalse
+    $ending.Details | Should -Contain '             on Domain, Private and Public networks'
   }
 
   It 'after an install with automatic sign-in: restart, then the one command, with the token' {
@@ -4806,11 +4844,10 @@ Describe "The installer's ending" {
     $ending.Lines[0] | Should -BeExactly '  The runner runs as rpa-runner. Automatic sign-in is on: Windows signs rpa-runner in at every start.'
     $ending.Lines[-2] | Should -BeExactly 'Next: restart this machine now (Restart-Computer): Windows then signs rpa-runner in and starts the runner. About a minute after its desktop shows, in an administrator PowerShell, run:'
     $ending.Lines[-1] | Should -BeExactly ('  & "{0}" connection -ShowTokens' -f $script:Rpa)
-    $ending.Line | Should -BeFalse
   }
 
   It 'after an install that dials out to RPA Control: no Connection Line, no inbound rule, and where to see the machine' {
-    $ending = Get-TestEnding @{ AllowFrom = @(); ControlUrl = 'https://rpa.example.com'; EnrollmentTokenFile = 'C:\token.txt' }
+    $ending = Get-TestEnding $script:DialOut
     $ending.Lines | Should -BeExactly @(
       '  The runner runs as rpa-runner. Nobody needs to be signed in: the RPA Supervisor signs rpa-runner in for each run.'
       '  Firewall:  no inbound rule: this machine dials out to RPA Control, and the runner listens on 127.0.0.1 only'
@@ -4819,35 +4856,33 @@ Describe "The installer's ending" {
       "Next: on RPA Control's side, control machines lists this machine; it shows as online once it has connected."
       '  In n8n, run its desktop steps with Desktop Connection: Through RPA Control.'
     )
-    $ending.Line | Should -BeFalse
-    $ending.Ask | Should -BeFalse
     $ending.Details | Should -Contain '  RPA Control: https://rpa.example.com (settings in C:\ProgramData\RPA Runner\connection.json)'
     $ending.Details | Should -Contain '  Service:   RPA Supervisor dials out to RPA Control, signs rpa-runner in for each run and out 15 s after it;'
-    ($ending.Details -join "`n") | Should -Not -Match 'RPA-Runner-In|when n8n connects'
+    ($ending.Details -join "`n") | Should -Not -Match 'RPA-Runner-In|n8n connects'
   }
 
   It 'says the firewall in one line: <Why>' -ForEach @(
     @{ Why = '-NoFirewall'; Change = @{ NoFirewall = $true; AllowFrom = @() }; Expected = '  Firewall:  not changed (-NoFirewall)' }
     @{ Why = 'any address'; Change = @{ AllowFrom = @(); AllowFromAnyAddress = $true; IncludePublicNetwork = $true }; Expected = '  Firewall:  inbound TCP 8765 is open to any address (rule RPA-Runner-In)' }
   ) {
+    $Change.UserPassword = New-TestPassword
     (Get-TestEnding $Change).Lines[1] | Should -BeExactly $Expected
   }
 
   It 'keeps for the install log what the window said before: where everything is, the service, the firewall and how to remove it' {
-    $ending = Get-TestEnding
+    $ending = Get-TestEnding $script:DialOut
     $ending.Details | Should -BeExactly @(
       '  Programs:  C:\Program Files\RPA Runner'
       '  Data:      C:\ProgramData\RPA Runner (policy.json, the token, the certificate, logs)'
       '  Policy:    C:\ProgramData\RPA Runner\policy.json'
       '             It is new and allows no app. Change it with C:\Program Files\RPA Runner\runner\RpaPolicy.exe'
       '  Task:      \RPA\RPA Runner starts when rpa-runner signs in'
-      '  Service:   RPA Supervisor signs rpa-runner in when n8n connects, and out 15 s after the last connection;'
+      '  Service:   RPA Supervisor dials out to RPA Control, signs rpa-runner in for each run and out 15 s after it;'
       '             its log is C:\ProgramData\RPA Runner\supervisor\supervisor.log'
-      '  Firewall:  inbound TCP 8765 is open to 10.0.0.5 (rule RPA-Runner-In)'
-      '             for the RPA Supervisor'
-      '             on Domain, Private and Public networks'
+      '  Firewall:  no inbound rule: this machine dials out to RPA Control, and the runner listens on 127.0.0.1 only'
+      '  RPA Control: https://rpa.example.com (settings in C:\ProgramData\RPA Runner\connection.json)'
       '  Remove:    C:\Program Files\RPA Runner\Uninstall-Rpa.ps1'
-      'The installer signed rpa-runner in once, to check the runner; that session ends by itself 15 s after the check (the idle time).'
+      'The installer had rpa-runner signed in once, which makes its profile; that session ends by itself 15 s later (the idle time).'
       ('For how the supervisor is doing: & "{0}" status' -f $script:Rpa)
       'While someone is signed in as rpa-runner, runs are refused: sign rpa-runner out after looking at something.'
     )
@@ -4856,12 +4891,17 @@ Describe "The installer's ending" {
   It 'names no secret and no browser in what an install without the browser says' {
     $password = New-MadeUpPassword
     $ending = Get-TestEnding @{ UserPassword = $password.Secure }
-    $all = (@($ending.Lines) + @($ending.Details) + $ending.Question + $ending.Caveat) -join "`n"
+    $all = (@($ending.Lines) + @($ending.Details)) -join "`n"
     $all.Contains($password.Text) | Should -BeFalse
     $all | Should -Not -Match '(?i)browser|3000'
   }
 
+  # Read-RpaYes, which the module still exports: the installer's ending no longer asks it.
   Context 'the answer to the question' {
+    BeforeAll {
+      $script:Question = 'Show the Connection Line now? (y/N)'
+    }
+
     It 'shows the token for <Answer>' -ForEach @(@{ Answer = 'y' }, @{ Answer = 'Y' }, @{ Answer = 'yes' }, @{ Answer = ' YES ' }, @{ Answer = "y`r" }, @{ Answer = "yes`r`n" }) {
       $script:Asked = $null
       Read-RpaYes $script:Question { param($Prompt) $script:Asked = $Prompt; $Answer } | Should -BeTrue
@@ -4882,8 +4922,9 @@ Describe "The installer's ending" {
 
   Context 'the install log' {
     It 'holds the time, the version, the notice, the steps and what the window said before, with Windows line ends' {
-      $parameters = New-TestParameters @{ WithBrowser = $false }
+      $parameters = New-UnattendedParameters
       $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (New-TestFacts)
+      $plan.Refusals | Should -BeNullOrEmpty
       $time = [DateTimeOffset]::new(2026, 11, 16, 10, 15, 30, [TimeSpan]::FromHours(1))
       $text = Get-RpaInstallLog -Plan $plan -Version '0.3.0' -Time $time -Details @('  Programs:  C:\x')
       $text.EndsWith("`r`n`r`n") | Should -BeTrue
@@ -4898,13 +4939,15 @@ Describe "The installer's ending" {
     }
 
     It 'after an upgrade says upgraded' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ WithBrowser = $false }) -Facts (New-UnattendedFacts @{ InstalledBrowser = $false; InstalledBrowserPort = $null })
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters) -Facts (New-OutboundFacts)
+      $plan.Refusals | Should -BeNullOrEmpty
       $text = Get-RpaInstallLog -Plan $plan -Version '0.3.0' -Time ([DateTimeOffset]::UtcNow) -Details @()
       ($text -split "`r`n")[0] | Should -Match ' Install-Rpa\.ps1 0\.3\.0: upgraded$'
     }
 
     It 'after a failed step holds the steps up to that one and why it failed' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ WithBrowser = $false }) -Facts (New-TestFacts)
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters) -Facts (New-TestFacts)
+      $plan.Refusals | Should -BeNullOrEmpty
       $text = Get-RpaInstallLog -Plan $plan -Version '0.3.0' -Time ([DateTimeOffset]::UtcNow) -Failure 'The step "write token" failed: Access is denied.' -FailedStep 'write token'
       $lines = $text -split "`r`n"
       $lines[0] | Should -Match ' Install-Rpa\.ps1 0\.3\.0: failed$'
@@ -4916,7 +4959,7 @@ Describe "The installer's ending" {
     }
 
     It 'after a failure before the first step lists no step' {
-      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ WithBrowser = $false }) -Facts (New-TestFacts)
+      $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters) -Facts (New-TestFacts)
       $lines = (Get-RpaInstallLog -Plan $plan -Version '0.3.0' -Time ([DateTimeOffset]::UtcNow) -Failure 'runner\RpaRunner.exe is missing.' -FailedStep '') -split "`r`n"
       $at = [array]::IndexOf($lines, 'Steps:')
       $lines[$at + 1] | Should -BeExactly 'runner\RpaRunner.exe is missing.'
@@ -4933,21 +4976,18 @@ Describe "The installer's ending" {
       $script:Whole = $text -replace "`r`n", "`n"
     }
 
-    It 'says RPA is installed, then the lines of the ending, then the line' {
-      $script:Closing | Should -Match ([regex]::Escape("Write-Host 'RPA is installed.'`nforeach (`$line in `$ending.Lines) { Write-Host `$line }`nif (`$ending.Line) {"))
+    It 'says RPA is installed, then the lines of the ending, and ends there' {
+      $script:Closing | Should -Match ([regex]::Escape("Write-Host 'RPA is installed.'`nforeach (`$line in `$ending.Lines) { Write-Host `$line }`n"))
+      $script:Closing | Should -Not -Match '\$ending\.(Line|Ask|Question|Caveat)\b'
     }
 
-    It 'shows the token only after a yes to the question it asked, and then says to close the window' {
-      $script:Closing | Should -Match ([regex]::Escape('$tokens = $ending.Ask -and (Read-RpaYes $ending.Question { param($Prompt) Read-Host $Prompt })'))
-      $script:Closing | Should -Match ([regex]::Escape("try { & (Join-Path (Join-Path `$layout.InstallDir 'scripts') 'Show-RpaConnection.ps1') -Short -ShowTokens:`$tokens | Out-Host }"))
-      $script:Closing | Should -Match ([regex]::Escape('if ($tokens) { Write-Host $ending.Caveat }'))
-      @([regex]::Matches($script:Whole, 'ShowTokens:')).Count | Should -Be 1
-      @([regex]::Matches($script:Whole, 'Read-RpaYes')).Count | Should -Be 1
+    It 'shows no Connection Line and asks nothing after the install' {
+      $script:Closing | Should -Not -Match 'ShowTokens|Read-Host|Show-RpaConnection'
+      @([regex]::Matches($script:Whole, 'Read-RpaYes')).Count | Should -Be 0
     }
 
-    It 'asks at a console only: input and output not redirected' {
-      $script:Whole | Should -Match ([regex]::Escape('$console = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected'))
-      $script:Whole | Should -Match ([regex]::Escape('$ending = Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $layout -Console $console'))
+    It 'makes the ending from the plan, the parameters and the layout only' {
+      $script:Whole | Should -Match ([regex]::Escape("`$ending = Get-RpaInstallEnding -Plan `$plan -Parameters `$parameters -Layout `$layout`n"))
     }
 
     It 'shows the steps as one progress line at a console, and as lines elsewhere' {
@@ -5309,49 +5349,9 @@ Describe 'Show-RpaConnection.ps1' {
       }
     }
 
-    # The installer's ending runs this with -Short: the lines, what is wrong with them and where their address comes
-    # from; none of the values for the separate fields, no token line, and nothing about the mode.
-    It 'with -Short prints the line, the hint and the address only, with nothing about the mode' {
-      $file = Join-Path $script:MadeUpInstall 'install.json'
-      $short = $script:InstallJson | ConvertFrom-Json
-      $short.browser = $false
-      $short | Add-Member -NotePropertyName mode -NotePropertyValue 'unattended'
-      $short | Add-Member -NotePropertyName idleSeconds -NotePropertyValue 15
-      $short | Add-Member -NotePropertyName address -NotePropertyValue 'rpa.example'
-      Set-Content -LiteralPath $file -Value ($short | ConvertTo-Json) -Encoding UTF8
-      try {
-        $output = @(& $script:ShowScript -Short)
-        $LASTEXITCODE | Should -Be 0
-        $output | Should -BeExactly @(
-          'Runner connection line, for the setup command or the RPA Desktop Runner credential:'
-          ('rpa-runner://rpa.example:{0}/rpa/v1#token={1}&fingerprint={2}' -f $script:RunnerPort, $script:Hidden, $script:RunnerFingerprint.Replace(':', '').ToLowerInvariant())
-          ('The token is hidden in the line (token={0}). For the line to paste, run as an administrator: {1}' -f $script:Hidden, $script:Hint)
-          "The line's address is rpa.example, the one the installer was given (with -Address or at its question). To use another, run this again with -Address <that name or address>."
-        )
-      } finally {
-        Set-Content -LiteralPath $file -Value $script:InstallJson -Encoding UTF8
-      }
-    }
-
-    It 'with -Short still says that a program is not listening' {
-      $output = @(& $script:ShowScript -Short -Address 203.0.113.10)
-      $output | Should -Contain ("Browser: not listening yet. It starts within a minute of the bot user's sign-in: run this again. If it stays like this, read {0}" -f (Join-Path $script:LogDir 'browser.err.log'))
-      ($output -join "`n") | Should -Not -Match 'URL:|fingerprint:|token:'
-    }
-
-    It 'with -Short writes no token line: the token is in the line only' {
-      $source = (Get-Content -Raw -LiteralPath $script:ShowScript) -replace "`r`n", "`n"
-      $short = $source.IndexOf('if ($Short) {')
-      $short | Should -BeGreaterThan $source.IndexOf('if ($ShowTokens) { $Host.UI.WriteLine($made.Line) } else { Write-Output $made.Line }')
-      $short | Should -BeLessThan $source.IndexOf('if ($ShowTokens) { $Host.UI.WriteLine((Get-TokenLine $service.Name $service.Token)) }')
-    }
-
-    It 'with -Short -ShowTokens prints the lines with their tokens and no token line, in the output of powershell.exe' -Skip:($env:OS -ne 'Windows_NT') {
-      $output = @(& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:ShowScript -Short -ShowTokens -Address 203.0.113.10)
-      $LASTEXITCODE | Should -Be 0
-      $output | Should -Contain ('rpa-runner://203.0.113.10:{0}/rpa/v1#token={1}&fingerprint={2}' -f $script:RunnerPort, $script:RunnerToken, $script:RunnerFingerprint.Replace(':', '').ToLowerInvariant())
-      @($output | Where-Object { $_ -like '*token: *' }).Count | Should -Be 0
-      ($output -join "`n") | Should -Not -Match 'tokens are hidden'
+    It 'has no -Short any more: the installer no longer shows the lines' {
+      $ast = [Management.Automation.Language.Parser]::ParseFile($script:ShowScript, [ref]$null, [ref]$null)
+      @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }) | Should -BeExactly @('ShowTokens', 'Address', 'Status')
     }
 
     It 'refuses an -Address that is not a host name or an IP address, and prints nothing else' {
@@ -5572,18 +5572,18 @@ Describe 'Show-RpaConnection.ps1' {
       $source | Should -Match ([regex]::Escape('Find-NetRoute -RemoteIPAddress $target -ErrorAction Stop'))
     }
 
-    # Install-Rpa.ps1 shows the lines by running this same script without -Address, so its lines carry the same address.
-    It "the installer's closing lines run this script without -Address, and tell to run rpa connection without it" {
+    # Install-Rpa.ps1 no longer runs this script: its ending tells to run rpa connection, without -Address, so the
+    # lines carry the address chosen here.
+    It "the installer's closing runs no Show-RpaConnection.ps1, and tells to run rpa connection without -Address" {
       $source = (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir 'Install-Rpa.ps1')) -replace "`r`n", "`n"
       $closing = $source.Substring($source.IndexOf("Write-Host 'RPA is installed.'"))
-      @([regex]::Matches($closing, 'Show-RpaConnection\.ps1')).Count | Should -Be 1
-      $closing | Should -Match ([regex]::Escape("try { & (Join-Path (Join-Path `$layout.InstallDir 'scripts') 'Show-RpaConnection.ps1') -Short -ShowTokens:`$tokens | Out-Host }"))
-      $closing | Should -Not -Match '-Address'
+      $closing | Should -Not -Match 'Show-RpaConnection\.ps1|-Address'
       $layout = @{ InstallDir = 'C:\Program Files\RPA Runner'; DataDir = 'C:\ProgramData\RPA Runner'; SupervisorDir = 'C:\ProgramData\RPA Runner\supervisor' }
       foreach ($change in @{ UserPassword = (New-TestPassword) }, @{ AutoSignIn = $true }) {
         $parameters = New-TestParameters $change
         $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (New-TestFacts)
-        $lines = (Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $layout -Console $true).Lines
+        $plan.Refusals | Should -BeNullOrEmpty
+        $lines = (Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $layout).Lines
         $lines[-1] | Should -BeExactly '  & "C:\Program Files\RPA Runner\rpa.cmd" connection -ShowTokens'
         ($lines -join "`n") | Should -Not -Match '-Address'
       }
@@ -5616,16 +5616,15 @@ Describe 'Show-RpaConnection.ps1' {
   }
 
   # The RPA Supervisor is not registered where these tests run (it is registered only by an install with -Unattended).
-  # An install that dials out to RPA Control: made with -ControlUrl, or switched by rpa enroll (without -KeepInbound the
-  # RPA Supervisor listens on 127.0.0.1 only; with it, as before).
+  # An unattended install dials out to RPA Control (made with -ControlUrl): its RPA Supervisor listens on no address and
+  # its runner on 127.0.0.1 only, so it has no Connection Line, whether it is enrolled yet or not.
   Context 'dialing out to RPA Control' {
     BeforeAll {
-      function Invoke-OutboundShow([string[]]$ListenAddresses, [hashtable]$Arguments = @{}) {
+      function Invoke-OutboundShow([hashtable]$Arguments = @{}, [bool]$Outbound = $true) {
         $install = $script:InstallJson | ConvertFrom-Json
         $install | Add-Member -NotePropertyName mode -NotePropertyValue 'unattended'
         $install | Add-Member -NotePropertyName idleSeconds -NotePropertyValue 15
-        $install | Add-Member -NotePropertyName connection -NotePropertyValue 'outbound'
-        $install | Add-Member -NotePropertyName listenAddresses -NotePropertyValue $ListenAddresses
+        if ($Outbound) { $install | Add-Member -NotePropertyName connection -NotePropertyValue 'outbound' }
         Set-Content -LiteralPath (Join-Path $script:MadeUpInstall 'install.json') -Value ($install | ConvertTo-Json) -Encoding UTF8
         try { @(& $script:ShowScript @Arguments) }
         finally { Set-Content -LiteralPath (Join-Path $script:MadeUpInstall 'install.json') -Value $script:InstallJson -Encoding UTF8 }
@@ -5636,18 +5635,16 @@ Describe 'Show-RpaConnection.ps1' {
       )
     }
 
-    It 'prints no Connection Line, URL or fingerprint when the RPA Supervisor listens on <Where> only' -ForEach @(
-      @{ Where = '127.0.0.1'; Listen = @('127.0.0.1') }
-      @{ Where = '127.0.0.1 and ::1'; Listen = @('127.0.0.1', '::1') }
-    ) {
-      Invoke-OutboundShow $Listen | Should -BeExactly $script:NoLine
-      Invoke-OutboundShow $Listen @{ Address = 'rpa.corp.example' } | Should -BeExactly $script:NoLine
+    It 'prints no Connection Line, URL or fingerprint, also with -Address' {
+      Invoke-OutboundShow | Should -BeExactly $script:NoLine
+      Invoke-OutboundShow @{ Address = 'rpa.corp.example' } | Should -BeExactly $script:NoLine
+      $LASTEXITCODE | Should -Be 0
     }
 
-    It 'prints the Connection Lines as before after rpa enroll -KeepInbound, whose RPA Supervisor listens on every address' {
-      $output = Invoke-OutboundShow @('0.0.0.0')
-      @($output | Where-Object { $_ -like 'rpa-runner://*' }).Count | Should -Be 1
-      $output | Should -Not -Contain $script:NoLine[0]
+    # Before RpaSupervisor.exe enroll has written the connection to install.json, the record says unattended only.
+    It 'prints no Connection Line either for an unattended install that is not enrolled yet' {
+      Invoke-OutboundShow -Outbound $false | Should -BeExactly $script:NoLine
+      Invoke-OutboundShow @{ ShowTokens = $true } -Outbound $false | Should -BeExactly $script:NoLine
     }
   }
 
@@ -5672,24 +5669,25 @@ Describe 'Show-RpaConnection.ps1' {
       Set-Content -LiteralPath $script:StateFile -Value (@{ sessionId = $null; logonTime = $null; lastFailure = $failure } | ConvertTo-Json)
       # No service of that name, whatever this machine has: a function of the name the script calls stands in for the cmdlet.
       function global:Get-CimInstance { $null }
-      try { $output = @(& $script:ShowScript) } finally { Remove-Item -LiteralPath function:\Get-CimInstance }
-      $output | Should -Contain 'Mode: unattended. The RPA Supervisor signs rpa-runner in when n8n connects, and out 15 s after the last connection.'
+      try { $output = @(& $script:ShowScript -Status) } finally { Remove-Item -LiteralPath function:\Get-CimInstance }
+      $output | Should -Contain 'Mode: unattended. The RPA Supervisor signs rpa-runner in for each run RPA Control sends, and out 15 s after the run.'
       $output | Should -Contain "Supervisor: the service RPA Supervisor is not registered. Run Install-Rpa.ps1 -Unattended again."
       @($output | Where-Object { $_ -like 'Sessions of rpa-runner: *' -or $_ -like 'Session of rpa-runner: *' }).Count | Should -BeGreaterThan 0
       $output | Should -Contain "Last sign-in or sign-out failure of rpa-runner: $failure"
       $output | Should -Contain "Supervisor log: $(Join-Path $script:SupervisorDir 'supervisor.log')"
-      # What n8n needs stays as in the signed-in mode: the public ports, which the supervisor listens on.
-      $output | Should -Contain "Runner fingerprint: $($script:RunnerFingerprint)"
+      # Whether the runner listens, as in the signed-in mode, and nothing n8n would be given: n8n never connects here.
+      $output | Should -Contain ('Runner: listening on port {0}' -f $script:RunnerPort)
       $text = $output -join "`n"
+      $text | Should -Not -Match 'fingerprint|rpa-runner://|when n8n connects'
       $text.Contains($script:RunnerToken) | Should -BeFalse
       $text.Contains($script:BrowserToken) | Should -BeFalse
     }
 
     It 'says when no failure is recorded' {
       Set-Content -LiteralPath $script:StateFile -Value (@{ sessionId = 3; logonTime = '2026-11-10T10:00:00+00:00'; lastFailure = $null } | ConvertTo-Json)
-      @(& $script:ShowScript) | Should -Contain 'Last sign-in or sign-out failure of rpa-runner: none recorded'
+      @(& $script:ShowScript -Status) | Should -Contain 'Last sign-in or sign-out failure of rpa-runner: none recorded'
       Remove-Item -LiteralPath $script:StateFile
-      @(& $script:ShowScript) | Should -Contain 'Last sign-in or sign-out failure of rpa-runner: none recorded'
+      @(& $script:ShowScript -Status) | Should -Contain 'Last sign-in or sign-out failure of rpa-runner: none recorded'
     }
 
     # As for the bot user, or a window that is not run as administrator: the file is there and cannot be read.
@@ -5697,7 +5695,7 @@ Describe 'Show-RpaConnection.ps1' {
       Set-Content -LiteralPath $script:StateFile -Value (@{ lastFailure = 'Timeout: made up.' } | ConvertTo-Json)
       if ($env:OS -eq 'Windows_NT') { & icacls.exe $script:StateFile /inheritance:r | Out-Null } else { & chmod 000 $script:StateFile }
       try {
-        $output = @(& $script:ShowScript)
+        $output = @(& $script:ShowScript -Status)
         $output | Should -Contain "Last sign-in or sign-out failure of rpa-runner: $($script:StateFile) can be read by administrators only; run this from an administrator PowerShell."
         $output | Should -Contain "Supervisor log: $(Join-Path $script:SupervisorDir 'supervisor.log')"
         ($output -join "`n") | Should -Not -Match 'none recorded|made up'
@@ -5714,13 +5712,13 @@ Describe 'Show-RpaConnection.ps1' {
       Set-Content -LiteralPath $script:StateFile -Value (@{ lastFailure = $blocked } | ConvertTo-Json)
       function global:Get-CimInstance { [pscustomobject]@{ State = 'Running'; ProcessId = $PID } }
       try {
-        $output = @(& $script:ShowScript)
+        $output = @(& $script:ShowScript -Status)
         $output | Should -Contain 'Supervisor: running'
         $output | Should -Contain "Last sign-in or sign-out failure of rpa-runner: $blocked"
         $output | Should -Contain "Supervisor: sign-ins are blocked until the service is restarted. Store the right password with rpa set-password, which restarts it, or fix the cause and run: Restart-Service 'RPA Supervisor'"
         # Written before the service started: that block ended with the restart.
         (Get-Item -LiteralPath $script:StateFile).LastWriteTime = (Get-Process -Id $PID).StartTime.AddMinutes(-1)
-        ((@(& $script:ShowScript)) -join "`n") | Should -Not -Match 'sign-ins are blocked'
+        ((@(& $script:ShowScript -Status)) -join "`n") | Should -Not -Match 'sign-ins are blocked'
       } finally {
         Remove-Item -LiteralPath function:\Get-CimInstance
         Remove-Item -LiteralPath $script:StateFile -Force
@@ -5743,8 +5741,9 @@ Describe 'Show-RpaConnection.ps1' {
         $where = 'RPA Control: https://rpa.example.com/, machine id 6f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a4b. Its connection errors are in ' + (Join-Path $script:SupervisorDir 'supervisor.log')
         $output | Should -Contain $where
         $output.IndexOf("Connection to RPA Control: $connected.") | Should -Be ($output.IndexOf($where) + 1)
-        # n8n never connects to a machine that dials out: the mode line says who sends the run, by install.json's connection.
-        $output | Should -Contain 'Mode: unattended. The RPA Supervisor signs rpa-runner in when n8n connects, and out 15 s after the last connection.'
+        # n8n never connects to an unattended machine: the mode line says that RPA Control sends the run, with or without
+        # install.json's connection.
+        $output | Should -Contain 'Mode: unattended. The RPA Supervisor signs rpa-runner in for each run RPA Control sends, and out 15 s after the run.'
         $installFile = Join-Path $script:MadeUpInstall 'install.json'
         $before = Get-Content -LiteralPath $installFile -Raw
         try {
@@ -5927,13 +5926,14 @@ public static class Program {
     function Set-RpaTestInstall([hashtable]$Record) {
       [IO.File]::WriteAllText($script:RpaInstallFile, ($Record | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
     }
-    $script:Unattended = @{ version = '0.3.0'; user = 'rpa-runner'; mode = 'unattended'; runnerPort = 8765; runnerInnerPort = 18765; idleSeconds = 15; listenAddresses = @('0.0.0.0'); allowFrom = @('10.0.0.5') }
+    # An install that dials out to RPA Control, the only one rpa enroll enrolls again.
+    $script:Unattended = @{ version = '0.3.0'; user = 'rpa-runner'; mode = 'unattended'; connection = 'outbound'; runnerPort = 8765; browserPort = $null; idleSeconds = 15; allowFrom = @('none') }
     $script:Usage = @(
       'Usage:'
       '  rpa connection [-ShowTokens] [-Address <name or address>]   the lines and values for the n8n credentials'
       '  rpa status                                                 the programs, the mode, the sessions and RPA Control'
       '  rpa policy apply <file>                                    RpaPolicy.exe apply <file>: shows the change and asks'
-      '  rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] enrolls with RPA Control (the token is read from the input)'
+      '  rpa enroll -ControlUrl <url> [-Name <name>]                enrolls this dialing-out machine again (the token is read from the input)'
       '             [{-Proxy <address or PAC URL> | -ProxyFile <file>} [-ProxyCredentialFile <file> | -ProxyCredential]]'
       '             [-ControlCa <file>]'
       '  rpa set-route [{-Proxy <address or PAC URL> | -ProxyFile <file>} [-ProxyCredentialFile <file> | -ProxyCredential]]'
@@ -5990,7 +5990,6 @@ public static class Program {
     @{ Why = 'set-route with -ControlUrl (the enrolled address stays)'; Arguments = @('set-route', '-ControlUrl', 'https://rpa.example.com') }
     @{ Why = 'set-route with -Name (the name stays)'; Arguments = @('set-route', '-Name', 'BOTPC-01') }
     @{ Why = 'set-route with a word after it'; Arguments = @('set-route', 'http://proxy.example.com:3128') }
-    @{ Why = 'set-route with -KeepInbound'; Arguments = @('set-route', '-KeepInbound') }
     @{ Why = 'diag with two folders'; Arguments = @('diag', 'a', 'b') }
     @{ Why = 'diag with -ShowTokens'; Arguments = @('diag', '-ShowTokens') }
     @{ Why = 'diag with -Proxy'; Arguments = @('diag', '-Proxy', 'http://proxy.example.com:3128') }
@@ -6019,8 +6018,6 @@ public static class Program {
     $LASTEXITCODE | Should -Be 4
   }
 
-  # rpa enroll switches only an install with -Unattended whose RPA Supervisor is registered, and checks both before it
-  # reads the token. Run where no service RPA Supervisor is registered (the windows job runs it before it installs).
   # rpa set-password through a stand-in of the installer's module in the install folder: the real decisions, with the
   # administrator check and the store replaced. The stand-in says whether the password it got is the one piped in,
   # never the password.
@@ -6183,8 +6180,8 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       Write-Utf8 (Join-Path $supervisor 'supervisor-state.json') (@{ sessionId = 3; logonTime = '2026-12-03T07:59:00Z'; lastFailure = ('WrongPassword: {0}' -f $s['client key']); control = 'connected as BOTPC-01 in pool erp, since 2026-12-03 08:00:03 UTC'; password = $s['bot user password'] } | ConvertTo-Json)
       Write-Utf8 (Join-Path $install 'install.log') ('rpa enroll: {0} Bearer {1}' -f $s['enrollment token'], $s['bearer token'])
       Set-RpaTestInstall @{
-        version = '0.3.0'; user = 'rpa-runner'; mode = 'unattended'; connection = 'outbound'; runnerPort = 8765; runnerInnerPort = 18765; idleSeconds = 15
-        listenAddresses = @('127.0.0.1'); allowFrom = 'none'; supervisorPassword = $s['bot user password']; token = $s['runner token']
+        version = '0.3.0'; user = 'rpa-runner'; mode = 'unattended'; connection = 'outbound'; runnerPort = 8765; idleSeconds = 15
+        allowFrom = 'none'; supervisorPassword = $s['bot user password']; token = $s['runner token']
         signInChanges = @(@{ kind = 'registry'; key = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; name = 'DefaultPassword'; existed = $true; type = 'String'; value = $s['bot user password'] })
       }
       Write-Utf8 (Join-Path $data 'connection.json') (@{
@@ -6294,7 +6291,7 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       Get-ZipText $path 'logs/runner.out.log' | Should -BeExactly '[redacted] [redacted]'
 
       $installJson = Get-ZipText $path 'install.json' | ConvertFrom-Json
-      @($installJson.PSObject.Properties | ForEach-Object { $_.Name }) | Should -BeExactly @('version', 'user', 'mode', 'connection', 'runnerPort', 'runnerInnerPort', 'allowFrom', 'idleSeconds', 'listenAddresses', 'signInChanges')
+      @($installJson.PSObject.Properties | ForEach-Object { $_.Name }) | Should -BeExactly @('version', 'user', 'mode', 'connection', 'runnerPort', 'allowFrom', 'idleSeconds', 'signInChanges')
       @($installJson.signInChanges[0].PSObject.Properties | ForEach-Object { $_.Name }) | Should -BeExactly @('kind', 'key', 'name')
       $connection = Get-ZipText $path 'connection.json' | ConvertFrom-Json
       @($connection.PSObject.Properties | ForEach-Object { $_.Name }) | Should -BeExactly @('machineId', 'keyName', 'url', 'proxy', 'proxyCredential')
@@ -6372,20 +6369,46 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
     }
   }
 
+  # rpa enroll enrolls again only a machine that dials out to RPA Control already (install.json: unattended, connection
+  # outbound), and checks that before it reads the token, wherever it runs.
+  It 'rpa enroll refuses before it reads the token on an install that does not dial out to RPA Control (<Mode>), and changes nothing' -ForEach @(
+    @{ Mode = 'automatic sign-in'; Record = @{ version = '0.3.0'; user = 'rpa-runner'; mode = 'signedIn'; autoSignIn = $true; runnerPort = 8765 } }
+    @{ Mode = 'signed in, from before the mode was recorded'; Record = @{ version = '0.2.0'; user = 'rpa-runner'; runnerPort = 8765 } }
+    @{ Mode = 'unattended, n8n connecting to it'; Record = @{ version = '0.3.0'; user = 'rpa-runner'; mode = 'unattended'; runnerPort = 8765; idleSeconds = 15; allowFrom = @('10.0.0.5') } }
+  ) {
+    Set-RpaTestInstall $Record
+    try {
+      $before = [IO.File]::ReadAllText($script:RpaInstallFile)
+      $output = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com')
+      $LASTEXITCODE | Should -Be 1
+      $output | Should -BeExactly @('rpa enroll enrolls again a machine that dials out to RPA Control already (with a new token, after control release <name> or a revoked key, or to another RPA Control). This install does not dial out: install RPA with -ControlUrl and the enrollment token (Install-Rpa.ps1), or with the MSI. Nothing was changed.')
+      [IO.File]::ReadAllText($script:RpaInstallFile) | Should -BeExactly $before
+    } finally { Set-RpaTestInstall $script:Unattended }
+  }
+
+  It 'rpa.ps1 has no -KeepInbound: rpa enroll switches no install and leaves the firewall alone' {
+    $source = Get-Content -Raw -LiteralPath (Join-Path (Join-Path $script:InstallerDir 'scripts') 'rpa.ps1')
+    $source | Should -Not -Match 'KeepInbound'
+    $source | Should -Not -Match 'NetFirewallRule|listenAddresses'
+    $ast = [Management.Automation.Language.Parser]::ParseFile($script:RpaScript, [ref]$null, [ref]$null)
+    @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }) | Should -Not -Contain 'KeepInbound'
+  }
+
   Context 'rpa enroll without the RPA Supervisor' -Skip:($env:OS -ne 'Windows_NT' -or [bool](Get-Command Get-Service -ErrorAction SilentlyContinue | ForEach-Object { Get-Service -Name 'RPA Supervisor' -ErrorAction SilentlyContinue })) {
     It 'refuses before it reads the token when the service RPA Supervisor is not registered, and changes nothing' {
       Set-RpaTestInstall $script:Unattended
+      $before = [IO.File]::ReadAllText($script:RpaInstallFile)
       $output = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com')
       $LASTEXITCODE | Should -Be 1
-      $output | Should -BeExactly @('The service RPA Supervisor is not registered here. First run Install-Rpa.ps1 -Unattended from the package of this version, which registers it, then rpa enroll again. Nothing was changed.')
-      ([IO.File]::ReadAllText($script:RpaInstallFile) | ConvertFrom-Json).listenAddresses | Should -BeExactly @('0.0.0.0')
+      $output | Should -BeExactly @('The service RPA Supervisor is not registered here. Run Install-Rpa.ps1 from the package of this version, which registers it, then rpa enroll again. Nothing was changed.')
+      [IO.File]::ReadAllText($script:RpaInstallFile) | Should -BeExactly $before
     }
   }
 
-  # rpa enroll removes the installer's inbound rules RPA-Runner-In and RPA-Browser-In. These tests make stand-in rules
-  # of those names (disabled, for port 1), and a stand-in service RPA Supervisor whose program is missing, so that its
-  # restart fails. So they run only on Windows, as an administrator, on a machine without an install's rules or service
-  # (the windows job runs them before it installs).
+  # rpa enroll changes no firewall rule and not install.json: these tests make stand-in rules RPA-Runner-In and
+  # RPA-Browser-In (disabled, for port 1) to show that they are left alone, and a stand-in service RPA Supervisor whose
+  # program is missing, so that its restart fails. So they run only on Windows, as an administrator, on a machine without
+  # an install's rules or service (the windows job runs them before it installs).
   Context 'rpa enroll' -Skip:($env:OS -ne 'Windows_NT' -or [bool](Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue | ForEach-Object { Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue }) -or [bool](Get-Command Get-Service -ErrorAction SilentlyContinue | ForEach-Object { Get-Service -Name 'RPA Supervisor' -ErrorAction SilentlyContinue })) {
     BeforeAll {
       New-Service -Name 'RPA Supervisor' -DisplayName 'RPA Supervisor (rpa enroll test)' -StartupType Manual -BinaryPathName ('"{0}"' -f (Join-Path $script:RpaRoot 'missing\RpaSupervisor.exe')) | Out-Null
@@ -6403,28 +6426,12 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       & (Join-Path ([Environment]::SystemDirectory) 'sc.exe') delete 'RPA Supervisor' | Out-Null
     }
 
-    It 'refuses before it reads the token on an install that is not unattended, and changes nothing' -ForEach @(
-      @{ Mode = 'automatic sign-in'; Record = @{ version = '0.3.0'; user = 'rpa-runner'; mode = 'signedIn'; autoSignIn = $true; runnerPort = 8765 } }
-      @{ Mode = 'signed in, from before the mode was recorded'; Record = @{ version = '0.2.0'; user = 'rpa-runner'; runnerPort = 8765 } }
-    ) {
-      Set-RpaTestInstall $Record
-      $output = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com')
-      $LASTEXITCODE | Should -Be 1
-      $output | Should -BeExactly @(
-        'rpa enroll switches an install with -Unattended (Windows Server 2019 or later): its service RPA Supervisor holds the connection to RPA Control and signs the bot user in for each run. This install has no such service.'
-        'First run Install-Rpa.ps1 -Unattended from the package of this version, then rpa enroll again. Nothing was changed.'
-      )
-      @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
-    }
-
-    It 'after the enrollment, has the RPA Supervisor listen on 127.0.0.1 only and keeps the rest of install.json' {
+    It 'after the enrollment, leaves install.json and the firewall rules as they were' {
+      $before = [IO.File]::ReadAllText($script:RpaInstallFile)
       $null = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com')
       $LASTEXITCODE | Should -Be 0
-      $record = [IO.File]::ReadAllText($script:RpaInstallFile) | ConvertFrom-Json
-      @($record.listenAddresses) | Should -BeExactly @('127.0.0.1')
-      $record.mode | Should -BeExactly 'unattended'
-      $record.runnerInnerPort | Should -Be 18765
-      @($record.allowFrom) | Should -BeExactly @('10.0.0.5')
+      [IO.File]::ReadAllText($script:RpaInstallFile) | Should -BeExactly $before
+      @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
     }
 
     It 'exits 0 with a warning when the machine is enrolled and only the restart of the RPA Supervisor fails' {
@@ -6440,24 +6447,15 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       $output | Should -Contain 'The enrollment did not go through: RPA Control at taken.example.com:443 refused the enrollment as BOTPC-01: HTTP 409 name_taken.'
       $output | Should -Contain "RPA Control has the name BOTPC-01 already: another machine is enrolled under it, or a revoked machine whose name was not released. If that machine is gone, run control release BOTPC-01 on RPA Control's side and enroll again; else enroll this machine under another name with -Name."
       @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
-      @(([IO.File]::ReadAllText($script:RpaInstallFile) | ConvertFrom-Json).listenAddresses) | Should -BeExactly @('0.0.0.0')
     }
 
-    It 'hands the token to RpaSupervisor.exe on its input only and removes the inbound rules' {
+    It 'hands the token to RpaSupervisor.exe on its input only, and changes no firewall rule' {
       $output = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com' -Name 'BOTPC-01')
       $LASTEXITCODE | Should -Be 0
       $output[0..4] | Should -BeExactly @('[enroll]', '[--url]', '[https://rpa.example.com]', '[--name]', '[BOTPC-01]')
       $output | Should -Contain 'token on the input'
       ($output -join "`n") | Should -Not -Match ([regex]::Escape($script:Token))
-      @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 0
-    }
-
-    It 'keeps the inbound rules, and where the RPA Supervisor listens, with -KeepInbound' {
-      $output = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com' -KeepInbound)
-      $LASTEXITCODE | Should -Be 0
-      $output | Should -Contain 'token on the input'
       @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
-      @(([IO.File]::ReadAllText($script:RpaInstallFile) | ConvertFrom-Json).listenAddresses) | Should -BeExactly @('0.0.0.0')
     }
 
     # As an operator pipes it from a file or a variable: a UTF-8 byte order mark first and a line end (CRLF) after, through rpa.cmd and so Windows PowerShell as it is
@@ -6477,10 +6475,10 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       $start = New-Object Diagnostics.ProcessStartInfo
       if ($Through -eq 'cmd') {
         $start.FileName = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
-        $start.Arguments = '/d /s /c ""{0}" enroll -ControlUrl https://rpa.example.com -KeepInbound"' -f $script:RpaCmd
+        $start.Arguments = '/d /s /c ""{0}" enroll -ControlUrl https://rpa.example.com"' -f $script:RpaCmd
       } else {
         $start.FileName = $script:Shell
-        $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" enroll -ControlUrl https://rpa.example.com -KeepInbound' -f $script:RpaScript
+        $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" enroll -ControlUrl https://rpa.example.com' -f $script:RpaScript
       }
       $start.UseShellExecute = $false
       $start.RedirectStandardInput = $true
@@ -6516,7 +6514,7 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       $file = Join-Path $script:RpaRoot 'proxy credential.txt'
       [IO.File]::WriteAllText($file, "CORP\bot`r`n$($script:RpaProxyPassword)`r`n")
       Push-Location $script:RpaRoot
-      try { $output = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com' -Proxy 'http://proxy.example.com:3128' -ProxyCredentialFile $file -ControlCa (Join-Path '.' 'ca.pem') -KeepInbound) }
+      try { $output = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com' -Proxy 'http://proxy.example.com:3128' -ProxyCredentialFile $file -ControlCa (Join-Path '.' 'ca.pem')) }
       finally { Pop-Location }
       $LASTEXITCODE | Should -Be 0
       $output[0..6] | Should -BeExactly @('[enroll]', '[--url]', '[https://rpa.example.com]', '[--proxy]', '[--proxy-credential]', '[--ca]', ('[{0}]' -f (Join-Path $script:RpaRoot 'ca.pem')))
@@ -6540,7 +6538,7 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       $text = $(if ($Pac) { $script:RpaPacUrl + "`n" } else { " http://proxy.example.com:3128 `r`n" })
       [IO.File]::WriteAllText($file, $text, (New-Object Text.UTF8Encoding $Bom))
       if ($Command -eq 'enroll') {
-        $output = Invoke-RpaWithProgramData @('enroll', '-ControlUrl', 'https://rpa.example.com', '-ProxyFile', $file, '-KeepInbound') $script:Token
+        $output = Invoke-RpaWithProgramData @('enroll', '-ControlUrl', 'https://rpa.example.com', '-ProxyFile', $file) $script:Token
         $output[0..3] | Should -BeExactly @('[enroll]', '[--url]', '[https://rpa.example.com]', '[--proxy]')
         $output | Should -Contain 'token on the input'
       } else {
@@ -6599,7 +6597,7 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
     It 'rpa set-route refuses on a machine that is not enrolled, before it reads anything, and runs nothing' {
       $output = Invoke-RpaWithProgramData @('set-route', '-Proxy', 'http://proxy.example.com:3128', '-ProxyCredential') ''
       $LASTEXITCODE | Should -Be 1
-      $output | Should -BeExactly @('This machine is not enrolled with RPA Control: rpa set-route changes how an enrolled machine reaches it. Enroll it with rpa enroll -ControlUrl <url>, which takes the same -Proxy, -ProxyCredentialFile, -ProxyCredential and -ControlCa. Nothing was changed.')
+      $output | Should -BeExactly @('This machine is not enrolled with RPA Control: rpa set-route changes how an enrolled machine reaches it. Install RPA with -ControlUrl and the enrollment token (Install-Rpa.ps1), which takes the same -Proxy, -ProxyCredentialFile, -ProxyCredential and -ControlCa, or with the MSI. Nothing was changed.')
     }
 
     It 'rpa set-route refuses <Why> as rpa enroll does, before it reads anything, and runs nothing' -ForEach @(
@@ -6657,9 +6655,9 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       ($output -join "`n") | Should -Not -Match ([regex]::Escape($script:RpaProxyPassword))
       # The stand-in service RPA Supervisor cannot start: the new route is written all the same, and it says so.
       @($output | Where-Object { $_ -like "Warning: the new route is written, but the RPA Supervisor could not be restarted (*): it keeps the route it had until it starts next. Restart it with: Restart-Service 'RPA Supervisor'" }).Count | Should -Be 1
-      # The inbound rules and where the RPA Supervisor listens are not the route's business.
+      # The firewall rules and install.json are not the route's business.
       @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
-      @(([IO.File]::ReadAllText($script:RpaInstallFile) | ConvertFrom-Json).listenAddresses) | Should -BeExactly @('0.0.0.0')
+      ([IO.File]::ReadAllText($script:RpaInstallFile) | ConvertFrom-Json).connection | Should -BeExactly 'outbound'
     }
 
     It 'rpa set-route restarts nothing when RPA Control does not answer by the new route, and says so by its exit code' {
@@ -6670,11 +6668,12 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       @($output | Where-Object { $_ -like '*restart*' -and $_ -notlike 'Nothing was changed*' }).Count | Should -Be 0
     }
 
-    It 'keeps the inbound rules when the enrollment is refused, and says so by its exit code' {
+    It 'changes nothing when the enrollment is refused, and says so by its exit code' {
+      $before = [IO.File]::ReadAllText($script:RpaInstallFile)
       $null = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://refused.example.com')
       $LASTEXITCODE | Should -Be 1
       @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
-      @(([IO.File]::ReadAllText($script:RpaInstallFile) | ConvertFrom-Json).listenAddresses) | Should -BeExactly @('0.0.0.0')
+      [IO.File]::ReadAllText($script:RpaInstallFile) | Should -BeExactly $before
     }
   }
 }
@@ -7173,10 +7172,9 @@ else { 'port={0} bind={1}' -f $env:RPA_BROWSER_PORT, $env:RPA_BROWSER_BIND }
     @{ Name = 'start-runner.ps1'; Mode = 'signed-in'; Install = @{ runnerPort = 8765; browserPort = 3000; browser = $true; mode = 'signedIn' }; Expected = 'port=8765 bind=' }
     @{ Name = 'start-browser.ps1'; Mode = 'signed-in'; Install = @{ runnerPort = 8765; browserPort = 3000; browser = $true; mode = 'signedIn' }; Expected = 'port=3000 bind=' }
     @{ Name = 'start-runner.ps1'; Mode = 'signed-in (an install.json without a mode)'; Install = @{ runnerPort = 8765; browserPort = 3000; browser = $true }; Expected = 'port=8765 bind=' }
-    @{ Name = 'start-runner.ps1'; Mode = 'unattended'; Install = @{ runnerPort = 8765; browserPort = 3000; browser = $true; mode = 'unattended'; runnerInnerPort = 18765; browserInnerPort = 13000 }; Expected = 'port=18765 bind=127.0.0.1' }
-    @{ Name = 'start-browser.ps1'; Mode = 'unattended'; Install = @{ runnerPort = 8765; browserPort = 3000; browser = $true; mode = 'unattended'; runnerInnerPort = 18765; browserInnerPort = 13000 }; Expected = 'port=13000 bind=127.0.0.1' }
+    @{ Name = 'start-runner.ps1'; Mode = 'unattended (not enrolled yet)'; Install = @{ runnerPort = 8765; browserPort = $null; browser = $false; mode = 'unattended' }; Expected = 'port=8765 bind=127.0.0.1' }
     @{ Name = 'start-runner.ps1'; Mode = 'signed-in, dialing out to RPA Control,'; Install = @{ runnerPort = 8765; browserPort = 3000; browser = $true; mode = 'signedIn'; connection = 'outbound' }; Expected = 'port=8765 bind=127.0.0.1' }
-    @{ Name = 'start-runner.ps1'; Mode = 'unattended, dialing out to RPA Control,'; Install = @{ runnerPort = 8765; browserPort = 3000; browser = $true; mode = 'unattended'; connection = 'outbound'; runnerInnerPort = 18765; browserInnerPort = 13000 }; Expected = 'port=18765 bind=127.0.0.1' }
+    @{ Name = 'start-runner.ps1'; Mode = 'unattended, dialing out to RPA Control,'; Install = @{ runnerPort = 8765; browserPort = $null; browser = $false; mode = 'unattended'; connection = 'outbound' }; Expected = 'port=8765 bind=127.0.0.1' }
   ) {
     Invoke-StartScript $Name $Install | Should -BeExactly @($Expected)
   }
@@ -7384,10 +7382,11 @@ Describe 'The installer scripts' {
   It 'Install-Rpa.ps1 says that the policy allows no app only when this run wrote it' {
     $layout = @{ InstallDir = 'C:\Program Files\RPA Runner'; DataDir = $script:DataDir; SupervisorDir = "$($script:DataDir)\supervisor" }
     $tool = 'C:\Program Files\RPA Runner\runner\RpaPolicy.exe'
-    $parameters = New-TestParameters
+    $parameters = New-TestParameters @{ UserPassword = (New-TestPassword) }
     foreach ($case in @{ Facts = (New-TestFacts); Said = "             It is new and allows no app. Change it with $tool" }, @{ Facts = (New-InstalledFacts); Said = "             It was there already and is kept as it is. Change it with $tool" }) {
       $plan = Get-RpaInstallPlan -Parameters $parameters -Facts $case.Facts
-      $details = (Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $layout -Console $true).Details
+      $plan.Refusals | Should -BeNullOrEmpty
+      $details = (Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $layout).Details
       $details | Should -Contain $case.Said
       ($details -join "`n") | Should -Not -Match 'A new policy allows no app'
     }
@@ -7405,7 +7404,7 @@ Describe 'The installer scripts' {
       $parameters = New-TestParameters @{ WithBrowser = $case.With; NoBrowser = (-not $case.With); UserPassword = (New-TestPassword); Force = $true }
       $plan = Get-RpaInstallPlan -Parameters $parameters -Facts $facts
       $plan.Steps | Should -Contain 'remove the old tokens'
-      $lines = @((Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $layout -Console $true).Lines)
+      $lines = @((Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $layout).Lines)
       $at = [array]::IndexOf($lines, $case.Said[0])
       $at | Should -BeGreaterThan 0
       $lines[$at + 1] | Should -BeExactly $case.Said[1]
@@ -8653,7 +8652,8 @@ Describe 'The Start menu shortcut' {
   }
 
   It 'is a step of the plan, once, on a first install and on an upgrade, before the tasks are started' {
-    $first = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-TestFacts)
+    $first = Get-RpaInstallPlan -Parameters (New-TestParameters @{ UserPassword = New-TestPassword }) -Facts (New-TestFacts)
+    $first.Refusals | Should -BeNullOrEmpty
     @($first.Steps | Where-Object { $_ -eq 'add the Start menu shortcut' }).Count | Should -Be 1
     $first.Steps[-1] | Should -BeExactly 'add the Start menu shortcut'
     $upgrade = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-InstalledFacts)

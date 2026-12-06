@@ -1,6 +1,6 @@
 namespace Rpa.Supervisor.Core;
 
-/// <summary>The supervisor's log. Messages must not hold a password, a token or bytes of a proxied connection.</summary>
+/// <summary>The supervisor's log. Messages must not hold a password, a token or bytes of a relayed connection.</summary>
 public interface ISupervisorLog
 {
     void Info(string message);

@@ -259,7 +259,7 @@ Describe 'Get-RpaMsiParameters: the MSI properties as Install-Rpa.ps1 parameters
 
   It 'refuses an install that n8n connects to: the MSI does not take it over' {
     (Get-Mapped @{ CONTROL_URL = 'https://rpa.example.com'; ENROLLMENT_TOKEN = $script:Token } $script:Inbound).Refusals |
-      Should -Contain 'RPA is installed on this machine, and n8n connects to it directly. The MSI installs and upgrades only machines that dial out to RPA Control: switch this one with rpa enroll first, or upgrade it with Get-Rpa.ps1.'
+      Should -Contain 'RPA is installed on this machine, and n8n connects to it directly. The MSI installs and upgrades only machines that dial out to RPA Control: remove this install with Uninstall-Rpa.ps1 first, or upgrade it with Get-Rpa.ps1.'
   }
 
   It 'the parameters of a first install make a plan without refusals that dials out and is unattended' {

@@ -166,9 +166,11 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
   gated keys ([Desktop runs](security.md#desktop-runs)). With nobody signed in, the sign-in checks who answers: the
   supervisor's Remote Desktop connection to `127.0.0.2:3389` does not check the server's identity, but it starts only
   after every listener on that port is found to be the Remote Desktop service, and while that service listens Windows
-  refuses any other process a listener there (seen on Windows Server 2022 and 2025; the windows job tests it).
-- **Not defended:** a local administrator. With nobody signed in, a connection to the runner's port signs the bot user
-  in before the token is checked ([Who can reach the ports](../install/windows.md#who-can-reach-the-ports)).
+  refuses any other process a listener there (seen on Windows Server 2022 and 2025; the windows job tests it). The
+  supervisor listens on no address, and signs the bot user in only for a run RPA Control opens and for the installer's
+  first sign-in, which is asked for through named events that SYSTEM owns, that only SYSTEM and Administrators may
+  open, and that the service and the installer use only with exactly that owner and access list.
+- **Not defended:** a local administrator.
 - **A user signed in on the machine can stop unattended sign-ins.** A standard user can open a listener of their own on
   port 3389 of the IPv6 wildcard address (seen on Windows Server 2022 and 2025). It receives none of the sign-in's
   connections, so it does not get the bot user's password, but the check before each unattended sign-in finds a
@@ -213,7 +215,7 @@ earlier review and the risks it left are in [Earlier review](#earlier-review).
   Automation cannot be checked; an unlisted command may be clicked twice before approval in probe mode (in the repair
   and again in its proof).
 - [Who can reach the ports](../install/windows.md#who-can-reach-the-ports): the browser's token on a Windows machine
-  acts as the bot user; a connection to the runner's port signs the bot user in before the token is checked.
+  acts as the bot user.
 - [Errors](rpa-control-protocol.md#errors): RPA Control's answers to machines are authenticated by TLS only.
 - [Two replicas](../../images/control/README.md#two-replicas): whoever can write RPA Control's database.
 - **A reader of RPA Control's database between two replicas.** Someone who can read RPA Control's database or a backup

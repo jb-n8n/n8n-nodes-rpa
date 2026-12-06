@@ -14,8 +14,8 @@ bots both use. RPA Control is the control service: it connects the Windows machi
   makes itself.
 - For desktop bots through RPA Control: RPA Control with a **PostgreSQL** database (16 to 18 tested), a **DNS name**
   and a **certificate** that the machines and n8n trust, and **Windows Server 2019 or later** machines.
-- For one machine on the direct connection: Windows Server 2019 or later, or Windows 10 or 11 with automatic sign-in or
-  a person signed in, which n8n reaches on TCP 8765.
+- For one machine on the direct connection: Windows Server 2019 or later, Windows 10 or Windows 11, with the bot user
+  signed in (automatic sign-in or a person), which n8n reaches on TCP 8765. Running with nobody signed in needs RPA Control.
 - For repair: a **chat model** connected to the node.
 
 ## Install the parts

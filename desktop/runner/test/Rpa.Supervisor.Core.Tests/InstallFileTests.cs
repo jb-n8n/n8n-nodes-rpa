@@ -13,11 +13,8 @@ public sealed class InstallFileTests
         ["mode"] = "unattended",
         ["user"] = "rpabot",
         ["runnerPort"] = 8765,
-        ["browserPort"] = 3000,
-        ["runnerInnerPort"] = 18765,
-        ["browserInnerPort"] = 13000,
+        ["browserPort"] = null,
         ["idleSeconds"] = 60,
-        ["listenAddresses"] = new JsonArray("10.0.0.5", "127.0.0.1"),
     };
 
     private static SupervisorOptions? Read(JsonObject install) => InstallFile.ToOptions(install.ToJsonString(), StateFile, Machine);
@@ -30,32 +27,18 @@ public sealed class InstallFileTests
         var options = Read(Unattended())!;
 
         Assert.Equal("rpabot", options.User);
-        Assert.Equal([new PortMap(8765, 18765), new PortMap(3000, 13000)], options.Ports);
-        Assert.Equal(["10.0.0.5", "127.0.0.1"], options.ListenAddresses);
+        Assert.Equal(8765, options.RunnerPort);
         Assert.Equal(60, options.IdleSeconds);
         Assert.Equal(StateFile, options.StateFile);
     }
 
     [Fact]
-    public void Without_browserPort_only_the_runner_is_proxied()
-    {
-        var install = Unattended();
-        install.Remove("browserPort");
-        install.Remove("browserInnerPort");
-
-        Assert.Equal([new PortMap(8765, 18765)], Read(install)!.Ports);
-    }
-
-    [Fact]
-    public void Without_idleSeconds_and_listenAddresses_the_defaults_apply()
+    public void Without_idleSeconds_the_default_applies()
     {
         var install = Unattended();
         install.Remove("idleSeconds");
-        install.Remove("listenAddresses");
 
-        var options = Read(install)!;
-        Assert.Equal(15, options.IdleSeconds);
-        Assert.Equal(["0.0.0.0"], options.ListenAddresses);
+        Assert.Equal(15, Read(install)!.IdleSeconds);
     }
 
     [Theory]
@@ -247,15 +230,13 @@ public sealed class InstallFileTests
             Refused(install));
     }
 
-    [Theory]
-    [InlineData("runnerPort")]
-    [InlineData("runnerInnerPort")]
-    public void A_missing_runner_port_is_refused(string field)
+    [Fact]
+    public void A_missing_runner_port_is_refused()
     {
         var install = Unattended();
-        install.Remove(field);
+        install.Remove("runnerPort");
 
-        Assert.Equal($"install.json: {field} must be a port number from 1 to 65535.", Refused(install));
+        Assert.Equal("install.json: runnerPort must be a port number from 1 to 65535.", Refused(install));
     }
 
     [Theory]
@@ -264,9 +245,9 @@ public sealed class InstallFileTests
     public void A_port_out_of_range_is_refused(int port)
     {
         var install = Unattended();
-        install["browserInnerPort"] = port;
+        install["runnerPort"] = port;
 
-        Assert.Equal("install.json: browserInnerPort must be a port number from 1 to 65535.", Refused(install));
+        Assert.Equal("install.json: runnerPort must be a port number from 1 to 65535.", Refused(install));
     }
 
     [Fact]
@@ -278,29 +259,6 @@ public sealed class InstallFileTests
         Assert.Equal("install.json: runnerPort must be a port number from 1 to 65535.", Refused(install));
     }
 
-    [Fact]
-    public void A_browserPort_without_browserInnerPort_is_refused()
-    {
-        var install = Unattended();
-        install.Remove("browserInnerPort");
-
-        Assert.Equal("install.json: browserInnerPort must be a port number from 1 to 65535.", Refused(install));
-    }
-
-    [Theory]
-    [InlineData("runnerInnerPort", 8765)]
-    [InlineData("browserPort", 8765)]
-    [InlineData("browserInnerPort", 18765)]
-    public void Ports_that_are_not_all_different_are_refused(string field, int port)
-    {
-        // A proxy that listened on its own target port would pass each connection to itself.
-        var install = Unattended();
-        install[field] = port;
-
-        Assert.Equal("install.json: the ports the RPA Supervisor listens on and the ports it passes connections to must all be different.",
-            Refused(install));
-    }
-
     [Theory]
     [InlineData(-1)]
     [InlineData(86401)]
@@ -310,23 +268,5 @@ public sealed class InstallFileTests
         install["idleSeconds"] = seconds;
 
         Assert.Equal("install.json: idleSeconds must be a whole number from 0 to 86400.", Refused(install));
-    }
-
-    [Fact]
-    public void A_listen_address_that_is_not_an_IP_address_is_refused()
-    {
-        var install = Unattended();
-        install["listenAddresses"] = new JsonArray("0.0.0.0", "bot.example");
-
-        Assert.Equal("install.json: listenAddresses must be a list of IP addresses.", Refused(install));
-    }
-
-    [Fact]
-    public void An_empty_list_of_listen_addresses_is_refused()
-    {
-        var install = Unattended();
-        install["listenAddresses"] = new JsonArray();
-
-        Assert.Equal("install.json: listenAddresses must be a list of IP addresses.", Refused(install));
     }
 }

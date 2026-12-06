@@ -318,28 +318,26 @@ or a run does not happen unless its event was accepted ([Audit events](reference
 ## The direct connection
 
 For one machine on n8n's network, n8n can connect to the runner itself. The installer
-(`Get-Rpa.ps1 -AllowFrom <n8n's IP address>`) opens TCP 8765 to n8n's address only and prints the **Connection
-Line**: the runner's address, its token and its certificate's fingerprint. The setup command (`setup --windows`) makes
-the **RPA Desktop Runner** credential from it, and n8n reaches the runner at `wss://<machine>:8765/rpa/v1`.
+(`Get-Rpa.ps1 -AllowFrom <n8n's IP address> -AutoSignIn`) opens TCP 8765 to n8n's address only, and `rpa connection`
+prints the **Connection Line**: the runner's address, its token and its certificate's fingerprint. The setup command
+(`setup --windows`) makes the **RPA Desktop Runner** credential from it, and n8n reaches the runner at
+`wss://<machine>:8765/rpa/v1`.
 
 ```mermaid
 graph LR
   NODE["n8n: Run Steps, RPA Desktop Runner credential"]
-  subgraph WIN["One Windows machine"]
-    SUP["RPA Supervisor on port 8765, unattended"]
-    RUN["Runner on 127.0.0.1, port + 10000"]
+  subgraph WIN["One Windows machine, bot user signed in"]
+    RUN["Runner on port 8765"]
   end
-  NODE -- "wss, token, pinned certificate" --> SUP
-  SUP -- "signs the bot user in, passes the bytes on" --> RUN
+  NODE -- "wss, token, pinned certificate" --> RUN
   RUN ~~~ PAD[" "]
   style PAD fill:none,stroke:none
 ```
 
-- **Signed in**, a person or Windows' automatic sign-in keeps the bot user signed in, and n8n connects to the runner
-  directly. This is the only way on Windows 10 and 11.
-- **Unattended** (Windows Server), the RPA Supervisor answers on port 8765, signs the bot user in over a Remote Desktop
-  connection to the machine itself, and passes the connection to the runner, which listens on `127.0.0.1` at its port
-  + 10000.
+The bot user stays signed in: Windows' automatic sign-in (`-AutoSignIn`) or a person keeps its desktop open. The
+runner (and the browser, when installed) listens itself and checks its token inside TLS. Running with nobody signed in
+needs RPA Control: the RPA Supervisor then signs the bot user in for each run RPA Control sends, and listens on no
+address. Unattended browser work runs in the browser service.
 
 Use it for a trial on one machine, for Windows 10 and 11, for the browser on a Windows machine (`-WithBrowser`), and
 for the workflow that reads a code from an authenticator app on Windows, which needs the direct connection for now. A

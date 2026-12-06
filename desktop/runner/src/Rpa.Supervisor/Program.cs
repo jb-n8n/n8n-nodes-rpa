@@ -26,6 +26,9 @@ internal static class Program
     /// <summary>The command that takes the machine out of work before it is stopped, and puts it back (drain --cancel).</summary>
     internal const string DrainMode = "drain";
 
+    /// <summary>The installer's first sign-in of the bot user, through the service's local signals.</summary>
+    internal const string SignInMode = "sign-in";
+
     // STA: the Remote Desktop host holds an ActiveX control.
     [STAThread]
     private static int Main(string[] args)
@@ -46,6 +49,8 @@ internal static class Program
                 return SetRoute(rest);
             case [DrainMode, .. var rest]:
                 return Drain(rest);
+            case [SignInMode, .. var rest]:
+                return SignIn(rest);
             case [] when !Environment.UserInteractive:
                 try
                 {
@@ -372,6 +377,56 @@ internal static class Program
         }
     }
 
+    /// <summary>
+    /// sign-in: the installer's first sign-in of the bot user (FirstSignIn), through the service's local signals
+    /// (FirstSignInSignals), never a connection. Asks the running service once and waits up to FirstSignIn.Limit for its
+    /// answer. A service that is starting gets a few seconds to make its signals. Exit 0 when the bot user was signed in,
+    /// 1 when the sign-in failed (the service's log and state file say why), 3 when no answer came in time, 4 when the
+    /// service does not run in unattended mode, or this account may not open its signals, or they are not the service's,
+    /// and 2 for wrong arguments. Only an administrator in an elevated window, or SYSTEM, can open them.
+    /// </summary>
+    private static int SignIn(string[] args)
+    {
+        if (args.Length != 0) return Usage();
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        FirstSignInSignals signals;
+        while (true)
+        {
+            try
+            {
+                signals = FirstSignInSignals.Open();
+                break;
+            }
+            catch (WaitHandleCannotBeOpenedException) when (DateTime.UtcNow < until)
+            {
+                Thread.Sleep(500);
+            }
+            catch (WaitHandleCannotBeOpenedException)
+            {
+                Console.Error.WriteLine($"The {SupervisorService.Name} service does not answer a sign-in: it does not run, it does not run in unattended mode, or it could not make its signals (its log says why).");
+                return FirstSignIn.NoService;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine("Only an administrator can ask for the first sign-in: run this in an administrator window.");
+                return FirstSignIn.NoService;
+            }
+            catch (Exception e) when (e is InvalidDataException or IOException)
+            {
+                Console.Error.WriteLine($"{e.Message.TrimEnd('.')}.");
+                return FirstSignIn.NoService;
+            }
+        }
+        using (signals)
+        {
+            var answer = FirstSignIn.Ask(signals.Events, FirstSignIn.Limit);
+            if (answer == FirstSignIn.SignedIn) Console.WriteLine("The RPA Supervisor signed the bot user in.");
+            else if (answer == FirstSignIn.Failed) Console.Error.WriteLine("The RPA Supervisor could not sign the bot user in: its log (supervisor.log) and its state file say why.");
+            else Console.Error.WriteLine($"The RPA Supervisor did not answer within {FirstSignIn.Limit.TotalSeconds:0} s.");
+            return answer;
+        }
+    }
+
     // Whether the service runs now.
     private static bool IsRunning(ServiceController service)
     {
@@ -457,6 +512,7 @@ internal static class Program
         Console.Error.WriteLine("       RpaSupervisor.exe set-route [--proxy [--proxy-credential]] [--ca <CA certificate file>], and the same lines on standard input as check.");
         Console.Error.WriteLine("       RpaSupervisor.exe drain [--timeout <seconds>]");
         Console.Error.WriteLine("       RpaSupervisor.exe drain --cancel");
+        Console.Error.WriteLine("       RpaSupervisor.exe sign-in");
         return 2;
     }
 

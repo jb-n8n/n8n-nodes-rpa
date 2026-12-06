@@ -8,16 +8,17 @@ using Rpa.Supervisor.Core.Control;
 namespace Rpa.Supervisor;
 
 /// <summary>
-/// The Windows service "RPA Supervisor" (SYSTEM). It reads install.json; when mode is unattended it runs the port proxy
-/// in front of the runner and the browser host, which signs the bot user in when n8n connects and out when the work is
-/// done (SessionManager). When connection is outbound, in any mode, the machine is meant to dial out to RPA Control;
-/// until the machine is enrolled the service says so in its log and does not dial. With neither it writes one line to
-/// its log and does nothing. Its log and state file are in %ProgramData%\RPA Runner\supervisor\, which the installer
-/// creates and only SYSTEM and administrators can write; when that folder is missing, a link or owned by anyone else,
-/// or install.json is wrong, or a port cannot be listened on, it does not start, and says why in one line (in the
-/// Windows event log for the folder, in its log otherwise). Its exit code is then 1, which the System log shows as
-/// "Incorrect function". On stop it ends the proxy's run first, which also cancels a sign-in in progress, and then signs
-/// its session out, within 60 s in all.
+/// The Windows service "RPA Supervisor" (SYSTEM). It listens on no address. It reads install.json; when mode is
+/// unattended it signs the bot user in for each run RPA Control opens and out when the work is done (SessionManager),
+/// and once when the installer asks for the first sign-in through its local signals (FirstSignInSignals). When
+/// connection is outbound, in any mode, the machine dials out to RPA Control; until the machine is enrolled (the
+/// installer starts the service before its enrollment step) the service says so in its log and does not dial. With
+/// neither it writes one line to its log and does nothing. Its log and state file are in
+/// %ProgramData%\RPA Runner\supervisor\, which the installer creates and only SYSTEM and administrators can write; when
+/// that folder is missing, a link or owned by anyone else, or install.json is wrong, it does not start, and says why in
+/// one line (in the Windows event log for the folder, in its log otherwise). Its exit code is then 1, which the System
+/// log shows as "Incorrect function". On stop it ends the connection to RPA Control and the first-sign-in signals first,
+/// which also cancels a sign-in in progress, and then signs its session out, within 60 s in all.
 /// </summary>
 internal sealed class SupervisorService : ServiceBase
 {
@@ -28,7 +29,7 @@ internal sealed class SupervisorService : ServiceBase
     private readonly CancellationTokenSource _stop = new();
     private readonly FileSupervisorLog _log = SupervisorFiles.FileLog(SupervisorDirectory, TimeProvider.System);
     private SessionManager? _manager;
-    private Task? _proxy;
+    private FirstSignInSignals? _signIn;
     private Task? _connector;
     private IMachineKey? _machineKey;
     private int _stopped;
@@ -96,20 +97,15 @@ internal sealed class SupervisorService : ServiceBase
         var sessions = new WindowsSessions();
         _manager = new SessionManager(sessions, new RdpHostProcess(sessions, _log, options.ScreenWidth, options.ScreenHeight), new RemoteDesktopService(), options, _log,
             TimeProvider.System);
-        // RunAsync binds every listener before its first wait, so a port it cannot listen on fails the start.
-        var proxy = new PortProxy(_manager, options, _log).RunAsync(_stop.Token);
-        if (proxy.IsFaulted) throw Refuse($"The RPA Supervisor did not start: it cannot listen: {proxy.Exception!.GetBaseException().Message}");
-        _proxy = proxy;
-        _ = WatchAsync(proxy);
-
-        var ports = string.Join(", ", options.Ports.Select(p => $"{p.ListenPort} to 127.0.0.1:{p.TargetPort}"));
-        _log.Info($"The RPA Supervisor started for {options.User}: it listens on {string.Join(", ", options.ListenAddresses)} " +
-            $"and passes port {ports}; the session is signed out after {options.IdleSeconds} s without a connection; its desktop is " +
-            $"{options.ScreenWidth} x {options.ScreenHeight}.");
-        if (outbound) StartConnector(options, options.Ports[0].TargetPort, BotUserOf(install));
+        // Made before the start completes, so that the installer, which starts the service and then asks, finds them.
+        _signIn = FirstSignInSignals.Serve(_manager.EnsureAsync, _log);
+        _log.Info($"The RPA Supervisor started for {options.User}: it signs {options.User} in for the runs RPA Control opens, and listens on no address; " +
+            $"the session is signed out after {options.IdleSeconds} s without a run; its desktop is {options.ScreenWidth} x {options.ScreenHeight}.");
+        if (outbound) StartConnector(options, options.RunnerPort, BotUserOf(install));
+        else _log.Info($"{InstallFilePath} does not set {InstallFile.Connection} to \"{InstallFile.Outbound}\" yet: this machine is not enrolled with RPA Control, and the RPA Supervisor takes no runs until it is.");
     }
 
-    // The runner's port in install.json when the supervisor does not proxy it (no unattended mode), or 0.
+    // The runner's port in install.json when the supervisor does not sign the bot user in (no unattended mode), or 0.
     private static int RunnerPortOf(string install)
     {
         using var document = System.Text.Json.JsonDocument.Parse(install);
@@ -277,14 +273,7 @@ internal sealed class SupervisorService : ServiceBase
         _stop.Cancel();
         _connector?.Wait(Left());
         _machineKey?.Dispose();
-        try
-        {
-            _proxy?.Wait(Left());
-        }
-        catch (AggregateException)
-        {
-            // Logged by WatchAsync.
-        }
+        _signIn?.Dispose();
         try
         {
             if (!_manager.StopAsync().Wait(Left()))
@@ -295,21 +284,6 @@ internal sealed class SupervisorService : ServiceBase
             _log.Failure(null, $"Signing the session out on stop failed: {e.GetBaseException().Message}");
         }
         _log.Info("The RPA Supervisor stopped.");
-    }
-
-    // The proxy serves until the stop; if it ends before, the service stops with an error.
-    private async Task WatchAsync(Task proxy)
-    {
-        try
-        {
-            await proxy;
-        }
-        catch (Exception e) when (!_stop.IsCancellationRequested)
-        {
-            _log.Failure(null, $"The RPA Supervisor's listener failed: {e.Message}");
-            ExitCode = 1;
-            Stop();
-        }
     }
 
     // A start that does not go ahead: one line in the service's log, or in the Windows event log when there is no log

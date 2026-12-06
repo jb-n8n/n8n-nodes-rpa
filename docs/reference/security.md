@@ -950,11 +950,12 @@ the gated keys and the export folder. n8n cannot switch it off.
   has a letter but no write word is clicked twice before approval (in the repair and again in its proof). Listing only buttons such as Save, Post or Submit protects nothing
   new (their words already stop probe mode) and removes the one rule that guarded the others, such as "Process" or
   "Close period".
-- In the mode where nobody is signed in, the supervisor signs the bot user in when a connection arrives at the
-  runner's port (or the browser's, when it is installed). It does not read the connection or check the sender's
-  address first, and the token is checked afterwards by the runner or the browser. So anyone who can reach those ports
-  can cause a sign-in and keep the session open for a while, but cannot run anything without the token. The firewall
-  rule's `-AllowFrom` addresses are the only limit on who can do that. Give it only n8n's address.
+- In the mode where nobody is signed in, the machine dials out to RPA Control, and the supervisor listens on no
+  address. It signs the bot user in for two reasons only: a run RPA Control opens on a data channel, and the
+  installer's first sign-in. The runner listens on `127.0.0.1` only. The installer asks for the first sign-in through
+  named events that SYSTEM owns, that only SYSTEM and Administrators may open (the bot user cannot), and that the
+  service and the installer use only with exactly that owner and access list. A direct install is for a signed-in bot
+  user: there the runner and the browser listen themselves and check their token inside TLS.
 
 ## Post-quantum cryptography
 
