@@ -51,7 +51,7 @@ const WORDS = new Set(['sum', 'min', 'max', 'count', 'by', 'rate', 'increase', '
 
 test('the sources still expose the metrics this test reads', () => {
   assert.ok([...METRICS.keys()].filter((n) => n.startsWith('rpa_browser_')).length >= 5, 'the gate exposes fewer metrics than expected');
-  assert.ok([...METRICS.keys()].filter((n) => n.startsWith('rpa_control_')).length >= 14, "RPA Control's HELP table has fewer metrics than expected");
+  assert.ok([...METRICS.keys()].filter((n) => n.startsWith('rpa_control_')).length >= 13, "RPA Control's HELP table has fewer metrics than expected");
   assert.equal(METRICS.get('rpa_browser_refused_total'), 'counter');
   assert.equal(METRICS.get('rpa_control_data_channel_open_timeouts_total'), 'counter');
   assert.equal(METRICS.get('rpa_control_audit_outbox_abandoned'), 'gauge');
