@@ -14,7 +14,7 @@ import { approvalAi, hasSignature, trustInputRefusal, verifyApproval, type Trust
 import { effectiveAi, type AiPolicy } from '../ai-setting.js';
 import {
   DESKTOP_UNSIGNED_WRITES, desktopNotInteractive, desktopStepFailure, inputTooLong, nameMismatch, RUNNER_BUSY, runnerAppMissing, runnerAppNotAllowed, secretAppNotListed,
-  runnerTooOldFor, UNSIGNED_REQUIRED, UNSIGNED_SECRET_VARIABLE, versionMismatch, AGENT_OUT_OF_BUDGET, REPAIR_ALREADY_RAN, WENT_IN_CIRCLES, withCost,
+  UNSIGNED_REQUIRED, UNSIGNED_SECRET_VARIABLE, versionMismatch, AGENT_OUT_OF_BUDGET, REPAIR_ALREADY_RAN, WENT_IN_CIRCLES, withCost,
 } from '../messages.js';
 import { createMasker, type Masker } from '../secrets/mask.js';
 import { MAX_RENDERED } from '../secrets/render.js';
@@ -37,10 +37,9 @@ import type { ResumeBudget } from './resumable.js';
 import { peerText } from './peer-text.js';
 import {
   DesktopUnavailableError, ElementCannotActError, ElementNotFoundError, ElementNotUniqueError, ExpectedFileMissingError, NoRunError, PolicyRefusedError,
-  RowNotFoundError, RowsNotUniqueError, RUNNER_0_3, RunnerBusyError, RunnerConnectError, RunnerDisconnectedError, RunnerError, RunnerTimeoutError,
-  runnerVersionBelow, RUNNER_ERROR_CODES,
+  RowNotFoundError, RowsNotUniqueError, RunnerBusyError, RunnerConnectError, RunnerDisconnectedError, RunnerError, RunnerTimeoutError,
+  RUNNER_ERROR_CODES,
 } from './protocol.js';
-import { needsRunner03 } from './rows.js';
 import { failureEvidence, type EvidenceMode } from './evidence.js';
 import { createDesktopSurface, DesktopDriftError, MIN_MASKED_TYPED, RunnerTooOldError, type DesktopSurface } from './surface.js';
 import './handlers.js';
@@ -442,8 +441,6 @@ interface SharedRun {
   surface?: DesktopSurface;
   channelEnd?: () => 'open' | 'ended' | 'unknown';
   via: DesktopControlFacts;
-  /** The version the runner reported in the first item's hello: a later item, which sends none, is gated on it. */
-  runnerVersion?: unknown;
 }
 
 /** Refused before anything connects: the items of a session share one export folder, so a file could be an earlier item's. */
@@ -666,31 +663,23 @@ async function runDesktop(
 
   let lease: Lease | undefined;
   let state: RunState | undefined;
-  let runnerVersion: unknown = shared?.runnerVersion;
   try {
     const leaseMs = Math.min(Math.max(input.leaseMs ?? (transport ? DEFAULT_CONTROL_LEASE_MS : DEFAULT_LEASE_MS), 5_000), 600_000);
     const id = shared?.runId ?? randomUUID();
-    // What in these steps a 0.2 runner does not do (it would ignore a row condition and act on the grid itself).
-    const needs = needsRunner03(script);
     if (shared?.runId !== undefined) {
       // A later item of a session: the run, its lease and the app the first item started (taken first, so that the
-      // session keeps them for run.end whatever this item does). It sends no hello, so the first item's runner version
-      // decides: refused like the first item, before any of this item's steps is sent.
+      // session keeps them for run.end whatever this item does). It sends no hello: the first item's hello was checked.
       runId = id;
       lease = shared.lease;
       surface = shared.surface;
-      if (needs !== undefined && runnerVersionBelow(shared.runnerVersion, RUNNER_0_3)) return fail('runner_unavailable', runnerTooOldFor(needs, RUNNER_0_3, transport ? via.machine : undefined), ids);
     } else {
       const busyUntil = Date.now() + Math.min(Math.max(input.busyWaitMs ?? defaultBusyWaitMs(leaseMs), 0), deadline - Date.now());
       for (;;) {
         const hello = await greet(client);
         // The protocol number comes from the runner (through RPA Control, from a machine): shown cut and cleaned.
-        // Another protocol, or a Windows package older than the previous minor version (the credential test asks the same).
+        // Another protocol, or a Windows package older than this release's (the credential test asks the same).
         const refused = helloRefusal(hello);
         if (refused) return fail('runner_unavailable', refused, ids);
-        // Steps a 0.2 runner does not do: refused here, before run.begin, so no step runs (not at the step, after others).
-        runnerVersion = hello.runner?.version;
-        if (needs !== undefined && runnerVersionBelow(runnerVersion, RUNNER_0_3)) return fail('runner_unavailable', runnerTooOldFor(needs, RUNNER_0_3, transport ? via.machine : undefined), ids);
         const session = hello.runner?.session;
         if (!session?.interactive || session.locked) return fail('runner_unavailable', desktopNotInteractive(session?.locked === true), ids);
         try {
@@ -881,7 +870,7 @@ async function runDesktop(
     input.signal?.removeEventListener('abort', onAbort);
     if (shared) {
       // The session keeps the connection, the run and the app for its next item; runDesktopSession ends them.
-      Object.assign(shared, { client, transport, runId, lease, surface, channelEnd, runnerVersion, via: { ...via } });
+      Object.assign(shared, { client, transport, runId, lease, surface, channelEnd, via: { ...via } });
     } else {
       lease?.stop();
       if (runId && !client.closed) await client.call('run.end', { runId }, END_WAIT_MS).catch(() => undefined);

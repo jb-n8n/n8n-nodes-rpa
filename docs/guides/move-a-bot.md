@@ -86,8 +86,7 @@ Zip the project folder (the one with `project.json`), or pick one `.xaml` workfl
   reads every column and at most 5000 rows: UiPath's own column selection and row limit are not imported, and the
   report says so on the step. An extraction that pages (a next page link or Max Pages), or whose target is not one
   table, grid or list (or finds it by position, a wildcard or a variable), is not imported and is reported: a partial
-  or wrong read that looks complete would be worse. The step
-  needs the Windows package 0.3.0 or later ([`readTable`](../reference/steps.md)).
+  or wrong read that looks complete would be worse ([`readTable`](../reference/steps.md)).
 - Open Application, Use Application and Attach Window give the app the desktop steps start.
 - A file typed into a Save dialog becomes the run's export folder and an `expectFile` step that returns the file.
 - Credentials and Type Secure Text become the Site Login's sign-in (browser) or a secret variable (desktop).

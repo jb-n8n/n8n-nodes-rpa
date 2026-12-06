@@ -231,7 +231,7 @@ const readTable: Handler = async (ctx, step, state, timeout) => {
 
 /**
  * The runner's table.read answer, checked: text headers and rows of text, within the limits the runner keeps, and the
- * columns it left cells out of (`hiddenColumns`, distinct column numbers in order; absent from a 0.2 runner: none).
+ * columns it left cells out of (`hiddenColumns`, distinct column numbers in order; absent when there are none).
  */
 function tableAnswer(a: unknown, maxRows: number): { columns: string[]; rows: string[][]; hiddenColumns: number[] } {
   const r = a as { columns?: unknown; rows?: unknown; hiddenColumns?: unknown } | null;
