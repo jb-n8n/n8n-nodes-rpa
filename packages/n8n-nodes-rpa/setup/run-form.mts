@@ -4,7 +4,6 @@
 // credentials are set (halfMade) is removed again when the run stops before that (setup.mts removeStarted).
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
-import { stampOf } from '../nodes/Playwright/shipped-workflows.js';
 import { approvedStepsOn, approvedStepsValue, setupApprovedSteps } from './approved-steps.mjs';
 import { ask, detail, interactive, say, Stop, warn } from './io.mjs';
 import { clean, type Client } from './n8n-api.mjs';
@@ -17,7 +16,6 @@ import type { Creds } from './run-credentials.mjs';
 import type { Finds, Update } from './run-found.mjs';
 import type { RunContext } from './run-project.mjs';
 import { formAddress, nameAndId, nodeOf, putWorkflow, waitForForm } from './run-shared.mjs';
-import { differenceLines } from './sync.mjs';
 import {
   codeWorkflowOn, codeWorkflowValue, FORM_AUTH, formAuthentication, formPathTaken, formSettings, HAND_OVER_POOL, handOverPoolOn, loadTemplate, NODE,
   renamedForm, siteFormTitle, templateNodes, updatedNodes, wire,
@@ -35,11 +33,6 @@ const someNames = (names: string[]) => `${names.slice(0, 8).map((n) => `"${clean
  */
 async function askUpdate(workflow: any, { changes, since }: Update): Promise<boolean> {
   const what = nameAndId(workflow);
-  // The form an older version of this command made, unchanged since: brought up to date without a question.
-  if (since?.state === 'shipped') {
-    detail(`updating the form ${what}: it is the form RPA ${since.version === '0.2.0' && !stampOf(workflow) ? '0.2.0 or earlier' : since.version} made, unchanged since`);
-    return true;
-  }
   // Made by a later version than this command's: never taken back to this one.
   if (since?.state === 'newer') {
     say(`The form ${what} was made by RPA ${since.version}, later than this command's ${PACKAGE_VERSION}: it is not changed. Run the setup command of that version or later.`);
@@ -54,12 +47,6 @@ async function askUpdate(workflow: any, { changes, since }: Update): Promise<boo
   if (changes.changed.length) say(`  Set differently:           ${someNames(changes.changed)}`);
   if (changes.older.length) say(`  At an older node version:  ${someNames(changes.older)}`);
   if (changes.connections) say('  Connected differently:     the links between its nodes');
-  // What a person changed since the older version that made it (sync.mts): what an update loses.
-  if (since?.state === 'unknown') say(`  This command has no record of what RPA ${since.version} made, so it cannot tell what was changed by hand.`);
-  if (since?.state === 'edited') {
-    say(`  Changed in n8n since RPA ${stampOf(workflow) ? since.version : `${since.version} or earlier`} made it:`);
-    for (const line of differenceLines(since.edits)) say(`  ${line}`);
-  }
   say(`An update gives it this version's nodes and connections. It keeps the Approver Allowlist, the form's sign-in, address and title, the credentials picked on its nodes, Allow Private Network, the Settings node's values, the workflow picked on Approve steps and whether that node is on, and ${nameKept}. Anything else changed by hand in this workflow is lost.`);
   if (changes.removed.length) say(`  Lost with it: the node${changes.removed.length > 1 ? 's' : ''} ${someNames(changes.removed)}, which the template does not have.`);
   if (!interactive()) {

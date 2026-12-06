@@ -114,16 +114,3 @@ export function compareVersions(a: string, b: string): number | undefined {
   return 0;
 }
 
-/**
- * What each release shipped (setup/shipped-versions.json), with every workflow written out. The file holds a workflow
- * once: a release that shipped it as an earlier release did, but for its stamp, names that release instead
- * ("approve-by-email": "0.3.0"), and gets that release's workflow with its own stamp here.
- */
-export function releasesOf<W extends { nodes: Record<string, any>[] }>(file: Record<string, Record<string, W | string>>): Record<string, Record<string, W>> {
-  return Object.fromEntries(Object.entries(file).map(([version, workflows]) => [version, Object.fromEntries(Object.entries(workflows).map(([id, w]) => {
-    if (typeof w !== 'string') return [id, w];
-    const earlier = file[w]?.[id];
-    if (!earlier || typeof earlier === 'string') throw new Error(`shipped-versions.json: ${version} names ${w} for ${id}, which does not hold it`);
-    return [id, withStamp(earlier, { id, version })];
-  }))]));
-}

@@ -2,7 +2,6 @@
 // (chooseWorkflow), and the credentials found in the project (findAll), with one answer for a shared project's set.
 // What findAll finds is read live: it finds again once a workflow made here tells the project (run-form.mts decideForm).
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
-import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { say, Stop } from './io.mjs';
 import { clean } from './n8n-api.mjs';
 import { BROWSER, CONTROL, FORM, type Inputs, QUEUE, RUNNER, SIGNING, VERIFY } from './options.mjs';
@@ -17,14 +16,11 @@ import {
   type Changes, credentialProblem, FORM_AUTH, formAuthentication, isOwnForm, loadTemplate, NODE, structuralDifference, templateChanges, updatedNodes,
 } from './template.mjs';
 
-/** A form to bring up to date: how it differs from this version's template, and where it stands against what its version shipped. */
+/** A form to bring up to date: how it differs from this version's template, and where it stands against this version (sync.mts judge). */
 export interface Update { changes: Changes; since?: Verdict }
 
-/**
- * Where a form this command made stands against what its version shipped (sync.mts judge), with what an update keeps
- * (updatedNodes) not counted as a change.
- */
-const formVerdict = (workflow: any): Verdict => judge(workflow, SHIPPED_WORKFLOWS.importForm.id, (t, o) => updatedNodes(o, t), loadTemplate());
+/** Where a form this command made stands against this version (sync.mts judge), with what an update keeps (updatedNodes) not counted as a change. */
+const formVerdict = (workflow: any): Verdict => judge(workflow, (t, o) => updatedNodes(o, t), loadTemplate());
 
 /**
  * The workflow this run uses, from this project's workflows of this run's names (ours), newest first, archived ones left

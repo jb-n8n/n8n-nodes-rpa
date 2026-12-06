@@ -21,7 +21,7 @@ import { BROWSER, SIGNING, VERIFY } from './options.mjs';
 import { ownerProject, type Ref } from './ownership.mjs';
 import { approvedStepsValue } from './approved-steps.mjs';
 import { codeWorkflowOn, codeWorkflowValue, NODE, settingsWith } from './template.mjs';
-import { differenceLines, judge, keptNodes, nameAndId, type Verdict, type Workflow } from './sync.mjs';
+import { differenceLines, judge, keptNodes, nameAndId, type Verdict, versionOf, type Workflow } from './sync.mjs';
 import { stampOf } from '../nodes/Playwright/shipped-workflows.js';
 
 export const ENTRY_NAME = SHIPPED_WORKFLOWS.codingAgentAccess.name;
@@ -70,7 +70,7 @@ const isRenamedEntry = (w: any) => !isEntryName(w?.name) && stampOf(w)?.id === S
  * The entry's nodes as `template` has them, with what a person or this command set kept from `old`: what keptNodes keeps
  * (credentials, Set by setup, the workflow on Send for approval and whether it is on), the trigger's address, and every
  * parameter and option on Try steps and Import for approval but the template's wiring (ENTRY_WIRING). What else differs
- * from what the entry's version shipped was changed in n8n (sync.mts judge).
+ * from this version's template was changed in n8n, or is of another version (sync.mts judge).
  */
 export function entryKept(template: Workflow, old: Workflow): Record<string, any>[] {
   return keptNodes(template, old, SHIPPED_WORKFLOWS.codingAgentAccess.id).map((n) => {
@@ -89,14 +89,16 @@ export function entryKept(template: Workflow, old: Workflow): Record<string, any
 }
 
 /**
- * What the run says before it brings an entry that was changed in n8n up to date: what differs, and that this command
- * puts its template back on every run (it owns the entry, whose wiring keeps a coding agent's writes blocked). Empty for
- * an entry that holds what its version shipped.
+ * What the run says before it brings an entry that differs from this version's template up to date: what differs, and
+ * that this command puts its template back on every run (it owns the entry, whose wiring keeps a coding agent's writes
+ * blocked). Empty for an entry that holds this version's template.
  */
 export function entryEditedLines(old: Workflow, verdict: Verdict): string[] {
-  if (verdict.state === 'shipped' || verdict.state === 'newer' || !verdict.edits) return [];
+  if (verdict.state === 'newer' || !verdict.edits) return [];
   return [
-    `The agent entry ${nameAndId(old)} was changed in n8n since RPA ${verdict.version} made it:`,
+    verdict.state === 'current'
+      ? `The agent entry ${nameAndId(old)} was changed in n8n since RPA ${verdict.version} made it:`
+      : `The agent entry ${nameAndId(old)} is ${versionOf(verdict)}, and differs from this version's template:`,
     ...differenceLines(verdict.edits),
     "This run puts this version's nodes and wiring back, as it does on every run: the setup command keeps the agent entry as its template has it, with what you set on Try steps and Import for approval, its credentials and its address. Make your own changes in a copy (npx n8n-nodes-rpa workflow copy-entry).",
   ];
@@ -401,7 +403,7 @@ export async function setupEntry(c: {
     }
   }
   const template = loadEntryTemplate();
-  const verdict = old ? judge(old, SHIPPED_WORKFLOWS.codingAgentAccess.id, entryKept, template) : undefined;
+  const verdict = old ? judge(old, entryKept, template) : undefined;
   // Made by a later version than this command's: left as it is.
   if (old && verdict?.state === 'newer') {
     return {

@@ -1,8 +1,7 @@
 // The stamp every shipped workflow carries (nodes/Playwright/shipped-workflows.ts): which shipped workflow it is and the
 // package version it shipped with, written by the build (scripts/build-templates.mjs, scripts/build-patterns.mjs), never
 // typed. The hidden parameter that holds it on an RPA node: never shown, kept when n8n's editor saves a workflow, and
-// nothing a saved 0.2 node does changes. And setup/shipped-versions.json: what each release shipped, which the setup
-// command compares a workflow with (setup/sync.mts).
+// nothing a saved node without it does changes.
 import { readFileSync } from 'node:fs';
 import { NodeHelpers, type INode, type INodeParameters } from 'n8n-workflow';
 import { describe, expect, it } from 'vitest';
@@ -11,10 +10,10 @@ import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { SHIPPED_WORKFLOW_PROPERTY } from '../nodes/Playwright/description/index.js';
 import {
-  compareVersions, patternId, releasesOf, SHIPPED_WORKFLOW_PARAMETER, SHIPPED_WORKFLOW_STICKY, SHIPPED_WORKFLOWS, stampOf, stampSticky, withStamp,
+  compareVersions, patternId, SHIPPED_WORKFLOW_PARAMETER, SHIPPED_WORKFLOW_STICKY, SHIPPED_WORKFLOWS, stampOf, stampSticky, withStamp,
 } from '../nodes/Playwright/shipped-workflows.js';
 import { patternNames, readPatterns } from '../scripts/build-patterns.mjs';
-import { packageVersion, releaseAt, shippedVersions, spans, stamped, stampTemplate, taggedReleases } from '../scripts/build-templates.mjs';
+import { packageVersion, spans, stamped, stampTemplate } from '../scripts/build-templates.mjs';
 import { runParameters } from './n8n-harness.js';
 
 const RPA = 'n8n-nodes-rpa.playwright';
@@ -134,7 +133,7 @@ describe('the hidden parameter that holds the stamp on an RPA node', () => {
     expect(unknown).not.toHaveProperty('notDeclared');
   });
 
-  it('a saved 0.2 node, without it, saves and runs as before: n8n adds only the empty default, and leaves it out when it saves', () => {
+  it('a saved node without it saves and runs as before: n8n adds only the empty default, and leaves it out when it saves', () => {
     const saved: INodeParameters = { operation: 'runSteps', steps: '={{ $json.steps }}', signature: '={{ $json.signature }}' };
     const n = node(saved);
     const run = runParameters(n);
@@ -152,60 +151,7 @@ describe('the hidden parameter that holds the stamp on an RPA node', () => {
   });
 });
 
-describe('setup/shipped-versions.json: what each release shipped', () => {
-  const file = JSON.parse(readFileSync(new URL('../setup/shipped-versions.json', import.meta.url), 'utf8')) as Record<string, Record<string, any>>;
-  const releases = releasesOf(file);
-  const changelog = readFileSync(new URL('../../../CHANGELOG.md', import.meta.url), 'utf8');
-  // Every release CHANGELOG.md dates, a pre-release too (## 0.3.0-beta.1 (2026-12-20)).
-  const released = [...changelog.matchAll(/^## (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?) \(\d{4}-\d{2}-\d{2}\)$/gm)].map((m) => m[1]);
-
-  it("holds 0.2.0 (workflows without a stamp are compared with it) and every release since that is below this package's version", () => {
-    // So the release after a release cannot be made without it: CI runs this on every pull request, without tags.
-    expect(Object.keys(file)).toContain('0.2.0');
-    for (const v of released.filter((x) => compareVersions(x, '0.2.0')! >= 0 && compareVersions(x, PACKAGE_VERSION)! < 0)) {
-      expect(Object.keys(file), `${v}: ${FIX} in a checkout with the tag v${v}`).toContain(v);
-    }
-  });
-
-  it("holds each release as its tag has it, for every tag this checkout has (the publish workflow's has them all)", () => {
-    for (const v of taggedReleases().filter((x) => file[x] !== undefined)) expect(releases[v], `v${v}`).toEqual(releaseAt(v));
-  });
-
-  it("0.2.0's workflows are every shipped workflow 0.2.0 had, by id, under its names up to 0.2.0", () => {
-    expect(Object.keys(releases['0.2.0']).sort()).toEqual(Object.values(SHIPPED_WORKFLOWS).filter((w) => w.was !== null).map((w) => w.id).sort());
-    for (const [id, w] of Object.entries(releases['0.2.0'])) {
-      const shipped = Object.values(SHIPPED_WORKFLOWS).find((x) => x.id === id)!;
-      expect(w.name, id).toBe(shipped.was);
-      expect(stampOf(w), id).toBeUndefined();
-      expect(Array.isArray(w.nodes) && w.nodes.length > 0, id).toBe(true);
-    }
-  });
-
-  it('the build leaves every release it holds as it is', () => {
-    const { before, after } = shippedVersions();
-    expect(after).toBe(before);
-  });
-
-  it('a workflow a release shipped unchanged (but for its stamp) is held once: the later release names the one that holds it', () => {
-    // Two releases after 0.2.0, from a file that holds 0.2.0 alone (the real file holds the releases since, which
-    // would stand between them): 0.9.0 changes one workflow, 0.10.0 none.
-    const restamp = (version: string, from: Record<string, any>) => Object.fromEntries(Object.entries(from).map(([id, w]) => [id, withStamp(w, { id, version })]));
-    const changed = (version: string) => {
-      const r = restamp(version, releases['0.2.0']);
-      r['approve-by-email'] = { ...r['approve-by-email'], name: 'Changed in 0.9.0' };
-      return r;
-    };
-    const at = (v: string) => (v === '0.2.0' ? releaseAt('0.2.0') : changed(v));
-    const after = JSON.parse(shippedVersions(['0.2.0', '0.9.0', '0.10.0'], at, JSON.stringify({ '0.2.0': file['0.2.0'] })).after);
-    expect(Object.keys(after)).toEqual(['0.2.0', '0.9.0', '0.10.0']);
-    expect(after['0.9.0']['approve-by-email'].name).toBe('Changed in 0.9.0');
-    expect(after['0.9.0']['example-hello-world']).toBe('0.2.0');
-    expect(after['0.10.0']['approve-by-email']).toBe('0.9.0');
-    expect(after['0.10.0']['example-hello-world']).toBe('0.2.0');
-    const read = releasesOf(after);
-    for (const v of ['0.9.0', '0.10.0']) expect(read[v], v).toEqual(changed(v));
-  });
-
+describe('versions, as the setup command compares a stamp with this package\'s', () => {
   it('versions compare as releases go, a pre-release before its release', () => {
     expect(compareVersions('0.2.0', '0.3.0')).toBe(-1);
     expect(compareVersions('0.10.0', '0.9.9')).toBe(1);
