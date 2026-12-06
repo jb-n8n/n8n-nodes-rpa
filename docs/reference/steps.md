@@ -549,7 +549,7 @@ credential instead ([Desktop bots through RPA Control](../install/rpa-control.md
 | `check` | `{ field, checked? }` |
 | `waitFor` | `{ target, state? }` with `visible` or `hidden` |
 | `read` | `{ target, as }` returns the element's text in Data `values` (a check box `on`, `off` or `indeterminate`, a combo box its selected item, an empty field an empty text: [what each control reads as](desktop-support.md#what-a-step-checks)), or `{ "clipboard": true, "as": "code" }` returns the clipboard's text right after a Copy click (see below). A value of 4 characters or more that a step of the run typed from a variable reads back as `[secret]`: read an amount, a date or a number you typed from the item instead of from the app |
-| `readTable` | `{ target, as, maxRows? }` returns every row of a grid, a table or a list in details view in Data `tables.<as>`: `{ columns, rows, rowCount }`, each row an object keyed by the column names (named as for `extractTable`: an empty header `column_N`, a repeated one `Name_2`). The runner scrolls a list that shows only part of its rows, reads each row by its place in the list, and puts the scroll position back; it sends no input. `maxRows` is 1 to 10000 (default 5000). More rows than `maxRows`, more than 200 columns or more than 8 MiB of cell text fail the step with a `limit:` sentence: raise `maxRows` or narrow the list with the app's own search or filter first ([Rows and grids](desktop-support.md#rows-and-grids)). Cells are masked as `read` values are. Cells of password fields and of credential-like fields or columns (a column headed Password, PIN, Token or API key) come back empty, and `hiddenColumns` lists those columns (from 0), so their empty texts are not taken for real ones. Needs the Windows package 0.3.0 or later |
+| `readTable` | `{ target, as, maxRows? }` returns every row of a grid, a table or a list in details view in Data `tables.<as>`: `{ columns, rows, rowCount }`, each row an object keyed by the column names (named as for `extractTable`: an empty header `column_N`, a repeated one `Name_2`). The runner scrolls a list that shows only part of its rows, reads each row by its place in the list, and puts the scroll position back; it sends no input. `maxRows` is 1 to 10000 (default 5000). More rows than `maxRows`, more than 200 columns or more than 8 MiB of cell text fail the step with a `limit:` sentence: raise `maxRows` or narrow the list with the app's own search or filter first ([Rows and grids](desktop-support.md#rows-and-grids)). Cells are masked as `read` values are. Cells of password fields and of credential-like fields or columns (a column headed Password, PIN, Token or API key) come back empty, and `hiddenColumns` lists those columns (from 0), so their empty texts are not taken for real ones |
 | `key` | `{ key, target? }` one chord: `Ctrl`, `Alt`, `Shift` in that order, then the key, as in `Ctrl+S`. Windows-key chords, `Ctrl+Escape`, `Ctrl+Shift+Escape`, `Alt+Tab` and `Alt+Escape` are refused |
 | `expectFile` | `{ pattern, check?, maxBytes?, mime? }` the file the app saved into the run's export folder, returned like a download. `maxBytes` lowers the size limit (at most 36 MiB, and never above the policy's `maxFileBytes`); `mime` lists the file types it may be, judged from its content (default CSV, plain text, PDF and XLSX) |
 
@@ -571,8 +571,8 @@ credential instead ([Desktop bots through RPA Control](../install/rpa-control.md
   credential-like column such as PIN) fails `policy_violation` before any row is read, as does a read of such a cell.
   `equals` may be a `{{var.name}}` (not on a step with `write: true`); its value is in no message and no log, which
   name the condition as the steps hold it. A row condition is not allowed in fallbacks, `when`, `expect`, `waitFor`,
-  `select`, `key` or `readTable`, and a target with one has no fallbacks. AI repair never changes a row step. Needs the
-  Windows package 0.3.0 or later ([Rows and grids](desktop-support.md#rows-and-grids)):
+  `select`, `key` or `readTable`, and a target with one has no fallbacks. AI repair never changes a row step
+  ([Rows and grids](desktop-support.md#rows-and-grids)):
 
 ```jsonc
 {
@@ -637,9 +637,6 @@ credential instead ([Desktop bots through RPA Control](../install/rpa-control.md
   `policy_violation`.
 - `timeoutMs` on a desktop step is 100 to 120000.
 - **AI repair** works on signed desktop steps (not on a row target's step): see [AI Repair](#ai-repair).
-- **Runner version.** A step set with a `readTable` step or a row target needs the Windows package 0.3.0 or later on the
-  runner's machine. On an older runner it fails `runner_unavailable` before the run starts, naming the step kind and
-  the version it needs, so no step of it runs.
 - **Not there yet** for desktop steps (what works per technology: [Desktop support](desktop-support.md)): a replay before approval of an import, an RPA Site Login, row checks, pop-up
   handlers (`interrupts`), loops, right-click, scroll, drag and hover, `when` on hidden elements or variables, a
   screenshot step, putting a file on the machine, and more than one app per run.

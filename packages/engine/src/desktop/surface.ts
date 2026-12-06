@@ -1,6 +1,6 @@
 import type { ChatImage } from '../agent/model.js';
 import type { Snapshot, SnapshotElement, SnapshotOptions } from '../agent/snapshot.js';
-import { RUNNER_TOO_OLD_FOR_CLIPBOARD, runnerTooOldFor } from '../messages.js';
+import { RUNNER_TOO_OLD_FOR_CLIPBOARD } from '../messages.js';
 import { hidesValue } from '../secrets/credential-field.js';
 import { createMasker, maskClipped, type Masker } from '../secrets/mask.js';
 import { poll } from '../steps/poll.js';
@@ -8,7 +8,7 @@ import type { Surface } from '../surface/surface.js';
 import type { DesktopApp, DesktopLocator, Expect, Locator, UiaTarget, WindowSel } from '../types.js';
 import type { RunnerClient } from './client.js';
 import {
-  ElementNotFoundError, METHOD_NOT_FOUND, PolicyRefusedError, RUNNER_0_3, RunnerError, type RunnerMethod, type RunnerMethods, type RunnerNode, type RunnerTarget,
+  ElementNotFoundError, METHOD_NOT_FOUND, PolicyRefusedError, RunnerError, type RunnerMethod, type RunnerMethods, type RunnerNode, type RunnerTarget,
   type RunnerWindow,
 } from './protocol.js';
 import { describeRowCond } from './rows.js';
@@ -177,9 +177,8 @@ export interface DesktopSurface extends Surface {
    */
   readClipboard(): Promise<string>;
   /**
-   * Every row of the grid or list `target` resolves to (the runner's table.read), unmasked: the caller masks it. The
-   * run refused an older runner before run.begin (needsRunner03); one that still answers "method not found" fails with
-   * runnerTooOldFor's sentence. Every failure is recorded.
+   * Every row of the grid or list `target` resolves to (the runner's table.read), unmasked: the caller masks it. Every
+   * failure is recorded.
    */
   readTable(target: RunnerTarget, maxRows: number, timeoutMs: number): Promise<{ columns: string[]; rows: string[][]; hiddenColumns?: number[] }>;
 }
@@ -381,9 +380,8 @@ export function createDesktopSurface(client: RunnerClient, runId: string, app: D
       try {
         return await call('table.read', { target, maxRows, timeoutMs });
       } catch (err) {
-        const e = err instanceof RunnerError && err.code === METHOD_NOT_FOUND ? new RunnerTooOldError(err.code, runnerTooOldFor('a readTable step', RUNNER_0_3)) : err;
-        record(e);
-        throw e;
+        record(err);
+        throw err;
       }
     },
     async refreshWindow() {

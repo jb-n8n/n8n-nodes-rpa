@@ -59,50 +59,31 @@ A hosted browser or a server you run yourself works when it runs a Playwright 1.
 
 ## The Windows package
 
-A node runs bots on the Windows package of its own minor version and of the minor version before it. A 0.3 node runs on
-0.3 and 0.2 machines.
+A node runs bots on the Windows package of its own release or a later one. Upgrade the Windows package with the node:
+a node refuses a runner older than the package it shipped with.
 
 When the node connects, the desktop runner reports its protocol and its version. Before any step runs, the node refuses
 with `runner_unavailable`, and the RPA Desktop Runner credential's test fails with the same message:
 - a runner with another protocol: "the desktop runner speaks protocol …". When the runner's protocol is newer, the
   message says to upgrade the node in n8n; otherwise it says to upgrade the Windows package on that machine.
-- a runner older than 0.2.0, or one that reports no version: "the desktop runner on that machine reports version …;
-  this node needs the Windows package 0.2.0 or later: upgrade the Windows package on that machine …".
+- a runner older than the node's Windows package, or one that reports no version: "the desktop runner on that machine
+  reports version …; this node needs the Windows package 0.3.0 or later: upgrade the Windows package on that machine …".
 
 | Node | Windows package | Runner protocol | Windows |
 | --- | --- | --- | --- |
 | 0.3.0 | `desktop-v0.3.0` | 1 | Windows Server 2019 or later; Windows 10 1809 or later and Windows 11 on the direct connection only |
-| 0.3.0 | `desktop-v0.2.0`, the minor version before | 1 | Windows Server 2019 or later; Windows 10 1809 or later and Windows 11 on the direct connection only |
 | 0.2.0 | `desktop-v0.2.0` | 1 | Windows Server 2019 or later, Windows 10 1809 or later and Windows 11; tested on Windows Server 2022 and 2025 |
 | 0.1.0 | none (no desktop bots) | | |
 
 **Upgrade order.** Upgrade the node in n8n first, and the browser image with it, as their Playwright versions must
-match ([The browser service](#the-browser-service)); then the Windows machines, one by one when it suits you. A machine
-you have not upgraded yet keeps running its bots. A Windows package newer than the node is not tested. From 0.2 to 0.3
-that order works too, because the runner's protocol did not change and what is new on the runner serves only new steps
-(`readTable` and row targets), but do not count on it for later versions.
+match ([The browser service](#the-browser-service)). Then upgrade the Windows machines. Until a machine has the new
+package, the node refuses it and runs nothing there. A Windows package newer than the node is not tested.
 
-What a 0.2 machine does not do under a 0.3 node:
-- It cannot run a step set with a `readTable` step or a row target (a grid row named by a column's value). Such a step
-  set fails `runner_unavailable` before the run starts, so no step of it runs, with "these steps hold a readTable step,
-  which needs the Windows package 0.3.0 or later on the runner's machine: upgrade the Windows package on that machine
-  to this node's version" (for a row target, "these steps hold a row target …"). A 0.2 runner would ignore a row
-  condition, so the node never sends one there.
-- It does not connect through RPA Control. n8n reaches it directly, with the RPA Desktop Runner credential. Machines
-  that connect through RPA Control are new in 0.3, so none of them runs an older version.
-- Its runner knows the English write and destructive words only. AI repair does not depend on that: before it opens,
-  selects or clicks a control, the 0.3 node itself checks the control's name and automation id against the words of
-  every language it knows (English, German, French, Spanish and Japanese).
-- It does not check that only administrators can change the folders of the helper programs its policy lists
-  (`helperProcesses`).
+A runner needs a token of at least 32 characters. The installer writes 48, so this matters only for a token you wrote
+yourself.
 
-A 0.3 runner needs a token of at least 32 characters. The installer writes 48, so this matters only for a token you
-wrote yourself.
-
-A test runs the node on a fake runner that has only the 0.2.0 runner's methods and parameters
-(`packages/engine/test/desktop-previous-minor.test.ts`): a plain bot, AI repair with its proof, the refusal of a
-`readTable` step and of a row target before the run, and the refusals above. The same test fails when the runner gains a method it does not list, so that a fallback for older
-machines and a row here come with it.
+A test pins the oldest runner version the node accepts to the version of the Windows package
+(`packages/engine/test/desktop-runner-version.test.ts`), and checks the refusals above.
 
 ## RPA Control
 
