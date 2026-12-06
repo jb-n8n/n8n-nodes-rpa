@@ -2,11 +2,12 @@
 // audit events delivered, audit deliveries failed).
 //
 // Fixed metric names with the image's prefix (role.mjs: rpa_queue_ in RPA Queue, rpa_control_ in RPA Control; written
-// below with rpa_control_), label names status, and in RPA Queue queue and feeds, counts only. Never a machine name, a
+// below with rpa_control_), label names pool and status, and in RPA Queue queue and feeds, counts only. Never a machine name, a
 // client key's name, a token, a hash, a payload or a reference, and never an error text: a scrape that cannot reach the
-// database shows rpa_control_database_up 0 and leaves the database numbers out rather than show stale ones. The one
-// label that holds a pool's name is RPA Queue's feeds (pool:<name>, as a person named what a queue feeds); RPA Control
-// names no pool and no queue.
+// database shows rpa_control_database_up 0 and leaves the database numbers out rather than show stale ones. The labels
+// that hold a pool's name are the pool label of rpa_control_runs_waiting and rpa_control_machines, and RPA Queue's feeds
+// (pool:<name>, as a person named what a queue feeds); nothing else of RPA Control's metrics names a pool, a machine or
+// a key.
 //
 // Live numbers (connected machines, open channels, waiting runs, opens a machine did not answer in time, audit
 // deliveries, the leader flag, the service listener's open connections) come from the parts that hold them, through

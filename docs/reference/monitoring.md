@@ -40,11 +40,13 @@ place of `queue.`.
 
 The services serve counts with fixed names. The browser service's metrics are session counts and refusals only, never
 a header, a path or a token: nothing a client sent. RPA Control's and RPA Queue's are counts and fixed names, never a
-machine name, a key's name, a token, a hash or a payload. The labels that hold a name you chose are `queue`, the work
-queue's name, and RPA Queue's `feeds`, which names a Windows pool as `pool:<name>`. The metrics need no other label,
-and the files here read none.
+machine name, a key's name, a token, a hash or a payload. The labels that hold a name you chose are `pool`, the pool's
+name, on RPA Control's `rpa_control_runs_waiting` and `rpa_control_machines`, `queue`, the work queue's name, and RPA
+Queue's `feeds`, which names a Windows pool as `pool:<name>`. Nothing else in RPA Control's metrics names a pool, a
+machine or a key. The metrics need no other label.
 
-RPA Control's numbers per pool are not metrics: the console's Machines page and `control pools` show each pool.
+RPA Control's runs waiting and machines are shown by pool in the metrics. The console's Machines page and `control pools`
+add each pool's machines online and free and its longest wait.
 
 ### Browser service
 

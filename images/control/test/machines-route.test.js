@@ -463,9 +463,11 @@ test('a read-only key through the admin API: it reads the machines and capacity 
       const adminPools = await fetch(`${admin}/v1/admin/pools`, { headers: { Authorization: `Bearer ${key}` } });
       assert.equal(adminPools.status, 401);
 
-      // No log line and no metric names a pool.
+      // No log line names a pool. The scrape names one only as the pool label of two series, and never a key.
       assert.doesNotMatch(mem.text(), /finance|claims/i);
-      assert.doesNotMatch(await (await fetch(`${admin}/metrics`)).text(), /finance|claims/i);
+      const scrape = await (await fetch(`${admin}/metrics`)).text();
+      for (const line of scrape.split('\n').filter((l) => /finance|claims/i.test(l))) assert.match(line, /^rpa_control_(runs_waiting|machines)\{pool="[^"]*"/, line);
+      assert.doesNotMatch(scrape, /rpa_ck_|win-0|\bk1\b/);
 
       // Revoked: 401 on both, as any revoked key.
       assert.equal((await call(admin, 'POST', `/v1/admin/client-keys/${made.json.id}/revoke`)).status, 200);
