@@ -333,6 +333,10 @@ session or machine. These n8n settings matter for runs that last minutes.
   way may have done part of its work. Set the timeout on the workers above the longest run you allow: its wait for a
   free session or machine plus its **Max Seconds**. On Kubernetes, set the worker pods'
   `terminationGracePeriodSeconds` above that value too, or Kubernetes ends the pod first.
+  With n8n's Terraform module (`n8n-io/n8n/aws`), the shutdown time is its `n8n_graceful_shutdown_timeout` input
+  (from module 0.6.0), next to `n8n_termination_grace_period`, which must be larger (the shutdown time plus
+  `n8n_prestop_sleep` must stay below it). Change both there and apply. Never use `kubectl set env` on the
+  Deployment: a later upgrade of n8n's release is then refused.
 - **Concurrency.** A worker runs up to 10 executions at once by default (`n8n worker --concurrency`, or
   `N8N_CONCURRENCY_PRODUCTION_LIMIT` when it is set). Workers times concurrency is how many RPA runs can be in flight.
   When that is more than the browser sessions or machines you have, the runs above it wait inside their worker's slot
@@ -454,7 +458,8 @@ Login that n8n reports without an id is a configuration error (`The RPA Site Log
   ([One Session for All Items](../guides/desktop-bot.md#one-session-for-all-items)). Which to use, and what each does
   on a failure: [Many items and long work](../guides/long-work.md).
 - **Shutdown**: `N8N_GRACEFUL_SHUTDOWN_TIMEOUT` (30 s) can cut a run short during a deploy. Set it above **Max Seconds**
-  if runs must finish.
+  if runs must finish. With n8n's Terraform module it is the `n8n_graceful_shutdown_timeout` input, with a larger
+  `n8n_termination_grace_period` (see "Workers and long runs").
 - **Binary data**: traces, screenshots, PDFs and files are n8n binary data. Watch the database size, or use n8n's
   filesystem or S3 binary data mode.
 - **Who can roll a bot back**: anyone who can edit the `playwright_steps` Data Table can switch a bot back to an

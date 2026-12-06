@@ -141,13 +141,14 @@ resource "aws_eks_addon" "vpc_cni" {
   configuration_values        = jsonencode({ enableNetworkPolicy = "true" })
 }
 
-# The browser service gets a namespace of its own, away from n8n's Secrets.
+# The browser service gets a namespace of its own, away from n8n's Secrets. It needs the cluster, which the provider
+# configuration above already waits for, and nothing else from n8n's module. There is no depends_on on module.n8n on
+# purpose: it would make a targeted apply of this namespace pull in the whole of n8n's release (README, "Order of the
+# first apply").
 resource "kubernetes_namespace_v1" "rpa_browser" {
   metadata {
     name = var.browser_namespace
   }
-
-  depends_on = [module.n8n]
 }
 
 # The gate token: generated during plan and apply and written write-only, so it is never in the plan or the state.

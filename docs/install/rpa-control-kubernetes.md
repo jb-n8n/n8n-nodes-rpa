@@ -56,8 +56,19 @@ for r in owner app; do openssl rand -hex 32 | tr -d '\n' > $r.pw; done
 psql "host=db.example.com dbname=postgres user=<administrator> sslmode=verify-full sslrootcert=<your provider's CA bundle>.pem"
 ```
 
-(For a database whose certificate a public CA issued, psql 16 and later take `sslrootcert=system`.) Then, in psql,
-which reads each password from its file itself:
+(For a database whose certificate a public CA issued, psql 16 and later take `sslrootcert=system`.) The commands run
+from a machine that can reach the database. A database in private subnets is usually reachable only from inside the
+VPC, and a one-off pod in the cluster does the same job. psql asks for the administrator's password at the pod's
+terminal, so it is on no command line, and the pod and its history go when you leave psql:
+
+```sh
+kubectl -n rpa run psql --rm -it --restart=Never --image=postgres:17 -- \
+  psql "host=db.example.com dbname=postgres user=<administrator> sslmode=require"
+```
+
+The pod has no `owner.pw` and `app.pw`. In place of the two `` `cat` `` lines below, give each password in psql with
+`\set owner_pw '<the contents of owner.pw>'`. Then, in psql, which reads each password from its file itself on your
+own machine:
 
 ```sql
 \set owner_pw `cat owner.pw`
@@ -226,11 +237,38 @@ control:
   service listener without being listed.
 - Cloud load balancers take their options from `control.service.annotations`, for example a TCP (network) load balancer
   that keeps the client's address. A load balancer that ends TLS itself does not fit this mode: use the next one.
-- n8n connects to the one address too. If its connection leaves the cluster and comes back through the load balancer,
-  it arrives from the cluster's outbound address, not from n8n's pod: add that address to
-  `loadBalancerSourceRanges` (and to `control.networkPolicy.service.from` if you set it), or make the name
-  resolve to the Service inside the cluster (a CoreDNS rewrite of `rpa.example.com` to
-  `rpa-browser-control.rpa.svc.cluster.local`). n8n then still checks the certificate against `rpa.example.com`.
+  On EKS with the AWS Load Balancer Controller, these annotations make an internal network load balancer. The
+  `instance` target type keeps the client's address, which `externalTrafficPolicy: Local` needs. With `ip` the controller
+  keeps it only when the target group attribute `preserve_client_ip.enabled=true` is set
+  ([the controller's annotation list](https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/)):
+
+  ```yaml
+  control:
+    service:
+      annotations:
+        service.beta.kubernetes.io/aws-load-balancer-type: external
+        service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+        service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: instance
+        service.beta.kubernetes.io/aws-load-balancer-name: rpa-control   # optional, up to 32 characters
+  ```
+
+  `aws-load-balancer-type: external` hands the Service to the controller, so it must be installed. Set the annotations
+  before the Service is created: the controller does not accept a change of type on an existing Service.
+- n8n connects to the one address too. Inside the cluster the address must resolve to RPA Control's Service
+  (`rpa-browser-control.rpa.svc.cluster.local`), not to the load balancer. A load balancer that keeps the client's
+  address delivers a connection from a pod on the same node as RPA Control's pod to that node again with the pod's own
+  address, and it times out, while a pod on another node connects. The credential then works or fails by where n8n's
+  pod runs. Add a CoreDNS rewrite of `rpa.example.com` to `rpa-browser-control.rpa.svc.cluster.local`. n8n still
+  checks the certificate against `rpa.example.com`. (If you cannot rewrite, the cluster's outbound address must be in
+  `loadBalancerSourceRanges`, and in `control.networkPolicy.service.from` if you set it, and the node placement
+  problem stays.)
+- **Keeping the rewrite on EKS.** CoreDNS is a managed add-on there, and the add-on puts back what you edit in its
+  ConfigMap. Keep the rewrite in the add-on's configuration values instead: `corefile` holds the whole Corefile. Read
+  the current one (`kubectl -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}'`), add
+  `rewrite name exact rpa.example.com rpa-browser-control.rpa.svc.cluster.local` as the first line inside the `.:53`
+  block, and apply it with `aws eks update-addon --cluster-name <name> --addon-name coredns --configuration-values
+  file://coredns.json`, where the file is `{"corefile": "<the Corefile, with newlines as \n>"}`, or the same value in
+  the `configuration_values` of an `aws_eks_addon` resource.
 - RPA Control reads the certificate at start: after you renew the Secret, run
   `kubectl -n rpa rollout restart deploy/rpa-browser-control`.
 - `control.tls.postQuantum` is one value, default `prefer`: a client that offers the hybrid post-quantum group
@@ -317,6 +355,11 @@ control:
   the address's port (443 when it names none). The chart refuses an
   address without `hmacKeySecret.name`, without `networkPolicy.audit.to` while the NetworkPolicy is on, and a range that
   covers a cloud metadata address.
+- **To an n8n webhook from inside the same cluster.** The address must be HTTPS, so it is n8n's public address, and
+  the connection leaves the cluster and comes back through n8n's load balancer. Two things must be opened. The load
+  balancer's allow-list must hold the cluster's outgoing (NAT) address, the one n8n's webhook sees. And
+  `control.networkPolicy.audit.to` must hold the load balancer's addresses (one `ipBlock` per address or subnet, as it
+  resolves from inside the cluster), because the pod may connect nowhere else.
 - `kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control audit` shows the backlog and
   the last delivery error, with the admin key on. Without it, the `rpa_control_audit_*` metrics show the backlog and
   the failures ([Audit events](../reference/audit-events.md)).

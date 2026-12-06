@@ -11,9 +11,15 @@ The example wires a worker pool named `rpa` for the projects that run RPA workfl
 
 ## Requirements
 
+- **Room in the AWS account** for what one apply creates. A quota that is too low shows up late, after the cluster and the database have been waiting for many minutes, so check these first (**Service Quotas**, in the region you use):
+  - **Running On-Demand Standard instances (vCPUs).** n8n's module starts 3 nodes of `t3.xlarge` (4 vCPU each) and the example lets the node group grow to `node_max = 12`, which is 48 vCPU.
+  - **The instance types** must be offered in your Availability Zones: `t3.xlarge` for the nodes, `db.t3.small` for PostgreSQL and `cache.t3.medium` for Redis (n8n's module defaults).
+  - **One free VPC and one free Elastic IP** when you create the VPC for this example with a NAT gateway: the NAT gateway holds an Elastic IP, and a Region allows 5 by default. With a VPC you already have, only the subnets and their tags matter.
+  - **Load balancer and EKS cluster counts** are rarely a limit, but a shared account may already be near them.
 - **Terraform** 1.11 or later, and the AWS CLI on the machine that runs it. The providers get cluster tokens from `aws eks get-token`.
 - **A VPC** with public and private subnets in at least two Availability Zones. The subnets need the EKS and load balancer tags that n8n's module documents.
-- **An n8n Enterprise license** with `feat:workerPools`. n8n's default multi-main topology also needs `feat:multipleMainInstances`. n8n's module writes the key into a Kubernetes Secret, so it is in Terraform state. n8n's module also accepts `n8n_license_key_secret_ref` instead, but this example does not pass it. To use it, edit `main.tf`: pass it in the `module "n8n"` block in place of `n8n_license_key`, and give the `n8n_license_key` variable a default or remove it.
+- **An n8n Enterprise license** with `feat:workerPools`. n8n's default multi-main topology also needs `feat:multipleMainInstances`. n8n's module writes the key into a Kubernetes Secret, so it is in Terraform state. n8n's module also accepts `n8n_license_key_secret_ref` instead, to keep the key out of state, but this example does not pass it. To use it, edit `main.tf`: pass it in the `module "n8n"` block in place of `n8n_license_key`, and give the `n8n_license_key` variable a default or remove it. The Secret must then exist before n8n's release installs: see [Order of the first apply](#order-of-the-first-apply).
+- **The licence's tenant.** A key that belongs to a tenant other than the default needs `N8N_LICENSE_TENANT_ID` in n8n's settings, or activation fails with "reservation ID not found" and the install rolls back. n8n's module has no input for it, so add `{ name = "N8N_LICENSE_TENANT_ID", value = "<tenant id>" }` to the `n8n_extra_env` variable. The value is a plain setting, not a secret.
 - **n8n 2.45 or later** (`n8n_image_tag`, default `2.45.3`; [Compatibility](../../../../docs/reference/compatibility.md)). Pools themselves need 2.39 or later.
 - **Queue mode.** n8n's module always runs n8n in queue mode: `EXECUTIONS_MODE=queue` on every pod, and manual executions offloaded to workers.
 - **The node package on the main pods and every worker.**
@@ -61,6 +67,31 @@ Then do these in order:
    `terraform output -raw configure_command` prints the same `npx` command with the URL and the endpoint filled in; it expects both variables exported as above and never carries them. The command creates the **RPA Browser** credential (Browser Server mode, Private Network Endpoint on) and the import form, the API key way ([how](../../../../docs/reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)). Add `--project-id <id>` to work in the project that will run RPA workflows instead of your personal project; the project id is in the project's URL in n8n (`/projects/<id>/...`).
 4. Assign each project that runs RPA workflows to the `rpa` pool: **Project → Settings → Worker Pools**. n8n lists a pool there only while one of its workers runs, which is why `rpa_pool_min_replicas` defaults to 1.
 5. In that project, import [`example-connection-check.json`](../../../../packages/n8n-nodes-rpa/templates/example-connection-check.json) into a new workflow (**⋯ → Import → From File**). Pick the credential, replace the URL in **Site to check** with your login page, and run it. The screenshot proves the network path, the egress rules and TLS.
+
+## Order of the first apply
+
+With n8n's `n8n_license_key_secret_ref`, the licence lives in a Secret that you create, not Terraform. n8n's module creates n8n's namespace in the same apply that installs n8n's release, and the release waits for the Secret. Without it the release times out after 10 minutes and rolls back. So the first apply goes in three steps:
+
+1. Create the cluster and the two namespaces only:
+
+   ```sh
+   terraform apply \
+     -target=module.n8n.kubernetes_namespace.n8n \
+     -target=kubernetes_namespace_v1.rpa_browser
+   ```
+
+   The first target brings in the cluster and the node group it needs. The second one brings in nothing of n8n's release, because the browser namespace has no `depends_on` on n8n's module.
+2. Create the licence Secret in n8n's namespace (`n8n` unless you set `namespace`), with the key from a pipe so it is in no command line. The Secret's name and key are the `name` and `key` you gave in `n8n_license_key_secret_ref` (the key defaults to `license-key`):
+
+   ```sh
+   kubectl -n n8n create secret generic n8n-license \
+     --from-file=license-key=/dev/stdin
+   ```
+
+   Paste the key, then press Ctrl-D.
+3. Run the full `terraform apply`.
+
+The RPA Secrets follow the same rule. The release of the browser service reads the gate token Secret, and this example writes it in the same apply, before the release, so it needs no step of its own. A Secret that you keep outside Terraform, for the browser, RPA Queue or RPA Control, must exist in its namespace before the release that reads it. In that case create the namespace in step 1 with one more `-target`, and the Secret in step 2.
 
 ## What the example sets
 

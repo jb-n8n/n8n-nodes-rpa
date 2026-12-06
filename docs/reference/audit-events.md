@@ -142,6 +142,10 @@ sends the outbox to that address:
   Collector, which then needs its raw endpoint). With the chart it is `control.audit.authorizationSecret` (a Secret
   and key, mounted as that file); with the ECS module, `audit_authorization_secret_arn` (a Secrets Manager secret,
   written to that file in the task). No redirect is followed.
+- **To an n8n webhook from inside the same cluster.** The address must be HTTPS, so it is n8n's public address, and the
+  connection leaves the cluster and comes back through n8n's load balancer. Open two things: the load balancer's
+  allow-list must hold the cluster's outgoing (NAT) address, and the NetworkPolicy's `audit.to` must hold the load
+  balancer's addresses (chart: `control.networkPolicy.audit.to`, `queue.networkPolicy.audit.to`).
 - **Accepted** means any `2xx` answer, its body included, within 30 s. The body is read and dropped.
 - **Lanes.** Events go out in one lane per source: RPA Control's own events, and the events each audit key posted
   ([Through RPA Control](#through-rpa-control)). Everything below about order, retries and the 7 days holds within a

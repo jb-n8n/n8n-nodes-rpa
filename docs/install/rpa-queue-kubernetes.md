@@ -32,7 +32,10 @@ listener's Service) and `rpa-browser-queue-migrate` (the migration Job).
 
 1. Make RPA Queue's database and its two roles as [RPA Control's page](rpa-control-kubernetes.md#2-the-database)
    shows, with `rpa_queue` in place of `rpa_control` in every name: the roles `rpa_queue_owner` and `rpa_queue_app` and
-   the database `rpa_queue`. Work in a folder only you can read, for example `~/rpa-queue-secrets`.
+   the database `rpa_queue`. Work in a folder only you can read, for example `~/rpa-queue-secrets`. The psql commands
+   run from a machine that can reach the database. A database in private subnets can be reached from a one-off pod in
+   the cluster instead, as RPA Control's page shows (`kubectl -n rpa run psql --rm -it --restart=Never --image=postgres:17
+   -- psql "<connection string>"`, with the password typed at the pod's terminal).
 2. Write the two URLs into files, without typing a password:
 
    ```sh
@@ -112,7 +115,10 @@ queue:
 - `queue.image.tag` is not set. RPA Queue takes the browser's `image.tag`, so a new browser tag also upgrades RPA Queue.
   With `queue.enabled`, that tag must be this release or a later one: no `rpa-queue` image has an earlier tag. To keep
   an earlier browser tag, set `queue.image.tag` to this release.
-- `queue.audit`, `queue.console` and `queue.adminKey` work as the `control` keys of the same name.
+- `queue.audit`, `queue.console` and `queue.adminKey` work as the `control` keys of the same name. For events sent to
+  an n8n webhook from inside the same cluster, see
+  [the note on RPA Control's page](rpa-control-kubernetes.md#audit-delivery): the load balancer's allow-list must hold
+  the cluster's NAT address, and `queue.networkPolicy.audit.to` must hold the load balancer's addresses.
 
 With RPA Control in the same release, the chart checks that RPA Queue has a database, a certificate and an admin key of
 its own. It refuses to render otherwise and says which value to change.
@@ -275,4 +281,6 @@ with `control key revoke <id>`.
 
 `url`, `key`, `ca` and `to` are the chart's `queue.control.url`, `queue.control.keySecret`,
 `queue.control.caConfigMap` and `queue.networkPolicy.control.to`. Leave `to` out when the module's `control` input is
-set with `tls_mode = "pod"`. To turn it off, remove `control` from `queue` and run `terraform apply`.
+set with `tls_mode = "pod"` and `url` resolves to RPA Control's Service inside the cluster (the CoreDNS rewrite above).
+When `url` resolves to a load balancer, set `to` to its addresses, and RPA Control's load balancer must admit the
+cluster's outgoing address. To turn it off, remove `control` from `queue` and run `terraform apply`.

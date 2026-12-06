@@ -356,7 +356,9 @@ control:
       port: 5432
     audit:
       # Required with control.audit.url: where the collector is (egress on the address's port, 443 when it names none),
-      # for example [{ipBlock: {cidr: 192.0.2.10/32}}], or a podSelector for one in the cluster.
+      # for example [{ipBlock: {cidr: 192.0.2.10/32}}], or a podSelector for one in the cluster. An n8n webhook in
+      # the same cluster is reached by n8n's public https address, so list its load balancer's addresses here, and let
+      # the load balancer's allow-list hold the cluster's outgoing (NAT) address.
       to: []
   serviceMonitor:
     # A Prometheus Operator ServiceMonitor for /metrics on the admin listener. Needs networkPolicy.admin.from.
@@ -510,7 +512,8 @@ queue:
       to: []
       port: 5432
     audit:
-      # Required with queue.audit.url: where the collector is.
+      # Required with queue.audit.url: where the collector is. For an n8n webhook in the same cluster, see
+      # control.networkPolicy.audit.to.
       to: []
     control:
       # With queue.control.url: where RPA Queue's pods reach RPA Control's service listener, egress on the port of the url

@@ -197,6 +197,13 @@ the limit to that most sessions: `autoscaling.max` times `sessionsPerReplica` in
 3. Those waiting runs are what the autoscaler already reads, so it adds replicas, up to its maximum.
 4. Past the limit, items wait in RPA Queue, where they hold no n8n worker and no session.
 
+The browser's autoscaler reads the browser's own sessions, never the line of items in RPA Queue. Its figure is the
+sessions in use plus the runs that wait, over capacity, against `autoscaling.targetUtilization` (0.7 by default). A
+limit equal to today's sessions therefore keeps the line in RPA Queue: no run ever waits at the browser, the figure
+cannot go above 1, and the browser grows only until the sessions in use are the target share of its capacity, never
+toward its maximum. So set the feed's limit to the sessions of the largest size the browser may scale to, as above, and
+not to the sessions it has now.
+
 Nothing new is installed for this: no other autoscaler and no other setting. When you raise the maximum, raise the
 limit with it (`control feeds set browser --limit <n>`). A limit above the ceiling lets runs wait at the browser
 service, holding n8n workers, instead of in RPA Queue.

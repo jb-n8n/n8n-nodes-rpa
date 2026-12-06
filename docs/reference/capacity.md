@@ -368,6 +368,10 @@ The workflow `browser-load` (`.github/workflows/browser-load.yml`, which runs
 
 ### What the browser numbers mean for sizing
 
+- **Set a feed's limit to the largest size the browser may scale to.** The browser scales on its own sessions in use
+  plus the runs that wait, over capacity (the chart's KEDA trigger), not on the line of items in RPA Queue. A limit
+  equal to today's sessions keeps the line in RPA Queue and the browser does not grow toward its maximum. The limit
+  is `autoscaling.max` times `sessionsPerReplica` ([Scaling](../guides/scaling.md#the-browser-service)).
 - **Memory: about a quarter of a GiB a session on a light page, plus 0.1 to 0.3 GiB for the replica itself.**
   The replica used 122 MiB with no session, and each session added 200 to 240 MiB. Real sites take more, and how much
   more depends on the site. Keep the default 1 GiB of memory limit a session: 4 sessions used at most 911 MiB of
