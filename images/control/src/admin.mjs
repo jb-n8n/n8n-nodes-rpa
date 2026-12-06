@@ -62,9 +62,9 @@
 // (client-keys.mjs). A client key's open connections are then 0 (no worker leg).
 //
 // RPA Control (role.mjs: no work queues) is the mirror image: it keeps the routes of the work queues behind the admin
-// key (the queue list and create here; a queue's items, an item, item resolve and what queues feed, which RPA Queue's
-// queues.mjs adds) and answers them 409 queues_off (ADMIN_MESSAGES.queues_off) after the key.use event, without reading
-// the body; a client key that names queues is refused 409 queues_off too (client-keys.mjs).
+// key (the queue list and create here; a queue's items, an item, item resolve and cancel and what queues feed, which
+// RPA Queue's queues.mjs adds) and answers them 409 queues_off (ADMIN_MESSAGES.queues_off) after the key.use event,
+// without reading the body; a client key that names queues is refused 409 queues_off too (client-keys.mjs).
 import { createHash } from 'node:crypto';
 import { matchesFormat, secretHash } from '../protocol/messages.mjs';
 import { readBody, utf8 } from './enroll.mjs';
@@ -73,6 +73,7 @@ import {
   boundClientKey, CLIENT_KEY_ERRORS, ClientKeyError, ClientKeyRequestError, createClientKey, listClientKeys, revokeClientKey, revokeClientKeyValue, rotateClientKey,
 } from './client-keys.mjs';
 import { foldName, foldSql } from './names.mjs';
+import { adminItemAction } from './queues.mjs';
 import { IMAGE_ROLE, NO_MACHINES, NO_QUEUES } from './role.mjs';
 import { isSecret, sameHash } from './secrets.mjs';
 import { FeedsRefusal, makeQueue, parseFeeds, parseLimit, QUEUE_NAME_TAKEN, TARGET_TEXTS } from './targets.mjs';
@@ -525,7 +526,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     admin.route('POST', '/v1/admin/queues', off('queues.create'));
     admin.route('GET', { prefix: '/v1/admin/queues/' }, off('queues.items'));
     admin.route('GET', { prefix: '/v1/admin/items/' }, off('items.read'));
-    admin.route('POST', { prefix: '/v1/admin/items/' }, off('items.resolve'));
+    admin.route('POST', { prefix: '/v1/admin/items/' }, off((ctx) => adminItemAction(ctx.path)));
     admin.route('GET', '/v1/admin/feeds', off('feeds.list'));
     admin.route('POST', '/v1/admin/feeds', off('feeds.set'));
     return { guarded, withBody };

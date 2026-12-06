@@ -1,7 +1,9 @@
-# n8n on EKS with n8n's own Terraform module (n8n-io/terraform-aws-n8n, registry address n8n-io/n8n/aws), plus the
-# RPA browser service next to it (../../modules/k8s-browser). n8n runs in queue mode (the module always does) with a
-# worker pool "rpa" for the projects that run RPA workflows; only that pool's workers may open browser sessions.
-# Chromium never runs in an n8n pod. See README.md for the requirements (Enterprise feat:workerPools, the preview chart).
+# n8n on EKS with n8n's own Terraform module (n8n-io/terraform-aws-n8n, registry address n8n-io/n8n/aws), plus RPA next
+# to it in a namespace of its own (../../modules/k8s-browser): the browser service, RPA Queue and RPA Control, each in
+# pods of its own, and a Prometheus that scrapes all three and feeds the browser's autoscaler (KEDA). n8n runs in queue
+# mode (the module always does) with a worker pool "rpa" for the projects that run RPA workflows; only that pool's
+# workers may open browser sessions. Chromium never runs in an n8n pod. See README.md for the requirements (Enterprise
+# feat:workerPools, the preview chart), the apply order and the blocks to delete for a browser-only install.
 terraform {
   required_version = ">= 1.11"
 
@@ -73,6 +75,17 @@ locals {
   # gives pods VPC addresses. Cutting all three out of the browser's egress keeps pages away from n8n, Redis, the
   # database and every in-cluster service.
   egress_except_cidrs = distinct([var.vpc_cidr_block, "10.100.0.0/16", "172.20.0.0/16"])
+
+  # n8n's main pod (the chart's component "main"). It runs the RPA Queue Trigger and the credentials' Test button, and
+  # the pool selector above does not admit it, so RPA Queue and RPA Control admit it by name, in n8n's namespace.
+  n8n_main_peer = [{
+    pod_selector = {
+      "app.kubernetes.io/name"      = "n8n"
+      "app.kubernetes.io/instance"  = "n8n"
+      "app.kubernetes.io/component" = "main"
+    }
+    namespace_selector = { "kubernetes.io/metadata.name" = module.n8n.namespace }
+  }]
 }
 
 module "n8n" {
@@ -141,10 +154,9 @@ resource "aws_eks_addon" "vpc_cni" {
   configuration_values        = jsonencode({ enableNetworkPolicy = "true" })
 }
 
-# The browser service gets a namespace of its own, away from n8n's Secrets. It needs the cluster, which the provider
-# configuration above already waits for, and nothing else from n8n's module. There is no depends_on on module.n8n on
-# purpose: it would make a targeted apply of this namespace pull in the whole of n8n's release (README, "Order of the
-# first apply").
+# RPA gets a namespace of its own, away from n8n's Secrets. It needs the cluster, which the provider configuration
+# above already waits for, and nothing else from n8n's module. There is no depends_on on module.n8n on purpose: it would
+# make the first, targeted apply of this namespace pull in the whole of n8n's release (README, "Apply order").
 resource "kubernetes_namespace_v1" "rpa_browser" {
   metadata {
     name = var.browser_namespace
@@ -153,6 +165,7 @@ resource "kubernetes_namespace_v1" "rpa_browser" {
 
 # The gate token: generated during plan and apply and written write-only, so it is never in the plan or the state.
 # data_wo_revision is a literal; raise it to rotate the token, then restart the browser pods and update the credential.
+# The first apply makes it, so deploy/scripts/rpa-secrets.sh, run after it, keeps it as it is.
 ephemeral "random_password" "gate_token" {
   length  = 48
   special = false
@@ -168,6 +181,61 @@ resource "kubernetes_secret_v1" "gate_token" {
   data_wo_revision = 1
 }
 
+# ── Prometheus ───────────────────────────────────────────────────────────────
+# The Prometheus Operator with one Prometheus (kube-prometheus-stack, without Grafana, Alertmanager, the exporters and
+# the default rules), in the namespace "monitoring". It scrapes the browser pods through the chart's PodMonitor, which
+# KEDA reads to scale the browser service, and RPA Queue and RPA Control through their ServiceMonitors, which the alert
+# rules read (README, "Scraping"). With a Prometheus Operator of your own, delete this resource and point the three
+# locals below at yours.
+resource "helm_release" "prometheus" {
+  name             = "kube-prometheus-stack"
+  repository       = "https://prometheus-community.github.io/helm-charts"
+  chart            = "kube-prometheus-stack"
+  version          = "94.5.0"
+  namespace        = "monitoring"
+  create_namespace = true
+  wait             = true
+  timeout          = 600
+
+  values = [yamlencode({
+    alertmanager     = { enabled = false }
+    grafana          = { enabled = false }
+    nodeExporter     = { enabled = false }
+    kubeStateMetrics = { enabled = false }
+    defaultRules     = { create = false }
+  })]
+
+  # The nodes come with n8n's module.
+  depends_on = [module.n8n]
+}
+
+locals {
+  # The Prometheus KEDA asks, the pods that scrape (the NetworkPolicies admit them to the browser's metrics port and to
+  # the admin listeners of RPA Queue and RPA Control, nothing else), and the label its monitor selectors look for.
+  prometheus_server         = "http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090"
+  prometheus_peer           = { namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }, pod_selector = { "app.kubernetes.io/name" = "prometheus" } }
+  prometheus_monitor_labels = { release = "kube-prometheus-stack" }
+}
+
+# ── RPA Queue and RPA Control: where their database and the audit collector are ──
+# Delete this block, with the queue and control arguments below, for the browser service alone (README, "Less than
+# the whole shape").
+locals {
+  rpa_database_to = [for c in var.rpa_database_cidrs : { cidr = c }]
+  audit_to        = [for c in var.audit_cidrs : { cidr = c }]
+}
+
+# ── RPA Control: the ranges of the machines' subnets ─────────────────────────
+# Delete this block, with the control argument below, for an install without Windows machines.
+data "aws_subnet" "machine" {
+  for_each = toset(var.machine_subnet_ids)
+  id       = each.value
+}
+
+locals {
+  machine_cidrs = [for s in data.aws_subnet.machine : s.cidr_block]
+}
+
 module "browser" {
   source = "../../modules/k8s-browser"
 
@@ -181,14 +249,94 @@ module "browser" {
   allowed_egress_cidrs = var.browser_allowed_egress_cidrs
   egress_except_cidrs  = local.egress_except_cidrs
 
-  # CPU scaling through the metrics-server n8n's module installs. With a Prometheus that scrapes port 9464, set
-  # prometheus_server (and metrics_from) to scale on session use instead.
+  # KEDA (n8n's module installs it) scales on sessions in use plus runs waiting, from the Prometheus above.
+  # RPA Queue's limit for the browser is the largest size: browser_max_replicas times 4 sessions per pod, 40 with the
+  # defaults. Set it with queue-key --limit, change it with control feeds set browser --limit, and change it together
+  # with browser_max_replicas (docs/install/rpa-queue-kubernetes.md, "5. Make a queue key").
   autoscaling = {
-    min = var.browser_min_replicas
-    max = var.browser_max_replicas
+    min               = var.browser_min_replicas
+    max               = var.browser_max_replicas
+    prometheus_server = local.prometheus_server
+  }
+  metrics_from        = [local.prometheus_peer]
+  pod_monitor_enabled = true
+  pod_monitor_labels  = local.prometheus_monitor_labels
+
+  # ── RPA Control: the control service of the Windows machines. Delete this argument without Windows machines. ──
+  # TLS in the pod behind an internal network load balancer of the AWS Load Balancer Controller (n8n's module installs
+  # it) in the machines' subnets, with ip targets and the client's address kept. Only the machines' ranges reach the
+  # service listener: the machines and the load balancer's health checks both come from them. n8n reaches RPA Control
+  # inside the cluster through a CoreDNS rewrite to its Service (README, "Apply order").
+  control = {
+    replicas        = 2
+    public_hosts    = [var.control_host]
+    tls_mode        = "pod"
+    tls_secret_name = "rpa-control-tls"
+
+    database_url = { secret_name = "rpa-control-database" }
+    migrate_url  = { secret_name = "rpa-control-database", key = "owner-url" }
+    database_ca  = { config_map_name = "rpa-control-database-ca" }
+    database_to  = local.rpa_database_to
+
+    # The admin key and the audit signing key are in the Secret rpa-control that deploy/scripts/rpa-secrets.sh makes.
+    admin_key = { secret_name = "rpa-control", expires = var.admin_key_expires }
+    # A machine that enrolls waits until an admin approves it.
+    approve_new_machines = true
+
+    service_type = "LoadBalancer"
+    service_annotations = {
+      "service.beta.kubernetes.io/aws-load-balancer-type"                    = "external"
+      "service.beta.kubernetes.io/aws-load-balancer-scheme"                  = "internal"
+      "service.beta.kubernetes.io/aws-load-balancer-nlb-target-type"         = "ip"
+      "service.beta.kubernetes.io/aws-load-balancer-subnets"                 = join(",", var.machine_subnet_ids)
+      "service.beta.kubernetes.io/aws-load-balancer-target-group-attributes" = "preserve_client_ip.enabled=true"
+      "service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol"    = "HTTPS"
+      "service.beta.kubernetes.io/aws-load-balancer-healthcheck-path"        = "/healthz"
+      "service.beta.kubernetes.io/aws-load-balancer-healthcheck-port"        = "traffic-port"
+    }
+    load_balancer_source_ranges = local.machine_cidrs
+    service_from                = concat([for c in local.machine_cidrs : { cidr = c }], local.n8n_main_peer)
+
+    admin_from      = [local.prometheus_peer]
+    service_monitor = { enabled = true, labels = local.prometheus_monitor_labels }
+
+    audit = {
+      url      = var.audit_url
+      hmac_key = { secret_name = "rpa-control" }
+      to       = local.audit_to
+    }
+  }
+
+  # ── RPA Queue: the work queues of browser and desktop bots. Delete this argument for the browser service alone. ──
+  # Only n8n's pods reach it, inside the cluster, at https://<release>-queue.<namespace>.svc.cluster.local.
+  queue = {
+    replicas        = 2
+    tls_secret_name = "rpa-queue-tls"
+
+    database_url = { secret_name = "rpa-queue-database" }
+    migrate_url  = { secret_name = "rpa-queue-database", key = "owner-url" }
+    database_ca  = { config_map_name = "rpa-queue-database-ca" }
+    database_to  = local.rpa_database_to
+
+    # The admin key and the audit signing key are in the Secret rpa-queue that deploy/scripts/rpa-secrets.sh makes.
+    # The admin key lets control queue create and control key create make the queues and keys after the first.
+    admin_key = { secret_name = "rpa-queue", expires = var.admin_key_expires }
+
+    service_from = local.n8n_main_peer
+
+    admin_from      = [local.prometheus_peer]
+    service_monitor = { enabled = true, labels = local.prometheus_monitor_labels }
+
+    audit = {
+      url      = var.audit_url
+      hmac_key = { secret_name = "rpa-queue" }
+      to       = local.audit_to
+    }
   }
 
   n8n_url = module.n8n.n8n_url
 
-  depends_on = [aws_eks_addon.vpc_cni]
+  # The release needs KEDA and the AWS Load Balancer Controller from n8n's module (Helm waits for the load balancer's
+  # address), and the Prometheus Operator's monitor types. On destroy it goes first, so the load balancer goes too.
+  depends_on = [aws_eks_addon.vpc_cni, module.n8n, helm_release.prometheus]
 }

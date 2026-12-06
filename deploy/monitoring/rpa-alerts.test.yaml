@@ -210,13 +210,18 @@ tests:
         alertname: RPAControlDatabaseDown
         exp_alerts: []
 
-  # Two runs wait from minute 5 to 18: the alert fires at 15 and clears at 19.
+  # Two runs wait in the pool finance from minute 5 to 18: the alert fires for that pool at 15 and clears at 19. The pool
+  # hr, and the replica that does not lead, show 0 all along and raise nothing.
   - name: control runs waiting
     interval: 1m
     input_series:
-      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-a"}'
+      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-a", pool="finance"}'
         values: '0x4 2x13 0x11'
-      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-b"}'
+      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-b", pool="finance"}'
+        values: '0x29'
+      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-a", pool="hr"}'
+        values: '0x29'
+      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-b", pool="hr"}'
         values: '0x29'
     alert_rule_test:
       - eval_time: 14m
@@ -229,12 +234,13 @@ tests:
               severity: ticket
               namespace: rpa
               job: rpa-browser-control-admin
+              pool: finance
             exp_annotations:
               summary: "Runs have waited for a free machine for 10 minutes"
               description: >-
-                For 10 minutes runs waited in RPA Control for a machine of their pool. A pool has too few machines for
-                its work, or its machines are offline or busy with long runs. First find the pool that is short: the
-                Pools table on the console's Machines page, or control pools. See
+                For 10 minutes runs waited in RPA Control for a machine of the pool in this alert's pool label. The pool
+                has too few machines for its work, or its machines are offline or busy with long runs. First look at that
+                pool in the Pools table on the console's Machines page, or in control pools. See
                 https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolrunswaiting
       - eval_time: 20m
         alertname: RPAControlRunsWaiting
@@ -641,4 +647,38 @@ tests:
                 https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueueauditabandoned
       - eval_time: 30h
         alertname: RPAQueueAuditAbandoned
+        exp_alerts: []
+
+  # The oldest item that can be handed out: in invoices 3,500 s old up to minute 4, then 3,700 s from minute 5 to 14,
+  # then none; in orders 3,500 s all along. invoices fires at 10, once held for 5 minutes, and clears at 15; orders,
+  # under an hour, never fires.
+  - name: queue item waiting long
+    interval: 1m
+    input_series:
+      - series: 'rpa_queue_oldest_ready_seconds{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", queue="invoices"}'
+        values: '3500x4 3700x9 0x5'
+      - series: 'rpa_queue_oldest_ready_seconds{namespace="rpa", job="rpa-browser-queue-admin", pod="queue-a", queue="orders"}'
+        values: '3500x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RPAQueueItemWaitingLong
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: RPAQueueItemWaitingLong
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: rpa
+              job: rpa-browser-queue-admin
+              queue: invoices
+            exp_annotations:
+              summary: "An item has waited more than an hour to be handed out"
+              description: >-
+                For 5 minutes the oldest item of one work queue (the label queue) that could be handed out had waited
+                more than an hour. Nothing took it: the workflow that takes the queue's items is off, what the queue feeds
+                is at its limit on runs at once, or work comes faster than it runs. First run control items with the
+                queue's name in RPA Queue to see the line, then control feeds list for the limit. See
+                https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueueitemwaitinglong
+      - eval_time: 15m
+        alertname: RPAQueueItemWaitingLong
         exp_alerts: []

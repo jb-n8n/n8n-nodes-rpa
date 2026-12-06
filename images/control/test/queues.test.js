@@ -16,6 +16,7 @@ import { migrate } from '../src/db.mjs';
 import { issueSecret } from '../src/secrets.mjs';
 import { ADD_TURNS, createQueues, createTurns, QUEUE_MESSAGES, reviewReason } from '../src/queues.mjs';
 import { createListener, proxyList } from '../src/http.mjs';
+import { createMetrics } from '../src/metrics.mjs';
 import { ROLES } from '../src/role.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, makeQueues, withDatabase } from './helpers.js';
@@ -42,6 +43,7 @@ const until = async (check, ms = 10_000) => {
   }
 };
 const ahead = (seconds) => new Date(Date.now() + seconds * 1000).toISOString();
+const pick = (o, keys) => Object.fromEntries(keys.filter((k) => Object.hasOwn(o, k)).map((k) => [k, o[k]]));
 
 /**
  * RPA Queue on a fresh database with the queues `invoices` (feeding the browser service) and `orders` (feeding a pool of
@@ -180,6 +182,10 @@ test('a read-only key is refused 403 by name on every queue route and on the rev
     }
     const review = await call(service, 'GET', '/v1/review', { auth: readOnlyKey });
     assert.deepEqual([review.status, review.json], [403, forbidden]);
+    for (const path of [`/v1/items/${c.id}?payload=true`, '/v1/queues/invoices/items?reference=r-1&payload=true']) {
+      const read = await call(service, 'GET', path, { auth: readOnlyKey });
+      assert.deepEqual([read.status, read.json], [403, forbidden], path);
+    }
     const rows = (await pool.query('SELECT status, lock_token::text AS token FROM items ORDER BY id')).rows;
     assert.deepEqual(rows, [{ status: 'in_progress', token: c.lockToken }]);
     assert.equal((await pool.query("SELECT 1 FROM audit_outbox WHERE event->>'event' = 'queue.peek'")).rows.length, 0);
@@ -278,7 +284,7 @@ test('complete: done; a repeat with the same outcome answers the item as it is, 
     const [c] = await claimItems();
     const done = await post(`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'done', result: { booked: 'B-9' } });
     assert.equal(done.status, 200);
-    assert.deepEqual(parseQueueItemAnswer(done.text), { id: c.id, status: 'done', attempt: 1, deferrals: 0 });
+    assert.deepEqual(parseQueueItemAnswer(done.text), { id: c.id, status: 'done', final: true, attempt: 1, deferrals: 0 });
     const repeat = await post(`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'done', result: { other: true } });
     assert.equal(repeat.status, 200);
     assert.deepEqual(repeat.json, done.json);
@@ -319,9 +325,9 @@ test('complete: a system failure with nothing submitted is tried again up to the
       statuses.push(r.json);
     }
     assert.deepEqual(statuses, [
-      { id, status: 'new', attempt: 1, deferrals: 0 },
-      { id, status: 'new', attempt: 2, deferrals: 0 },
-      { id, status: 'failed', attempt: 3, deferrals: 0, failureKind: 'system' },
+      { id, status: 'new', final: false, attempt: 1, deferrals: 0 },
+      { id, status: 'new', final: false, attempt: 2, deferrals: 0 },
+      { id, status: 'failed', final: true, attempt: 3, deferrals: 0, failureKind: 'system' },
     ]);
     assert.deepEqual(await claimItems(), []);
     const [failed] = await events('queue.item.failed');
@@ -335,9 +341,9 @@ test('complete: a business failure is final; a system failure after a write goes
     await addItems([{ payload: {} }, { payload: {} }]);
     const [a, b] = await claimItems();
     assert.deepEqual((await post(`/v1/items/${a.id}/complete`, { lockToken: a.lockToken, outcome: 'business', error: 'Blocked.' })).json,
-      { id: a.id, status: 'failed', attempt: 1, deferrals: 0, failureKind: 'business' });
+      { id: a.id, status: 'failed', final: true, attempt: 1, deferrals: 0, failureKind: 'business' });
     assert.deepEqual((await post(`/v1/items/${b.id}/complete`, { lockToken: b.lockToken, outcome: 'system', submitted: true })).json,
-      { id: b.id, status: 'review', attempt: 1, deferrals: 0, failureKind: 'system' });
+      { id: b.id, status: 'review', final: true, attempt: 1, deferrals: 0, failureKind: 'system' });
     assert.deepEqual(await claimItems(), []);
     const [review] = await events('queue.item.review');
     assert.deepEqual([review.reason, review.alert, review.item.id], ['submitted', true, b.id]);
@@ -361,7 +367,7 @@ test('a lock that runs out goes to review, never new; extend and defer are lock_
     assert.equal((await post(`/v1/items/${c.id}/extend`, { lockToken: c.lockToken, lockSeconds: 60 })).json.error, 'lock_lost');
     assert.equal((await post(`/v1/items/${c.id}/defer`, { lockToken: c.lockToken, until: ahead(600) })).json.error, 'lock_lost');
     const late = await post(`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'done' });
-    assert.deepEqual(late.json, { id: c.id, status: 'done', attempt: 1, deferrals: 0 });
+    assert.deepEqual(late.json, { id: c.id, status: 'done', final: true, attempt: 1, deferrals: 0 });
     // The late complete ended the review: recorded as a resolve by the claimer's key.
     const [resolved] = await events('queue.item.resolve');
     assert.deepEqual(
@@ -381,11 +387,11 @@ test('a late complete out of review: failed and new each end the review; a syste
     await pool.query("UPDATE items SET locked_until = now() - interval '1 second'");
     assert.equal((await control.queues.sweep()).review, 3);
     assert.deepEqual((await post(`/v1/items/${a.id}/complete`, { lockToken: a.lockToken, outcome: 'business', error: 'Blocked.' })).json,
-      { id: a.id, status: 'failed', attempt: 1, deferrals: 0, failureKind: 'business' });
+      { id: a.id, status: 'failed', final: true, attempt: 1, deferrals: 0, failureKind: 'business' });
     assert.deepEqual((await post(`/v1/items/${b.id}/complete`, { lockToken: b.lockToken, outcome: 'system', submitted: false })).json,
-      { id: b.id, status: 'new', attempt: 1, deferrals: 0 });
+      { id: b.id, status: 'new', final: false, attempt: 1, deferrals: 0 });
     assert.deepEqual((await post(`/v1/items/${c.id}/complete`, { lockToken: c.lockToken, outcome: 'system', submitted: true })).json,
-      { id: c.id, status: 'review', attempt: 1, deferrals: 0, failureKind: 'system' });
+      { id: c.id, status: 'review', final: true, attempt: 1, deferrals: 0, failureKind: 'system' });
     assert.equal((await item(c.id)).status, 'review');
     // Why c is in review now: its claimer's word, the newer one.
     assert.equal(reviewReason(await item(c.id)), 'submitted');
@@ -418,7 +424,7 @@ test('extend sets the lock from now again, at most the queue\'s; defer gives the
     }
     const later = ahead(600);
     const deferred = await post(`/v1/items/${b.id}/defer`, { lockToken: b.lockToken, until: later });
-    assert.deepEqual(deferred.json, { id: b.id, status: 'deferred', attempt: 0, deferrals: 1, deferUntil: later });
+    assert.deepEqual(deferred.json, { id: b.id, status: 'deferred', final: false, attempt: 0, deferrals: 1, deferUntil: later });
     assert.equal((await post(`/v1/items/${b.id}/complete`, { lockToken: b.lockToken, outcome: 'done' })).json.error, 'lock_lost');
     await pool.query("UPDATE items SET defer_until = now() - interval '1 second' WHERE id = $1", [b.id]);
     assert.equal((await control.queues.sweep()).ready, 1);
@@ -474,7 +480,7 @@ test('deferrals: each defer counts one; a claim, a complete, an extend and the s
     await control.queues.sweep();
     const [fourth] = await claimItems();
     const done = await post(`/v1/items/${id}/complete`, { lockToken: fourth.lockToken, outcome: 'done' });
-    assert.deepEqual(done.json, { id, status: 'done', attempt: 3, deferrals: 1 }, 'a complete keeps it');
+    assert.deepEqual(done.json, { id, status: 'done', final: true, attempt: 3, deferrals: 1 }, 'a complete keeps it');
     assert.equal((await item(id)).deferrals, 1);
   });
 });
@@ -486,7 +492,7 @@ test('maxDeferrals: below it a defer defers; once the item was deferred that oft
     // Two defers that allow two: both defer.
     for (let n = 1; n <= 2; n++) {
       const r = await post(`/v1/items/${id}/defer`, { lockToken: held.lockToken, until: ahead(600), maxDeferrals: 2 });
-      assert.deepEqual(r.json, { id, status: 'deferred', attempt: 0, deferrals: n, deferUntil: r.json.deferUntil }, r.text);
+      assert.deepEqual(r.json, { id, status: 'deferred', final: false, attempt: 0, deferrals: n, deferUntil: r.json.deferUntil }, r.text);
       await pool.query("UPDATE items SET defer_until = now() - interval '1 second' WHERE id = $1", [id]);
       await control.queues.sweep();
       [held] = await claimItems({ max: 1 });
@@ -495,7 +501,7 @@ test('maxDeferrals: below it a defer defers; once the item was deferred that oft
     assert.deepEqual(await events('queue.item.review'), [], 'no review while it may still be deferred');
     // The third: deferred twice already, so not deferred but in review, its attempt given back and its count as it was.
     const gaveUp = await post(`/v1/items/${id}/defer`, { lockToken: held.lockToken, until: ahead(600), maxDeferrals: 2 });
-    assert.deepEqual(gaveUp.json, { id, status: 'review', attempt: 0, deferrals: 2 }, gaveUp.text);
+    assert.deepEqual(gaveUp.json, { id, status: 'review', final: true, attempt: 0, deferrals: 2 }, gaveUp.text);
     const row = await item(id);
     assert.deepEqual([row.status, row.outcome, row.attempts, row.deferrals, row.failure_kind, row.defer_until, row.locked_until], ['review', 'deferred', 0, 2, null, null, null]);
     assert.equal(reviewReason(row), 'deferred');
@@ -623,6 +629,122 @@ test('resolve(db, id, to, by): records by\'s fields and reason; only new, done o
     assert.deepEqual([again.error, again.code, again.queue, again.status], [409, 'invalid_state', 'invoices', 'done']);
     const [event] = await events('queue.item.resolve');
     assert.deepEqual([event.actor, event.user, event.via, event.reason, event.to], ['user:s-1', by.fields.user, 'console', 'console', 'done']);
+  });
+});
+
+test('admin: the list shows why an item is in review, as the review list does, and only for an item in review', { skip: dbSkip }, async () => {
+  await withQueues(async ({ addItems, claimItems, post, pool, control, adminCall }) => {
+    await addItems([{ reference: 'S-1', payload: {} }, { reference: 'L-1', payload: {} }, { reference: 'D-1', payload: {} }, { reference: 'B-1', payload: {} }]);
+    const [s1, l1, d1, b1] = await claimItems();
+    await post(`/v1/items/${s1.id}/complete`, { lockToken: s1.lockToken, outcome: 'system', submitted: true });
+    await pool.query("UPDATE items SET locked_until = now() - interval '1 second' WHERE id = $1", [l1.id]);
+    assert.equal((await control.queues.sweep()).review, 1);
+    await pool.query('UPDATE items SET deferrals = 1 WHERE id = $1', [d1.id]);
+    assert.equal((await post(`/v1/items/${d1.id}/defer`, { lockToken: d1.lockToken, until: ahead(600), maxDeferrals: 1 })).json.status, 'review');
+    await post(`/v1/items/${b1.id}/complete`, { lockToken: b1.lockToken, outcome: 'business' });
+    const review = await adminCall('GET', '/v1/admin/queues/invoices/items?status=review');
+    assert.deepEqual(review.json.items.map((i) => [i.reference, i.reason]), [['S-1', 'submitted'], ['L-1', 'lock_expired'], ['D-1', 'deferred']]);
+    const failed = await adminCall('GET', '/v1/admin/queues/invoices/items?status=failed');
+    assert.deepEqual(failed.json.items.map((i) => [i.reference, i.failureKind, 'reason' in i]), [['B-1', 'business', false]]);
+    assert.equal((await adminCall('GET', `/v1/admin/items/${s1.id}`)).json.reason, 'submitted');
+  });
+});
+
+test('cancel takes a waiting item, new or deferred, and never one a bot holds; a cancelled item is never handed out', { skip: dbSkip }, async () => {
+  await withQueues(async ({ addItems, claimItems, adminCall, events, item, call, admin, service, key, pool }) => {
+    const r = await addItems([{ reference: 'C-1', payload: {} }, { reference: 'C-2', payload: {} }, { reference: 'C-3', payload: {}, deferUntil: ahead(3600) }]);
+    const [a, b, d] = r.added.map((x) => x.id);
+    const [held] = await claimItems({ max: 1 });
+    assert.equal(held.id, a, 'a is in progress');
+    const refused = await adminCall('POST', `/v1/admin/items/${a}/cancel`);
+    assert.deepEqual([refused.status, refused.json], [409, { error: 'invalid_state', message: 'Only an item that waits can be cancelled.' }]);
+    assert.equal((await item(a)).status, 'in_progress', 'the item a bot holds is as it was');
+    const done = await adminCall('POST', `/v1/admin/items/${b}/cancel`);
+    assert.equal(done.status, 200, done.text);
+    assert.deepEqual(pick(done.json, ['id', 'queue', 'reference', 'status', 'failureKind', 'attempts']), { id: b, queue: 'invoices', reference: 'C-2', status: 'failed', failureKind: 'cancelled', attempts: 0 });
+    assert.deepEqual(await claimItems({ max: 5, watcher: 'w2' }), [], 'b is never handed out');
+    const deferred = await adminCall('POST', `/v1/admin/items/${d}/cancel`);
+    assert.deepEqual([deferred.status, deferred.json.status, deferred.json.failureKind, 'deferUntil' in deferred.json], [200, 'failed', 'cancelled', false]);
+    assert.deepEqual(pick(await item(d), ['status', 'failure_kind', 'defer_until']), { status: 'failed', failure_kind: 'cancelled', defer_until: null });
+    // A cancelled item no longer waits; neither does a done one or one in review.
+    assert.deepEqual([(await adminCall('POST', `/v1/admin/items/${b}/cancel`)).status, (await item(b)).failure_kind], [409, 'cancelled']);
+    // No such item, and an id that is no item: 404.
+    for (const id of ['999999999', '0', '01', 'x', '9'.repeat(20)]) {
+      const none = await adminCall('POST', `/v1/admin/items/${id}/cancel`);
+      assert.deepEqual([none.status, none.json], [404, { error: 'not_found', message: 'There is no such item.' }], id);
+    }
+    // queue.item.resolve: from the status it had, to failed, reason cancel, the admin key; key.use names items.cancel.
+    const resolves = await events('queue.item.resolve');
+    assert.deepEqual(resolves.map((e) => [e.actor, e.queue, e.item.id, e.item.reference, e.from, e.to, e.reason, e.attempt]), [
+      ['admin-key', 'invoices', b, 'C-2', 'new', 'failed', 'cancel', 0],
+      ['admin-key', 'invoices', d, 'C-3', 'deferred', 'failed', 'cancel', 0],
+    ]);
+    assert.ok((await events('key.use')).some((e) => e.action === 'items.cancel' && e.outcome === 'ok'));
+    // It shows where a failed item shows, with its failure kind, and nowhere a waiting item or one in review shows.
+    const failed = await adminCall('GET', '/v1/admin/queues/invoices/items?status=failed');
+    assert.deepEqual(failed.json.items.map((i) => [i.id, i.failureKind, 'reason' in i]), [[b, 'cancelled', false], [d, 'cancelled', false]]);
+    assert.deepEqual((await adminCall('GET', '/v1/admin/queues/invoices/items?status=new')).json.items, []);
+    assert.deepEqual((await call(service, 'GET', '/v1/review', { auth: key })).json.items, []);
+    const metrics = await createMetrics({ pool, cacheMs: 0, machines: false, feeds: true, prefix: ROLES.queue.metricsPrefix }).render();
+    assert.match(metrics, /^rpa_queue_items\{queue="invoices",status="new"\} 0$/m);
+    assert.match(metrics, /^rpa_queue_items\{queue="invoices",status="deferred"\} 0$/m);
+    assert.match(metrics, /^rpa_queue_feeds_demand\{feeds="browser"\} 1$/m, 'the item in progress alone: the cancelled ones are no demand');
+    // Without the admin key, or with a client key: 401, nothing changed.
+    for (const auth of [undefined, key]) assert.equal((await call(admin, 'POST', `/v1/admin/items/${a}/cancel`, { auth })).status, 401);
+    assert.equal((await item(a)).status, 'in_progress');
+  });
+});
+
+test('a cancel and a claim of one waiting item at the same moment: exactly one wins', { skip: dbSkip }, async () => {
+  await withQueues(async ({ addItems, claimItems, adminCall, post, item }) => {
+    const wins = { cancel: 0, claim: 0 };
+    for (let i = 0; i < 20; i++) {
+      const { added: [{ id }] } = await addItems([{ payload: { i } }]);
+      const [c, k] = await Promise.all([adminCall('POST', `/v1/admin/items/${id}/cancel`), claimItems({ max: 1 })]);
+      assert.equal((c.status === 200) !== (k.length === 1), true, `round ${i}: cancel ${c.status}, claim ${k.length}`);
+      const row = await item(id);
+      if (c.status === 200) {
+        wins.cancel++;
+        assert.deepEqual([row.status, row.failure_kind], ['failed', 'cancelled']);
+      } else {
+        wins.claim++;
+        assert.deepEqual([c.status, c.json.error, row.status, k[0].id], [409, 'invalid_state', 'in_progress', id]);
+        assert.equal((await post(`/v1/items/${id}/complete`, { lockToken: k[0].lockToken, outcome: 'done' })).status, 200);
+      }
+    }
+    assert.equal(wins.cancel + wins.claim, 20);
+    assert.deepEqual(await claimItems({ max: 50 }), [], 'no cancelled item is ever handed out');
+  });
+});
+
+test('rpa_queue_oldest_ready_seconds: how long the oldest item that can be handed out has been able to be, from when it could first be', { skip: dbSkip }, async () => {
+  await withQueues(async ({ pool, control, addItems, claimItems, item }) => {
+    await makeQueues(pool, ['empty']);
+    const metrics = createMetrics({ pool, cacheMs: 0, machines: false, feeds: true, prefix: ROLES.queue.metricsPrefix });
+    const gauge = async (queue) => {
+      const m = new RegExp(`^rpa_queue_oldest_ready_seconds\\{queue="${queue}"\\} ([0-9]+)$`, 'm').exec(await metrics.render());
+      return m === null ? undefined : Number(m[1]);
+    };
+    // invoices: one item added 90 seconds ago (its times moved back by 90 s).
+    const { added: [{ id: web }] } = await addItems([{ payload: {} }]);
+    await pool.query("UPDATE items SET created_at = created_at - interval '90 seconds', ready_at = ready_at - interval '90 seconds', updated_at = updated_at - interval '90 seconds' WHERE id = $1", [web]);
+    // orders: one item added now with deferUntil an hour ahead.
+    const { added: [{ id: desk }] } = await addItems([{ payload: {}, deferUntil: ahead(3600) }], 'orders');
+    const waited = await gauge('invoices');
+    assert.ok(waited >= 90 && waited < 150, `about 90: ${waited}`);
+    assert.equal(await gauge('orders'), 0, 'a deferred item cannot be handed out yet');
+    assert.equal(await gauge('empty'), 0, 'a queue with nothing waiting has a sample of 0, not an absent series');
+    // An hour and ten seconds later (its times moved back by 3,610 s): the sweeper returns it to new, and it counts from
+    // when it became due, not from when it was added.
+    await pool.query(`UPDATE items SET created_at = created_at - interval '3610 seconds', ready_at = ready_at - interval '3610 seconds',
+                      defer_until = defer_until - interval '3610 seconds', updated_at = updated_at - interval '3610 seconds' WHERE id = $1`, [desk]);
+    assert.equal((await control.queues.sweep()).ready, 1);
+    assert.equal((await item(desk)).status, 'new');
+    const due = await gauge('orders');
+    assert.ok(due >= 10 && due < 60, `about 10, not about 3,610: ${due}`);
+    // An item in progress is not counted: invoices then has none that can be handed out.
+    assert.deepEqual((await claimItems()).map((i) => i.id), [web]);
+    assert.equal(await gauge('invoices'), 0);
   });
 });
 

@@ -16,6 +16,7 @@ import {
 } from '../nodes/Playwright/audit/event.js';
 import { auditTarget, CONTROL_AUDIT_PATH, DIRECT_DELIVERY, DirectRoute, signBody, type AuditTarget } from '../nodes/Playwright/audit/direct.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
+import { NOT_LEADER_SLOW_AFTER_MS } from '../nodes/Playwright/control.js';
 import { repairedStepsJson } from '../nodes/Playwright/output.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { auditKeyOf, readInstancePolicy, type PolicyState } from '../nodes/Playwright/policy.js';
@@ -306,6 +307,42 @@ describe('audit: through RPA Control', () => {
     expect(stub.requests).toHaveLength(4);
     expect(sender.stats).toMatchObject({ delivered: 1, failures: 3, dropped: 0 });
     sender.close();
+  });
+
+  it('after a minute of nothing but 503 it waits 30 s between tries; the first answer from the leader brings the quick tries back', async () => {
+    let answer = 503;
+    const stub = await receiver(() => answer);
+    // The sender's own clock: a minute passes at once. The waits it picks are read from its timers, never waited out.
+    let now = 1_000_000;
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    const waits = () => timers.mock.calls.map((call) => call[1]);
+    const sender = new DirectRoute({ ca: stub.ca, minBackoffMs: 60_000, maxBackoffMs: 60_000, random: () => 0.5, now: () => now });
+    const target = control(stub);
+    try {
+      const first = sender.send(target, event(1));
+      // The first minute: asked again after 250 ms plus half of its random part (random 0.5).
+      await vi.waitFor(() => expect(stub.requests.length).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
+      expect(waits()).toContain(312);
+      expect(waits()).not.toContain(37_500);
+      // A minute later on that clock, and still no leader: 30 s plus half of its random part.
+      now += NOT_LEADER_SLOW_AFTER_MS;
+      await vi.waitFor(() => expect(waits()).toContain(37_500), { timeout: 5_000 });
+      // The leader answers the next try (made now instead of after the wait): delivered.
+      answer = 200;
+      await sender.deliverNow();
+      expect(await first).toBe(true);
+      // The replica that does not lead once more: asked again after 312 ms, not 30 s.
+      answer = 503;
+      timers.mockClear();
+      const second = sender.send(target, event(2));
+      await vi.waitFor(() => expect(waits()).toContain(312), { timeout: 5_000 });
+      expect(waits()).not.toContain(37_500);
+      answer = 200;
+      expect(await second).toBe(true);
+    } finally {
+      timers.mockRestore();
+      sender.close();
+    }
   });
 
   it('a request RPA Control refuses as malformed or too large is split, and the one event it refuses alone is dropped and counted', async () => {
@@ -915,7 +952,7 @@ const QUICK: Record<string, IDataObject> = {
 describe('audit: the quick operations', () => {
   it('names every operation of the node: each one that drives a browser is here, and only those', () => {
     const ops = (node.description.properties.find((p) => p.name === 'operation')?.options ?? []).map((o) => (o as { value: string }).value);
-    const others = ['runSteps', 'signSteps', 'importSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'];
+    const others = ['runSteps', 'signSteps', 'importSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'];
     expect(ops.filter((o) => !others.includes(o)).sort()).toEqual(Object.keys(QUICK).sort());
   });
 

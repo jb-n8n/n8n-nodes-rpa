@@ -13,18 +13,23 @@ const patterns = readPatterns();
 const blocksOf = (code: string): string[] => [...code.matchAll(/^\/\/ \[shared: ([^\]\n]+)\]$/gm)].map((m) => m[1]);
 /** The blocks of a bot on a schedule: every block but the queue's. */
 const SCHEDULE_BLOCKS = ['triggers', 'run log table', 'approved steps', 'run log'];
-/** The blocks of a queue worker: the approved steps, the claimed item and what becomes of it. */
-const QUEUE_WORKER_BLOCKS = ['approved steps', 'queue item', 'queue outcomes'];
+/** The blocks of a queue worker: the approved steps, the claimed item, what becomes of it and who is told. */
+const QUEUE_WORKER_BLOCKS = ['approved steps', 'queue item', 'queue outcomes', 'tell the requester'];
 /** The patterns that are not bots on a schedule, and the blocks each holds. */
-const USES: Record<string, string[]> = { 'queue-add-items': ['triggers'], 'queue-work-items': QUEUE_WORKER_BLOCKS, 'queue-work-items-browser': QUEUE_WORKER_BLOCKS };
+const USES: Record<string, string[]> = {
+  'queue-add-items': ['triggers'],
+  'queue-submit-and-status': [],
+  'queue-work-items': QUEUE_WORKER_BLOCKS,
+  'queue-work-items-browser': QUEUE_WORKER_BLOCKS,
+};
 
 /** The three expressions a shared block defines, as its code makes them (expr() adds the =). */
 const definedBy = (block: string): string[] =>
   new Function('expr', `${block}\nreturn [LOG_RUN_ROW, LOG_FAILED_ROW, STOP_MESSAGE];`)((s: string) => `=${s}`) as string[];
 
 describe('the patterns\' shared blocks', () => {
-  it('are the triggers, the run log\'s table, the approved steps, the run log (with the run log\'s expressions of import/workflow.ts), the queue item and the queue outcomes', () => {
-    expect([...blocks.keys()]).toEqual([...SCHEDULE_BLOCKS, 'queue item', 'queue outcomes']);
+  it('are the triggers, the run log\'s table, the approved steps, the run log (with the run log\'s expressions of import/workflow.ts), the queue item, the queue outcomes and the telling of the requester', () => {
+    expect([...blocks.keys()]).toEqual([...SCHEDULE_BLOCKS, 'queue item', 'queue outcomes', 'tell the requester']);
     expect(RUN_LOG_EXPRESSIONS).toEqual(Object.keys(EXPRESSIONS));
     const runLog = blocks.get('run log')!;
     for (const [name, value] of Object.entries(EXPRESSIONS)) expect(runLog).toContain(`const ${name} = expr(\`${value.slice(1)}\`);`);
@@ -34,8 +39,9 @@ describe('the patterns\' shared blocks', () => {
   it.each(patterns.map((p) => [p.name, p.code] as const))('%s holds the shared blocks it uses as shared.js has them', (name, code) => {
     expect(withShared(code, blocks), `template-src/patterns/${name}/workflow.js differs from shared.js: ${FIX}`).toBe(code);
     // A bot on a schedule holds every block but the queue's; the queue patterns only those they use: the triggers to add
-    // work on a schedule, and for the two that work the queue (desktop and browser), the approved steps, the claimed
-    // item and what becomes of it, the same in both (RPA Queue keeps each item's outcome, so they keep no run log).
+    // work on a schedule, none to take a request on a webhook, and for the two that work the queue (desktop and browser),
+    // the approved steps, the claimed item, what becomes of it and who is told, the same in both (RPA Queue keeps each
+    // item's outcome, so they keep no run log).
     expect(blocksOf(code), name).toEqual(USES[name] ?? SCHEDULE_BLOCKS);
     for (const block of blocksOf(code)) expect(code).toContain(blocks.get(block)!);
   });

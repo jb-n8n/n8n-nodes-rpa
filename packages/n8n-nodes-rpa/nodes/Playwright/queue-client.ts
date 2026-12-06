@@ -1,11 +1,13 @@
 // The work queues as the RPA node and the RPA Queue Trigger use them (docs/reference/rpa-control-protocol.md,
-// "Work queues"): add, claim, complete, extend and defer, each a POST with the client key of the queue credential.
+// "Work queues"): add, claim, complete, extend and defer, each a POST with the client key of the queue credential, and
+// the read of one item, a GET with it.
 // RPA Queue serves the work queues, with the RPA Queue credential. Its texts name the service the endpoint's credential
 // names (serviceOf).
 //
 // Every request goes through control.ts send(): to the address the client key is bound to (rpaControlConfig) and nowhere
 // else, with no proxy, no redirect followed and TLS verified. Every body is checked with the protocol's own parsers
-// before it is sent, and every answer with them after. What a failure says holds the queue, the item's id and the
+// before it is sent (a read's path and query with the service's own read parser), and every answer with them after (a
+// read's with the protocol's formats). What a failure says holds the queue, the item's id and the
 // service's code, never a payload, a result, an error text, the client key or any other text of an answer.
 import { lookup as dnsLookup } from 'node:dns/promises';
 import type { IDataObject } from 'n8n-workflow';
@@ -23,7 +25,10 @@ export const QUEUE_REQUEST_TIMEOUT_MS = 15_000;
 export const QUEUE_ADD_TIMEOUT_MS = 60_000;
 /** How often a complete or an extend is sent in all when its answer is lost (the contract lets both be sent again). */
 export const QUEUE_RESEND_TRIES = 3;
-/** The most of an add, complete, extend or defer answer read: they are small. */
+/**
+ * The most of an add, complete, extend, defer or read answer read: they are small. A read with its payload holds at
+ * most a payload and a result of 256 KiB each and an error text of 8,192 characters.
+ */
 const MAX_ITEM_ANSWER_BYTES = 1024 * 1024;
 
 /** The codes of the node's own (beside RPA Control's): no answer, an answer that is not RPA Control's, an unknown outcome. */
@@ -60,6 +65,14 @@ const queueForbidden = (at: string, queue: string, s: RpaService) =>
   `${s.name} at ${at} refused queue ${queue} (forbidden): the client key does not name this queue, or the queue does not exist. Ask an ${s.name} administrator to add the queue to the key's list of queues.`;
 const noQueues = (at: string, s: RpaService) =>
   `${s.name} at ${at} has no work queues (not_found): it is older than this node. Update ${s.name} to the version of this node's package.`;
+/** A read by id refused 403 forbidden: only an audit key or a read-only key is (an item of another queue is not_found). */
+const readKeyForbidden = (at: string, s: RpaService) =>
+  `${s.name} at ${at} refused the client key (forbidden): it is an audit key or a read-only key. Use a client key that names the item's queue.`;
+/** What is said of a read answered 404 not_found: the service answers an item of a queue the key does not name alike. */
+export const noSuchQueueItem = (at: string, by: QueueItemLookup, s: RpaService = RPA_CONTROL) =>
+  'id' in by
+    ? `${s.name} at ${at} has no queue item ${by.id} in the queues the client key names (not_found).`
+    : `${s.name} at ${at} has no item with this reference in queue ${by.queue} (not_found).`;
 const notControlAnswer = (at: string, s: RpaService) =>
   `The service at ${at} did not answer as ${s.name} (no redirect is followed): is the ${s.name} URL of the credential ${s.name}'s own address?`;
 const mismatch = (at: string, code: string, s: RpaService) =>
@@ -153,36 +166,43 @@ function retryAfterOf(answer: Answer, protocol: ControlProtocol): number | undef
   return answer.retryAfter === undefined ? undefined : protocol.retryAfterSeconds([answer.retryAfter]) ?? undefined;
 }
 
+/** What a request is about, for what its failure says: the queue or the item, the operation that holds a lock, or the read of one item. */
+interface About { queue?: string; id?: string; op?: LockOperation; read?: QueueItemLookup }
+
 /** A refusal (any answer but 200) as a QueueError: the service's code when it sent one, else the status's class. */
-function refusal(answer: Answer, code: string | undefined, c: QueueClient, what: { queue?: string; id?: string; op?: LockOperation }): QueueError {
+function refusal(answer: Answer, code: string | undefined, c: QueueClient, what: About): QueueError {
   const at = c.endpoint.origin;
   const s = serviceOf(c.endpoint);
   const status = answer.status;
   const retry = retryAfterOf(answer, c.protocol);
   if (code === 'lock_lost') return new QueueError(code, lockLost(what.id ?? '', what.op ?? 'Complete Queue Item', s), false, undefined, status);
-  if (code === 'forbidden') return new QueueError(code, queueForbidden(at, what.queue ?? '', s), false, undefined, status);
+  if (code === 'forbidden') return new QueueError(code, what.read && 'id' in what.read ? readKeyForbidden(at, s) : queueForbidden(at, what.queue ?? '', s), false, undefined, status);
   if (code === 'unauthorized') return new QueueError(code, controlKeyRefused(at, s), false, undefined, status);
   if (code === 'not_leader') return new QueueError(code, rpaControlReplicasChanging(at, s), true, retry, status);
   if (code === 'rate_limited') return new QueueError(code, `${s.name} at ${at} holds as many claims of this client key as it allows (rate_limited): one key serves about 100 published queue triggers. Try again shortly, or give some workflows another client key.`, true, retry, status);
   if (code === 'internal_error') return new QueueError(code, `${s.name} at ${at} failed inside (internal_error): try again; if it stays, ${s.name}'s log says why.`, true, retry, status);
   if (code === 'invalid_message' || code === 'too_large') return new QueueError(code, mismatch(at, code, s), false, undefined, status);
   if (code) return new QueueError(code, `${s.name} at ${at} answered ${code}: try again, and if it stays, ${s.name}'s log says why.`, status >= 500 || status === 429, retry, status);
-  // The listener's own 404 for a path it does not serve: a service without work queues.
-  if (status === 404 && attempt(() => (JSON.parse(answer.body) as { error?: unknown }).error) === 'not_found') return new QueueError('not_found', noQueues(at, s), false, undefined, status);
+  // A read's 404 not_found: no such item (the node sends only paths the read parser reads). Else the listener's own 404
+  // for a path it does not serve: a service without work queues.
+  if (status === 404 && attempt(() => (JSON.parse(answer.body) as { error?: unknown }).error) === 'not_found') {
+    return new QueueError('not_found', what.read ? noSuchQueueItem(at, what.read, s) : noQueues(at, s), false, undefined, status);
+  }
   // Not one of RPA Control's answers (a proxy's page, a redirect): by the status's class; a 3xx is never followed.
   const transient = status >= 500 || status === 429;
   return new QueueError(QUEUE_NODE_CODES.notRpaControl, transient ? `${notControlAnswer(at, s)} It answered with a server error; trying again.` : notControlAnswer(at, s), transient, retry, status);
 }
 
 /**
- * A request answered 200, or a QueueError. 503 not_leader is asked again within control.ts's wait for a leader
- * (getWhileNotLeader), which `signal` ends at once; `oneTry` (the trigger's claim, which its loop asks again by the same
- * rule) sends it once.
+ * A request answered 200, or a QueueError: a POST with its JSON body, or a GET (a read) when there is none. 503
+ * not_leader is asked again within control.ts's wait for a leader (getWhileNotLeader), which `signal` ends at once;
+ * `oneTry` (the trigger's claim, which its loop asks again by the same rule) sends it once.
  */
-async function post(c: QueueClient, path: string, body: string, o: { timeoutMs: number; maxBytes: number; signal?: AbortSignal; oneTry?: boolean; what: { queue?: string; id?: string; op?: LockOperation } }): Promise<string> {
+async function post(c: QueueClient, path: string, body: string | undefined, o: { timeoutMs: number; maxBytes: number; signal?: AbortSignal; oneTry?: boolean; what: About }): Promise<string> {
   const lookup = pinnedLookup(c.options?.resolve ?? ((host) => dnsLookup(host)));
   const headers = { Authorization: `Bearer ${c.endpoint.clientKey}`, Accept: 'application/json' };
-  const once = () => send(c.endpoint, { method: 'POST', path, headers, body, timeoutMs: o.timeoutMs, lookup, maxBytes: o.maxBytes, ...(o.signal ? { signal: o.signal } : {}) });
+  const method = body === undefined ? 'GET' : 'POST';
+  const once = () => send(c.endpoint, { method, path, headers, ...(body === undefined ? {} : { body }), timeoutMs: o.timeoutMs, lookup, maxBytes: o.maxBytes, ...(o.signal ? { signal: o.signal } : {}) });
   const waited = await settle(async () => (o.oneTry ? { answer: await once(), leaderless: false } : await getWhileNotLeader(once, c.protocol, c.options ?? {}, o.signal)));
   if (!waited.ok) throw new QueueError(QUEUE_NODE_CODES.unreachable, unreachable(waited.error, c.endpoint.origin, serviceOf(c.endpoint)), true);
   const { answer } = waited.value;
@@ -308,6 +328,90 @@ export async function deferQueueItem(c: QueueClient, id: string, lockToken: stri
   const sent = await settle(() => post(c, path, body, { timeoutMs: QUEUE_REQUEST_TIMEOUT_MS, maxBytes: MAX_ITEM_ANSWER_BYTES, ...(signal ? { signal } : {}), what: { id, op: 'Defer Queue Item' } }));
   if (!sent.ok) throw lostAnswer(sent.error, `Queue item ${id} may have been deferred or not; if not, it goes to review when its lock runs out.`);
   return parsed(c, c.protocol.queue.parseItemAnswer, sent.value);
+}
+
+/** How Get Queue Item finds an item: by the id an add answered, or by its reference in a queue. */
+export type QueueItemLookup = { id: string } | { queue: string; reference: string };
+
+/**
+ * One item as RPA Queue answers a read of it (docs/reference/rpa-control-protocol.md, "Reading one item"): never its lock
+ * token, and its payload only when it was asked for. `status`, `failureKind` and `reason` are kept as the service says
+ * them.
+ */
+export type QueueItemRecord = QueueItemState & {
+  queue: string; reference?: string; final: boolean; reason?: string; createdAt: string; updatedAt: string; result?: unknown; error?: string; payload?: unknown;
+};
+
+/**
+ * The path and query of a read, checked with the service's own read parser before anything is sent: a ConfigError names
+ * the item, the queue or the reference when the service would refuse it. The reference is escaped as
+ * encodeURIComponent does (a space is %20, never +); the queue name is a name of the protocol's format, as on an add.
+ */
+function readTarget(c: QueueClient, by: QueueItemLookup, payload: boolean): string {
+  const flag = payload ? 'payload=true' : '';
+  if ('id' in by) {
+    const path = `/v1/items/${by.id}`;
+    const read = attempt(() => c.protocol.queue.parseItemRead(path, flag));
+    if (!read || !('id' in read) || read.id !== by.id) throw new ConfigError(fieldProblem('item', 'invalid_message'));
+    return flag ? `${path}?${flag}` : path;
+  }
+  const path = pathOf(() => c.protocol.queue.queuePath(by.queue, 'items'));
+  // encodeURIComponent throws on a lone surrogate, which no reference holds.
+  const escaped = attempt(() => encodeURIComponent(by.reference));
+  const query = escaped === undefined ? undefined : `reference=${escaped}${flag ? `&${flag}` : ''}`;
+  const read = query === undefined ? undefined : attempt(() => c.protocol.queue.parseItemRead(path, query));
+  if (!read || !('reference' in read) || read.reference !== by.reference) throw new ConfigError(fieldProblem('reference', 'invalid_message'));
+  return `${path}?${query}`;
+}
+
+/**
+ * A read's answer as the record, or undefined when it is not one: every field checked with the protocol's formats, only
+ * the fields of the answer kept, in its order. The item must be the one asked for (its id, or its reference), and
+ * hold a payload exactly when one was asked for (one sent unasked is dropped).
+ */
+function itemRecordOf(text: string, p: ControlProtocol, by: QueueItemLookup, withPayload: boolean): QueueItemRecord | undefined {
+  const parsed = attempt(() => JSON.parse(text) as unknown);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
+  const r = parsed as Record<string, unknown>;
+  const has = (name: string) => Object.hasOwn(r, name);
+  const is = (format: string) => (v: unknown) => p.queue.matchesFormat(format, v);
+  const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+  const isReference = (v: unknown) => typeof v === 'string' && [...v].length >= 1 && [...v].length <= p.queue.limits.maxReferenceChars;
+  const required: [string, (v: unknown) => boolean][] = [
+    ['id', is('queueItemId')], ['queue', is('name')], ['status', is('queueEnumValue')], ['final', (v) => typeof v === 'boolean'], ['attempt', count],
+    ['deferrals', count], ['createdAt', is('time')], ['updatedAt', is('time')],
+  ];
+  const optional: [string, (v: unknown) => boolean][] = [
+    ['reference', isReference], ['failureKind', is('queueEnumValue')], ['reason', is('queueEnumValue')], ['lockedUntil', is('time')], ['deferUntil', is('time')],
+    ['error', (v) => typeof v === 'string'],
+  ];
+  if (required.some(([name, ok]) => !has(name) || !ok(r[name])) || optional.some(([name, ok]) => has(name) && !ok(r[name]))) return undefined;
+  if ('id' in by ? r.id !== by.id : r.reference !== by.reference) return undefined;
+  if (withPayload && !has('payload')) return undefined;
+  const kept = (name: string) => (has(name) ? { [name]: r[name] } : {});
+  return {
+    id: r.id, queue: r.queue, ...kept('reference'), status: r.status, final: r.final, attempt: r.attempt, deferrals: r.deferrals, ...kept('failureKind'),
+    ...kept('reason'), createdAt: r.createdAt, updatedAt: r.updatedAt, ...kept('lockedUntil'), ...kept('deferUntil'), ...kept('result'), ...kept('error'),
+    ...(withPayload ? { payload: r.payload } : {}),
+  } as QueueItemRecord;
+}
+
+/**
+ * One item as RPA Queue has it now, by its id or by its reference in a queue, with its payload only when `o.payload` is
+ * true (RPA Queue records such a read in its audit trail). A GET that changes nothing: asked again after a 503
+ * not_leader, as the other requests are; a read whose answer was lost fails unreachable. No such item, and an item of a
+ * queue the key does not name, is not_found; by reference, a queue the key does not name is forbidden, as an add there.
+ */
+export async function getQueueItem(c: QueueClient, by: QueueItemLookup, o: { payload?: boolean } = {}): Promise<QueueItemRecord> {
+  const payload = o.payload === true;
+  const target = readTarget(c, by, payload);
+  const what: About = 'id' in by ? { id: by.id, read: by } : { queue: by.queue, read: by };
+  const text = await post(c, target, undefined, { timeoutMs: QUEUE_REQUEST_TIMEOUT_MS, maxBytes: MAX_ITEM_ANSWER_BYTES, what });
+  return parsed(c, (body) => {
+    const record = itemRecordOf(body, c.protocol, by, payload);
+    if (!record) throw new Error('not an item');
+    return record;
+  }, text);
 }
 
 /**

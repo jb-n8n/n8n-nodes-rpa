@@ -113,7 +113,7 @@ describe('RPA node', () => {
     });
     expect(d.credentials?.find((c) => c.name === 'rpaQueueApi')).toEqual({
       name: 'rpaQueueApi', displayName: 'RPA Queue', required: false, testedBy: 'rpaQueueTest',
-      displayOptions: { show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] } },
+      displayOptions: { show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] } },
     });
     expect(d.credentials?.find((c) => c.name === CREDENTIALS.desktopRunner)?.displayOptions).toEqual({ show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'], desktopConnection: ['control'] } });
   });

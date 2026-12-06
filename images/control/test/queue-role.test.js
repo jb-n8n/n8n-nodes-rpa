@@ -155,14 +155,39 @@ test('RPA Queue: every path of the machine side is answered byte for byte as a p
   });
 });
 
-test('RPA Queue: the paths it has answer as in RPA Control: /healthz, the queue and item routes, the review list and the audit intake', async () => {
+test('RPA Queue: the paths it has answer as in RPA Control: /healthz, the queue and item routes, the review list, the read of one item and the audit intake', async () => {
   await withControl(queue(), async ({ service }) => {
     assert.notEqual((await get(service, '/healthz')).status, 404);
-    for (const [method, path] of [['POST', '/v1/queues/invoices/items'], ['POST', '/v1/queues/invoices/next'], ['POST', '/v1/items/1/complete'], ['GET', '/v1/review'], ['POST', '/v1/audit']]) {
+    const paths = [
+      ['POST', '/v1/queues/invoices/items'], ['POST', '/v1/queues/invoices/next'], ['POST', '/v1/items/1/complete'], ['GET', '/v1/review'], ['POST', '/v1/audit'],
+      ['GET', '/v1/items/1'], ['GET', '/v1/queues/invoices/items?reference=r-1'],
+    ];
+    for (const [method, path] of paths) {
       const r = await call(service, method, path, method === 'POST' ? { body: {} } : {});
       assert.deepEqual([r.status, r.json.error], [401, 'unauthorized'], `${method} ${path}: there, and asks for a client key`);
     }
   });
+});
+
+test('RPA Queue: a replica that does not lead answers the queue routes, the review list and the read of one item 503 not_leader, looking no key up', async () => {
+  const pool = countingPool();
+  const leader = { holder: null, isLeader: () => false, fenced: pool, subscribe: () => () => {}, start: async () => {}, release: async () => {}, close: () => {} };
+  const running = createControl({ config: queue(), pool, log: memoryLog().log, deliverAudit: false, leader });
+  await running.listen(LOOPBACK);
+  try {
+    const service = running.address('service');
+    const paths = [
+      ['GET', '/v1/items/1'], ['GET', '/v1/items/1?payload=true'], ['GET', '/v1/queues/invoices/items?reference=r-1'], ['GET', '/v1/review'],
+      ['POST', '/v1/queues/invoices/items'], ['POST', '/v1/items/1/complete'],
+    ];
+    for (const [method, path] of paths) {
+      const r = await call(service, method, path, { auth: CLIENT_KEY, ...(method === 'POST' ? { body: {} } : {}) });
+      assert.deepEqual([r.status, r.json.error, r.headers.get('retry-after')], [503, 'not_leader', '1'], `${method} ${path}`);
+    }
+    assert.deepEqual(pool.texts.filter((t) => /client_keys|FROM items/.test(t)), [], 'no key lookup, no item read');
+  } finally {
+    await running.close(0);
+  }
 });
 
 test('RPA Control: the paths of the machine side are live, not 404', { timeout: 20_000 }, async () => {
@@ -185,7 +210,10 @@ test('RPA Control: the paths of the machine side are live, not 404', { timeout: 
 });
 
 /** The paths of the work queues, as RPA Queue serves them. */
-const QUEUE_PATHS = ['/v1/queues/invoices/items', '/v1/queues/invoices/next', '/v1/items/1/complete', '/v1/items/1/extend', '/v1/items/1/defer', '/v1/review'];
+const QUEUE_PATHS = [
+  '/v1/queues/invoices/items', '/v1/queues/invoices/next', '/v1/items/1/complete', '/v1/items/1/extend', '/v1/items/1/defer', '/v1/review',
+  '/v1/items/1', '/v1/items/1?payload=true', '/v1/queues/invoices/items?reference=r-1',
+];
 
 test('RPA Control: every path of the work queues is answered byte for byte as a path that never existed, plain and upgrade, with no body read and no key looked up', async () => {
   await withControl(control(), async ({ service, pool, control: running }) => {
@@ -326,6 +354,7 @@ const QUEUE_SIDE = [
   ['GET', '/v1/admin/queues/invoices/items?status=review', undefined, 'queues.items'],
   ['GET', '/v1/admin/items/1', undefined, 'items.read'],
   ['POST', '/v1/admin/items/1/resolve', { to: 'new' }, 'items.resolve'],
+  ['POST', '/v1/admin/items/1/cancel', undefined, 'items.cancel'],
   ['GET', '/v1/admin/feeds', undefined, 'feeds.list'],
   ['POST', '/v1/admin/feeds', { feeds: 'browser', limit: 4 }, 'feeds.set'],
 ];
@@ -656,11 +685,15 @@ test('RPA Control leaves the rows of queues, items and a key that names a queue 
     const rows = async () => (await pool.query('SELECT i.status, i.attempts, q.target FROM items i JOIN queues q ON q.name = i.queue')).rows;
     const before = await rows();
     await withControl(control(), async ({ service, admin }) => {
-      for (const [method, path] of [['POST', '/v1/queues/invoices/items'], ['POST', '/v1/queues/invoices/next'], ['POST', `/v1/items/${item}/complete`], ['GET', '/v1/review']]) {
+      const paths = [
+        ['POST', '/v1/queues/invoices/items'], ['POST', '/v1/queues/invoices/next'], ['POST', `/v1/items/${item}/complete`], ['GET', '/v1/review'],
+        ['GET', `/v1/items/${item}?payload=true`], ['GET', '/v1/queues/invoices/items?reference=r-1'],
+      ];
+      for (const [method, path] of paths) {
         const r = await call(service, method, path, { auth: key, ...(method === 'POST' ? { body: {} } : {}) });
         assert.deepEqual([r.status, r.json.error], [404, 'not_found'], `${method} ${path}`);
       }
-      for (const [method, path, body] of [['GET', '/v1/admin/queues'], ['GET', '/v1/admin/queues/invoices/items?status=review'], ['GET', `/v1/admin/items/${item}`], ['POST', `/v1/admin/items/${item}/resolve`, { to: 'done' }], ['GET', '/v1/admin/feeds']]) {
+      for (const [method, path, body] of [['GET', '/v1/admin/queues'], ['GET', '/v1/admin/queues/invoices/items?status=review'], ['GET', `/v1/admin/items/${item}`], ['POST', `/v1/admin/items/${item}/resolve`, { to: 'done' }], ['POST', `/v1/admin/items/${item}/cancel`], ['GET', '/v1/admin/feeds']]) {
         assert.equal((await call(admin, method, path, { auth: ADMIN_KEY, body })).json.error, 'queues_off', `${method} ${path}`);
       }
       const metrics = (await get(admin, '/metrics')).body;

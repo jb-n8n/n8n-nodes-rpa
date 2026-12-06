@@ -98,6 +98,8 @@ export interface QueueItem {
 export interface QueueItemState {
   id: string;
   status: string;
+  /** Whether RPA Queue does nothing more with the item by itself (done, failed or review), also for a status this node does not know. */
+  final: boolean;
   attempt: number;
   /** How often the item was deferred. */
   deferrals: number;
@@ -124,6 +126,13 @@ export interface QueueProtocol {
   parseExtend(text: string): unknown;
   parseDefer(text: string): unknown;
   parseItemAnswer(text: string): QueueItemState;
+  /**
+   * The read of one item (GET /v1/items/<id> or GET /v1/queues/<queue>/items?reference=<text>) from its path and query, as
+   * the service reads it: the node checks the path and query it built with it before sending.
+   */
+  parseItemRead(path: string, query: string): { id: string; payload: boolean } | { queue: string; reference: string; payload: boolean };
+  /** Whether a value has one of the protocol's formats (CONTROL_FORMATS: queueItemId, name, queueEnumValue, time, …). */
+  matchesFormat(format: string, value: unknown): boolean;
   next: { readonly maxItems: number; readonly maxWaitMs: number; readonly minLockSeconds: number; readonly maxLockSeconds: number; readonly maxLimit: number };
   limits: {
     readonly maxPayloadBytes: number; readonly maxResultBytes: number; readonly maxErrorChars: number; readonly maxClaimAnswerBytes: number;
@@ -158,6 +167,7 @@ export function loadControlProtocol(dir: string = CONTROL_DIR): Promise<ControlP
         parseAdd: messages.parseQueueAdd, parseAddAnswer: messages.parseQueueAddAnswer, parseClaim: messages.parseQueueClaim,
         parseClaimAnswer: messages.parseQueueClaimAnswer, parseComplete: messages.parseQueueComplete, parseExtend: messages.parseQueueExtend,
         parseDefer: messages.parseQueueDefer, parseItemAnswer: messages.parseQueueItemAnswer,
+        parseItemRead: messages.parseItemRead, matchesFormat: messages.matchesFormat,
         next: limits.QUEUE_NEXT, limits: limits.QUEUE_LIMITS,
       },
     }));
@@ -543,12 +553,29 @@ const realSleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resol
 });
 
 /**
+ * How long an unbroken row of 503 not_leader lasts before an asker that runs for good (the RPA Queue Trigger, the audit
+ * sender) waits NOT_LEADER_SLOW_WAIT_MS between tries: as long as a machine leg keeps to the leader backoff (the
+ * protocol's leaderSearchMs). A takeover finishes within 10 s, so a row this long means no replica leads.
+ */
+export const NOT_LEADER_SLOW_AFTER_MS = 60_000;
+/** The wait between tries once no replica has led for NOT_LEADER_SLOW_AFTER_MS, before its random part. */
+export const NOT_LEADER_SLOW_WAIT_MS = 30_000;
+
+/**
  * The wait before asking again after the `row`-th 503 not_leader in a row (counting from 0), on a new connection: the
  * first NOT_LEADER_QUICK_TRIES after the protocol's notLeaderRetryMs and its random part, without waiting for
  * Retry-After; later ones by the protocol's leader backoff, with the answer's Retry-After as its floor. A not_leader
- * says nothing about load, so it never raises the attempt count of another backoff.
+ * says nothing about load, so it never raises the attempt count of another backoff. `leaderlessMs`, given only by an
+ * asker that runs for good: how long ago the first not_leader of the row came. From NOT_LEADER_SLOW_AFTER_MS on, the
+ * wait is the longer of NOT_LEADER_SLOW_WAIT_MS and the answer's Retry-After (read as at most the protocol's
+ * maxRetryAfterSeconds), plus the protocol's random part of up to half of it (reconnectDelayMs).
  */
-export function notLeaderDelayMs(protocol: ControlProtocol, row: number, o: { retryAfterSeconds?: number; random: number }): number {
+export function notLeaderDelayMs(protocol: ControlProtocol, row: number, o: { retryAfterSeconds?: number; random: number; leaderlessMs?: number }): number {
+  if (o.leaderlessMs !== undefined && o.leaderlessMs >= NOT_LEADER_SLOW_AFTER_MS) {
+    // reconnectDelayMs at attempt 0 waits under 1 s before a Retry-After, so the Retry-After given here decides.
+    const seconds = Math.max(NOT_LEADER_SLOW_WAIT_MS / 1000, o.retryAfterSeconds ?? 0);
+    return protocol.reconnectDelayMs({ action: 'retry', attempt: 0, retryAfterSeconds: seconds, random: o.random });
+  }
   if (row < NOT_LEADER_QUICK_TRIES) {
     // Never null: no limit is given here (the caller keeps its own).
     return protocol.notLeaderAgainMs({ status: 503, code: 'not_leader', elapsedMs: 0, limitMs: Number.MAX_SAFE_INTEGER, random: o.random }) ?? 0;

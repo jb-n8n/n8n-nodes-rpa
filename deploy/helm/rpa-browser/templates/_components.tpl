@@ -760,7 +760,7 @@ spec:
 {{- $k := include "rpa-browser.component" . | fromJson }}
 {{- $c := index .root.Values $k.key }}
 # Scrapes /metrics on the admin listener (no authentication there: the admin NetworkPolicy admits only
-# {{ $k.key }}.networkPolicy.admin.from). The labels carry counts and fixed names, never a secret.
+# {{ $k.key }}.networkPolicy.admin.from). The labels carry counts and fixed names, and queue and pool names, never a secret.
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:

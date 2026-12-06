@@ -1,16 +1,21 @@
-// The work queue operations of the RPA node: Add Queue Items, Get Next Queue Item, Complete Queue Item, Extend Queue
-// Item Lock and Defer Queue Item, against a stand-in RPA Queue over http on 127.0.0.1. Every body the node sends is
+// The work queue operations of the RPA node: Add Queue Items, Get Next Queue Item, Complete Queue Item, Get Queue Item,
+// Extend Queue Item Lock and Defer Queue Item, against a stand-in RPA Queue over http on 127.0.0.1. Every body the node sends is
 // read back with the service's own parsers (its protocol module), so a body RPA Queue would refuse fails here.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { IDataObject, INodeExecutionData } from 'n8n-workflow';
-import { DISPATCH } from '../nodes/Playwright/Playwright.node.js';
+import { NodeHelpers, type IDataObject, type INodeExecutionData, type INodeParameters } from 'n8n-workflow';
+import { DISPATCH, Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { loadControlProtocol, RPA_CONTROL_LEADER_WAIT_MS, RPA_QUEUE, rpaControlConfig } from '../nodes/Playwright/control.js';
-import { MAX_DEFERRALS_FIELD, PAYLOAD_HINT, QUEUE_OPERATIONS, queueProperties, SUBMITTED_DEFAULT, SUBMITTED_RULE, COMPLETE_EVERY_ITEM, type QueueOperation } from '../nodes/Playwright/description/queues.js';
+import { optionsProperty } from '../nodes/Playwright/description/options.js';
 import {
-  executeQueueOperation, NO_ITEM_ID, NO_LOCK_TOKEN, OUTCOME_UNKNOWN_QUEUE_GUIDANCE, QUEUES_NEED_CREDENTIAL,
+  BURSTS_BELONG_IN_A_QUEUE, COMPLETE_EVERY_ITEM, INCLUDE_PAYLOAD_DESCRIPTION, MAX_DEFERRALS_FIELD, PAYLOAD_HINT, QUEUE_OPERATIONS, queueProperties, SUBMITTED_DEFAULT, SUBMITTED_RULE,
+  type QueueOperation,
+} from '../nodes/Playwright/description/queues.js';
+import { desktopConnectionProperties } from '../nodes/Playwright/description/runSteps.js';
+import {
+  executeQueueOperation, NO_ITEM_ID, NO_LOCK_TOKEN, NO_LOOKUP_ITEM_ID, NO_LOOKUP_REFERENCE, NO_QUEUE, OUTCOME_UNKNOWN_QUEUE_GUIDANCE, QUEUES_NEED_CREDENTIAL,
 } from '../nodes/Playwright/operations/queues.js';
 import {
-  completeQueueItem, deferQueueItem, extendQueueItem, lockLost, lockLostQueueGuidance, QUEUE_NODE_CODES, QUEUE_RESEND_TRIES, QueueError, watcherOf, type QueueClient,
+  completeQueueItem, deferQueueItem, extendQueueItem, lockLost, lockLostQueueGuidance, noSuchQueueItem, QUEUE_NODE_CODES, QUEUE_RESEND_TRIES, QueueError, watcherOf, type QueueClient,
 } from '../nodes/Playwright/queue-client.js';
 import { harness } from './harness.js';
 import { at, claimed, fakeQueueControl, newClientKey, ok, refusedWith, type FakeQueueControl, type QueueHandler } from './queue-control-fake.js';
@@ -53,7 +58,7 @@ const held = { queueItemId: ITEM, lockToken: TOKEN };
 
 describe('the queue operations are operations of the RPA node', () => {
   it('each runs through the node\'s dispatch', () => {
-    expect(QUEUE_OPERATIONS).toEqual(['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem']);
+    expect(QUEUE_OPERATIONS).toEqual(['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem']);
     for (const op of QUEUE_OPERATIONS) expect(Object.keys(DISPATCH)).toContain(op);
   });
 
@@ -262,7 +267,7 @@ describe('Get Next Queue Item', () => {
 });
 
 describe('Complete Queue Item', () => {
-  const done = (s: { body: unknown }) => ok({ id: ITEM, status: (s.body as { outcome: string }).outcome === 'done' ? 'done' : 'failed', attempt: 1 });
+  const done = (s: { body: unknown }) => ok({ id: ITEM, status: (s.body as { outcome: string }).outcome === 'done' ? 'done' : 'failed', final: true, attempt: 1 });
 
   it('records Done with the item\'s lock token and its result', async () => {
     const key = newClientKey();
@@ -271,7 +276,7 @@ describe('Complete Queue Item', () => {
     const protocol = await loadControlProtocol();
     expect([c.seen[0].path, c.seen[0].authorization]).toEqual([`/v1/items/${ITEM}/complete`, `Bearer ${key}`]);
     expect(protocol.queue.parseComplete(c.seen[0].text)).toEqual({ lockToken: TOKEN, outcome: 'done', result: { paid: true } });
-    expect(out.map((o) => o.json)).toEqual([{ id: ITEM, status: 'done', attempt: 1 }]);
+    expect(out.map((o) => o.json)).toEqual([{ id: ITEM, status: 'done', final: true, attempt: 1 }]);
   });
 
   it('a System Failure counts as a write that may have gone out unless it says otherwise (it fails safe)', async () => {
@@ -309,9 +314,9 @@ describe('Complete Queue Item', () => {
   });
 
   it('passes on a status or failure kind this node does not know', async () => {
-    const c = await control(() => ok({ id: ITEM, status: 'archived', failureKind: 'policy', attempt: 3 }));
+    const c = await control(() => ok({ id: ITEM, status: 'archived', final: true, failureKind: 'policy', attempt: 3 }));
     const [out] = await run('completeQueueItem', c, newClientKey(), { ...held, outcome: 'business', errorText: 'x' });
-    expect(out[0].json).toEqual({ id: ITEM, status: 'archived', failureKind: 'policy', attempt: 3 });
+    expect(out[0].json).toEqual({ id: ITEM, status: 'archived', final: true, failureKind: 'policy', attempt: 3 });
   });
 
   it('lock_lost is its own error: what it means and what to do, never the service\'s text', async () => {
@@ -359,13 +364,13 @@ describe('a complete or an extend whose answer is lost, or answered with a serve
     };
     return { endpoint: rpaControlConfig(c.credential(key), protocol, RPA_QUEUE), protocol, options: { random: () => 0.5, now: () => t, sleep } };
   };
-  const doneState = ok({ id: ITEM, status: 'done', attempt: 1 });
+  const doneState = ok({ id: ITEM, status: 'done', final: true, attempt: 1 });
   const complete = async (c: FakeQueueControl, waits: number[]) => completeQueueItem(await client(c, newClientKey(), waits), ITEM, { lockToken: TOKEN, outcome: 'done' });
 
   it('a complete answered 500 internal_error twice, then 200, gives the item: sent 3 times, the backoff between', async () => {
     const waits: number[] = [];
     const c = await control((_, n) => (n <= 2 ? refusedWith(500, 'internal_error') : doneState));
-    expect(await complete(c, waits)).toEqual({ id: ITEM, status: 'done', attempt: 1 });
+    expect(await complete(c, waits)).toEqual({ id: ITEM, status: 'done', final: true, attempt: 1 });
     expect(c.seen.map((s) => s.text)).toEqual(Array.from({ length: 3 }, () => c.seen[0].text));
     // The protocol's backoff with random 0.5: half of 1 s, then half of 2 s.
     expect(waits).toEqual([500, 1000]);
@@ -430,7 +435,7 @@ describe('a complete or an extend whose answer is lost, or answered with a serve
 
   it('an extend answered 500 is sent again; a lock_lost to its repeat stays lock_lost (the lock is gone either way)', async () => {
     const waits: number[] = [];
-    const state = ok({ id: ITEM, status: 'in_progress', attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 });
+    const state = ok({ id: ITEM, status: 'in_progress', final: false, attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 });
     const c = await control((_, n) => (n === 1 ? refusedWith(500, 'internal_error') : state));
     expect(await extendQueueItem(await client(c, newClientKey(), waits), ITEM, TOKEN, 600)).toMatchObject({ lockSeconds: 600 });
     expect([c.seen.length, waits]).toEqual([2, [500]]);
@@ -448,9 +453,9 @@ describe('a complete or an extend whose answer is lost, or answered with a serve
 
   it('a complete sent again after a lost answer is recorded once', async () => {
     const waits: number[] = [];
-    const c = await control((_, n) => (n === 1 ? 'drop' : ok({ id: ITEM, status: 'done', attempt: 1 })));
+    const c = await control((_, n) => (n === 1 ? 'drop' : ok({ id: ITEM, status: 'done', final: true, attempt: 1 })));
     const state = await completeQueueItem(await client(c, newClientKey(), waits), ITEM, { lockToken: TOKEN, outcome: 'done' });
-    expect(state).toEqual({ id: ITEM, status: 'done', attempt: 1 });
+    expect(state).toEqual({ id: ITEM, status: 'done', final: true, attempt: 1 });
     expect(c.seen.map((s) => s.text)).toEqual([c.seen[0].text, c.seen[0].text]);
     expect(waits).toHaveLength(1);
   });
@@ -476,16 +481,16 @@ describe('a complete or an extend whose answer is lost, or answered with a serve
 
 describe('Extend Queue Item Lock and Defer Queue Item', () => {
   it('Extend sends the lock token and the lock time, and gives the item as it is now', async () => {
-    const c = await control(() => ok({ id: ITEM, status: 'in_progress', attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 }));
+    const c = await control(() => ok({ id: ITEM, status: 'in_progress', final: false, attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 }));
     const [out] = await run('extendQueueItem', c, newClientKey(), { ...held, lockSeconds: 600 });
     const protocol = await loadControlProtocol();
     expect(c.seen[0].path).toBe(`/v1/items/${ITEM}/extend`);
     expect(protocol.queue.parseExtend(c.seen[0].text)).toEqual({ lockToken: TOKEN, lockSeconds: 600 });
-    expect(out[0].json).toEqual({ id: ITEM, status: 'in_progress', attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 });
+    expect(out[0].json).toEqual({ id: ITEM, status: 'in_progress', final: false, attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 });
   });
 
   it('Defer sends the lock token and the time in UTC, and is sent once', async () => {
-    const c = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 1, deferUntil: at('2026-12-10T09:00:00Z') }));
+    const c = await control(() => ok({ id: ITEM, status: 'deferred', final: false, attempt: 0, deferrals: 1, deferUntil: at('2026-12-10T09:00:00Z') }));
     const [out] = await run('deferQueueItem', c, newClientKey(), { ...held, deferUntil: '2026-12-10T10:00:00+01:00' });
     const protocol = await loadControlProtocol();
     expect(c.seen[0].path).toBe(`/v1/items/${ITEM}/defer`);
@@ -516,17 +521,17 @@ describe('Extend Queue Item Lock and Defer Queue Item', () => {
     const protocol = await loadControlProtocol();
     expect(MAX_DEFERRALS_FIELD).toBe(protocol.queue.limits.maxDeferrals);
     // Below the limit: deferred.
-    const deferred = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 4, deferUntil: at('2026-12-10T09:00:00Z') }));
+    const deferred = await control(() => ok({ id: ITEM, status: 'deferred', final: false, attempt: 0, deferrals: 4, deferUntil: at('2026-12-10T09:00:00Z') }));
     const [first] = await run('deferQueueItem', deferred, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: 30 });
     expect(protocol.queue.parseDefer(deferred.seen[0].text)).toEqual({ lockToken: TOKEN, until: '2026-12-10T09:00:00.000Z', maxDeferrals: 30 });
-    expect(first[0].json).toEqual({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 4, deferUntil: at('2026-12-10T09:00:00Z') });
+    expect(first[0].json).toEqual({ id: ITEM, status: 'deferred', final: false, attempt: 0, deferrals: 4, deferUntil: at('2026-12-10T09:00:00Z') });
     // At the limit: RPA Queue put it in review, and the output says so; nothing fails.
-    const review = await control(() => ok({ id: ITEM, status: 'review', attempt: 0, deferrals: 30 }));
+    const review = await control(() => ok({ id: ITEM, status: 'review', final: true, attempt: 0, deferrals: 30 }));
     const [second] = await run('deferQueueItem', review, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: 30 });
-    expect(second[0].json).toEqual({ id: ITEM, status: 'review', attempt: 0, deferrals: 30 });
+    expect(second[0].json).toEqual({ id: ITEM, status: 'review', final: true, attempt: 0, deferrals: 30 });
     // 0 or empty: never, and no field is sent.
     for (const never of [0, '']) {
-      const c = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 31, deferUntil: at('2026-12-10T09:00:00Z') }));
+      const c = await control(() => ok({ id: ITEM, status: 'deferred', final: false, attempt: 0, deferrals: 31, deferUntil: at('2026-12-10T09:00:00Z') }));
       await run('deferQueueItem', c, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: never });
       expect(JSON.parse(c.seen[0].text)).not.toHaveProperty('maxDeferrals');
     }
@@ -540,6 +545,221 @@ describe('Extend Queue Item Lock and Defer Queue Item', () => {
   });
 });
 
+describe('Get Queue Item', () => {
+  const T = at('2026-12-03T09:30:00Z');
+  /** Items as RPA Queue answers a read of one: by id (the path's last part), by reference (the query's). */
+  const items = new Map<string, Record<string, unknown>>();
+  const byReference = new Map<string, string>();
+  const fake = { items, requests: [] as { method: string; path: string }[] };
+  const reader: QueueHandler = (s) => {
+    fake.requests.push({ method: s.method, path: s.path });
+    const url = new URL(s.path, 'http://x');
+    const payload = url.searchParams.get('payload') === 'true';
+    const id = url.pathname.startsWith('/v1/items/') ? url.pathname.slice('/v1/items/'.length) : byReference.get(url.searchParams.get('reference') ?? '');
+    const item = id === undefined ? undefined : items.get(id);
+    if (!item) return refusedWith(404, 'not_found', 'There is no such item.');
+    const { payload: body, ...rest } = item;
+    return ok(payload ? { ...rest, payload: body } : rest);
+  };
+  const read = async (params: Parameters<typeof run>[3], over: { items?: INodeExecutionData[]; continueOnFail?: boolean } = {}) => {
+    const c = await control(reader);
+    return { c, out: await run('getQueueItem', c, newClientKey(), params, over) };
+  };
+  afterEach(() => {
+    items.clear();
+    byReference.clear();
+    fake.requests.length = 0;
+  });
+
+  it('gets an item by id', async () => {
+    fake.items.set('41', { id: '41', queue: 'web', status: 'done', final: true, attempt: 1, deferrals: 0, createdAt: T, updatedAt: T, result: { n: 1 } });
+    const { out } = await read({ findBy: 'id', itemId: '41' });
+    expect(out[0][0].json).toMatchObject({ id: '41', status: 'done', final: true, result: { n: 1 } });
+    expect(fake.requests.at(-1)).toMatchObject({ method: 'GET', path: '/v1/items/41' });
+  });
+
+  it('gives the record as RPA Queue answered it, field for field, without the payload unless asked', async () => {
+    const record = {
+      id: '42', queue: 'Web', reference: 'INV-1001', status: 'review', final: true, attempt: 2, deferrals: 1, failureKind: 'system', reason: 'submitted',
+      createdAt: T, updatedAt: at('2026-12-03T09:31:12Z'), result: { booked: 'B-9' }, error: 'the portal closed', payload: { order: 7 },
+    };
+    fake.items.set('42', record);
+    const { c, out } = await read({ findBy: 'id', itemId: '42' });
+    const { payload, ...rest } = record;
+    expect(out[0][0].json).toEqual(rest);
+    expect('payload' in out[0][0].json).toBe(false);
+    expect(payload).toEqual({ order: 7 });
+    expect(c.seen[0].authorization).toMatch(/^Bearer rpa_ck_/);
+    expect(c.seen[0].text).toBe('');
+  });
+
+  it('encodes a reference and asks for the payload only when the option is on', async () => {
+    await read({ findBy: 'reference', queue: 'Web', reference: 'a b/c?d&e=ü', queueOptions: { includePayload: true } }, { continueOnFail: true });
+    expect(fake.requests.at(-1)?.path).toBe('/v1/queues/Web/items?reference=a%20b%2Fc%3Fd%26e%3D%C3%BC&payload=true');
+    await read({ findBy: 'reference', queue: 'Web', reference: 'INV 1+2', queueOptions: { includePayload: false } }, { continueOnFail: true });
+    expect(fake.requests.at(-1)?.path).toBe('/v1/queues/Web/items?reference=INV%201%2B2');
+    await read({ findBy: 'id', itemId: '41', queueOptions: { includePayload: true } }, { continueOnFail: true });
+    expect(fake.requests.at(-1)?.path).toBe('/v1/items/41?payload=true');
+    // Every path the node sent is one the service's own parser reads back as what was asked.
+    const protocol = await loadControlProtocol();
+    const [path, query] = '/v1/queues/Web/items?reference=a%20b%2Fc%3Fd%26e%3D%C3%BC&payload=true'.split('?');
+    expect(protocol.queue.parseItemRead(path, query)).toEqual({ queue: 'Web', reference: 'a b/c?d&e=ü', payload: true });
+  });
+
+  it('with Include Payload, the payload comes out as the service answered it', async () => {
+    fake.items.set('43', { id: '43', queue: 'web', reference: 'INV-7', status: 'new', final: false, attempt: 0, deferrals: 0, createdAt: T, updatedAt: T, payload: { order: 7 } });
+    byReference.set('INV-7', '43');
+    const { out } = await read({ findBy: 'reference', queue: 'web', reference: 'INV-7', queueOptions: { includePayload: true } });
+    expect(out[0][0].json).toEqual({ id: '43', queue: 'web', reference: 'INV-7', status: 'new', final: false, attempt: 0, deferrals: 0, createdAt: T, updatedAt: T, payload: { order: 7 } });
+  });
+
+  it('one output item per input item, paired', async () => {
+    fake.items.set('1', { id: '1', queue: 'web', status: 'new', final: false, attempt: 0, deferrals: 0, createdAt: T, updatedAt: T });
+    fake.items.set('2', { id: '2', queue: 'web', status: 'in_progress', final: false, attempt: 1, deferrals: 0, createdAt: T, updatedAt: T, lockedUntil: at('2026-12-03T09:45:00Z') });
+    const { out } = await read((i: number) => ({ findBy: 'id', itemId: String(i + 1) }), { items: inputs(2) });
+    expect(out[0].map((o) => [o.json.id, o.json.status, o.pairedItem])).toEqual([['1', 'new', [{ item: 0 }]], ['2', 'in_progress', [{ item: 1 }]]]);
+    expect(out[0][1].json.lockedUntil).toBe(at('2026-12-03T09:45:00Z'));
+  });
+
+  it('passes on a status or failure kind this node does not know', async () => {
+    fake.items.set('44', { id: '44', queue: 'web', status: 'archived', final: true, attempt: 3, deferrals: 0, failureKind: 'policy', createdAt: T, updatedAt: T });
+    const { out } = await read({ findBy: 'id', itemId: '44' });
+    expect(out[0][0].json).toMatchObject({ status: 'archived', final: true, failureKind: 'policy' });
+  });
+
+  it('gives an error item with code not_found for no such item', async () => {
+    const { c, out } = await read({ findBy: 'id', itemId: '999' }, { continueOnFail: true });
+    expect(out[0]).toHaveLength(1);
+    expect(out[0][0].json).toEqual({
+      error: `not_found: ${noSuchQueueItem(c.url, { id: '999' }, RPA_QUEUE)}`,
+      message: noSuchQueueItem(c.url, { id: '999' }, RPA_QUEUE),
+      details: { code: 'not_found', message: noSuchQueueItem(c.url, { id: '999' }, RPA_QUEUE), guidance: '', itemId: '999' },
+    });
+    expect(out[0][0].pairedItem).toEqual([{ item: 0 }]);
+    expect(noSuchQueueItem(c.url, { id: '999' }, RPA_QUEUE)).toBe(`RPA Queue at ${c.url} has no queue item 999 in the queues the client key names (not_found).`);
+    // By reference: the queue is named, the reference is not.
+    const [items2] = await run('getQueueItem', c, newClientKey(), { findBy: 'reference', queue: 'web', reference: 'INV-404' }, { continueOnFail: true });
+    expect(items2[0].json.details).toMatchObject({ code: 'not_found', queue: 'web' });
+    expect(String(items2[0].json.message)).toBe(`RPA Queue at ${c.url} has no item with this reference in queue web (not_found).`);
+    expect(JSON.stringify([out, items2])).not.toContain('There is no such item.');
+    expect(JSON.stringify(items2)).not.toContain('INV-404');
+    // Without Continue On Fail, the execution stops with the same message and code.
+    const p = run('getQueueItem', c, newClientKey(), { findBy: 'id', itemId: '999' });
+    await expect(p).rejects.toThrow(`not_found: ${noSuchQueueItem(c.url, { id: '999' }, RPA_QUEUE)}`);
+    await expect(p).rejects.toMatchObject({ context: { code: 'not_found', itemId: '999' } });
+  });
+
+  it('a queue the key does not name is forbidden, as an add there', async () => {
+    const c = await control(() => refusedWith(403, 'forbidden'));
+    const [out] = await run('getQueueItem', c, newClientKey(), { findBy: 'reference', queue: 'payroll', reference: 'INV-1' }, { continueOnFail: true });
+    expect(out[0].json.details).toMatchObject({ code: 'forbidden', queue: 'payroll' });
+    expect(String(out[0].json.message)).toBe(`RPA Queue at ${c.url} refused queue payroll (forbidden): the client key does not name this queue, or the queue does not exist. Ask an RPA Queue administrator to add the queue to the key's list of queues.`);
+    expect(JSON.stringify(out)).not.toContain(SERVER_TEXT);
+  });
+
+  it('asks again when a standby answers', async () => {
+    const record = { id: '41', queue: 'web', status: 'done', final: true, attempt: 1, deferrals: 0, createdAt: T, updatedAt: T };
+    const c = await control((_, n) => (n === 1 ? refusedWith(503, 'not_leader', 'x', { 'retry-after': '0' }) : ok(record)));
+    const [out] = await run('getQueueItem', c, newClientKey(), { findBy: 'id', itemId: '41' });
+    expect(c.seen.map((s) => [s.method, s.path])).toEqual([['GET', '/v1/items/41'], ['GET', '/v1/items/41']]);
+    expect(out).toHaveLength(1);
+    expect(out[0].json).toEqual(record);
+  });
+
+  it('refuses what RPA Queue would refuse before anything is sent: no id, no queue, no reference, a reference over 256 characters, an id that is not one', async () => {
+    const c = await control(reader);
+    const key = newClientKey();
+    await expect(run('getQueueItem', c, key, { findBy: 'id', itemId: '' })).rejects.toThrow(NO_LOOKUP_ITEM_ID);
+    await expect(run('getQueueItem', c, key, { findBy: 'id', itemId: '  ' })).rejects.toThrow(NO_LOOKUP_ITEM_ID);
+    await expect(run('getQueueItem', c, key, { findBy: 'id', itemId: '../machines' })).rejects.toThrow('Item ID must be the id of a queue item');
+    await expect(run('getQueueItem', c, key, { findBy: 'id', itemId: '41?payload=true' })).rejects.toThrow('Item ID must be the id of a queue item');
+    await expect(run('getQueueItem', c, key, { findBy: 'reference', queue: '', reference: 'INV-1' })).rejects.toThrow(NO_QUEUE);
+    await expect(run('getQueueItem', c, key, { findBy: 'reference', queue: 'not a queue!', reference: 'INV-1' })).rejects.toThrow('Queue must be a queue name');
+    await expect(run('getQueueItem', c, key, { findBy: 'reference', queue: 'web', reference: '' })).rejects.toThrow(NO_LOOKUP_REFERENCE);
+    await expect(run('getQueueItem', c, key, { findBy: 'reference', queue: 'web', reference: 'r'.repeat(257) })).rejects.toThrow('Reference must be 1 to 256 characters');
+    await expect(run('getQueueItem', c, key, { findBy: 'reference', queue: 'web', reference: 'a\nb' })).rejects.toThrow('Reference must be 1 to 256 characters');
+    await expect(run('getQueueItem', c, key, { findBy: 'reference', queue: 'web', reference: 'a\ud800b' })).rejects.toThrow('Reference must be 1 to 256 characters');
+    const [errors] = await run('getQueueItem', c, key, { findBy: 'id', itemId: '' }, { continueOnFail: true });
+    expect(errors[0].json).toMatchObject({ details: { configError: true } });
+    expect(c.seen).toEqual([]);
+    expect(NO_LOOKUP_ITEM_ID).not.toContain('RPA Queue Trigger');
+    // A reference of 256 characters is sent.
+    await expect(run('getQueueItem', c, key, { findBy: 'reference', queue: 'web', reference: 'r'.repeat(256) })).rejects.toThrow('not_found');
+    expect(c.seen).toHaveLength(1);
+  });
+
+  it('an answer that is not an item of RPA Queue\'s is not trusted, and its text is never shown', async () => {
+    const T2 = T;
+    for (const body of [
+      `<html>${SERVER_TEXT}</html>`,
+      { id: '41', queue: 'web', status: 'done', attempt: 1, deferrals: 0, createdAt: T2, updatedAt: T2 },
+      { id: '41', queue: 'web', status: 'done', final: 'true', attempt: 1, deferrals: 0, createdAt: T2, updatedAt: T2 },
+      { id: '41', queue: 'web', status: 'Done!', final: true, attempt: 1, deferrals: 0, createdAt: T2, updatedAt: T2 },
+      { id: '41', queue: 'web', status: 'done', final: true, attempt: -1, deferrals: 0, createdAt: T2, updatedAt: T2 },
+      { id: '41', queue: 'web', status: 'done', final: true, attempt: 1, deferrals: 0, createdAt: 'yesterday', updatedAt: T2 },
+      { id: '41', queue: 'web', status: 'done', final: true, attempt: 1, deferrals: 0, createdAt: T2, updatedAt: T2, error: 7 },
+      { id: '7', queue: 'web', status: 'done', final: true, attempt: 1, deferrals: 0, createdAt: T2, updatedAt: T2 },
+      [SERVER_TEXT],
+    ]) {
+      const c = await control(() => ({ status: 200, body }));
+      const p = run('getQueueItem', c, newClientKey(), { findBy: 'id', itemId: '41' });
+      await expect(p, JSON.stringify(body)).rejects.toThrow(`not_rpa_control: The service at ${c.url} did not answer as RPA Queue`);
+      await expect(p).rejects.not.toThrow(SERVER_TEXT);
+    }
+    // Asked with the payload, an answer without one is not the service's either.
+    const c = await control(() => ok({ id: '41', queue: 'web', status: 'done', final: true, attempt: 1, deferrals: 0, createdAt: T2, updatedAt: T2 }));
+    await expect(run('getQueueItem', c, newClientKey(), { findBy: 'id', itemId: '41', queueOptions: { includePayload: true } })).rejects.toThrow('not_rpa_control');
+  });
+
+  it('the fields: Find By, an Item ID with no default, Queue and Reference by reference, and Include Payload off, which says the read is recorded', () => {
+    const shown = (p: { displayOptions?: { show?: Record<string, unknown> } }) => p.displayOptions?.show?.operation as string[] | undefined;
+    const findBy = queueProperties.find((p) => p.name === 'findBy');
+    expect(findBy).toMatchObject({ displayName: 'Find By', type: 'options', default: 'reference', displayOptions: { show: { operation: ['getQueueItem'] } } });
+    expect((findBy?.options as { value: string }[]).map((o) => o.value)).toEqual(['reference', 'id']);
+    const itemId = queueProperties.filter((p) => p.name === 'itemId');
+    expect(itemId).toHaveLength(1);
+    expect(itemId[0]).toMatchObject({ displayName: 'Item ID', type: 'string', default: '', required: true, displayOptions: { show: { operation: ['getQueueItem'], findBy: ['id'] } } });
+    expect(JSON.stringify(itemId[0])).not.toContain('RPA Queue Trigger');
+    const queue = queueProperties.find((p) => p.name === 'queue');
+    expect(shown(queue!)).toEqual(['addQueueItems', 'getNextQueueItem', 'getQueueItem']);
+    expect(queue?.displayOptions?.hide).toEqual({ findBy: ['id'] });
+    const references = queueProperties.filter((p) => p.name === 'reference');
+    expect(references).toHaveLength(1);
+    expect(references[0].displayOptions).toEqual({ show: { operation: ['addQueueItems', 'getQueueItem'] }, hide: { findBy: ['id'] } });
+    expect(references[0].description).toContain('Get Queue Item finds the item by it.');
+    const options = queueProperties.find((p) => p.name === 'queueOptions');
+    expect(shown(options!)).toEqual(['addQueueItems', 'getQueueItem']);
+    const entries = (options?.options ?? []) as { name: string; displayOptions?: { show?: Record<string, unknown> }; default?: unknown; description?: string; displayName?: string }[];
+    expect(entries.map((o) => [o.name, o.displayOptions?.show?.['/operation']])).toEqual([['priority', ['addQueueItems']], ['deferUntil', ['addQueueItems']], ['includePayload', ['getQueueItem']]]);
+    const include = entries.find((o) => o.name === 'includePayload');
+    expect(include).toMatchObject({ displayName: 'Include Payload', type: 'boolean', default: false, description: INCLUDE_PAYLOAD_DESCRIPTION });
+    expect(INCLUDE_PAYLOAD_DESCRIPTION).toContain("The read is recorded in RPA Queue's audit trail.");
+  });
+
+  it('as n8n reads a saved node: Queue and Reference on Add Queue Items and on Get Queue Item by reference, Item ID only by id', () => {
+    const d = new Playwright().description;
+    const fields = (parameters: Record<string, unknown>) => {
+      const n = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion: d.version as number, position: [0, 0] as [number, number], parameters: parameters as INodeParameters };
+      const run = NodeHelpers.getNodeParameters(d.properties, n.parameters, true, false, n, d) ?? {};
+      return ['queue', 'reference', 'findBy', 'itemId', 'queueOptions'].filter((name) => name in run);
+    };
+    expect(fields({ operation: 'addQueueItems' })).toEqual(['queue', 'reference', 'queueOptions']);
+    expect(fields({ operation: 'getNextQueueItem' })).toEqual(['queue']);
+    expect(fields({ operation: 'getQueueItem' })).toEqual(['queue', 'reference', 'findBy', 'queueOptions']);
+    expect(fields({ operation: 'getQueueItem', findBy: 'reference' })).toEqual(['queue', 'reference', 'findBy', 'queueOptions']);
+    expect(fields({ operation: 'getQueueItem', findBy: 'id' })).toEqual(['findBy', 'itemId', 'queueOptions']);
+    expect(fields({ operation: 'completeQueueItem' })).toEqual([]);
+  });
+
+  it('the two wait settings say that bursts of work belong in a work queue, in the same words', () => {
+    expect(BURSTS_BELONG_IN_A_QUEUE).toBe("Work that arrives in bursts, or more work than the bots can take at once, belongs in a work queue: a waiting run holds an n8n execution and the caller's connection.");
+    const waitForSession = (optionsProperty.options as { name: string; description?: string }[]).find((o) => o.name === 'waitForSession');
+    const waitForMachine = desktopConnectionProperties.find((p) => p.name === 'waitForMachine');
+    expect(waitForSession?.description?.endsWith(` ${BURSTS_BELONG_IN_A_QUEUE}`)).toBe(true);
+    expect(waitForMachine?.description?.endsWith(` ${BURSTS_BELONG_IN_A_QUEUE}`)).toBe(true);
+  });
+});
+
 describe('the instance policy decides first', () => {
   it('an address services.queue does not list is refused before anything connects, for every queue operation', async () => {
     const c = await control(() => ok({ items: [] }));
@@ -550,6 +770,7 @@ describe('the instance policy decides first', () => {
       completeQueueItem: { ...held, outcome: 'done' },
       extendQueueItem: { ...held, lockSeconds: 600 },
       deferQueueItem: { ...held, deferUntil: '2026-12-10T09:00:00Z' },
+      getQueueItem: { findBy: 'id', itemId: '41' },
     };
     for (const op of QUEUE_OPERATIONS) {
       await expect(run(op, c, newClientKey(), params[op])).rejects.toThrow(

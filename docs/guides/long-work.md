@@ -11,7 +11,12 @@ setting raises it ([n8n operator reference](../reference/operator.md)).
 |---|---|---|
 | A few items, each a short run, browser or desktop steps | A plain loop: **Run Steps** with one input item per piece of work | Each item is its own run: its own sign-in, its own start of the app, its own time limit and result. |
 | Many items in one Windows app that fit in 10 minutes together, where signing in and starting the app takes long | **One Session for All Items** on **Run Steps** | One sign-in and one start of the app for all items. It stops at the first failed item. No steps that return a file, no AI Repair. |
-| More work than one execution fits, work that arrives over time, or work where a failed item must not run again blind | A work queue in RPA Queue | Each item is claimed under a lock and tried again by failure kind. An item that failed after a write may have gone out goes to review and is never tried again by itself. An item whose lock runs out goes to review too. |
+| More work than one execution fits, work that arrives over time or in bursts, bots that do not scale up by themselves, or work where a failed item must not run again blind | A work queue in RPA Queue | Each item is claimed under a lock and tried again by failure kind. An item that failed after a write may have gone out goes to review and is never tried again by itself. An item whose lock runs out goes to review too. |
+
+Bots that do not scale up by themselves, and work that arrives in bursts, go through a work queue. A run that waits
+for a free machine or browser session holds an n8n execution and the caller's connection while it waits. A queue
+keeps the work in RPA Queue instead, and the bots take it as they become free. The workflow that adds the work can
+answer at once, and **Get Queue Item** tells later what happened to it.
 
 ## A plain loop of items
 
@@ -119,6 +124,11 @@ The queue operations and the trigger use the RPA Queue credential, and no browse
 add whose answer was lost is not sent again by the node, and its items fail `outcome_unknown`. Run them again: the
 items the queue holds already are skipped by their reference, and come out with `added: false`. Without a reference,
 an item can be added twice.
+
+**Get Queue Item** tells what happened to an item, by its reference or by the id the add gave: its `status`, whether
+it is `final` (RPA Queue does nothing more with it by itself), and the `result` or error text its bot gave. A workflow
+that answers a status request uses it, and keeps no record of its own
+([Get Queue Item](../reference/operations.md#get-queue-item)).
 
 Never put a secret in a payload. RPA Queue stores it as given, hands it to every claimer and shows it to its
 admins. Put the name of an n8n credential in it instead.
@@ -293,11 +303,12 @@ out. RPA Queue never moves it on by itself, with one exception: the workflow who
 token ([Statuses](../reference/rpa-control-protocol.md#statuses)).
 
 A person finds it in the mail **RPA: Operations** sends once for each item that goes to review, with **List Review
-Items** ([List Review Items](../reference/operations.md#list-review-items)), or on the console's **Queues** page, where
-a queue's **In review** count opens its items in review ([The pages](../install/rpa-control-console.md#the-pages)).
-None of them shows the payload, the result or the error text. With the admin key, the admin API's item route reads all
-three (`GET /v1/admin/items/<id>`), and its list of a queue's items shows the error text
-(`GET /v1/admin/queues/<queue>/items?status=review`).
+Items** ([List Review Items](../reference/operations.md#list-review-items)), on the console's **Queues** page, where
+a queue's **In review** count opens its items in review ([The pages](../install/rpa-control-console.md#the-pages)), or
+with `control items <queue> --status review` ([See the line](../reference/operator.md#see-the-line)). Each of them says
+why the item is in review: `submitted`, `deferred` or `lock_expired`. None of them shows the payload, the result or the
+error text. With the admin key, the admin API's item route reads all three (`GET /v1/admin/items/<id>`), and its list
+of a queue's items shows the error text and the reason (`GET /v1/admin/queues/<queue>/items?status=review`).
 
 An RPA Queue administrator then checks in the app or system whether the write went through, and decides: **done**
 when the work was done, **failed** when it must not be done, or **new** to run it again, so a write that went out may
@@ -307,6 +318,55 @@ be made twice. There are three ways, each recorded as `queue.item.resolve`:
 - the command `control item resolve <id> --to new|done|failed`;
 - the admin API with the admin key: `POST /v1/admin/items/<id>/resolve` with `{"to": "done"}`
   ([Admin API](../../images/control/README.md#admin-api)).
+
+### Track a job and tell who asked
+
+RPA has no notifier. n8n does the tracking and the telling, so you choose where a job is tracked and who is told.
+
+**Tell the requester.** In `queue-work-items` and `queue-work-items-browser`, every end of an item leads to **Is this
+the end?**: **Complete done**, **Complete business failure**, **Complete system failure** and **Defer a minute or
+two**. It reads `final` from RPA Queue's answer. When RPA Queue does nothing more with the item by itself (`done`,
+`failed` or `review`), **What to tell** gathers the item's `queue`, `id`, `reference`, `status`, `failureKind`,
+`result` (what the steps read, when the run gave data), `error` and `payload`. **Tell the requester** then hands them
+to a workflow you pick, such as one that sends a chat message, a mail or a ticket. It is an Execute Workflow node that
+ships turned off, with no workflow chosen: pick yours and turn it on. It does not wait for that workflow. When that
+workflow fails, or none is chosen, the item's outcome stands, because Complete or Defer recorded it before. An item
+that goes back to the queue to run again tells nobody yet: its last run does. After that, **A system failure?** ends
+the execution as failed after a system failure, as before.
+
+**Take a request and answer at once.** The `queue-submit-and-status` pattern has two webhooks, both behind a Header
+Auth credential:
+
+- **Submit** (POST) adds the body's `payload` with the body's `reference`, or the execution's id when it has none, and
+  answers 202 with `{ id, reference, added }`. A reference the queue holds already answers with that item's id and
+  `added: false`, so a request sent twice adds one job. The answer says nothing of where the item is: Status tells
+  that. When the add fails, it answers 503 with a code and no detail, and the execution fails, so it shows in
+  Executions.
+- **Status** (GET, `?reference=`) reads the item with **Get Queue Item**, its payload left out, and answers 200 with
+  `{ reference, status, final, failureKind, result }`, 404 when the queue holds no such item or no reference was
+  given, or 503 when RPA Queue could not be asked. After a 503 the execution fails, so it shows in Executions.
+
+No answer holds the payload or an error text. The work is done or failed only once `final` is `true`.
+
+**Keep your own record only if you need one.** RPA Queue keeps every item's status, so a status page can ask it, and
+you need no tracking store. If you keep one anyway (a Data Table, a database), key it by the reference. Write its
+first row before the add, or write none: a free bot claims an item within a second of the add, so a row written after
+it can come too late. One write when the job is finished, from the workflow that **Tell the requester** calls, is then
+enough. n8n's Postgres credential has no field for a CA certificate, so it cannot check a server certificate that a
+private CA signed.
+
+**Wait for the result in the asking workflow.** When the workflow that adds must answer with the outcome, such as a
+form that shows it, let it wait and ask. After **Add Queue Items**, a **Wait** node of a few seconds leads to **Get
+Queue Item** by the reference, then to an **If** on `{{ $json.final }}`. False goes back to the Wait, true goes on to
+the answer. Count the rounds, and after the time you choose answer that the job is still in the queue. Never put a
+secret or an n8n resume address in a payload: RPA Queue stores the payload as given, hands it to every claimer and
+shows it to its admins, and a resume address lets whoever has it continue the execution.
+
+**When a person decides.** An item in `review` tells the requester like any final item, and **RPA: Operations** mails
+the operator ([Review: who decides](#review-who-decides)). When an administrator's decision later ends it, or an
+administrator cancels an item that waits, no workflow runs for that item, so **Tell the requester** does not run. The
+status lookup shows how it ended: `done` or `failed`, with `final` `true`. A tell workflow that is sent an item in
+`review` can say that a person decides, and point to the status lookup.
 
 ### The limits that matter
 
@@ -338,8 +398,9 @@ See [Audit events](../reference/audit-events.md).
 - **Work queues**: the queue operations and the trigger record no event of their own. A refusal by the instance
   policy is `policy.refuse`. The Run Steps in the workflow records its runs as above. The queue events come from
   RPA Queue alone: `queue.item.failed` when an item fails, `queue.item.review` when it goes to review (an alert),
-  `queue.item.resolve` when it leaves review, and `queue.peek` when a test in the editor reads a queue
-  ([Events](../reference/audit-events.md#events)). No event holds a payload, a result or an error text.
+  `queue.item.resolve` when it leaves review or an admin cancels it while it waits, and `queue.peek` when a test in
+  the editor reads a queue or a workflow reads one item with its payload ([Events](../reference/audit-events.md#events)).
+  No event holds a payload, a result or an error text.
 
 ## What RPA does not do
 

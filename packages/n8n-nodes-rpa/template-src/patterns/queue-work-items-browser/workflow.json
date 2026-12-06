@@ -11,7 +11,7 @@
         -640
       ],
       "parameters": {
-        "content": "### Fill in\n- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Queue credential (the same on every queue node here). How many items run at the same time is the queue's limit on runs at once, set when the queue was made and changed with control feeds set. Items at Once is 100, its most, so that limit decides. Lower it only to keep this workflow below the limit, such as to the Site Login accounts the items use when they are fewer: a second run of one account at the same time is deferred.\n- **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.\n- **Run steps**: the RPA Browser, the RPA Site Login the steps were approved with, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.\n- **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.\n- **Complete system failure** (the person): see below.\nKeep Steps From on An Approved Bot: the bot runs only what a person approved.",
+        "content": "### Fill in\n- **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Queue credential (the same on every queue node here). How many items run at the same time is the queue's limit on runs at once, set when the queue was made and changed with control feeds set. Items at Once is 100, its most, so that limit decides. Lower it only to keep this workflow below the limit, such as to the Site Login accounts the items use when they are fewer: a second run of one account at the same time is deferred.\n- **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.\n- **Run steps**: the RPA Browser, the RPA Site Login the steps were approved with, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.\n- **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.\n- **Complete system failure** (the person): see below.\n- **Tell the requester** (the person): the workflow that tells whoever asked, then turn the node on. Until then nobody is told.\nKeep Steps From on An Approved Bot: the bot runs only what a person approved.",
         "color": 4,
         "width": 600,
         "height": 600
@@ -31,6 +31,22 @@
         "color": 7,
         "width": 600,
         "height": 600
+      }
+    },
+    {
+      "id": "76630650-243b-432e-88ed-79002e63ae6e",
+      "name": "Tell whoever asked",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        -460
+      ],
+      "parameters": {
+        "content": "### Tell whoever asked\n- **Is this the end?** is true once RPA Queue does nothing more with the item by itself: done, failed, or in review for a person. An item that goes back to the queue tells nobody yet: its last run does.\n- **What to tell** gathers the item's queue, id, reference, status, failureKind, result (what the steps read), error and payload.\n- **Tell the requester** (the person): pick the workflow that tells whoever asked, such as a chat message, a mail or a ticket, then turn the node on. Until then it is off and passes the item on. It does not wait for that workflow, and when that workflow fails, the item's outcome stands: it was recorded before.\n- **A system failure?** then ends the execution as failed after a system failure, so it shows in Executions and an Error Workflow runs.\n- When an administrator decides an item in review, or cancels one that waits, no workflow runs for it, so nobody is told from here. Get Queue Item shows how it ended.",
+        "color": 5,
+        "width": 600,
+        "height": 420
       }
     },
     {
@@ -188,6 +204,41 @@
       "notes": "Records the item as a business failure: final, never tried again."
     },
     {
+      "id": "1e3c5216-3083-4d6a-956f-68a1dbc96e20",
+      "name": "Is this the end?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        288
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "item-final",
+              "leftValue": "={{ $json.final }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "notes": "True when RPA Queue does nothing more with the item by itself: done, failed, or in review for a person. False when it runs again."
+    },
+    {
       "id": "957e7cce-344b-412a-9101-092905c4105d",
       "name": "Complete done",
       "type": "n8n-nodes-rpa.playwright",
@@ -269,17 +320,144 @@
       "notesInFlow": true
     },
     {
+      "id": "5dae3653-6d5f-4d29-aa44-184d7f540133",
+      "name": "What to tell",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1344,
+        96
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "tell-queue",
+              "name": "queue",
+              "value": "={{ $('RPA Queue Trigger').first().json.queue }}",
+              "type": "string"
+            },
+            {
+              "id": "tell-id",
+              "name": "id",
+              "value": "={{ $json.id }}",
+              "type": "string"
+            },
+            {
+              "id": "tell-reference",
+              "name": "reference",
+              "value": "={{ $('RPA Queue Trigger').first().json.reference }}",
+              "type": "string"
+            },
+            {
+              "id": "tell-status",
+              "name": "status",
+              "value": "={{ $json.status }}",
+              "type": "string"
+            },
+            {
+              "id": "tell-failure-kind",
+              "name": "failureKind",
+              "value": "={{ $json.failureKind ?? null }}",
+              "type": "string"
+            },
+            {
+              "id": "tell-result",
+              "name": "result",
+              "value": "={{ $('Refused by a business rule?').isExecuted ? $('Run steps').first().json : null }}",
+              "type": "object"
+            },
+            {
+              "id": "tell-error",
+              "name": "error",
+              "value": "={{ $('Complete business failure').isExecuted ? 'A business rule refused the item.' : $('Complete system failure').isExecuted ? (($('Refused for lack of capacity?').isExecuted ? $('Refused for lack of capacity?').first(1) : $('Extend lock').first(1))?.json.error ?? null) : null }}",
+              "type": "string"
+            },
+            {
+              "id": "tell-payload",
+              "name": "payload",
+              "value": "={{ $('RPA Queue Trigger').first().json.payload }}",
+              "type": "object"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "notes": "The item as Tell the requester hands it on: queue, id, reference, status, failureKind, result, error and payload."
+    },
+    {
+      "id": "acc00e43-e472-4c28-a1e0-3101b7449111",
+      "name": "Tell the requester",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1568,
+        96
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "disabled": true,
+      "notes": "Off until the person picks the workflow that tells whoever asked (a chat message, a mail, a ticket). It does not wait for it, and a failure there leaves the outcome as recorded.",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "4942436f-6936-42cb-b539-cc09d8e299b2",
+      "name": "A system failure?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1792,
+        288
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "system-failure",
+              "leftValue": "={{ $('Complete system failure').isExecuted }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "notes": "True when the item ended in Complete system failure: its execution then ends as failed."
+    },
+    {
       "id": "2552ef5b-bb70-4e77-9428-3c2b233c0138",
       "name": "Stop and Error",
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        1120,
-        608
+        2016,
+        288
       ],
       "parameters": {
         "errorType": "errorMessage",
-        "errorMessage": "={{ 'Queue item ' + $json.id + ' failed. RPA Queue recorded a system failure and set it to ' + $json.status + ' (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Queue.' }}"
+        "errorMessage": "={{ 'Queue item ' + $('Complete system failure').first().json.id + ' failed. RPA Queue recorded a system failure and set it to ' + $('Complete system failure').first().json.status + ' (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Queue.' }}"
       },
       "notes": "Ends a failed item's execution as failed, so it shows in Executions and an Error Workflow runs."
     }
@@ -336,7 +514,7 @@
       "main": [
         [
           {
-            "node": "Stop and Error",
+            "node": "Is this the end?",
             "type": "main",
             "index": 0
           }
@@ -361,6 +539,46 @@
         ]
       ]
     },
+    "Complete business failure": {
+      "main": [
+        [
+          {
+            "node": "Is this the end?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is this the end?": {
+      "main": [
+        [
+          {
+            "node": "What to tell",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "A system failure?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete done": {
+      "main": [
+        [
+          {
+            "node": "Is this the end?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Refused for lack of capacity?": {
       "main": [
         [
@@ -373,6 +591,50 @@
         [
           {
             "node": "Complete system failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Defer a minute or two": {
+      "main": [
+        [
+          {
+            "node": "Is this the end?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "What to tell": {
+      "main": [
+        [
+          {
+            "node": "Tell the requester",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell the requester": {
+      "main": [
+        [
+          {
+            "node": "A system failure?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A system failure?": {
+      "main": [
+        [
+          {
+            "node": "Stop and Error",
             "type": "main",
             "index": 0
           }

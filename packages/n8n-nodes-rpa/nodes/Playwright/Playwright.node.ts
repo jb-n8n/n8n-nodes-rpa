@@ -32,6 +32,7 @@ export const DISPATCH: Record<string, Operation> = {
   addQueueItems: (ctx) => executeQueueOperation(ctx, 'addQueueItems'),
   getNextQueueItem: (ctx) => executeQueueOperation(ctx, 'getNextQueueItem'),
   completeQueueItem: (ctx) => executeQueueOperation(ctx, 'completeQueueItem'),
+  getQueueItem: (ctx) => executeQueueOperation(ctx, 'getQueueItem'),
   extendQueueItem: (ctx) => executeQueueOperation(ctx, 'extendQueueItem'),
   deferQueueItem: (ctx) => executeQueueOperation(ctx, 'deferQueueItem'),
   listReviewItems: (ctx) => executeListReviewItems(ctx),
@@ -65,7 +66,7 @@ export class Playwright implements INodeType {
     credentials: [
       // Not required: Run Steps with desktop steps needs the RPA Desktop Runner instead. Every operation that runs a browser
       // refuses at run time, naming RPA Browser, when it is missing (operations/common.ts browserEndpoint).
-      { name: 'playwrightBrowserApi', displayName: 'RPA Browser', required: false, testedBy: 'browserTest', displayOptions: { hide: { operation: ['signSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'], runsOn: ['desktop'] } } },
+      { name: 'playwrightBrowserApi', displayName: 'RPA Browser', required: false, testedBy: 'browserTest', displayOptions: { hide: { operation: ['signSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'], runsOn: ['desktop'] } } },
       { name: 'playwrightSiteLoginApi', displayName: 'RPA Site Login', required: false, testedBy: 'siteLoginTest', displayOptions: { show: { operation: ['runSteps', 'signSteps', 'importSteps'] }, hide: { runsOn: ['desktop'] } } },
       // Required at run time for Sign Steps; Run Steps never reads it (runStepsParams.ts SIGNING_NOT_USED). n8n cannot vary
       // `required` by operation. Hidden on Run Steps with Steps From → An Approved Bot, which never reads it
@@ -85,7 +86,7 @@ export class Playwright implements INodeType {
       { name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['runSteps', 'listMachines'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } } },
       // RPA Queue, the work queue service: the work queue operations and List Review Items only (description/queues.ts
       // QUEUE_SERVICE_OPERATIONS), where RPA Control never shows.
-      { name: 'rpaQueueApi', displayName: 'RPA Queue', required: false, testedBy: 'rpaQueueTest', displayOptions: { show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] } } },
+      { name: 'rpaQueueApi', displayName: 'RPA Queue', required: false, testedBy: 'rpaQueueTest', displayOptions: { show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] } } },
       // Secret run variables, browser and desktop runs alike (operations/runSteps.ts withSecretVariables).
       { name: 'rpaSecretVariablesApi', displayName: 'RPA Secret Variables', required: false, testedBy: 'secretVariablesTest', displayOptions: { show: { operation: ['runSteps'] } } },
       // Public keys that check pw-steps/3 approvals (step-credentials.ts STEP_VERIFY_CREDENTIAL); it holds no private key.

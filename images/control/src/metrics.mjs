@@ -2,11 +2,12 @@
 // audit events delivered, audit deliveries failed).
 //
 // Fixed metric names with the image's prefix (role.mjs: rpa_queue_ in RPA Queue, rpa_control_ in RPA Control; written
-// below with rpa_control_), label names status, and in RPA Queue queue and feeds, counts only. Never a machine name, a
+// below with rpa_control_), label names pool and status, and in RPA Queue queue and feeds, counts only. Never a machine name, a
 // client key's name, a token, a hash, a payload or a reference, and never an error text: a scrape that cannot reach the
-// database shows rpa_control_database_up 0 and leaves the database numbers out rather than show stale ones. The one
-// label that holds a pool's name is RPA Queue's feeds (pool:<name>, as a person named what a queue feeds); RPA Control
-// names no pool and no queue.
+// database shows rpa_control_database_up 0 and leaves the database numbers out rather than show stale ones. The labels
+// that hold a pool's name are the pool label of rpa_control_runs_waiting and rpa_control_machines, and RPA Queue's feeds
+// (pool:<name>, as a person named what a queue feeds); nothing else of RPA Control's metrics names a pool, a machine or
+// a key.
 //
 // Live numbers (connected machines, open channels, waiting runs, opens a machine did not answer in time, audit
 // deliveries, the leader flag, the service listener's open connections) come from the parts that hold them, through
@@ -26,6 +27,10 @@
 // rpa_control_machines_connected, rpa_control_channels_open, rpa_control_runs_waiting,
 // rpa_control_data_channel_open_timeouts_total and rpa_control_machines, whose read of the machines table is not made.
 //
+// rpa_control_runs_waiting and rpa_control_machines are by pool: one sample per pool of the machines table (the pool's
+// spelling as stored, one per pool whatever the case of the names), 0 when nothing waits. The runs waiting come from the
+// line on the replica that leads (the same per-pool numbers as the admin API's pool list), the others show 0.
+//
 // Without the work queues (RPA Control) their series are not in a scrape at all: rpa_queue_items, whose read of the
 // queues and items is not made, and the feeds series below.
 //
@@ -39,10 +44,18 @@
 // has a good answer of the last freshMs, else 0). Only the replica that leads reads the pools: on the other both have no sample, so an
 // alert on read_up 0 fires for the replica that leads alone.
 //
+// RPA Queue has one series of its own per queue, label queue, read with the queue items: rpa_queue_oldest_ready_seconds,
+// how long the oldest item that can be handed out now (new) has been able to be handed out, from items.ready_at (when it
+// was added, the time it was deferred to, or when it became new again), and 0 for a queue with none: a sample, never an
+// absent series. Deferred items count from the time they were deferred to, not from when they were added; items in
+// progress, in review or finished are not counted. It is read through items_ready_idx (migration 0019), one row per
+// queue however many items wait, and reads ready_at only: the order in which items are handed out does not change.
+//
 // A name is the prefix and the series' own part: rpa_control_leader, rpa_queue_leader. A part that starts with the
 // prefix's own word does not repeat it: queue_items, written below as rpa_control_queue_items, is rpa_queue_items
 // (metricName).
 import { sendError } from './http.mjs';
+import { foldSql } from './names.mjs';
 import { IMAGE_ROLE, ROLES } from './role.mjs';
 import { TARGET_COUNTS_SQL } from './targets.mjs';
 
@@ -59,10 +72,10 @@ const HELP = {
   rpa_control_leader: '1 while this replica leads.',
   rpa_control_machines_connected: 'Machines with an authenticated machine leg on this replica.',
   rpa_control_channels_open: 'Data channels open on this replica.',
-  rpa_control_runs_waiting: 'Worker connections waiting for a free machine on this replica.',
+  rpa_control_runs_waiting: 'Worker connections waiting for a free machine, by pool (on the replica that leads).',
   rpa_control_service_connections: 'Connections open on the service listener of this replica ({prefix}SERVICE_MAX_CONNECTIONS holds at most).',
   rpa_control_data_channel_open_timeouts_total: 'Opens a machine did not answer with its data channel in time, on this replica since it started.',
-  rpa_control_machines: 'Enrolled machines, by status.',
+  rpa_control_machines: 'Enrolled machines, by pool and status.',
   rpa_control_queue_items: 'Work queue items not finished, by queue and status.',
   rpa_control_audit_outbox_pending: 'Audit events waiting for delivery to the audit address (0 when no audit address is set: nothing is delivered then).',
   rpa_control_audit_outbox_abandoned: 'Audit events given up after 7 days of failed delivery and kept.',
@@ -90,12 +103,17 @@ const FEEDS_HELP = {
   feeds_may_run: 'The most runs at once now, by feeds: the limit, or for a Windows pool whose machines are followed the smaller of the limit and what they can take now (on the replica that leads).',
   feeds_read_up: '1 when a followed Windows pool has a good answer from RPA Control of the last 15 seconds, else 0, by feeds (on the replica that leads).',
 };
+/** RPA Queue's own series per queue, by their part after the prefix, with their help texts. */
+const QUEUE_HELP = {
+  oldest_ready_seconds: 'How long the oldest work queue item that can be handed out now has been able to be handed out, by queue (0 for a queue with none).',
+};
 /** The series of the work queues among HELP's: in RPA Queue only. */
 const QUEUE_SERIES = 'rpa_control_queue_items';
 /** Every series' name with a prefix (RPA Queue's has the queue items and its own feeds series too). */
 export const metricNames = (prefix) => Object.freeze([
   ...Object.keys(HELP).filter((name) => prefix === ROLES.queue.metricsPrefix || name !== QUEUE_SERIES).map((name) => renamed(prefix, name)),
   ...(prefix === ROLES.queue.metricsPrefix ? Object.keys(FEEDS_HELP).map((part) => metricName(prefix, part)) : []),
+  ...(prefix === ROLES.queue.metricsPrefix ? Object.keys(QUEUE_HELP).map((part) => metricName(prefix, part)) : []),
 ]);
 /** Every series' name in this image. */
 export const METRIC_NAMES = metricNames(IMAGE_ROLE.metricsPrefix);
@@ -136,7 +154,11 @@ const OUTBOX_QUERIES = {
 };
 
 const QUERIES = {
-  machines: 'SELECT status, count(*) AS n FROM machines GROUP BY status',
+  // One spelling per pool, as the pool list of the admin API shows it: pools are one pool without ASCII case, and the
+  // smallest spelling of all its machines (every status) is the one shown.
+  machines: `WITH m AS (SELECT ${foldSql('pool')} AS key, pool, status FROM machines)
+             SELECT min(min(pool)) OVER (PARTITION BY key) AS pool, key, status, count(*) AS n
+               FROM m GROUP BY key, status ORDER BY key, status`,
   queues: `SELECT q.name AS queue, s.status, count(i.id) AS n
              FROM queues q
             CROSS JOIN unnest($1::text[]) AS s(status)
@@ -144,6 +166,15 @@ const QUERIES = {
             GROUP BY q.name, s.status
             ORDER BY q.name, s.status`,
 };
+
+/**
+ * Each queue and how long its oldest item that can be handed out now has been able to be handed out, in whole seconds (0
+ * for a queue with none): the first of the queue's new items by ready_at, one step into items_ready_idx (0019).
+ */
+export const OLDEST_READY_SQL = `SELECT q.name AS queue, coalesce(greatest(0, floor(extract(epoch FROM now() - o.ready_at))), 0)::bigint AS seconds
+  FROM queues q
+  LEFT JOIN LATERAL (SELECT i.ready_at FROM items i WHERE i.queue = q.name AND i.status = 'new' ORDER BY i.ready_at LIMIT 1) o ON true
+ ORDER BY q.name`;
 
 /** A label value in the text format: backslash, double quote and line feed escaped. */
 const label = (v) => String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
@@ -174,7 +205,11 @@ export function createMetrics({
   const named = (written) => renamed(prefix, written);
   const delivers = audit === undefined || audit.endpoint !== undefined;
   const live = Object.fromEntries(Object.keys(SOURCES).map((k) => [k, () => 0]));
-  const sources = Object.entries(SOURCES).filter(([key]) => machineSide || !MACHINE_SOURCES.has(key));
+  // runsWaiting is shown by pool, below, not as one number.
+  const sources = Object.entries(SOURCES).filter(([key]) => key !== 'runsWaiting' && (machineSide || !MACHINE_SOURCES.has(key)));
+  live.runsWaiting = () => [];
+  /** The pools of the machines table, from the last good read: folded name -> name as stored. */
+  let names = new Map();
   let last; // { at, db }
   let inFlight;
 
@@ -188,6 +223,7 @@ export function createMetrics({
       const machines = machineSide ? (await q(QUERIES.machines)).rows : undefined;
       const queues = feedsSide ? (await q(QUERIES.queues, [QUEUE_STATUSES])).rows : undefined;
       const feeds = feedsSide ? (await q(TARGET_COUNTS_SQL)).rows : undefined;
+      const oldest = feedsSide ? (await q(OLDEST_READY_SQL)).rows : undefined;
       const outbox = { pending: 0, abandoned: (await q(OUTBOX_QUERIES.abandoned)).rows[0]?.abandoned, lag: 0 };
       if (delivers) {
         outbox.pending = (await q(OUTBOX_QUERIES.pending)).rows[0]?.pending;
@@ -195,7 +231,7 @@ export function createMetrics({
         outbox.lag = (await q(OUTBOX_QUERIES.lag)).rows[0]?.lag ?? 0;
       }
       await q('COMMIT');
-      return { machines, queues, feeds, outbox };
+      return { machines, queues, feeds, oldest, outbox };
     } catch (err) {
       failed = true;
       throw err;
@@ -273,16 +309,47 @@ export function createMetrics({
         if (LEFT_OUT_WHEN_UNREAD.has(key) && !(Number.isInteger(v) && v >= 0)) gauge(written, []);
         else gauge(written, [['', v ?? 0]]);
       }
+      if (db?.machines) {
+        // A pool's name as it is stored, kept for a read that fails: the series keep their one spelling.
+        names = new Map(db.machines.map((r) => [r.key, r.pool]));
+      }
+      if (machineSide) {
+        // Every pool of the machines table gives a sample, 0 when nothing waits; a pool only the line knows (none can be
+        // waited for without a machine row) is shown too, by the name a machine of it enrolled with.
+        const spelling = new Map(names);
+        const counts = new Map([...names.keys()].map((k) => [k, 0]));
+        let rows;
+        try {
+          rows = await live.runsWaiting();
+        } catch {
+          rows = undefined;
+        }
+        for (const r of Array.isArray(rows) ? rows : []) {
+          if (typeof r?.poolKey !== 'string') continue;
+          counts.set(r.poolKey, num(r.runsWaiting));
+          if (!spelling.has(r.poolKey)) spelling.set(r.poolKey, typeof r.name === 'string' ? r.name : r.poolKey);
+        }
+        gauge('rpa_control_runs_waiting', [...counts].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, n]) => [`{pool="${label(spelling.get(k))}"}`, n]));
+      }
       if (db) {
         if (db.machines) {
-          const byStatus = new Map(db.machines.map((r) => [r.status, r.n]));
-          gauge('rpa_control_machines', MACHINE_STATUSES.map((s) => [`{status="${s}"}`, byStatus.get(s) ?? 0]));
+          const byPool = new Map();
+          for (const r of db.machines) {
+            if (!byPool.has(r.key)) byPool.set(r.key, { pool: r.pool, byStatus: new Map() });
+            byPool.get(r.key).byStatus.set(r.status, r.n);
+          }
+          gauge('rpa_control_machines', [...byPool.values()].flatMap(({ pool, byStatus }) => MACHINE_STATUSES.map((s) => [`{pool="${label(pool)}",status="${s}"}`, byStatus.get(s) ?? 0])));
         }
         if (db.queues) {
           gauge(
             QUEUE_SERIES,
             db.queues.filter((r) => QUEUE_STATUSES.includes(r.status)).map((r) => [`{queue="${label(r.queue)}",status="${r.status}"}`, r.n]),
           );
+        }
+        if (db.oldest) {
+          const name = metricName(prefix, 'oldest_ready_seconds');
+          lines.push(`# HELP ${name} ${QUEUE_HELP.oldest_ready_seconds}`, `# TYPE ${name} gauge`);
+          for (const r of db.oldest) lines.push(`${name}{queue="${label(r.queue)}"} ${num(r.seconds)}`);
         }
         if (db.feeds) {
           const of = (r) => `{feeds="${label(r.name)}"}`;

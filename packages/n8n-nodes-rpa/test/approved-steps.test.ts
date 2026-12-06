@@ -61,8 +61,8 @@ describe('playwright_steps is read and written only by the approval workflows, t
   });
   it.each(patterns)('the pattern %s', (name) => {
     expect(onTheTable(pattern(name))).toEqual([]);
-    // queue-add-items only adds queue items: it runs no steps, so it reads none.
-    expect(approvedRuns(pattern(name)).length > 0).toBe(name !== 'queue-add-items');
+    // queue-add-items and queue-submit-and-status only add queue items: they run no steps, so they read none.
+    expect(approvedRuns(pattern(name)).length > 0).toBe(!['queue-add-items', 'queue-submit-and-status'].includes(name));
   });
   it.each(generated)('the workflow Import Steps writes (%s)', (_, w) => {
     expect(onTheTable(w as unknown as Flow)).toEqual([]);

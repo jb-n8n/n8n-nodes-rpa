@@ -22,6 +22,8 @@ import queueWorkCode from '../template-src/patterns/queue-work-items/workflow.js
 import queueWorkJson from '../template-src/patterns/queue-work-items/workflow.json?raw';
 import queueWorkBrowserCode from '../template-src/patterns/queue-work-items-browser/workflow.js?raw';
 import queueWorkBrowserJson from '../template-src/patterns/queue-work-items-browser/workflow.json?raw';
+import queueSubmitCode from '../template-src/patterns/queue-submit-and-status/workflow.js?raw';
+import queueSubmitJson from '../template-src/patterns/queue-submit-and-status/workflow.json?raw';
 import { readArgs, usageAnswer, writeNewFile } from './command.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
 import { WORKFLOW_NEW_USAGE } from './options.mjs';
@@ -135,6 +137,31 @@ const QUEUE_NODES = 'Extend lock, Defer a minute or two, Complete done, Complete
 const QUEUE_DEFERS =
   'A run refused because no free machine or browser session took it defers the item for a minute or two with its attempt, so a short lack of capacity never fails it; '
   + 'after 30 deferrals (MAX_DEFERRALS in the code, Send to Review After on Defer a minute or two) RPA Queue puts it in review, with the reason that it was deferred too often and nothing ran, where a person runs it again.';
+/** What a queue worker pattern does once RPA Queue does nothing more with the item, said once for both. */
+const QUEUE_TELLS =
+  'Once the item is final (done, failed or review), Tell the requester hands it to a workflow the person picks, which tells whoever asked; it comes off, with no workflow picked, and its failure leaves the outcome as recorded.';
+/** Tell the requester of a queue worker pattern: the workflow that tells, the person's. */
+const QUEUE_TELL: Fill = {
+  node: 'Tell the requester',
+  field: 'workflowId',
+  why: "The workflow that tells whoever asked for the work (a chat message, a mail, a ticket), which the person makes: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }, then turn the node on. It gets queue, id, reference, status, failureKind, result, error and payload, and is not waited for. Off as it comes, so nobody is told. The person decides who is told and how.",
+  decidedBy: 'person',
+};
+/** A Header Auth credential of a webhook of queue-submit-and-status. */
+const headerAuth = (node: 'Submit' | 'Status'): Fill => ({
+  node,
+  field: 'credentials.httpHeaderAuth',
+  why: bindById('httpHeaderAuth', `The Header Auth credential the requester's system sends with each ${node === 'Submit' ? 'request' : 'status request'}: a header name and a long random value, which the person makes. Never leave the webhook open.`),
+  decidedBy: 'agent',
+});
+/** The path of a webhook of queue-submit-and-status. */
+const webhookPath = (node: 'Submit' | 'Status'): Fill => ({
+  node,
+  field: 'path',
+  why: `The path of the ${node === 'Submit' ? 'request' : 'status'} webhook's address: one that no other workflow on this n8n uses, such as the queue's name followed by ${node === 'Submit' ? '-submit' : '-status'}.`,
+  decidedBy: 'agent',
+});
+
 /** The variables of a queue worker's Run steps: read from the item's payload. */
 const QUEUE_VARIABLES: Fill = {
   node: 'Run steps',
@@ -295,12 +322,30 @@ export const PATTERNS: readonly Pattern[] = [
     ],
   },
   {
+    name: 'queue-submit-and-status',
+    summary:
+      'takes a request on a webhook, adds it to an RPA Queue queue and answers at once (202, its id, its reference and added: false when the queue held the reference already); a second webhook answers its status by reference (200, 404 for no such item, or 503 when RPA Queue could not be asked). '
+      + 'Both ask for a Header Auth credential, a request sent twice with one reference adds one job, and no answer holds the payload or an error text. queue-work-items or queue-work-items-browser works the queue and tells the requester.',
+    code: queueSubmitCode,
+    json: queueSubmitJson,
+    fill: [
+      webhookPath('Submit'),
+      headerAuth('Submit'),
+      QUEUE('queue-work-items or queue-work-items-browser', 'Add queue item'),
+      QUEUE_CREDENTIAL('Add queue item', 'The RPA Queue credential whose client key names the queue. Bind the same one on Get queue item.'),
+      webhookPath('Status'),
+      headerAuth('Status'),
+      { ...QUEUE('queue-work-items or queue-work-items-browser', 'Get queue item'), why: 'The same queue as on Add queue item, typed in.' },
+      QUEUE_CREDENTIAL('Get queue item', 'The RPA Queue credential of Add queue item.'),
+    ],
+  },
+  {
     name: 'queue-work-items',
     summary:
       'one Windows desktop bot through RPA Control that works the items of an RPA Queue queue, one execution per item from the RPA Queue Trigger, and completes each: done, a business failure, or a system failure. '
       + 'The item runs again only when the run says nothing was written; a bot that writes before it can fail sends it to review instead. '
       + 'Extend lock asks for 900 seconds and Run steps waits at most 30 seconds for a free machine, so a lost execution frees its item and its place on a machine within 15 minutes. '
-      + QUEUE_DEFERS,
+      + `${QUEUE_DEFERS} ${QUEUE_TELLS}`,
     code: queueWorkCode,
     json: queueWorkJson,
     fill: [
@@ -329,6 +374,7 @@ export const PATTERNS: readonly Pattern[] = [
       QUEUE_VARIABLES,
       QUEUE_RULE,
       QUEUE_SUBMITTED,
+      QUEUE_TELL,
     ],
   },
   {
@@ -336,7 +382,7 @@ export const PATTERNS: readonly Pattern[] = [
     summary:
       'one browser bot that works the items of an RPA Queue queue, one execution per item from the RPA Queue Trigger, and completes each: done, a business failure, or a system failure. '
       + 'The item runs again only when the run says nothing was written; a bot that writes before it can fail sends it to review instead. '
-      + `${QUEUE_DEFERS} A browser service that cannot be reached (browser_unavailable) is a system failure that counts an attempt, so an outage shows.`,
+      + `${QUEUE_DEFERS} A browser service that cannot be reached (browser_unavailable) is a system failure that counts an attempt, so an outage shows. ${QUEUE_TELLS}`,
     code: queueWorkBrowserCode,
     json: queueWorkBrowserJson,
     fill: [
@@ -356,6 +402,7 @@ export const PATTERNS: readonly Pattern[] = [
       QUEUE_VARIABLES,
       QUEUE_RULE,
       QUEUE_SUBMITTED,
+      QUEUE_TELL,
     ],
   },
 ];

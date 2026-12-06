@@ -165,6 +165,8 @@ export const CONTROL_FORMATS = Object.freeze({
   queuePath: '^/v1/queues/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/(next|items)$',
   /** What a claimer does with one item it holds. */
   itemPath: '^/v1/items/([A-Za-z0-9_-]{1,64})/(complete|extend|defer)$',
+  /** One item read by its id. */
+  itemReadPath: '^/v1/items/([A-Za-z0-9_-]{1,64})$',
   watcher: '^[A-Za-z0-9_.:-]{1,128}$',
   /** A work queue item's status or failureKind in an answer: an open enumeration (a client keeps one it does not know). */
   queueEnumValue: '^[a-z][a-z0-9_]{0,31}$',
@@ -241,7 +243,7 @@ export const CONTROL_MACHINE_CLOSES = Object.freeze({ silence: 1001, welcomeTime
  * completes an item.
  */
 export const CONTROL_QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review'] as const);
-export const CONTROL_FAILURE_KINDS = Object.freeze(['business', 'system'] as const);
+export const CONTROL_FAILURE_KINDS = Object.freeze(['business', 'system', 'cancelled'] as const);
 export const CONTROL_QUEUE_OUTCOMES = Object.freeze(['done', 'business', 'system'] as const);
 /**
  * POST /v1/queues/<queue>/next: max 1..maxItems, waitMs 0..maxWaitMs, lockSeconds min..max (asked; the answer has what

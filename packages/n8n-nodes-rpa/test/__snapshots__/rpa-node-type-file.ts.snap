@@ -6,7 +6,7 @@
 
 
 export interface PlaywrightV21Params {
-  operation?: 'screenshot' | 'getPage' | 'pdf' | 'extract' | 'fillForm' | 'download' | 'runSteps' | 'signSteps' | 'importSteps' | 'listMachines' | 'addQueueItems' | 'getNextQueueItem' | 'completeQueueItem' | 'extendQueueItem' | 'deferQueueItem' | 'listReviewItems';
+  operation?: 'screenshot' | 'getPage' | 'pdf' | 'extract' | 'fillForm' | 'download' | 'runSteps' | 'signSteps' | 'importSteps' | 'listMachines' | 'addQueueItems' | 'getNextQueueItem' | 'completeQueueItem' | 'getQueueItem' | 'extendQueueItem' | 'deferQueueItem' | 'listReviewItems';
 /**
  * This only chooses which credentials and fields the node asks for, and the steps themselves decide where they run
  * @hint The node shows only the credentials this choice uses. Changing it later removes a credential from a slot it hides
@@ -400,7 +400,7 @@ export interface PlaywrightV21Params {
  */
     machine?: string;
 /**
- * How long the run waits when every machine it may use is busy. If none is free by then, nothing runs and the item fails with no_free_machine. The wait and the run together last at most 600 seconds, whatever this field says (it takes up to 3,600): the steps get Options → Max Seconds after the wait, or what is left of the 600 seconds when that is less.
+ * How long the run waits when every machine it may use is busy. If none is free by then, nothing runs and the item fails with no_free_machine. The wait and the run together last at most 600 seconds, whatever this field says (it takes up to 3,600): the steps get Options → Max Seconds after the wait, or what is left of the 600 seconds when that is less. Work that arrives in bursts, or more work than the bots can take at once, belongs in a work queue: a waiting run holds an n8n execution and the caller's connection.
  * @displayOptions.show { operation: ["runSteps"], desktopConnection: ["control"] }
  * @displayOptions.hide { runsOn: ["browser"] }
  * @default 300
@@ -622,7 +622,8 @@ export interface PlaywrightV21Params {
     idPattern?: string | Expression<string>;
 /**
  * The work queue's name in RPA Queue: 1 to 63 letters, digits, dots, underscores or hyphens. The RPA Queue credential's client key must name it.
- * @displayOptions.show { operation: ["addQueueItems", "getNextQueueItem"] }
+ * @displayOptions.show { operation: ["addQueueItems", "getNextQueueItem", "getQueueItem"] }
+ * @displayOptions.hide { findBy: ["id"] }
  * @required when the displayOptions conditions above match
  */
     queue?: string | Expression<string>;
@@ -634,24 +635,44 @@ export interface PlaywrightV21Params {
  */
     payload?: IDataObject | string | Expression<string>;
 /**
- * The item's own key, unique in the queue, such as an invoice number: 1 to 256 characters. An item whose reference the queue holds already is skipped and reported with that item's id.
- * @hint Strongly advised: with a reference, adding the same item again skips it instead of adding it twice
- * @displayOptions.show { operation: ["addQueueItems"] }
+ * The item's own key, unique in the queue, such as an invoice number: 1 to 256 characters. Add Queue Items skips an item whose reference the queue holds already and reports that item's id. Get Queue Item finds the item by it.
+ * @hint Strongly advised on Add Queue Items: with a reference, adding the same item again skips it instead of adding it twice
+ * @displayOptions.show { operation: ["addQueueItems", "getQueueItem"] }
+ * @displayOptions.hide { findBy: ["id"] }
  */
     reference?: string | Expression<string>;
 /**
+ * How to find the item
+ * @displayOptions.show { operation: ["getQueueItem"] }
+ * @default reference
+ */
+    findBy?: 'reference' | 'id' | Expression<string>;
+/**
+ * The item's ID in RPA Queue, for example {{ $('Add Queue Items').item.json.id }}
+ * @displayOptions.show { operation: ["getQueueItem"], findBy: ["id"] }
+ * @required when the displayOptions conditions above match
+ */
+    itemId?: string | Expression<string>;
+/**
  * Options
- * @displayOptions.show { operation: ["addQueueItems"] }
+ * @displayOptions.show { operation: ["addQueueItems", "getQueueItem"] }
  * @default {}
  */
     queueOptions?: {
     /** From 0 (the default) to 100: a higher priority is claimed sooner; within a priority, the oldest first
+     * @displayOptions.show { /operation: ["addQueueItems"] }
      * @default 0
      */
     priority?: number | Expression<number>;
     /** Not claimed before this time, at most 30 days ahead. A time that has passed adds the item as ready.
+     * @displayOptions.show { /operation: ["addQueueItems"] }
      */
     deferUntil?: string | Expression<string>;
+    /** Whether to output the item's payload too. The read is recorded in RPA Queue's audit trail.
+     * @displayOptions.show { /operation: ["getQueueItem"] }
+     * @default false
+     */
+    includePayload?: boolean | Expression<boolean>;
   };
 /**
  * How many items to claim at most, 1 to 50. Each comes out as its own item.
@@ -871,7 +892,7 @@ export interface PlaywrightV21Params {
      * @default 180
      */
     maxSeconds?: number | Expression<number>;
-    /** How long the run waits when every session of the browser service is in use, at most 600 seconds. 0 means one try and no waiting. If none is free by then, nothing runs and the item fails with no_free_session. Max Seconds starts once the run has a session.
+    /** How long the run waits when every session of the browser service is in use, at most 600 seconds. 0 means one try and no waiting. If none is free by then, nothing runs and the item fails with no_free_session. Max Seconds starts once the run has a session. Work that arrives in bursts, or more work than the bots can take at once, belongs in a work queue: a waiting run holds an n8n execution and the caller's connection.
      * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps"] }
      * @displayOptions.hide { /runsOn: ["desktop"] }
      * @default 300
