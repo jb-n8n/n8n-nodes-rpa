@@ -708,6 +708,22 @@ The trigger (version 1.1) and the work queue nodes (version 2.1) of these patter
 (`rpaQueueApi`), which `n8n-nodes-rpa setup --queue <url>` makes; bind the same one on each. Only **Run steps** of
 `queue-work-items` reads **RPA Control** (`rpaControlApi`), for the pool; `queue-add-items` and
 `queue-work-items-browser` hold no RPA Control credential.
+Once RPA Queue does nothing more with an item by itself (`final`: done, failed or review), both workers tell whoever
+asked: every end leads to **Is this the end?** (an If on `final`), then **What to tell** and **Tell the requester**, an
+Execute Workflow node that ships off with no workflow chosen and does not wait for it. The person picks the workflow
+that tells (a chat message, a mail, a ticket) and turns the node on: RPA has no notifier, and you never pick one for
+them. A failure there leaves the outcome as recorded. **A system failure?** then ends a system failure's execution in
+**Stop and Error**. An administrator's decision or cancel runs no workflow, so nobody is told then: the status lookup
+shows it.
+`queue-submit-and-status` takes a request and answers at once. **Submit** (POST) adds the body's `payload` with its
+`reference` (the execution's id without one) and answers 202 with `{ id, reference, added }`. A reference the queue
+holds already answers with that item's id and `added: false`, so a request sent twice adds one job: Status tells where
+the item is. A refused add answers 503 with a code and no detail. **Status** (GET, `?reference=`) reads the item with
+**Get Queue Item**, its payload left out, and answers 200 with `{ reference, status, final, failureKind, result }`, 404
+when there is no such item or no reference (**No such item?**), or 503 with a code and no detail when RPA Queue could
+not be asked. Both webhooks use Header Auth
+(`httpHeaderAuth`), which the person makes: never leave them open. No answer holds the payload or an error text. Never
+put a secret or an n8n resume address in a payload.
 
 Fill in what `data.fill` lists (`decidedBy` says whether you or the person): bind each credential by its
 id after `list_credentials`, never by type alone. Then create it in the project the setup command worked in.
@@ -757,6 +773,7 @@ output). Leave **Include Payload** off unless the payload is needed: each such r
 trail.
 Both have AI Repair off: a change in the app fails the item's run `drift_detected`, and the steps are fixed
 and approved as in [Repairs](#repairs).
+`queue-submit-and-status` is that status webhook, with the add before it.
 
 **A trigger's answer never says that the work is being done or is done before the bot's outcome is known.** On a Form
 Trigger, answer after the run, at the end of each branch and before its **Stop and Error** (a node after it never

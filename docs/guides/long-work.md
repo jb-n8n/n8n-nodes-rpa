@@ -319,6 +319,55 @@ be made twice. There are three ways, each recorded as `queue.item.resolve`:
 - the admin API with the admin key: `POST /v1/admin/items/<id>/resolve` with `{"to": "done"}`
   ([Admin API](../../images/control/README.md#admin-api)).
 
+### Track a job and tell who asked
+
+RPA has no notifier. n8n does the tracking and the telling, so you choose where a job is tracked and who is told.
+
+**Tell the requester.** In `queue-work-items` and `queue-work-items-browser`, every end of an item leads to **Is this
+the end?**: **Complete done**, **Complete business failure**, **Complete system failure** and **Defer a minute or
+two**. It reads `final` from RPA Queue's answer. When RPA Queue does nothing more with the item by itself (`done`,
+`failed` or `review`), **What to tell** gathers the item's `queue`, `id`, `reference`, `status`, `failureKind`,
+`result` (what the steps read, when the run gave data), `error` and `payload`. **Tell the requester** then hands them
+to a workflow you pick, such as one that sends a chat message, a mail or a ticket. It is an Execute Workflow node that
+ships turned off, with no workflow chosen: pick yours and turn it on. It does not wait for that workflow. When that
+workflow fails, or none is chosen, the item's outcome stands, because Complete or Defer recorded it before. An item
+that goes back to the queue to run again tells nobody yet: its last run does. After that, **A system failure?** ends
+the execution as failed after a system failure, as before.
+
+**Take a request and answer at once.** The `queue-submit-and-status` pattern has two webhooks, both behind a Header
+Auth credential:
+
+- **Submit** (POST) adds the body's `payload` with the body's `reference`, or the execution's id when it has none, and
+  answers 202 with `{ id, reference, added }`. A reference the queue holds already answers with that item's id and
+  `added: false`, so a request sent twice adds one job. The answer says nothing of where the item is: Status tells
+  that. When the add fails, it answers 503 with a code and no detail, and the execution fails, so it shows in
+  Executions.
+- **Status** (GET, `?reference=`) reads the item with **Get Queue Item**, its payload left out, and answers 200 with
+  `{ reference, status, final, failureKind, result }`, 404 when the queue holds no such item or no reference was
+  given, or 503 when RPA Queue could not be asked. After a 503 the execution fails, so it shows in Executions.
+
+No answer holds the payload or an error text. The work is done or failed only once `final` is `true`.
+
+**Keep your own record only if you need one.** RPA Queue keeps every item's status, so a status page can ask it, and
+you need no tracking store. If you keep one anyway (a Data Table, a database), key it by the reference. Write its
+first row before the add, or write none: a free bot claims an item within a second of the add, so a row written after
+it can come too late. One write when the job is finished, from the workflow that **Tell the requester** calls, is then
+enough. n8n's Postgres credential has no field for a CA certificate, so it cannot check a server certificate that a
+private CA signed.
+
+**Wait for the result in the asking workflow.** When the workflow that adds must answer with the outcome, such as a
+form that shows it, let it wait and ask. After **Add Queue Items**, a **Wait** node of a few seconds leads to **Get
+Queue Item** by the reference, then to an **If** on `{{ $json.final }}`. False goes back to the Wait, true goes on to
+the answer. Count the rounds, and after the time you choose answer that the job is still in the queue. Never put a
+secret or an n8n resume address in a payload: RPA Queue stores the payload as given, hands it to every claimer and
+shows it to its admins, and a resume address lets whoever has it continue the execution.
+
+**When a person decides.** An item in `review` tells the requester like any final item, and **RPA: Operations** mails
+the operator ([Review: who decides](#review-who-decides)). When an administrator's decision later ends it, or an
+administrator cancels an item that waits, no workflow runs for that item, so **Tell the requester** does not run. The
+status lookup shows how it ended: `done` or `failed`, with `final` `true`. A tell workflow that is sent an item in
+`review` can say that a person decides, and point to the status lookup.
+
 ### The limits that matter
 
 The [protocol's limits](../reference/rpa-control-protocol.md#limits-1) are the contract. The ones a builder meets
