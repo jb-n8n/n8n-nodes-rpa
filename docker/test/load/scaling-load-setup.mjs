@@ -101,6 +101,27 @@ async function createAndPublish(workflow) {
   await api('POST', `/workflows/${encodeURIComponent(made.id)}/activate`, typeof made.versionId === 'string' ? { versionId: made.versionId } : undefined);
   return made.id;
 }
+const keep = (creds, types) => Object.fromEntries(Object.entries(creds ?? {}).filter(([type]) => types.includes(type)));
+/** What each node of the workflow's last executions did (n8n's public API): items per output and errors. */
+async function diagnose(workflowId) {
+  try {
+    const res = await fetch(`${BASE}/api/v1/executions?workflowId=${encodeURIComponent(workflowId)}&includeData=true&limit=3`, { headers: { 'X-N8N-API-KEY': API_KEY } });
+    const body = await res.json();
+    for (const e of body.data ?? []) {
+      console.error(`execution ${e.id}: ${e.status}`);
+      const rd = e.data?.resultData;
+      if (rd?.error) console.error(`  error: ${rd.error.message ?? ''} ${rd.error.description ?? ''}`.slice(0, 1500));
+      for (const [name, runs] of Object.entries(rd?.runData ?? {})) {
+        const r = runs?.[0] ?? {};
+        const outs = (r.data?.main ?? []).map((o) => (o ?? []).length).join('/');
+        console.error(`  ${name}: ${r.executionStatus ?? ''}, items ${outs || 'none'}${r.error ? `, error: ${r.error.message ?? ''} ${r.error.description ?? ''}` : ''}`.slice(0, 1500));
+        if (name === 'Import steps') for (const [i, o] of (r.data?.main ?? []).entries()) console.error(`    output ${i}: ${JSON.stringify((o ?? [])[0]?.json ?? null).slice(0, 1500)}`);
+      }
+    }
+  } catch (e) {
+    console.error(`could not read the executions: ${e.message}`);
+  }
+}
 /** Calls a published workflow's webhook and waits for its answer (n8n picks a publish up within seconds: 404 until then). */
 async function call(path, label) {
   const until = Date.now() + 120_000;
@@ -142,6 +163,7 @@ try {
       at(nodeOf(form, 'Create steps table'), 220, 0),
       at({
         ...formImport,
+        credentials: keep(formImport.credentials, ['playwrightBrowserApi', 'rpaStepVerifyApi']),
         parameters: {
           operation: 'importSteps', source: 'steps', inputFrom: 'text', sourceText: JSON.stringify(DOCUMENT), runsOn: 'browser', stepsName: BOT, aiRepair: false,
           options: { allowPrivateNetwork: true, approvedStepsWorkflowId: picked },
@@ -150,6 +172,7 @@ try {
       { parameters: { operation: 'fromJson', binaryPropertyName: 'workflow', options: {} }, id: randomUUID(), name: 'Workflow file', type: 'n8n-nodes-base.extractFromFile', typeVersion: 1, position: [660, -100] },
       at({
         ...nodeOf(form, 'Sign steps'),
+        credentials: keep(nodeOf(form, 'Sign steps').credentials, ['playwrightScriptSigningApi']),
         parameters: { operation: 'signSteps', approved: true, approverFrom: 'approvedBy', approverId: '', approverAllowlist: 'approver@example.com', checkOnly: false },
       }, 660, 100),
       at(nodeOf(form, 'Save signed steps'), 880, 100),
@@ -161,10 +184,13 @@ try {
       ...chain(['Sign steps', 'Save signed steps', 'Answer']),
     },
   };
-  await createAndPublish(approval);
+  const approvalId = await createAndPublish(approval);
   const answered = await call(approvePath, approval.name);
   const approved = answered.find((item) => item?.row !== undefined);
-  if (approved?.row?.name !== BOT || approved.row.status !== 'active' || approved.row.signed !== true) fail(`the approval answered ${JSON.stringify(answered).slice(0, 2000)}, not an active signed row of ${BOT}`);
+  if (approved?.row?.name !== BOT || approved.row.status !== 'active' || approved.row.signed !== true) {
+    await diagnose(approvalId);
+    fail(`the approval answered ${JSON.stringify(answered).slice(0, 2000)}, not an active signed row of ${BOT}`);
+  }
   const runNode = approved.workflow?.nodes?.find((n) => n.type === RPA_NODE && n.parameters?.operation === 'runSteps');
   if (!runNode || runNode.parameters?.stepsFrom !== 'approved' || runNode.parameters?.approvedStepsWorkflow?.value !== reader.id) fail(`the workflow Import steps wrote does not run ${BOT} from "${READER}": ${JSON.stringify(runNode?.parameters ?? null).slice(0, 1000)}`);
   console.log(`scaling: approved ${BOT} version ${approved.row.version} (signed): ${DOCUMENT.steps.length} steps on the sample site, about 10 seconds`);
