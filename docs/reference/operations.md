@@ -632,7 +632,7 @@ Each input item gives one output item, the record as RPA Queue answers it:
 | `status` | `new`, `deferred`, `in_progress`, `done`, `failed` or `review`. A status this version does not know is passed on as it is. |
 | `final` | Whether RPA Queue does nothing more with the item by itself. |
 | `attempt`, `deferrals` | The attempts it has had, and how often it was deferred. |
-| `failureKind` | `business` or `system`, once it failed, or went to review by a failure. |
+| `failureKind` | `business` or `system`, once it failed, or went to review by a failure. `cancelled` once an administrator cancelled it while it waited. |
 | `reason` | In `review` only: `submitted`, `deferred` or `lock_expired`, as in [List Review Items](#list-review-items). |
 | `createdAt`, `updatedAt` | When it was added, and when it last changed (UTC). |
 | `lockedUntil` | While `in_progress`: when its lock runs out. |

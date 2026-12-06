@@ -607,7 +607,7 @@ test('the oldest ready item of each queue is read through items_ready_idx, one r
     await makeQueues(pool, ['deep', 'later', 'empty']);
     // deep: 20,000 items ready for 1 to 20,000 seconds, every second one of them in progress; later: 5,000 deferred.
     await pool.query("INSERT INTO items (queue, ready_at) SELECT 'deep', now() - g * interval '1 second' FROM generate_series(1, 20000) g");
-    await pool.query("UPDATE items SET status = 'in_progress', attempts = 1, lock_token = gen_random_uuid(), locked_until = now() + interval '1 hour' WHERE queue = 'deep' AND id % 2 = 0");
+    await pool.query("UPDATE items SET status = 'in_progress', attempts = 1, lock_token = gen_random_uuid(), locked_until = now() + interval '1 hour', claimed_by = gen_random_uuid(), watcher = 'w1' WHERE queue = 'deep' AND id % 2 = 0");
     await pool.query("INSERT INTO items (queue, status, defer_until, ready_at) SELECT 'later', 'deferred', now() + g * interval '1 second', now() + g * interval '1 second' FROM generate_series(1, 5000) g");
     await pool.query('ANALYZE items');
     const nodes = await plan(pool, OLDEST_READY_SQL);
