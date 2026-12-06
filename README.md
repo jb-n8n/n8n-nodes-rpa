@@ -206,7 +206,7 @@ browser, see [Where the browser runs](docs/install/README.md#where-the-browser-r
 | [Scaling](docs/guides/scaling.md) | What scales and what waits, what to do when n8n scales and the browser service or the Windows machines do not, the browser service on demand, and Windows pools that follow demand |
 | [n8n operator reference](docs/reference/operator.md) | Install and upgrade the node, the setup command, queue mode and n8n settings |
 | [Backup and restore](docs/reference/backup-and-restore.md) | What each store holds, and how to back it up and restore it |
-| [Capacity](docs/reference/capacity.md) | Measured load numbers for sizing RPA Control, work queues and the browser service |
+| [Capacity](docs/reference/capacity.md) | Measured load numbers for sizing RPA Control, work queues and the browser service, and a burst on n8n in queue mode with bots at a fixed size |
 | [Monitoring](docs/reference/monitoring.md) | The metrics, alert rules and a Grafana dashboard for the browser service, RPA Control and RPA Queue |
 | [Compatibility](docs/reference/compatibility.md) | Supported n8n, browser, PostgreSQL and Windows versions |
 
