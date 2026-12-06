@@ -25,14 +25,12 @@ TF_DATA_ROOT ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/rpa-deploy-check$(CURDIR)
 
 .PHONY: check fmt terraform tflint helm monitoring scripts
 
-# Every part runs, also after one failed, so that one run names everything that is wrong.
-check:
-	@failed=""; \
-	for part in fmt terraform tflint helm monitoring scripts; do \
-	  $(MAKE) --no-print-directory $$part || failed="$$failed $$part"; \
-	done; \
-	if [ -n "$$failed" ]; then echo "deploy check: failed:$$failed" >&2; exit 1; fi; \
-	echo "deploy check: all passed"
+# Every part runs, also after one failed, so that one run names everything that is wrong (--keep-going: make goes on
+# to the other parts, does not print "all passed" and still exits with an error).
+MAKEFLAGS += --keep-going
+
+check: fmt terraform tflint helm monitoring scripts
+	@echo "deploy check: all passed"
 
 fmt:
 	@echo "== terraform fmt"
