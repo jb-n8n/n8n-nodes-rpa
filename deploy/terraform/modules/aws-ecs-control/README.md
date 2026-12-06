@@ -109,7 +109,7 @@ The two links the module sets up, the machines' and n8n's to RPA Control and RPA
 
 ## RPA Queue
 
-The [`aws-ecs-queue`](../aws-ecs-queue/README.md) module runs RPA Queue, the work queues, with this module's resources. It sets the input `internal_rpa_queue_module`, which is internal and not an input of RPA Control: leave it unset. The module refuses it when it is not the path of `aws-ecs-queue`, so it cannot be set by hand. With it, the module also refuses what only the machines use: a load balancer that is not internal and network, `load_balancer.allowed_cidrs`, `load_balancer.subnet_ids`, `approve_new_machines` and `require_policy`. Unset, nothing in this module changes.
+The [`aws-ecs-queue`](../aws-ecs-queue/README.md) module runs RPA Queue, the work queues, with this module's resources. It sets the input `internal_rpa_queue_module`, which is internal and not an input of RPA Control: leave it unset. The same holds for `internal_rpa_queue_control`, which `aws-ecs-queue` sets when RPA Queue follows a Windows pool's machines. The module refuses `internal_rpa_queue_module` when it is not the path of `aws-ecs-queue`, so it cannot be set by hand. With it, the module also refuses what only the machines use: a load balancer that is not internal and network, `load_balancer.allowed_cidrs`, `load_balancer.subnet_ids`, `approve_new_machines` and `require_policy`. Unset, nothing in this module changes.
 
 When RPA Queue runs beside RPA Control, give the output `for_rpa_queue` to that module's `rpa_control` input. It holds this module's name and the ARNs of its database, certificate and admin key secrets, so that `aws-ecs-queue` refuses them: RPA Queue needs its own. The outputs `service_name` and `log_group_name` name the ECS service and its log group.
 

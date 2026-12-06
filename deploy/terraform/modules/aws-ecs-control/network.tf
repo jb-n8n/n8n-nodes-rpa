@@ -51,6 +51,8 @@ locals {
       protocol = pair[1]
     }
   }
+  # The port of RPA Control's address when RPA Queue follows pools (https://host[:port]), 443 when it names none.
+  control_port = local.follow == null ? null : tonumber(try(regex("^https://[^/:]+:([0-9]+)", local.follow.url)[0], "443"))
 }
 
 resource "aws_security_group" "lb" {
@@ -181,6 +183,21 @@ resource "aws_vpc_security_group_egress_rule" "task_audit" {
   ip_protocol       = "tcp"
   from_port         = local.audit_port
   to_port           = local.audit_port
+  tags              = var.tags
+}
+
+resource "aws_vpc_security_group_egress_rule" "task_control" {
+  # RPA Queue only, and only when it follows pools (aws-ecs-queue's control_url): where RPA Control's load balancer is,
+  # on the address's port. One way: nothing here lets RPA Control reach RPA Queue.
+  for_each = local.follow == null ? toset([]) : toset(local.follow.cidrs)
+
+  security_group_id = aws_security_group.task.id
+  description       = "RPA Control's service listener (control_url)"
+  cidr_ipv4         = strcontains(each.value, ":") ? null : each.value
+  cidr_ipv6         = strcontains(each.value, ":") ? each.value : null
+  ip_protocol       = "tcp"
+  from_port         = local.control_port
+  to_port           = local.control_port
   tags              = var.tags
 }
 

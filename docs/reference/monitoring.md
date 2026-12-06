@@ -365,7 +365,8 @@ answer in time, it refused the key, its answer has no such pool (the key does no
 in it), or its answer cannot be read. RPA Queue logs one line when the pool's state changes, with a code such as
 `ETIMEDOUT` or `HTTP 401`. Then fix the network path to RPA Control's service listener, or make a new read-only key
 that names the pool ([Follow the machines of a Windows pool](../install/rpa-queue.md#8-follow-the-machines-of-a-windows-pool),
-[on Kubernetes](../install/rpa-queue-kubernetes.md#follow-the-machines-of-a-windows-pool)).
+[on Kubernetes](../install/rpa-queue-kubernetes.md#follow-the-machines-of-a-windows-pool),
+[on Amazon ECS](../install/rpa-queue-ecs.md#follow-a-windows-pools-machines)).
 
 ### RPAQueueAuditLag
 

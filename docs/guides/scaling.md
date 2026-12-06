@@ -227,8 +227,9 @@ feeds `pool:<name>` with the limit 1. Then:
 - While it is off, what happens depends on whether RPA Queue follows the pool's machines. Nothing is lost either way.
 - **With pool following on**, RPA Queue hands out nothing to the pool while its machine is off. The items wait in the
   queue untouched: no attempt and no deferral is spent. When the machine is back, it takes the next item within
-  seconds. Turn it on in [RPA Queue: install](../install/rpa-queue.md#8-follow-the-machines-of-a-windows-pool) or
-  [RPA Queue on Kubernetes](../install/rpa-queue-kubernetes.md#follow-the-machines-of-a-windows-pool).
+  seconds. Turn it on in [RPA Queue: install](../install/rpa-queue.md#8-follow-the-machines-of-a-windows-pool),
+  [RPA Queue on Kubernetes](../install/rpa-queue-kubernetes.md#follow-the-machines-of-a-windows-pool) or
+  [RPA Queue on Amazon ECS](../install/rpa-queue-ecs.md#follow-a-windows-pools-machines).
 - **Without it**, RPA Queue still hands out one item at a time. The run finds no machine. With the work queue patterns
   the item is deferred, and it is ready again a minute or two later. After 30 deferrals it goes to a person.
 - RPA: Operations mails the machine once it is offline for over 5 minutes, unless its pool is in **Pools that follow

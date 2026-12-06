@@ -444,3 +444,139 @@ run "refuses_rpa_queue_with_a_machine_switch" {
 
   expect_failures = [var.internal_rpa_queue_module]
 }
+
+# Following the machines of the pools the queues feed (aws-ecs-queue's control_url, passed as the internal input
+# internal_rpa_queue_control). Off unless set: the runs above pin the environment, the entry script and the egress
+# rules without it.
+run "rpa_queue_without_following_has_nothing_of_it" {
+  command = plan
+
+  variables {
+    internal_rpa_queue_module  = "../aws-ecs-queue"
+    name                       = "rpa-queue"
+    image                      = "ghcr.io/example/rpa-queue:0.4.0"
+    public_hosts               = ["rpa-queue.internal.example.com"]
+    load_balancer              = { type = "network", internal = true, allowed_cidrs = [] }
+    n8n_security_group_ids     = ["sg-0111111111111111a", "sg-0222222222222222b"]
+    tls_certificate_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-tls-cert-AbCdEf"
+    tls_key_secret_arn         = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-tls-key-AbCdEf"
+    database_url_secret_arn    = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-db-url-AbCdEf"
+  }
+
+  assert {
+    condition = (
+      length(aws_vpc_security_group_egress_rule.task_control) == 0 &&
+      !strcontains(aws_ecs_task_definition.this.container_definitions, "CONTROL_URL") &&
+      !strcontains(aws_ecs_task_definition.this.container_definitions, "CONTROL_KEY") &&
+      !strcontains(aws_ecs_task_definition.this.container_definitions, "CONTROL_CA") &&
+      !strcontains(aws_ecs_task_definition.this.container_definitions, "control_key")
+    )
+    error_message = "Without the input there is no egress rule to RPA Control, no setting, no secret and no line of the entry script for it."
+  }
+}
+
+run "rpa_queue_following_the_machines_of_its_pools" {
+  command = plan
+
+  variables {
+    internal_rpa_queue_module  = "../aws-ecs-queue"
+    name                       = "rpa-queue"
+    image                      = "ghcr.io/example/rpa-queue:0.4.0"
+    public_hosts               = ["rpa-queue.internal.example.com"]
+    load_balancer              = { type = "network", internal = true, allowed_cidrs = [] }
+    n8n_security_group_ids     = ["sg-0111111111111111a", "sg-0222222222222222b"]
+    tls_certificate_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-tls-cert-AbCdEf"
+    tls_key_secret_arn         = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-tls-key-AbCdEf"
+    database_url_secret_arn    = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-db-url-AbCdEf"
+    internal_rpa_queue_control = {
+      url            = "https://rpa.example.com:8443"
+      key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-control-key-AbCdEf"
+      ca_pem         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+      cidrs          = ["10.0.30.0/24", "10.0.31.0/24"]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment == [
+      { name = "RPA_QUEUE_PUBLIC_HOSTS", value = "rpa-queue.internal.example.com" },
+      { name = "RPA_QUEUE_SERVICE_LISTEN", value = "8080" },
+      { name = "RPA_QUEUE_ADMIN_LISTEN", value = "127.0.0.1:8081" },
+      { name = "RPA_QUEUE_ALLOW_NEWER_SCHEMA", value = "0" },
+      { name = "RPA_QUEUE_DATABASE_URL_FILE", value = "/tmp/rpa-secrets/database_url" },
+      { name = "RPA_QUEUE_TLS_CERT_FILE", value = "/tmp/rpa-secrets/tls_cert.pem" },
+      { name = "RPA_QUEUE_TLS_KEY_FILE", value = "/tmp/rpa-secrets/tls_key.pem" },
+      { name = "RPA_QUEUE_CONTROL_URL", value = "https://rpa.example.com:8443" },
+      { name = "RPA_QUEUE_CONTROL_KEY_FILE", value = "/tmp/rpa-secrets/control_key" },
+      { name = "RPA_QUEUE_CONTROL_CA_FILE", value = "/tmp/rpa-secrets/control_ca.pem" },
+      { name = "RPA_ECS_CONTROL_CA", value = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n" },
+    ]
+    error_message = "RPA Queue gets RPA Control's address, the key as a file path and the CA as a file path, after its other settings."
+  }
+  assert {
+    condition = (
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets, { name = "RPA_ECS_CONTROL_KEY", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-control-key-AbCdEf" }) &&
+      !anytrue([for e in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment : strcontains(e.value, "rpa-queue-control-key")]) &&
+      contains(jsondecode(aws_iam_role_policy.execution.policy).Statement[0].Resource, "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-control-key-AbCdEf")
+    )
+    error_message = "The read-only key comes from its secret, which the task's execution role may read, and is never a plain setting."
+  }
+  assert {
+    condition = (
+      strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "put control_key \"$${RPA_ECS_CONTROL_KEY:-}\"\nput control_ca.pem \"$${RPA_ECS_CONTROL_CA:-}\"\nunset RPA_ECS_DATABASE_URL ") &&
+      strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], " RPA_ECS_AUDIT_CA RPA_ECS_CONTROL_KEY RPA_ECS_CONTROL_CA\nexec /opt/rpa-queue/entrypoint.sh \"$@\"")
+    )
+    error_message = "The entry script writes the key and the CA as files and takes both out of the environment before the service starts."
+  }
+  assert {
+    condition = (
+      toset(keys(aws_vpc_security_group_egress_rule.task_control)) == toset(["10.0.30.0/24", "10.0.31.0/24"]) &&
+      alltrue([for c, r in aws_vpc_security_group_egress_rule.task_control : r.cidr_ipv4 == c && r.ip_protocol == "tcp" && r.from_port == 8443 && r.to_port == 8443]) &&
+      length(aws_vpc_security_group_egress_rule.task_audit) == 0
+    )
+    error_message = "The task reaches RPA Control's ranges on the port of its address only, and the rule is the only new one."
+  }
+}
+
+run "rpa_queue_following_on_the_default_port_with_a_public_ca" {
+  command = plan
+
+  variables {
+    internal_rpa_queue_module  = "../aws-ecs-queue"
+    name                       = "rpa-queue"
+    image                      = "ghcr.io/example/rpa-queue:0.4.0"
+    public_hosts               = ["rpa-queue.internal.example.com"]
+    load_balancer              = { type = "network", internal = true, allowed_cidrs = [] }
+    tls_certificate_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-tls-cert-AbCdEf"
+    tls_key_secret_arn         = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-tls-key-AbCdEf"
+    database_url_secret_arn    = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-db-url-AbCdEf"
+    internal_rpa_queue_control = {
+      url            = "https://rpa.example.com"
+      key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-control-key-AbCdEf"
+      cidrs          = ["10.0.30.0/24"]
+    }
+  }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.task_control["10.0.30.0/24"].from_port == 443 &&
+      aws_vpc_security_group_egress_rule.task_control["10.0.30.0/24"].to_port == 443 &&
+      !strcontains(aws_ecs_task_definition.this.container_definitions, "CONTROL_CA_FILE") &&
+      !anytrue([for e in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment : e.name == "RPA_ECS_CONTROL_CA"])
+    )
+    error_message = "An address without a port is 443, and without a CA no CA setting is passed: the public CAs."
+  }
+}
+
+run "refuses_pool_following_for_rpa_control" {
+  command = plan
+
+  variables {
+    internal_rpa_queue_control = {
+      url            = "https://rpa.example.com"
+      key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-control-key-AbCdEf"
+      cidrs          = ["10.0.30.0/24"]
+    }
+  }
+
+  expect_failures = [var.internal_rpa_queue_control]
+}

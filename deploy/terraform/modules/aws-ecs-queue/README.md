@@ -35,6 +35,7 @@ Everything else is as `aws-ecs-control`'s README describes it: [secrets as files
 | `database_url_secret_arn`, `migrate_database_url_secret_arn`, `database_cidrs`, `database_port` | Or a database you run: the runtime and owner URLs, and where it is. |
 | `admin_key_secret_arn`, `admin_key_expires`, `admin_security_group_ids` | RPA Queue's admin key, and who reaches the admin listener. |
 | `audit_url`, `audit_hmac_key_secret_arn`, `audit_authorization_secret_arn`, `audit_ca_pem`, `audit_cidrs` | Audit delivery to your SIEM, as in `aws-ecs-control`. |
+| `control_url`, `control_key_secret_arn`, `control_ca_pem`, `control_cidrs` | Optional: follow the machines of the Windows pools the queues feed. See [Follow a Windows pool's machines](#follow-a-windows-pools-machines). |
 | `rpa_control` | Optional: RPA Control's `for_rpa_queue` output, to refuse what belongs to it. |
 | `name`, `desired_count`, `cpu_architecture`, `cpu`, `memory`, `migrate_on_apply`, `allow_newer_schema`, `secrets_kms_key_arns`, `platform_egress_cidrs`, `platform_egress_prefix_list_ids`, `vpc_dns_cidrs`, `log_retention_days`, `tags` | As in `aws-ecs-control`. |
 
@@ -60,6 +61,31 @@ The plan then stops with one of these lines when RPA Queue was given something o
 - `admin_key_secret_arn is the admin key secret of the RPA Control in rpa_control: RPA Queue needs an admin key of its own, so make a new key in a secret of its own and give its ARN.`
 
 The module sees only the secrets it is given. A database is also checked when RPA Queue starts, whether `rpa_control` is set or not: the first service to migrate a database records itself as its owner, and RPA Queue refuses a database that belongs to RPA Control (`images/control/README.md`, Two images).
+
+## Follow a Windows pool's machines
+
+This is off by default. With it on, RPA Queue asks RPA Control how many machines of each pool its queues feed are online and free. It hands out an item of a pool only while one of its machines can take it. While the machines are off, the items wait in the queue untouched.
+
+```hcl
+module "rpa_queue" {
+  source = "../../modules/aws-ecs-queue"
+  # ...
+  control_url            = "https://rpa.example.com"
+  control_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-control-key-AbCdEf"
+  control_cidrs          = ["10.0.30.0/24", "10.0.31.0/24"]
+}
+```
+
+- `control_url` is RPA Control's address, `https://host[:port]` with no path. It is the address its client keys are bound to.
+- `control_key_secret_arn` is a secret that holds a read-only client key of RPA Control for the pools the queues feed. The task gets it as a file. It is never a plain setting.
+- `control_cidrs` is where RPA Control's load balancer is. The task may reach those ranges on the port of `control_url` and nothing else there.
+- `control_ca_pem` is only for an RPA Control certificate from a private CA. RPA Queue then trusts that CA alone for RPA Control.
+
+What it adds: one egress rule for each range, three settings and one secret on the task. RPA Queue asks, and RPA Control answers. Nothing here lets RPA Control reach RPA Queue, and RPA Control gets no key of RPA Queue.
+
+RPA Control's side must let RPA Queue's tasks in. With `aws-ecs-control` and a network load balancer, add RPA Queue's `security_group_id` output to RPA Control's `n8n_security_group_ids`, or its subnets' ranges to `load_balancer.allowed_cidrs`.
+
+Without `control_url` the plan is exactly as before, and the module refuses the other three inputs without it. The steps in order: [RPA Queue on Amazon ECS](../../../../docs/install/rpa-queue-ecs.md#follow-a-windows-pools-machines).
 
 ## Database roles on RDS
 
@@ -118,4 +144,4 @@ The client keys n8n uses are made through the admin listener with RPA Queue's ad
 
 ## Checks
 
-`terraform test` (plan only, mocked AWS provider): the module plans through `aws-ecs-control`, outputs RPA Queue's address and what monitoring and scaling need, names the database and roles `rpa_queue`, has no input the machines use and passes an internal load balancer that admits no address range, takes no secret as a value, and refuses RPA Control's name, database, certificate and admin key. `aws-ecs-control/tests/rpa_queue.tftest.hcl` checks what its resources render for RPA Queue (the `RPA_QUEUE_` settings, the paths, the names and descriptions, the load balancer for n8n only), that they render for RPA Control exactly as before, and that the internal input is refused when set by hand or with what only the machines use.
+`terraform test` (plan only, mocked AWS provider): the module plans through `aws-ecs-control`, outputs RPA Queue's address and what monitoring and scaling need, names the database and roles `rpa_queue`, has no input the machines use and passes an internal load balancer that admits no address range, takes no secret as a value, refuses RPA Control's name, database, certificate and admin key, and passes pool following on only with `control_url`, refusing an address with a path, a key or a CA without the address, and following without the key or without `control_cidrs`. `aws-ecs-control/tests/rpa_queue.tftest.hcl` checks what its resources render for RPA Queue (the `RPA_QUEUE_` settings, the paths, the names and descriptions, the load balancer for n8n only), that they render for RPA Control exactly as before, that the internal input is refused when set by hand or with what only the machines use, and what pool following adds to the task and its egress, and that there is nothing of it without the input.
