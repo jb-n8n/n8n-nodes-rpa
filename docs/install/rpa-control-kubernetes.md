@@ -524,7 +524,8 @@ and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on th
   `control.tls.mode: pod` the admin listener on the pod's address serves HTTPS with the certificate of
   `control.tls.existingSecret`. The ServiceMonitor then scrapes over HTTPS and checks the certificate against the first
   of `control.publicHosts`. For a certificate from a private CA, put the CA in a ConfigMap and name it in
-  `control.serviceMonitor.caConfigMap` (`name`, and `key`, `ca.crt` by default). The ServiceMonitor never names the
+  `control.serviceMonitor.caConfigMap` (`name`, and `key`, `ca.crt` by default), with the `k8s-browser` module
+  `service_monitor.ca_config_map = { name = "rpa-ca" }`. The ServiceMonitor never names the
   Secret that holds the private key. With `control.tls.mode: proxy` the admin listener serves plain HTTP
   ([What crosses a network in clear](../reference/security.md#what-crosses-a-network-in-clear)). The RPA Control pods also reach each other's admin
   listener (and no other port of each other): with two replicas the one that does not lead passes admin requests on to

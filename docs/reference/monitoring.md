@@ -56,16 +56,16 @@ queue:
 ```
 
 The ServiceMonitor never names the Secret that holds the private key, so the monitoring stack needs no access to it.
-With `control.tls.mode: proxy` RPA Control's ServiceMonitor scrapes plain HTTP. The `k8s-browser` module does not pass
-`caConfigMap` on.
+With `control.tls.mode: proxy` RPA Control's ServiceMonitor scrapes plain HTTP.
 
 With the [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) Terraform module, the same values are
-inputs. `network_policy_enabled` is on by default, and `queue` and `control` each take the other two:
+inputs. `network_policy_enabled` is on by default, and `queue` and `control` each take the other two.
+`service_monitor.ca_config_map` (`name`, and `key`, `ca.crt` by default) is the chart's `serviceMonitor.caConfigMap`:
 
 ```hcl
   queue = {
     # ... as before
-    service_monitor = { enabled = true, labels = { release = "kube-prometheus-stack" } }
+    service_monitor = { enabled = true, labels = { release = "kube-prometheus-stack" }, ca_config_map = { name = "rpa-ca" } }
     metrics_token   = { secret_name = "rpa-queue-metrics" }
     admin_from = [{
       namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }
@@ -75,7 +75,9 @@ inputs. `network_policy_enabled` is on by default, and `queue` and `control` eac
 ```
 
 The example [`eks-managed-terraform-aws-n8n`](../../deploy/terraform/examples/eks-managed-terraform-aws-n8n/README.md)
-sets them for both services, with the browser's PodMonitor, and installs a Prometheus that scrapes all three.
+sets them for both services, with the browser's PodMonitor, and installs a Prometheus that scrapes all three. Its two
+ServiceMonitors trust the CA in the ConfigMap `rpa-ca`, which you make from the public certificate of the CA that
+issued `rpa-control-tls` and `rpa-queue-tls`.
 
 ## The metrics
 
