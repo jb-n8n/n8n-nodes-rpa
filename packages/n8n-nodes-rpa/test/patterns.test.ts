@@ -786,9 +786,9 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(protocol.queue.parseDefer(JSON.stringify({ lockToken: 'tok', until: '2026-12-04T10:01:00.000Z', maxDeferrals: defer.parameters.maxDeferrals })))
       .toEqual({ lockToken: 'tok', until: '2026-12-04T10:01:00.000Z', maxDeferrals: 30 });
     expect(Number(defer.parameters.maxDeferrals)).toBeLessThanOrEqual(protocol.queue.limits.maxDeferrals);
-    // The Defer node is the end of its branch: an item RPA Control put in review raises its own alert (the audit event,
-    // RPA: Operations' mail), and nothing after it would add to that.
-    expect(targets(w, 'Defer a minute or two')).toEqual([]);
+    // After the Defer node only Is this the end? follows: an item RPA Control put in review raises its own alert (the audit
+    // event, RPA: Operations' mail), and the requester is told as for any final item; a deferred one tells nobody yet.
+    expect(targets(w, 'Defer a minute or two')).toEqual(['Is this the end?']);
     // The pattern says it: its summary, the sticky, the fills.
     const p = PATTERNS.find((x) => x.name === name)!;
     expect(p.summary).toContain(QUEUE_DEFERS);
