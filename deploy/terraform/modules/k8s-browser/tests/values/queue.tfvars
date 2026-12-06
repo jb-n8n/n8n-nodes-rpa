@@ -1,6 +1,7 @@
 # RPA Queue beside RPA Control and the browser service, each with a database, certificate and admin key of its own:
 # RPA Queue by the browser's tag, at its default address (the Service in the cluster), n8n's main instance admitted
-# beside the workers, the migration Job, a ServiceMonitor admitted by the admin NetworkPolicy and audit delivery.
+# beside the workers, the migration Job, a ServiceMonitor admitted by the admin NetworkPolicy, audit delivery, and
+# following the machines of a Windows pool through RPA Control's pods of the same release (no to).
 namespace         = "rpa"
 token_secret_name = "rpa-browser-token"
 image             = { repository = "ghcr.io/example/rpa-browser", tag = "1.63.0" }
@@ -29,5 +30,9 @@ queue = {
     url      = "https://siem.example.com:8443/rpa-audit"
     hmac_key = { secret_name = "rpa-queue-audit" }
     to       = [{ cidr = "192.0.2.10/32" }]
+  }
+  control = {
+    url = "https://rpa.example.com"
+    key = { secret_name = "rpa-queue-control-key" }
   }
 }

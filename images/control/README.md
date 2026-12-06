@@ -427,7 +427,8 @@ follows the machines of every pool its queues feed, and the backlog waits in the
   time, a `429` or a `5xx` (such as the `503` of the RPA Control replica that does not lead) is tried again after half
   a second. RPA Control gets no key of RPA Queue and no path to it. Make the key in RPA Control with
   `control key create --read-only --pools <a,b>`, naming every pool the queues feed, and give RPA Queue a network path
-  to RPA Control's service listener.
+  to RPA Control's service listener. RPA Queue takes a read-only key only: RPA Control's answer says whether the key is
+  one (`readOnly`), and with any other key RPA Queue hands out nothing to the pool and says why.
 - **The rule.** For a followed pool, a claim hands out an item only while the items in progress across the pool's
   queues (`inProgress`) are fewer than `min(limit, online - max(0, (online - free) + runsWaiting - inProgress))`, with
   `online`, `free` and `runsWaiting` from RPA Control's last answer for the pool. The inner term is the work on the
@@ -451,7 +452,7 @@ Each pool is in one state. `control feeds list`, `GET /v1/admin/feeds` and the c
 | `answered` | Followed, and RPA Control answered for this pool within the last 15 seconds. A read since then that got no answer, or a `429` or `5xx`, does not change that. |
 | `waiting` | RPA Queue has not had an answer from RPA Control yet since this replica began to lead: nothing is handed out to this pool until the first answer. |
 | `unreachable` | RPA Control cannot be reached or did not answer in time: nothing is handed out to this pool until it answers. |
-| `refused` | RPA Control refused the key in RPA_QUEUE_CONTROL_KEY_FILE: nothing is handed out to this pool until that file holds a read-only key for it that RPA Control accepts. |
+| `refused` | RPA Control refused the key in RPA_QUEUE_CONTROL_KEY_FILE: nothing is handed out to this pool until that file holds a read-only key for it that RPA Control accepts. When RPA Control answered but the key is not a read-only key (reason `key_not_read_only`), the words say so: The key in RPA_QUEUE_CONTROL_KEY_FILE is not a read-only key, and RPA Queue takes a read-only key only: nothing is handed out to this pool until that file holds one made with control key create --read-only --pools &lt;names&gt;. |
 | `not_in_answer` | RPA Control's answer has no such pool: the key does not name it, or no machine is enrolled in it. Nothing is handed out to this pool. |
 | `unreadable` | RPA Control's answer cannot be read: nothing is handed out to this pool until it can. |
 | `not_followed` | RPA Queue does not follow this pool's machines (RPA_QUEUE_CONTROL_URL is not set): its limit on runs at once alone counts. |
@@ -462,7 +463,8 @@ limit, or for a followed pool the smaller of the limit and what its machines can
 had are unchanged. `control feeds list` adds the columns MAY RUN NOW and MACHINES ONLINE and a line per pool with its
 state in words, and the console's table of what the queues feed adds May run now and Machines online. The two metrics
 are under [Metrics](#metrics). A change of a pool's state is one log line (a warning when the pool cannot be followed),
-with a code such as `ETIMEDOUT`, `HTTP 401`, `EFBIG` or `invalid_answer`: never the key, an error text or the answer.
+with a code such as `ETIMEDOUT`, `HTTP 401`, `key_not_read_only`, `EFBIG` or `invalid_answer`: never the key, an error
+text or the answer.
 
 ### Review list
 
@@ -488,8 +490,8 @@ RPA Queue is the image without the machine side, for example for browser bots wi
   `revoke` (and their `/v1/admin/tokens`, `/v1/admin/machines` and `/v1/admin/pools` routes) with `409`
   `machines_off` and the sentence `RPA Queue holds the work queues only, so it has no enrollment tokens, machines or
   pools: those are in RPA Control.` `key create --pools` and `key create --read-only` are refused with `409`
-  `machines_off` too. `key create --queues`, `key create --audit`, `queue create`, `item resolve`, `audit` and the
-  other `key` commands work. A key's open connections are always 0.
+  `machines_off` too. `key create --queues`, `key create --audit`, `queue create`, `feeds list`, `feeds set`,
+  `item resolve`, `audit` and the other `key` commands work. A key's open connections are always 0.
 - **The console** has no Machines and no Enrollment tokens page, and its Client keys form makes keys for queues, or
   audit keys, only.
 - **`/metrics`** leaves the machine side's series out ([Metrics](#metrics)).
