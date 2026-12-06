@@ -272,6 +272,8 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - RPA Queue: a claim on a work queue (`/v1/queues/<queue>/next`) whose replica stopped leading during the claim's
   first try was answered with an empty list. It is answered `503 not_leader`, as a claim that waited is, so the client
   asks the replica that leads at once.
+- `machines migrate` counted a Run Steps node without a **Runs On** value as one that connects to a Windows machine
+  directly. The node's default is **A Browser**, and the command now reads it so.
 
 ### Removed
 
@@ -280,9 +282,13 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   database of an earlier release: start each on an empty database.
 - RPA Control's metric `rpa_control_queue_items` and the dashboard panel that read it. RPA Queue has the queue
   metrics.
-- The setup command no longer updates an import form made by 0.1.0. It stops on such a form and changes nothing. Run
-  the setup command of 0.3.0 first (`npx n8n-nodes-rpa@0.3.0 setup`, with the same options), or make a new form with
-  `--new-workflow`.
+- **What the setup command kept for earlier releases.** It compares the workflows the package ships with this
+  version's templates only. A workflow of this version is handled as before. A workflow of another version, or one
+  without the package's stamp, is updated only when you answer `y` at a terminal: the command says how it differs
+  first, and without a terminal it keeps the workflow as it is. Gone with it: the record of what each earlier release
+  shipped (a file of 915 KB in the package), finding and renaming the form, the workflows and the agent entry by their
+  names up to 0.2.0, and the update of an import form made by 0.1.0 (such a form is one that differs from the
+  template: make a new one with `--new-workflow`).
 - **Approvals signed with a shared key (HMAC, from 0.2).** An approval is signed with a key pair and nothing else. A
   signature that is not a key-pair one is refused before anything runs (`script_untrusted`, `not_key_pair`), and no
   key, setting or date makes it run: approve such a bot again. Gone with it: the Key Type choice and the Signing Key
