@@ -1,6 +1,6 @@
 import {
-  approvalRefused, nameMismatch, NOT_KEY_PAIR_APPROVAL, PW3_WITHOUT_VERIFY, startSiteMismatch, UNSIGNED_CHANGE_PASSWORD, UNSIGNED_REQUIRED,
-  UNSIGNED_SECRET_FILL, UNSIGNED_WRITES, versionMismatch, versionRevoked,
+  approvalRefused, nameMismatch, NOT_KEY_PAIR_APPROVAL, PW3_WITHOUT_VERIFY, startSiteMismatch, TRUST_KEY_NOT_ACCEPTED, UNSIGNED_CHANGE_PASSWORD,
+  UNSIGNED_REQUIRED, UNSIGNED_SECRET_FILL, UNSIGNED_WRITES, versionMismatch, versionRevoked,
 } from '../messages.js';
 import { flattenSteps } from '../policy/validate.js';
 import { startHostOf } from '../sign.js';
@@ -32,7 +32,19 @@ export interface TrustInput {
   expect?: { name?: string; version?: number; siteLoginId?: string };
 }
 
-export type TrustResult = { ok: true; signed: boolean } | { ok: false; code: 'script_untrusted'; message: string };
+/** A refusal; `configError` when the trust input itself is not one this version accepts (trustInputRefusal). */
+export type TrustResult = { ok: true; signed: boolean } | { ok: false; code: 'script_untrusted'; message: string; configError?: true };
+
+/**
+ * A trust input this version does not take, whatever the steps: one that carries a `key` (the shared key of 0.2), which
+ * only a caller outside TypeScript can still pass. Refused as a configuration error before anything runs; the value is
+ * never read into the message. Undefined for every other input.
+ */
+export function trustInputRefusal(trust: TrustInput): TrustResult | undefined {
+  return typeof trust === 'object' && trust !== null && Object.hasOwn(trust, 'key')
+    ? { ok: false, code: 'script_untrusted', message: TRUST_KEY_NOT_ACCEPTED, configError: true }
+    : undefined;
+}
 
 /** Whether a signature is a key-pair approval (pw-steps/3). Every other present signature is refused (NOT_KEY_PAIR_APPROVAL). */
 export const isKeyPairSignature = (signature: unknown): boolean => typeof signature === 'string' && signature.startsWith(ENVELOPE_PREFIX);
@@ -150,7 +162,7 @@ function tryParse(raw: unknown, defaultStartUrl: string): Script | undefined {
 }
 
 /**
- * The trust gate. It runs before the browser opens, in this order: first-run exemption; a present signature is
+ * The trust gate. It runs before the browser opens, in this order: a trust input with a `key` (trustInputRefusal); first-run exemption; a present signature is
  * always verified (verifyApproval: only a key-pair approval, with the verify credential's keys, can pass); absent and
  * required → UNSIGNED_REQUIRED; a fill with secret in unsigned steps → UNSIGNED_SECRET_FILL; a signIn
  * with changePassword in unsigned steps → UNSIGNED_CHANGE_PASSWORD (whatever Allow Unsigned Writes says); unsigned
@@ -159,6 +171,9 @@ function tryParse(raw: unknown, defaultStartUrl: string): Script | undefined {
  * check reports it as policy_violation. `now` is the time approvals are checked at (now when absent).
  */
 export function checkTrust(raw: unknown, trust: TrustInput, ctx: { policy: PortalPolicy; firstRun: boolean; now?: Date }): TrustResult {
+  // Before the first-run exemption: a trust input with a shared key is a configuration error on every run.
+  const notTaken = trustInputRefusal(trust);
+  if (notTaken) return notTaken;
   // Nothing from the input runs on a first run, and its only output is a Repaired steps item that still needs Sign Steps.
   if (ctx.firstRun) return { ok: true, signed: false };
   const script = tryParse(raw, ctx.policy.startUrl);

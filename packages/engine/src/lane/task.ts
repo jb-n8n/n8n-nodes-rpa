@@ -26,7 +26,7 @@ import {
 import { openStartPage, startPageFailure } from './start-page.js';
 import type { DownloadTemplate } from '../steps/file-check.js';
 import type { SecretTargets } from '../secrets/secret-targets.js';
-import { approvalAi, isEmptySteps, type TrustInput } from './trust.js';
+import { approvalAi, isEmptySteps, trustInputRefusal, type TrustInput } from './trust.js';
 import { learningTasks } from './learning.js';
 import type { FailureEvidence } from '../desktop/evidence.js';
 import { AI_OFF_FIRST_RUN, effectiveAi, type AiPolicy } from '../ai-setting.js';
@@ -241,6 +241,9 @@ export async function runTask(given: TaskInput): Promise<TaskResult> {
     ? { ...withoutName(input.repair), ...(name ? { name } : {}) }
     : undefined;
   const empty = isEmptySteps(input.script);
+  // A trust input with a shared key (only an untyped caller can pass one) is refused before anything, a first run too.
+  const notTaken = trustInputRefusal(input.trust);
+  if (notTaken && !notTaken.ok) return { ...laneFailure(t0, maskerOf(input), notTaken.code, notTaken.message), lane: empty ? 'agent' : 'script', configError: true };
   // What may go to a model: the strictest of the node (AI Repair is on, or there is no repair), the approval and the
   // instance policy. Browser steps never send a picture. With AI off the steps run without repair, as below for steps
   // repair cannot reach, and a drift says who turned it off; a first run, which is all repair, cannot run at all.

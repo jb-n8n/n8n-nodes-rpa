@@ -9,7 +9,7 @@ import type { ControlClock, ControlEndpoint } from '../src/desktop/control-clien
 import { FakeControl } from './fake-control.js';
 import { CANCELLED } from '../src/lane/script-lane.js';
 import { runTask } from '../src/lane/task.js';
-import { DESKTOP_STEPS_NEED_RUNNER, RUNNER_BUSY, UNSIGNED_REQUIRED, UNSIGNED_SECRET_VARIABLE, desktopNotInteractive } from '../src/messages.js';
+import { DESKTOP_STEPS_NEED_RUNNER, RUNNER_BUSY, TRUST_KEY_NOT_ACCEPTED, UNSIGNED_REQUIRED, UNSIGNED_SECRET_VARIABLE, desktopNotInteractive } from '../src/messages.js';
 import { createMasker } from '../src/secrets/mask.js';
 import type { DesktopLocator } from '../src/types.js';
 import { NoRunError } from '../src/desktop/protocol.js';
@@ -489,6 +489,10 @@ describe('desktop task: refusals and runner errors', () => {
     expect({ code: unsigned.code, message: unsigned.message }).toEqual({ code: 'script_untrusted', message: UNSIGNED_REQUIRED });
     const tampered = failed(await runDesktopTask({ script: { ...E2E, app: { exe: 'Other.exe' } }, trust: signed(E2E), runner: runner.endpoint }));
     expect(tampered.code).toBe('script_untrusted');
+    // A trust input with a shared key, from an untyped caller: a configuration error that never names the key.
+    const keyed = failed(await runDesktopTask({ script: E2E, trust: { ...signed(E2E), key: 'a-shared-key-of-at-least-32-characters' } as never, runner: runner.endpoint }));
+    expect({ code: keyed.code, message: keyed.message, configError: keyed.configError }).toEqual({ code: 'script_untrusted', message: TRUST_KEY_NOT_ACCEPTED, configError: true });
+    expect(JSON.stringify(keyed)).not.toContain('a-shared-key-of-at-least-32-characters');
     const browserDoc = { name: 'x', version: 1, startUrl: 'https://example.com/', steps: [{ intent: 'x', click: { role: 'button', name: 'Go' } }] };
     const browser = failed(await runDesktopTask({ script: browserDoc, trust: { required: false }, runner: runner.endpoint }));
     expect(browser.code).toBe('policy_violation');

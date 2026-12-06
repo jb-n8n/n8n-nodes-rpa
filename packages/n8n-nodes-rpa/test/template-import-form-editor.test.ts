@@ -11,6 +11,7 @@ import { EDITOR_PAGE, withEditorPage } from '../scripts/build-templates.mjs';
 import { EDITOR_NODE, templateNodes, updatedNodes } from '../setup/template.mjs';
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { harness } from './harness.js';
+import { STEP_SIGNING_DATA } from './step-keys.js';
 import { template5 as t, NOT_ADOPTABLE, REVIEW, byName, changePath, completion, escapeHtml, evaluate, importEngine, jsonFormFields, load, nodesRan, render, resolved, runImport, settingsJson, targets } from './template-harness.js';
 
 const PAGE_NODE = 'Step editor page';
@@ -211,7 +212,7 @@ describe('import-and-approve-a-bot.json: the step editor', () => {
   });
   /**
    * Sign steps as n8n runs it after `ran`: its parameters resolved per item as n8n resolves them, on the items Rows to
-   * check gives it (The approved version's rows), with an HMAC signing key and no Site Login. `over`: parameters to set.
+   * check gives it (The approved version's rows), with the test key pair and no Site Login. `over`: parameters to set.
    * A parameter that reads the review page before it ran is left out (a check never reads it).
    */
   async function signStepsAfter(ran: Record<string, INodeExecutionData[][]>, rows: IDataObject[], over: IDataObject = {}) {
@@ -226,7 +227,7 @@ describe('import-and-approve-a-bot.json: the step editor', () => {
       }
     }));
     const out = await executeSignSteps(harness({
-      params, rawParameters: sign, items: rows.map((json) => ({ json })), continueOnFail: true, credentials: { playwrightScriptSigningApi: { secretKey: 'k'.repeat(32) } },
+      params, rawParameters: sign, items: rows.map((json) => ({ json })), continueOnFail: true, credentials: { playwrightScriptSigningApi: STEP_SIGNING_DATA },
       evaluateExpression: (expression, i) => evaluate(expression, { $, $itemIndex: i }),
     }), importEngine(() => NOT_ADOPTABLE));
     return { params, out: out[0].map((i) => i.json) };

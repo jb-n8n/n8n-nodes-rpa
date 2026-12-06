@@ -30,14 +30,14 @@ import { baselineScript, GOAL, OUTPUT, SECRETS } from '../src/fixtures.js';
 import { textLeaks, traceLeaks, valueLeaks, type Secrets } from '../src/leaks.js';
 import { NAME, runStepsInput, SITE_LOGIN_ID, TOTAL_PATTERN } from '../src/run.js';
 
-// The approval key pair, as the setup command makes it (setup/keypair.mts): RPA Step Signing (Key Type Ed25519, the
+// The approval key pair, as the setup command makes it (setup/keypair.mts): RPA Step Signing (the Key ID and the
 // private key) on Sign steps in RPA: Approve by email, RPA Step Verification (the public key, This Instance) on Run
 // steps, which holds no key that approves steps. Made here, PEM text at run time: no file holds a key block.
 const PAIR = generateKeyPairSync('ed25519');
 const PRIVATE_KEY = PAIR.privateKey.export({ format: 'pem', type: 'pkcs8' }) as string;
 const PUBLIC_KEY = PAIR.publicKey.export({ format: 'pem', type: 'spki' }) as string;
 const KEY_ID = 'approvals-acceptance';
-const SIGNING: ICredentialDataDecryptedObject = { keyType: 'ed25519', keyId: KEY_ID, privateKey: PRIVATE_KEY };
+const SIGNING: ICredentialDataDecryptedObject = { keyId: KEY_ID, privateKey: PRIVATE_KEY };
 const VERIFY: ICredentialDataDecryptedObject = { keys: { values: [{ keyId: KEY_ID, publicKey: PUBLIC_KEY, use: 'instance' }] } };
 /** The private key's base64 body, which no output may hold. */
 const PRIVATE_KEY_BODY = PRIVATE_KEY.split('\n').filter((l) => l.trim() && !l.startsWith('-----')).join('');

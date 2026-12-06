@@ -5,8 +5,9 @@ import * as engine from 'n8n-rpa-engine';
 import type { Proposal, Script } from 'n8n-rpa-engine';
 import type { NodeContext } from '../nodes/Playwright/context.js';
 import { repairedStepsJson } from '../nodes/Playwright/output.js';
-import { APPROVER, SECRETS, SIGNING_KEY } from './fixtures.js';
+import { APPROVER, SECRETS } from './fixtures.js';
 import { harness } from './harness.js';
+import { STEP_SIGNING_DATA, STEP_VERIFY_DATA } from './step-keys.js';
 
 export type Site = { url: string; host: string };
 export const FEED_NAME = 'demo-sandbox';
@@ -29,11 +30,15 @@ export function siteLoginData(site: Site, password: string = SECRETS.password): 
   };
 }
 
-/** Browser (local headless), Step Signing, and a Site Login for `site` when one is given. */
+/**
+ * Browser (local headless), RPA Step Signing (what Sign Steps signs with) and RPA Step Verification (what Run Steps checks
+ * the approval with), both of the test key pair, and a Site Login for `site` when one is given.
+ */
 export function credentialsV2(site: Site | undefined, o: { password?: string; browser?: ICredentialDataDecryptedObject } = {}): Record<string, ICredentialDataDecryptedObject> {
   return {
     playwrightBrowserApi: o.browser ?? { mode: 'local', headless: true },
-    playwrightScriptSigningApi: { secretKey: SIGNING_KEY },
+    playwrightScriptSigningApi: STEP_SIGNING_DATA,
+    rpaStepVerifyApi: STEP_VERIFY_DATA,
     ...(site ? { playwrightSiteLoginApi: siteLoginData(site, o.password) } : {}),
   };
 }

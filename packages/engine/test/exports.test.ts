@@ -65,7 +65,7 @@ const EXPORTS = [
   'scriptHash', 'scrubTrace', 'settle', 'shownFailure', 'shownUrl', 'signApproval', 'signDesktopSteps', 'signStatement',
   'signStepStatement', 'signSteps', 'snapshot', 'sniffMime', 'startHostOf', 'statedIdPattern', 'statementFor',
   'stepChanges', 'stopTrace', 'stripShownPrefix', 'substituteVars', 'toErrorCode', 'toModelMessage', 'totp',
-  'totpSecretProblem', 'tryDraft', 'tryableUpTo', 'unsignedWrites', 'validateScript', 'valueNotTaken', 'verbOf', 'verifyApproval',
+  'totpSecretProblem', 'trustInputRefusal', 'tryDraft', 'tryableUpTo', 'unsignedWrites', 'validateScript', 'valueNotTaken', 'verbOf', 'verifyApproval',
   'verifyRows', 'verifySignedSteps', 'verifyStatement', 'versionRevoked', 'violationMessage', 'wantTrace',
   'withoutLearning',
 ];

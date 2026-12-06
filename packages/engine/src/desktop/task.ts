@@ -10,7 +10,7 @@ import { clampAgentBudget, PROVE_RESERVE_MS } from '../lane/agent-lane.js';
 import { stripShownPrefix } from '../classify/classify.js';
 import { CANCELLED, clampBudget, laneFailure, type LaneSuccess } from '../lane/script-lane.js';
 import type { AgentActionSummary, TaskFailure } from '../lane/task.js';
-import { approvalAi, hasSignature, verifyApproval, type TrustInput, type TrustResult } from '../lane/trust.js';
+import { approvalAi, hasSignature, trustInputRefusal, verifyApproval, type TrustInput, type TrustResult } from '../lane/trust.js';
 import { effectiveAi, type AiPolicy } from '../ai-setting.js';
 import {
   DESKTOP_UNSIGNED_WRITES, desktopNotInteractive, desktopStepFailure, inputTooLong, nameMismatch, RUNNER_BUSY, runnerAppMissing, runnerAppNotAllowed, secretAppNotListed,
@@ -224,6 +224,8 @@ const refuse = (message: string): TrustResult => ({ ok: false, code: 'script_unt
  * a desktop signature never verifies a browser document or another app's. `now`: the time approvals are checked at.
  */
 export function checkDesktopTrust(raw: unknown, trust: TrustInput, now?: Date): TrustResult {
+  const notTaken = trustInputRefusal(trust);
+  if (notTaken) return notTaken;
   let script: DesktopScript | undefined;
   try {
     script = parseDesktopScript(raw);
@@ -557,7 +559,7 @@ async function runDesktop(
   };
   if (!input.runner === !input.control) return fail('runner_unavailable', DESKTOP_ONE_CONNECTION, { configError: true });
   const gate = checkDesktopTrust(input.script, input.trust);
-  if (!gate.ok) return fail(gate.code, gate.message);
+  if (!gate.ok) return fail(gate.code, gate.message, gate.configError ? { configError: true } : {});
   let script: DesktopScript;
   try {
     script = parseDesktopScript(input.script);

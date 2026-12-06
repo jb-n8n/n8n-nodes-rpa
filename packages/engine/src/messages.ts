@@ -84,6 +84,12 @@ export const startSiteMismatch = (signed: string, expected: string) => `the sign
 export const NOT_KEY_PAIR_APPROVAL =
   'The approval of these steps is not accepted (not_key_pair): it is not signed with a key pair. '
   + 'Approve the bot again: open the import form, leave Bot file empty and type the bot\'s name, or sign its steps with Sign Steps.';
+/**
+ * A trust input that carries a shared key (`key`, the 0.2 layout), from a caller outside TypeScript: refused as a
+ * configuration error before anything runs. The key itself is never in the message.
+ */
+export const TRUST_KEY_NOT_ACCEPTED =
+  'The approval settings carry a shared signing key (key), which this version does not accept: approvals are checked only with the public keys of an RPA Step Verification credential. Remove the key.';
 /** A pw3 approval on a node without the credential that holds the public keys. The signing key is never used to check one. */
 export const PW3_WITHOUT_VERIFY =
   'The steps carry a key-pair approval (pw-steps/3), and no RPA Step Verification credential is attached: attach the one that holds the public key of the RPA Step Signing credential that approved them.';

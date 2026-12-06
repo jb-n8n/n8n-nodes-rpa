@@ -2,11 +2,11 @@ import { createHash, createHmac, generateKeyPairSync, type KeyObject } from 'nod
 import { describe, expect, it } from 'vitest';
 import { checkDesktopTrust } from '../src/desktop/task.js';
 import {
-  approvalAi, approvalFromElsewhere, checkTrust, hasSignature, isEmptySteps, unsignedWrites, verifyApproval, type TrustInput,
+  approvalAi, approvalFromElsewhere, checkTrust, hasSignature, isEmptySteps, trustInputRefusal, unsignedWrites, verifyApproval, type TrustInput,
 } from '../src/lane/trust.js';
 import {
-  approvalRefused, nameMismatch, NOT_KEY_PAIR_APPROVAL, PW3_WITHOUT_VERIFY, startSiteMismatch, UNSIGNED_REQUIRED, UNSIGNED_WRITES, versionMismatch,
-  versionRevoked,
+  approvalRefused, nameMismatch, NOT_KEY_PAIR_APPROVAL, PW3_WITHOUT_VERIFY, startSiteMismatch, TRUST_KEY_NOT_ACCEPTED, UNSIGNED_REQUIRED, UNSIGNED_WRITES,
+  versionMismatch, versionRevoked,
 } from '../src/messages.js';
 import { signApproval } from '../src/proposal/proposal.js';
 import { scriptHash, startHostOf } from '../src/sign.js';
@@ -394,6 +394,35 @@ describe('a signature that is not a key-pair approval', () => {
   it('is refused before Revoked Versions or the start site is looked at', () => {
     const elsewhere = { ...policy, startUrl: 'https://example.com/login', navHosts: ['example.com', site.host] };
     expect(checkTrust(doc, signedTrust(doc, { signature: BAD, revokedBelow: 5 }), { policy: elsewhere, firstRun: false, now: NOW })).toEqual(refused(NOT_KEY_PAIR_APPROVAL));
+  });
+});
+
+describe('a trust input that carries a shared key (an untyped caller)', () => {
+  const KEY = 'a-shared-key-of-at-least-32-characters';
+  const keyed = (trust: TrustInput) => ({ ...trust, key: KEY }) as unknown as TrustInput;
+  const configError = { ok: false, code: 'script_untrusted', message: TRUST_KEY_NOT_ACCEPTED, configError: true };
+  it('is refused as a configuration error before anything else is looked at, whatever else it holds', () => {
+    const doc = readOnly();
+    for (const trust of [signedTrust(doc), { required: false }, { required: true, signature: mac02(doc, KEY), approvedBy: APPROVER }, { required: false, verify: TEST_VERIFY }]) {
+      expect(checkTrust(doc, keyed(trust), RUN)).toEqual(configError);
+      // Also on a first run, which the gate otherwise lets through.
+      expect(checkTrust(undefined, keyed(trust), { policy, firstRun: true })).toEqual(configError);
+      expect(checkDesktopTrust(doc, keyed(trust), NOW)).toEqual(configError);
+      expect(trustInputRefusal(keyed(trust))).toEqual(configError);
+    }
+    // An empty key too: the property is what is refused, not its value.
+    expect(checkTrust(doc, { ...signedTrust(doc), key: '' } as unknown as TrustInput, RUN)).toEqual(configError);
+  });
+  it('never puts the key in the message', () => {
+    expect(TRUST_KEY_NOT_ACCEPTED).toBe(
+      'The approval settings carry a shared signing key (key), which this version does not accept: approvals are checked only with the public keys of an RPA Step Verification credential. Remove the key.',
+    );
+    const r = checkTrust(readOnly(), keyed({ required: true }), RUN);
+    expect(JSON.stringify(r)).not.toContain(KEY);
+  });
+  it('a trust input without the property passes on to the ordinary checks', () => {
+    expect(trustInputRefusal(signedTrust(readOnly()))).toBeUndefined();
+    expect(trustInputRefusal({ required: false })).toBeUndefined();
   });
 });
 

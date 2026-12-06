@@ -523,7 +523,7 @@ export async function startScriptLane(
   const masker = laneMasker({ secrets: input.secrets, endpoint: input.endpoint, vars: input.vars, secretVars: input.secretVars });
   // The trust gate runs before the steps are parsed for the run and before any browser opens.
   const gate = checkTrust(input.script, input.trust, { policy: input.policy, firstRun: false });
-  if (!gate.ok) return { run: { result: laneFailure(t0, masker, gate.code, masker.mask(gate.message)) } };
+  if (!gate.ok) return { run: { result: { ...laneFailure(t0, masker, gate.code, masker.mask(gate.message)), ...(gate.configError ? { configError: true as const } : {}) } } };
   let script: Script;
   try {
     script = parseScript(input.script, { defaultStartUrl: input.policy.startUrl });
