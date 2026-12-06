@@ -187,7 +187,7 @@ function enrollOnce(body) {
 async function enrollMachines() {
   const token = readFileSync(env.SCALE_TOKEN_FILE, 'utf8').trim();
   for (const m of machines) {
-    const r = await enrollOnce(JSON.stringify(m.machine.enrollBody({ baseUrl: CONTROL_URL, token, name: m.name })));
+    const r = await enrollOnce(m.machine.enrollBody({ baseUrl: CONTROL_URL, token, name: m.name }));
     if (r.status !== 200) throw new Error(`${m.name} could not enroll: HTTP ${r.status} ${r.text.slice(0, 200)}`);
     const answer = JSON.parse(r.text);
     if (answer.name !== m.name || answer.status !== 'active' || typeof answer.machineId !== 'string') throw new Error(`${m.name} enrolled as ${answer.name}, ${answer.status}`);
