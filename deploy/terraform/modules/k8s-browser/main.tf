@@ -137,12 +137,13 @@ locals {
     merge(v, var.control.resources == null ? {} : { resources = var.control.resources })
   ) if v != null }
 
-  # The chart's queue section, built as control's: null without queue, and audit, console and the database CA only when
-  # set. No machine values: the chart's queue section has none.
+  # The chart's queue section, built as control's: null without queue, and audit, console, pool following (queue.control)
+  # and the database CA only when set. No machine values: the chart's queue section has none.
   queue_peers = { for k, v in {
     database_to = try(var.queue.database_to, [])
     audit_to    = try(var.queue.audit.to, [])
     idp_to      = try(var.queue.console.identity_provider_to, [])
+    control_to  = try(var.queue.control.to, [])
     } : k => [for p in v : merge(
       p.cidr == null ? {} : { ipBlock = { cidr = p.cidr } },
       p.pod_selector == null ? {} : { podSelector = { matchLabels = p.pod_selector } },
@@ -193,6 +194,8 @@ locals {
       database = { to = local.queue_peers.database_to, port = var.queue.database_port }
       }, var.queue.audit == null ? {} : {
       audit = { to = local.queue_peers.audit_to }
+      }, var.queue.control == null ? {} : {
+      control = { to = local.queue_peers.control_to }
     })
     serviceMonitor = var.queue.service_monitor
     }, var.queue.audit == null ? {} : {
@@ -219,6 +222,17 @@ locals {
       caConfigMap        = { name = try(var.queue.console.ca.config_map_name, ""), key = try(var.queue.console.ca.key, "ca.crt") }
       identityProviderTo = local.queue_peers.idp_to
     }
+    }, var.queue.control == null ? {} : {
+    # The key and the CA are named, never given: the chart mounts them as files.
+    control = merge(
+      {
+        url       = var.queue.control.url
+        keySecret = { name = var.queue.control.key.secret_name, key = var.queue.control.key.key }
+      },
+      var.queue.control.ca == null ? {} : {
+        caConfigMap = { name = var.queue.control.ca.config_map_name, key = var.queue.control.ca.key }
+      },
+    )
   })
   queue_values = { for k, v in { queue = local.queue_chart } : k => (
     merge(v, var.queue.resources == null ? {} : { resources = var.queue.resources })
