@@ -522,7 +522,8 @@ The second job of the same workflow (`docker/test/load/scaling-load-pool.sh`) on
 
 ### What the scaling test does not cover
 
-Real Windows machines: the pool's machines are simulated. n8n's own autoscaler, or one of Kubernetes: the test's scaler
+Real Windows machines: the pool's machines are simulated, and a simulated machine has no apps to close at the end of a
+run, where a real one takes up to about 3 seconds more before its next run starts. n8n's own autoscaler, or one of Kubernetes: the test's scaler
 is a stand-in. The default wait of 300 seconds, with which fewer runs fail `busy` and each holds its worker slot for
 longer. Hosts of their own for each service, and a network between them: everything ran on one runner.
 More than one n8n version, bots of other lengths, and work that keeps arriving in place of one burst. The browser

@@ -175,7 +175,7 @@ its `auth`; an HTTP refusal is at most P for a machine (see Reconnecting). S is 
 | `machine_released` | | 4404 | service | L | S | An admin released the machine's name; the machine must enroll again. |
 | `auth_timeout` | | 4408 | service | B | B | The machine did not authenticate within 10 seconds. |
 | `machine_duplicate` | | 4409 | service | B | B | Another connection with the same machine id is alive (for example a cloned disk). |
-| `runner_busy` | | 4423 | worker | | B | The runner refused `run.begin` as busy (RPA Control never forwards it, so a machine never gets it). |
+| `runner_busy` | | 4423 | worker | | B | The runner still refused `run.begin` as busy after the worker tried it for 10 seconds (RPA Control never forwards it, so a machine never gets it). |
 | `too_many_connections` | 429 | | service | B | B | Too many connections from one address have not authenticated yet, machine legs hold their share of RPA Control's connections, or RPA Control keeps its last connections for short requests. |
 | `rate_limited` | 429 | 4429 | service | B | B | Too many messages from a machine, a client key over one of its caps, or a work queue claim that would wait while RPA Queue keeps its last connections for short requests. |
 | `not_leader` | 503 | 1012 | service | B | B | This replica does not lead. |
@@ -279,8 +279,9 @@ reason. A close the client sent itself is never an input.
   machines that start together (the power returns, an update restarts them all) do not dial together.
 - A worker that had its `ready` treats any close it did not send itself as "outcome unknown": it does not connect
   again by itself, whatever the close (also 1012), because a write may have gone out. The one exception is a
-  `runner_busy` refusal of `run.begin` that the runner gave before the worker sent any step: the worker then closes
-  with 4423 itself and connects again.
+  `runner_busy` refusal of `run.begin` that the runner gave before the worker sent any step: the worker sends
+  `run.begin` again on the same connection, once a second for up to 10 seconds, and if the runner is still busy it
+  closes with 4423 itself and connects again.
 
 ## Secrets
 
@@ -574,8 +575,13 @@ fail at once does not draw most of the runs while other machines are free.
 
 - The worker receives pings while it waits, then `ready`, then the pass-through. Before `ready`, a text message that
   does not parse closes the connection with `invalid_message`; one of a type the worker does not know is ignored.
-- When the runner refuses `run.begin` as busy, the worker closes the connection with close code 4423 and reason
-  `runner_busy`, and connects again. RPA Control does not offer that machine again until its next heartbeat.
+- The runner of a machine that just ended a run is still closing that run's apps for up to about 3 seconds. A
+  `run.begin` that comes meanwhile waits for it, so the next run starts on that machine as soon as it can.
+- When the runner refuses `run.begin` as busy, the worker sends it again on the same connection, once a second for up
+  to 10 seconds, and so keeps the machine and its place. If the runner is still busy, the worker closes the connection
+  with close code 4423 and reason `runner_busy`, and connects again, at the back of the line. RPA Control does not offer
+  that machine again until its next heartbeat. A `run.begin` the runner refused holds nothing on the machine: its next
+  heartbeat says it is free once the connection has closed.
 - When the data channel closes, RPA Control closes the worker's connection with 1001, and the other way round. A
   worker treats any close after `ready` that it did not send itself as "outcome unknown" (see
   [Reconnecting](#errors)).

@@ -8,8 +8,8 @@
 // (full jitter; a longer Retry-After decides, with the same jitter), until the wait for a free machine or the run's time
 // is over. After `ready`, nothing is retried here: a close this end did not send, or a call with no answer, ends the
 // run (task.ts says whether its outcome is unknown: only once run.begin was sent). The one exception is the runner
-// refusing run.begin as busy before any step was sent: busy() closes with 4423 runner_busy and the next open connects
-// again.
+// refusing run.begin as busy before any step was sent: busyAgain() has run.begin sent again on the same connection for
+// CONTROL_BUSY_WAIT_MS, then busy() closes with 4423 runner_busy and the next open connects again.
 //
 // The resumable data channel (rpa-control/1, Resumable data channel): every connect announces it (X-RPA-Features). Only
 // when `ready` agrees it (channelFeatures with resumable-channel, and a channelSecret) does open() hand RunnerClient a
@@ -109,6 +109,16 @@ export const CONTROL_HANDSHAKE_TIMEOUT_MS = 10_000;
  * ends a wait with no_free_machine itself, and this covers its message on the way. A choice of this engine.
  */
 export const CONTROL_READY_GRACE_MS = 10_000;
+/**
+ * How long run.begin is sent again, on the machine RPA Control made ready, while its runner answers busy, before the
+ * connection closes with runner_busy and RPA Control is asked again. The runner waits for the previous run's apps to
+ * close before it answers run.begin, so a busy answer means a close-down that took longer than that wait, or another
+ * run that holds the runner. Meanwhile the run keeps the machine, and so its place: a new connection would wait at the
+ * back of RPA Control's line. A choice of this engine.
+ */
+export const CONTROL_BUSY_WAIT_MS = 10_000;
+/** The wait between two run.begin on the same machine within CONTROL_BUSY_WAIT_MS. */
+export const CONTROL_BUSY_RETRY_MS = 1_000;
 /** 503 not_leader answers in a row that the connect sends again after notLeaderRetryMs; later ones wait by the leader backoff. */
 const NOT_LEADER_QUICK_TRIES = 4;
 /** The head of an answer to the upgrade, at most. */
@@ -299,6 +309,8 @@ export class ControlTransport implements RunnerTransport {
   #waitUntil: number | undefined;
   #last: ControlConnectError | undefined;
   #ready: ControlWorkerMessage | undefined;
+  /** The first busy answer to run.begin on the connection open() returned last (the transport's clock). */
+  #busySince: number | undefined;
   /** The resumable channel open() returned last, if `ready` agreed one. */
   #framed: ResumableSocket | undefined;
   /** Connections attempted, refused or not, resumes included (for messages and tests). */
@@ -380,6 +392,7 @@ export class ControlTransport implements RunnerTransport {
     const waitUntil = this.#waitUntil ??= clock.now() + this.#waitMs;
     this.#ready = undefined;
     this.#framed = undefined;
+    this.#busySince = undefined;
     for (;;) {
       if (signal?.aborted) throw new Error('aborted');
       if (this.#delayMs > 0) {
@@ -450,8 +463,22 @@ export class ControlTransport implements RunnerTransport {
   }
 
   /**
-   * The runner refused run.begin as busy before any step was sent: closes the connection with 4423 runner_busy, so
-   * RPA Control does not offer that machine again until its next heartbeat. The next open() backs off and connects again.
+   * The runner of the machine RPA Control made ready answered run.begin busy, before any step was sent. Resolves true
+   * after CONTROL_BUSY_RETRY_MS, to send run.begin again on this connection, or false (at once) when that would end past
+   * CONTROL_BUSY_WAIT_MS from the first busy answer on it: then busy() closes it.
+   */
+  async busyAgain(): Promise<boolean> {
+    const clock = this.#clock;
+    this.#busySince ??= clock.now();
+    if (clock.now() + CONTROL_BUSY_RETRY_MS > this.#busySince + CONTROL_BUSY_WAIT_MS) return false;
+    await clock.sleep(CONTROL_BUSY_RETRY_MS);
+    return true;
+  }
+
+  /**
+   * The runner refused run.begin as busy before any step was sent, also after busyAgain(): closes the connection with
+   * 4423 runner_busy, so RPA Control does not offer that machine again until its next heartbeat. The next open() backs
+   * off and connects again.
    */
   async busy(client: RunnerClient): Promise<void> {
     const code = 'runner_busy';

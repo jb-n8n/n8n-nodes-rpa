@@ -210,7 +210,9 @@ changes: n8n stays on `127.0.0.1`.
    empty: type the pool there.
 
    **Wait for a Free Machine (Seconds)** is how long a run waits when every machine of the pool is busy: 300 by
-   default, at most 3,600. A run lasts at most 10 minutes, the wait included.
+   default, at most 3,600. A run lasts at most 10 minutes, the wait included. A machine takes the next waiting run a
+   few seconds after the last one ended: its runner closes that run's apps first, and stops one that is still open
+   after 3 seconds, so unsaved work in it is lost.
 3. Its **RPA Step Verification** credential is already picked too, the same way. Its **Runs On** is **A Windows desktop app**, so the node shows only the three slots a desktop bot
    uses, and no **Start URL**. Its **Steps From** is **An Approved Bot**: on each run it gets the approved version of
    the bot from **RPA: Approved steps**, already picked in **Approved Steps Workflow**.

@@ -134,6 +134,10 @@ public sealed class RunManager : IDisposable
     public static readonly TimeSpan CloseWait = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ClosePoll = TimeSpan.FromMilliseconds(100);
 
+    /// <summary>How long run.begin waits for the previous run's cleanup to finish before it answers runner_busy: the
+    /// close wait, and 5 seconds for stopping the apps and deleting the export folder (its retries take 2 seconds).</summary>
+    public static readonly TimeSpan BeginWait = CloseWait + TimeSpan.FromSeconds(5);
+
     private readonly object _gate = new();
     private readonly string _exportRoot;
     private readonly IProcessHost _processes;
@@ -157,21 +161,39 @@ public sealed class RunManager : IDisposable
     /// <summary>Fires after a run ended (explicitly or by lease), with the run id and the reason.</summary>
     public event Action<string, string>? RunEnded;
 
-    public RunState Begin(string runId, long leaseMs)
+    /// <summary>Begins a run. Busy at once while another run is active or reserves the runner. While the previous run is
+    /// still being cleaned up (its apps closing, its export folder being deleted) it waits for that, up to
+    /// <see cref="BeginWait"/>, and is busy only if the cleanup takes longer: the next run starts on a runner that has
+    /// closed the previous run's apps, and does not have to ask again. The caller's thread is held while it waits; ct
+    /// (the request's connection closing) ends the wait.</summary>
+    public RunState Begin(string runId, long leaseMs, CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(runId) || runId.Length > 200) throw RpcErrors.InvalidParamsError("runId must be 1 to 200 characters");
         if (leaseMs is < MinLeaseMs or > MaxLeaseMs)
             throw RpcErrors.InvalidParamsError($"leaseMs must be between {MinLeaseMs} and {MaxLeaseMs}");
+        Task? cleanup;
         lock (_gate)
         {
-            // Busy while a run is active and while the previous run is still being cleaned up.
-            if (_active is not null || _cleaning is not null) throw RpcErrors.RunnerBusy();
-            // Busy for every other run id while the previous run's reservation lasts; the reserved id takes it.
-            if (_reserved is { } r)
+            if (_active is not null || ReservedForAnother(runId)) throw RpcErrors.RunnerBusy();
+            cleanup = _cleaning is not null ? _cleanup : null;
+        }
+        if (cleanup is not null)
+        {
+            try
             {
-                if (_time.GetUtcNow() < r.Until && !string.Equals(r.RunId, runId, StringComparison.Ordinal)) throw RpcErrors.RunnerBusy();
-                _reserved = null;
+                cleanup.WaitAsync(BeginWait, _time, ct).GetAwaiter().GetResult();
             }
+            catch (TimeoutException)
+            {
+                throw RpcErrors.RunnerBusy();
+            }
+        }
+        lock (_gate)
+        {
+            // Checked again: another run.begin may have taken the runner while this one waited.
+            if (_active is not null || _cleaning is not null || ReservedForAnother(runId)) throw RpcErrors.RunnerBusy();
+            // The reserved id takes the runner, and the reservation is used up (or it has run out).
+            _reserved = null;
             // A fresh, unguessable directory per run; the run id is caller-chosen and never used in the path.
             var dir = Path.Combine(_exportRoot, Guid.NewGuid().ToString("N"));
             _paths.CreatePrivateDirectory(dir);
@@ -183,6 +205,10 @@ public sealed class RunManager : IDisposable
             return _active;
         }
     }
+
+    // Under _gate: run.end reserved the runner for another run id, and the reservation still lasts.
+    private bool ReservedForAnother(string runId) =>
+        _reserved is { } r && _time.GetUtcNow() < r.Until && !string.Equals(r.RunId, runId, StringComparison.Ordinal);
 
     /// <summary>The active run if the id matches; otherwise no_run.</summary>
     public RunState Get(string? runId)
@@ -216,22 +242,23 @@ public sealed class RunManager : IDisposable
     }
 
     /// <summary>Ends the run. The answer does not wait for the apps to close: cleanup (close request, up to
-    /// <see cref="CloseWait"/>, stop, delete the export folder) goes on after it, and run.begin stays busy until it
+    /// <see cref="CloseWait"/>, stop, delete the export folder) goes on after it, and the next run.begin waits until it
     /// has finished. Before the close wait existed the answer came after the cleanup; with it the answer could take
     /// longer than the engine's 5 seconds for run.end.</summary>
     public void End(string? runId, string? reserveFor = null, long? reserveMs = null)
     {
         RunState run;
+        TaskCompletionSource finished;
         lock (_gate)
         {
             run = Get(runId);
-            Detach(run);
+            finished = Detach(run);
             // The reservation counts from now: it covers the cleanup and the next run.begin.
             _reserved = reserveFor is not null && reserveMs is > 0
                 ? (reserveFor, _time.GetUtcNow() + TimeSpan.FromMilliseconds(Math.Min(reserveMs.Value, MaxReserveMs)))
                 : null;
         }
-        _ = CleanupAsync(run, "run.end", polite: true);
+        _ = CleanupAsync(run, finished, "run.end", polite: true);
     }
 
     /// <summary>Completes when no cleanup is running (the one after run.end or a lease that ran out).</summary>
@@ -254,6 +281,7 @@ public sealed class RunManager : IDisposable
     private void OnTimer()
     {
         RunState? expired = null;
+        TaskCompletionSource finished;
         lock (_gate)
         {
             var run = _active;
@@ -270,32 +298,32 @@ public sealed class RunManager : IDisposable
                 _timer?.Change(run.Deadline - now, Timeout.InfiniteTimeSpan);
                 return;
             }
-            Detach(run);
+            finished = Detach(run);
             expired = run;
         }
-        _ = CleanupAsync(expired, "lease expired", polite: true);
+        _ = CleanupAsync(expired, finished, "lease expired", polite: true);
     }
 
-    // Under _gate: the run is no longer active, so new requests for it get no_run; run.begin stays busy until Cleanup
-    // has finished.
-    private void Detach(RunState run)
+    // Under _gate: the run is no longer active, so new requests for it get no_run; run.begin waits for its cleanup,
+    // which CleanupAsync does and ends by completing the source returned here (the cleanup task exists from now on).
+    private TaskCompletionSource Detach(RunState run)
     {
         run.Ended = true;
         _timer?.Dispose();
         _timer = null;
         _cleaning = run;
         _active = null;
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _cleanup = finished.Task;
+        return finished;
     }
 
     private RunState? _cleaning;
     private Task? _cleanup;
 
     // Starts on the caller's thread and returns at its first wait, so the caller is not held up by the close wait.
-    private async Task CleanupAsync(RunState run, string reason, bool polite)
+    private async Task CleanupAsync(RunState run, TaskCompletionSource finished, string reason, bool polite)
     {
-        Task done;
-        var finished = new TaskCompletionSource();
-        lock (_gate) { done = finished.Task; _cleanup = done; }
         try
         {
             var pids = run.Processes;
@@ -371,13 +399,14 @@ public sealed class RunManager : IDisposable
     public void Dispose()
     {
         RunState? run;
+        TaskCompletionSource? finished = null;
         lock (_gate)
         {
             run = _active;
-            if (run is not null) Detach(run);
+            if (run is not null) finished = Detach(run);
         }
         // The runner is stopping: no close wait (the apps also die with the runner's jobs).
-        if (run is not null) CleanupAsync(run, "runner stopping", polite: false).GetAwaiter().GetResult();
+        if (run is not null) CleanupAsync(run, finished!, "runner stopping", polite: false).GetAwaiter().GetResult();
     }
 
     private sealed class Scope(RunManager owner, RunState run) : IDisposable

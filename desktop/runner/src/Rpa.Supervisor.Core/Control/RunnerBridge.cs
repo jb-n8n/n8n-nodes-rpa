@@ -216,7 +216,7 @@ public static class RunnerBridge
         {
             var received = await from.ReceiveAsync(buffer.AsMemory(), ct);
             if (received.MessageType == WebSocketMessageType.Close) return;
-            watch.FromRunner();
+            watch.FromRunner(buffer.AsSpan(0, received.Count), received.MessageType, received.EndOfMessage);
             await to.SendAsync(buffer.AsMemory(0, received.Count), received.MessageType, received.EndOfMessage, ct);
         }
     }

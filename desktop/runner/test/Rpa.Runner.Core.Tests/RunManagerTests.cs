@@ -97,17 +97,77 @@ public sealed class RunManagerTests : IDisposable
     }
 
     [Fact]
-    public async Task End_answers_at_once_and_run_begin_stays_busy_until_the_cleanup_is_done()
+    public async Task End_answers_at_once_and_the_next_run_begin_waits_for_the_cleanup_then_begins()
     {
+        // An app that does not close when asked (one that asks "Save changes?"): the cleanup takes the whole close wait.
         var run = _runs.Begin("a", 5000);
         run.AddProcess(41);
         _runs.End("a");
         // The answer came back although the app has not closed: it waits for the cleanup in the background.
         Assert.False(_runs.HasActiveRun);
-        Assert.Equal(RpcErrors.RunnerBusyCode, Assert.Throws<RpcException>(() => _runs.Begin("b", 5000)).Code);
         Assert.True(Directory.Exists(run.ExportDir));
+
+        // run.begin right after it is not refused as busy: it waits until the app is stopped and the folder deleted.
+        var begin = Task.Run(() => _runs.Begin("b", 5000));
+        await Task.Delay(100);
+        Assert.False(begin.IsCompleted);
+        Assert.Empty(_procs.Killed);
         await Settle();
-        _runs.Begin("b", 5000);
+        var next = await begin.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal([41], _procs.Killed);
+        Assert.False(Directory.Exists(run.ExportDir));
+        Assert.True(Directory.Exists(next.ExportDir));
+        Assert.NotEqual(run.ExportDir, next.ExportDir);
+        Assert.True(_runs.HasActiveRun);
+        var log = LogText();
+        Assert.True(log.IndexOf("run ended (run.end)", StringComparison.Ordinal) < log.LastIndexOf("run.begin lease=5000ms", StringComparison.Ordinal),
+            "the first run's end is logged before the second run's begin");
+    }
+
+    [Fact]
+    public async Task Run_begin_is_busy_when_the_cleanup_takes_longer_than_its_wait()
+    {
+        var run = _runs.Begin("a", 5000);
+        run.AddProcess(41);
+        // The app has ended already, so the cleanup goes straight to the stop, which hangs until released (a stop that
+        // Windows does not finish). It runs on the thread of run.end, here one of its own.
+        _procs.Exited.Add(41);
+        using var release = new ManualResetEventSlim();
+        _procs.OnKill = _ => release.Wait();
+        var ending = Task.Run(() => _runs.End("a"));
+        Assert.True(SpinWait.SpinUntil(() => !_runs.HasActiveRun, TimeSpan.FromSeconds(10)));
+
+        var begin = Task.Run(() => _runs.Begin("b", 5000));
+        await Task.Delay(100);
+        await Pass(RunManager.BeginWait - TimeSpan.FromMilliseconds(500));
+        Assert.False(begin.IsCompleted);
+        await Pass(TimeSpan.FromSeconds(2));
+        var e = await Assert.ThrowsAsync<RpcException>(() => begin.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(RpcErrors.RunnerBusyCode, e.Code);
+        Assert.False(_runs.HasActiveRun);
+
+        release.Set();
+        await ending.WaitAsync(TimeSpan.FromSeconds(10));
+        await _runs.WaitForCleanupAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        _procs.OnKill = null;
+        _runs.Begin("c", 5000);
+    }
+
+    [Fact]
+    public async Task During_the_cleanup_a_reservation_for_another_run_id_is_busy_at_once_and_the_reserved_id_waits()
+    {
+        var run = _runs.Begin("a", 5000);
+        run.AddProcess(41);
+        _runs.End("a", "proof-1", 20000);
+        Assert.Equal(RpcErrors.RunnerBusyCode, Assert.Throws<RpcException>(() => _runs.Begin("someone-else", 5000)).Code);
+        var begin = Task.Run(() => _runs.Begin("proof-1", 5000));
+        await Task.Delay(100);
+        Assert.False(begin.IsCompleted);
+        await Settle();
+        await begin.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal([41], _procs.Killed);
+        // One run at a time: the reserved run holds the runner now.
+        Assert.Equal(RpcErrors.RunnerBusyCode, Assert.Throws<RpcException>(() => _runs.Begin("someone-else", 5000)).Code);
     }
 
     [Fact]

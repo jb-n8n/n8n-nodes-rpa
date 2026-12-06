@@ -37,6 +37,9 @@ string Opt(string k) => opts.TryGetValue(k, out var v) ? v : throw new ArgumentE
 var endpoint = opts.TryGetValue("--control", out var control)
     ? Endpoint.ThroughControl(new Uri(control), Environment.GetEnvironmentVariable("RPA_CONTROL_CLIENT_KEY") ?? throw new ArgumentException("RPA_CONTROL_CLIENT_KEY is not set"), Opt("--pool"))
     : Endpoint.ToRunner(new Uri(Opt("--url")), Environment.GetEnvironmentVariable("RPA_RUNNER_TOKEN") ?? throw new ArgumentException("RPA_RUNNER_TOKEN is not set"), Opt("--fingerprint"));
+// --handover <app> (through RPA Control, on a pool of one machine): three runs back to back on that machine, each leaving
+// the app with unsaved text (HandoverScenario.cs).
+if (opts.TryGetValue("--handover", out var handoverApp)) return await HandoverScenario.RunAsync(endpoint.Connect, handoverApp, Opt("--out"));
 bool? writeGate = opts.TryGetValue("--write-gate", out var gate)
     ? gate switch { "protected" => true, "unprotected" => false, _ => throw new ArgumentException("--write-gate is protected or unprotected") }
     : null;

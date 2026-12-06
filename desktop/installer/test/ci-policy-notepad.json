@@ -1,0 +1,5 @@
+{
+  "allowedApps": [
+    { "exe": "notepad.exe", "path": "C:\\Windows\\System32\\notepad.exe" }
+  ]
+}

@@ -13,7 +13,7 @@ import { inspect } from 'node:util';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { connectRunner } from '../src/desktop/client.js';
 import {
-  controlAddressWithoutTls, CONTROL_FIRST_HELLO_MS, controlMachineNotReady, CONTROL_NOTHING_RAN, CONTROL_OUTCOME_UNKNOWN, controlOutcomeUnknown, CONTROL_READY_GRACE_MS,
+  controlAddressWithoutTls, CONTROL_BUSY_RETRY_MS, CONTROL_BUSY_WAIT_MS, CONTROL_FIRST_HELLO_MS, controlMachineNotReady, CONTROL_NOTHING_RAN, CONTROL_OUTCOME_UNKNOWN, controlOutcomeUnknown, CONTROL_READY_GRACE_MS,
   CONTROL_TARGET_INVALID, CONTROL_URL_INVALID, CONTROL_URL_TRAILING_DOT, ControlConnectError, ControlTransport, type ControlClock, type ControlEndpoint,
 } from '../src/desktop/control-client.js';
 import {
@@ -354,7 +354,29 @@ describe('a desktop run through RPA Control', () => {
     expect(runners[0].tcpConnections).toBe(0);
   });
 
-  it('closes with runner_busy when the runner refuses run.begin as busy, backs off and runs on the next machine', async () => {
+  it('sends run.begin again on the same machine while its runner answers busy for a moment, and keeps the machine', async () => {
+    const { control, runners } = await service(['win-01', 'win-02']);
+    runners[0].errorFor['run.begin'] = { code: RUNNER_ERROR_CODES.runner_busy, message: 'another run holds the runner' };
+    const requests = runners[0].requests;
+    const push = requests.push.bind(requests);
+    requests.push = (...items) => {
+      const n = push(...items);
+      // The third run.begin is taken: the runner had finished closing the run before.
+      if (requests.filter((q) => q.method === 'run.begin').length === 3) delete runners[0].errorFor['run.begin'];
+      return n;
+    };
+    const { clock, delays } = manualClock(0.5);
+    const r = await run({ control: endpoint(control) }, { controlClock: clock });
+    if (!r.ok) throw new Error(`${r.code}: ${r.message}`);
+    expect(r.machine).toBe('win-01');
+    // One connection: the run kept the machine RPA Control gave it, and never went back to its line.
+    expect(control.opens).toEqual(['win-01']);
+    expect(control.requests).toHaveLength(1);
+    expect(runners[0].methods().filter((m) => m === 'run.begin')).toHaveLength(3);
+    expect(delays).toEqual([CONTROL_BUSY_RETRY_MS, CONTROL_BUSY_RETRY_MS]);
+  });
+
+  it('closes with runner_busy when the runner stays busy for CONTROL_BUSY_WAIT_MS, backs off and runs on the next machine', async () => {
     const { control, runners } = await service(['win-01', 'win-02']);
     runners[0].errorFor['run.begin'] = { code: RUNNER_ERROR_CODES.runner_busy, message: 'another run holds the runner' };
     const { clock, delays } = manualClock(0.5);
@@ -363,8 +385,10 @@ describe('a desktop run through RPA Control', () => {
     expect(r.machine).toBe('win-02');
     // The fake skips a machine only after a close with 4423 from the worker.
     expect(control.opens).toEqual(['win-01', 'win-02']);
-    expect(runners[0].methods()).toEqual(['hello', 'run.begin']);
-    expect(delays).toEqual([500]);
+    // run.begin at 0 s and then every second up to CONTROL_BUSY_WAIT_MS, then the reconnect's back-off.
+    const tries = CONTROL_BUSY_WAIT_MS / CONTROL_BUSY_RETRY_MS + 1;
+    expect(runners[0].methods()).toEqual(['hello', ...Array<string>(tries).fill('run.begin')]);
+    expect(delays).toEqual([...Array<number>(tries - 1).fill(CONTROL_BUSY_RETRY_MS), 500]);
     expect(control.requests).toHaveLength(2);
   });
 
