@@ -279,6 +279,12 @@ A workflow with a second Run Steps extends the lock again before it. In `queue-w
 asks for an hour: the wait for a free browser session (300 seconds unless you change it) comes before the run's 600
 seconds, and Complete Queue Item needs time after them.
 
+**Waiting in n8n and the resume address.** When a workflow waits for a person or a system with n8n's own Wait or Send
+and Wait, n8n builds the resume address from its webhook address (`WEBHOOK_URL`). RPA Queue and RPA Control never
+call that address, and RPA has no setting for it. If something that runs inside the cluster must resume a waiting
+execution and n8n's public address is not reachable from there, it can send the same request to n8n's webhook Service
+inside the cluster, with the same path after the host, in place of the public base.
+
 ### Review: who decides
 
 An item is in `review` after a System Failure where a write may have gone out, after a defer that found it deferred as
