@@ -18,7 +18,7 @@ import { leaderBackoffMs } from '../protocol/resumable.mjs';
 import {
   audienceOf, closeFor, connectQuery, dataAuthorization, dataPath, encodeRunMetadata, errorAnswer, keyFingerprint, matchesFormat, message,
   nameKey, newChannelId, notLeaderAgainMs, newMachineId, newNonce, newSecret, parseClientKey, parseConnectRequest, parseDataRequest, parseEnrollAnswer,
-  parseEnrollRequest, parseErrorAnswer, parseItemPath, parseMachineMessage, parseQueueAdd, parseQueueAddAnswer, parseQueueClaim,
+  parseEnrollRequest, parseErrorAnswer, parseItemPath, parseItemRead, parseMachineMessage, parseQueueAdd, parseQueueAddAnswer, parseQueueClaim,
   parseQueueClaimAnswer, parseQueueComplete, parseQueueDefer, parseQueueExtend, parseQueueItemAnswer, parseQueuePath, parseRunMetadata,
   parseSecret, parseServiceMessage, parseWorkerMessage, publicKeyObject, publicKeyText, itemPath, queuePath, reconnectAction, reconnectDelayMs,
   requestHeaders, retryAfterSeconds, secretHash, signedText, signText, verifySignature,
@@ -64,6 +64,7 @@ const RUNNERS = {
   'queue/extend.json': (c) => outcome(() => parseQueueExtend(textOf(c))),
   'queue/defer.json': (c) => outcome(() => parseQueueDefer(textOf(c))),
   'queue/item-answer.json': (c) => outcome(() => parseQueueItemAnswer(textOf(c))),
+  'queue/item-read.json': (c) => outcome(() => parseItemRead(c.path, c.query)),
   'secrets.json': (c) => outcome(() => secretHash(parseSecret(c.kind, c.secret))),
   'signatures.json': (c) => {
     const text = outcome(() => signedText(c.purpose, c.fields));

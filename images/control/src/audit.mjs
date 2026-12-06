@@ -92,7 +92,7 @@ export const AUDIT_EVENTS = Object.freeze({
   'queue.item.failed': 'a claimer completed a work queue item as failed: a business failure, or a system failure with no attempt left',
   'queue.item.review': 'a work queue item went to review: a system failure after a write may have gone out, deferred as often as its claimer allows, or its lock ran out (an alert)',
   'queue.item.resolve': 'a work queue item left review: an admin decided it, or its claimer completed it after its lock ran out',
-  'queue.peek': 'a client key read the ready items of a work queue without claiming them',
+  'queue.peek': 'a client key read the ready items of a work queue without claiming them, or one item with its payload',
   'queue.feeds.limit': 'the limit on runs at once of what work queues feed (the browser service or a Windows pool) was set with the first queue that feeds it, or changed by an admin',
 });
 

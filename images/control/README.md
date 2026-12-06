@@ -478,6 +478,16 @@ or `lock_expired`) and since when, and how many are in review in all; never a pa
 RPA: Operations mails each item once when it goes to review. `src/review-route.mjs`; the protocol document has the
 answer.
 
+### One item
+
+`GET /v1/items/<id>` or `GET /v1/queues/<queue>/items?reference=<text>` on the service listener, with a client key,
+reads one item of a queue that key names. The answer has its status, `final` (true when RPA Queue does nothing more
+with the item by itself: done, failed or review), attempt, deferrals, failure kind, review reason, times, result and
+error text. It has the payload only with `payload=true`, and each such read writes the audit event `queue.peek`. An
+item of a queue the key does not name gets the same `404` as an id that does not exist. An audit key or a read-only
+key is refused 403 `forbidden`, as on the queue routes. `src/item-read-route.mjs`. The protocol document has the
+answer and the rules of the query.
+
 ### Machine side off
 
 RPA Queue is the image without the machine side, for example for browser bots with no Windows machine:

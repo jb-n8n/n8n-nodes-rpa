@@ -262,7 +262,7 @@ describe('Get Next Queue Item', () => {
 });
 
 describe('Complete Queue Item', () => {
-  const done = (s: { body: unknown }) => ok({ id: ITEM, status: (s.body as { outcome: string }).outcome === 'done' ? 'done' : 'failed', attempt: 1 });
+  const done = (s: { body: unknown }) => ok({ id: ITEM, status: (s.body as { outcome: string }).outcome === 'done' ? 'done' : 'failed', final: true, attempt: 1 });
 
   it('records Done with the item\'s lock token and its result', async () => {
     const key = newClientKey();
@@ -271,7 +271,7 @@ describe('Complete Queue Item', () => {
     const protocol = await loadControlProtocol();
     expect([c.seen[0].path, c.seen[0].authorization]).toEqual([`/v1/items/${ITEM}/complete`, `Bearer ${key}`]);
     expect(protocol.queue.parseComplete(c.seen[0].text)).toEqual({ lockToken: TOKEN, outcome: 'done', result: { paid: true } });
-    expect(out.map((o) => o.json)).toEqual([{ id: ITEM, status: 'done', attempt: 1 }]);
+    expect(out.map((o) => o.json)).toEqual([{ id: ITEM, status: 'done', final: true, attempt: 1 }]);
   });
 
   it('a System Failure counts as a write that may have gone out unless it says otherwise (it fails safe)', async () => {
@@ -309,9 +309,9 @@ describe('Complete Queue Item', () => {
   });
 
   it('passes on a status or failure kind this node does not know', async () => {
-    const c = await control(() => ok({ id: ITEM, status: 'archived', failureKind: 'policy', attempt: 3 }));
+    const c = await control(() => ok({ id: ITEM, status: 'archived', final: true, failureKind: 'policy', attempt: 3 }));
     const [out] = await run('completeQueueItem', c, newClientKey(), { ...held, outcome: 'business', errorText: 'x' });
-    expect(out[0].json).toEqual({ id: ITEM, status: 'archived', failureKind: 'policy', attempt: 3 });
+    expect(out[0].json).toEqual({ id: ITEM, status: 'archived', final: true, failureKind: 'policy', attempt: 3 });
   });
 
   it('lock_lost is its own error: what it means and what to do, never the service\'s text', async () => {
@@ -359,13 +359,13 @@ describe('a complete or an extend whose answer is lost, or answered with a serve
     };
     return { endpoint: rpaControlConfig(c.credential(key), protocol, RPA_QUEUE), protocol, options: { random: () => 0.5, now: () => t, sleep } };
   };
-  const doneState = ok({ id: ITEM, status: 'done', attempt: 1 });
+  const doneState = ok({ id: ITEM, status: 'done', final: true, attempt: 1 });
   const complete = async (c: FakeQueueControl, waits: number[]) => completeQueueItem(await client(c, newClientKey(), waits), ITEM, { lockToken: TOKEN, outcome: 'done' });
 
   it('a complete answered 500 internal_error twice, then 200, gives the item: sent 3 times, the backoff between', async () => {
     const waits: number[] = [];
     const c = await control((_, n) => (n <= 2 ? refusedWith(500, 'internal_error') : doneState));
-    expect(await complete(c, waits)).toEqual({ id: ITEM, status: 'done', attempt: 1 });
+    expect(await complete(c, waits)).toEqual({ id: ITEM, status: 'done', final: true, attempt: 1 });
     expect(c.seen.map((s) => s.text)).toEqual(Array.from({ length: 3 }, () => c.seen[0].text));
     // The protocol's backoff with random 0.5: half of 1 s, then half of 2 s.
     expect(waits).toEqual([500, 1000]);
@@ -430,7 +430,7 @@ describe('a complete or an extend whose answer is lost, or answered with a serve
 
   it('an extend answered 500 is sent again; a lock_lost to its repeat stays lock_lost (the lock is gone either way)', async () => {
     const waits: number[] = [];
-    const state = ok({ id: ITEM, status: 'in_progress', attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 });
+    const state = ok({ id: ITEM, status: 'in_progress', final: false, attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 });
     const c = await control((_, n) => (n === 1 ? refusedWith(500, 'internal_error') : state));
     expect(await extendQueueItem(await client(c, newClientKey(), waits), ITEM, TOKEN, 600)).toMatchObject({ lockSeconds: 600 });
     expect([c.seen.length, waits]).toEqual([2, [500]]);
@@ -448,9 +448,9 @@ describe('a complete or an extend whose answer is lost, or answered with a serve
 
   it('a complete sent again after a lost answer is recorded once', async () => {
     const waits: number[] = [];
-    const c = await control((_, n) => (n === 1 ? 'drop' : ok({ id: ITEM, status: 'done', attempt: 1 })));
+    const c = await control((_, n) => (n === 1 ? 'drop' : ok({ id: ITEM, status: 'done', final: true, attempt: 1 })));
     const state = await completeQueueItem(await client(c, newClientKey(), waits), ITEM, { lockToken: TOKEN, outcome: 'done' });
-    expect(state).toEqual({ id: ITEM, status: 'done', attempt: 1 });
+    expect(state).toEqual({ id: ITEM, status: 'done', final: true, attempt: 1 });
     expect(c.seen.map((s) => s.text)).toEqual([c.seen[0].text, c.seen[0].text]);
     expect(waits).toHaveLength(1);
   });
@@ -476,16 +476,16 @@ describe('a complete or an extend whose answer is lost, or answered with a serve
 
 describe('Extend Queue Item Lock and Defer Queue Item', () => {
   it('Extend sends the lock token and the lock time, and gives the item as it is now', async () => {
-    const c = await control(() => ok({ id: ITEM, status: 'in_progress', attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 }));
+    const c = await control(() => ok({ id: ITEM, status: 'in_progress', final: false, attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 }));
     const [out] = await run('extendQueueItem', c, newClientKey(), { ...held, lockSeconds: 600 });
     const protocol = await loadControlProtocol();
     expect(c.seen[0].path).toBe(`/v1/items/${ITEM}/extend`);
     expect(protocol.queue.parseExtend(c.seen[0].text)).toEqual({ lockToken: TOKEN, lockSeconds: 600 });
-    expect(out[0].json).toEqual({ id: ITEM, status: 'in_progress', attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 });
+    expect(out[0].json).toEqual({ id: ITEM, status: 'in_progress', final: false, attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 });
   });
 
   it('Defer sends the lock token and the time in UTC, and is sent once', async () => {
-    const c = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 1, deferUntil: at('2026-12-10T09:00:00Z') }));
+    const c = await control(() => ok({ id: ITEM, status: 'deferred', final: false, attempt: 0, deferrals: 1, deferUntil: at('2026-12-10T09:00:00Z') }));
     const [out] = await run('deferQueueItem', c, newClientKey(), { ...held, deferUntil: '2026-12-10T10:00:00+01:00' });
     const protocol = await loadControlProtocol();
     expect(c.seen[0].path).toBe(`/v1/items/${ITEM}/defer`);
@@ -516,17 +516,17 @@ describe('Extend Queue Item Lock and Defer Queue Item', () => {
     const protocol = await loadControlProtocol();
     expect(MAX_DEFERRALS_FIELD).toBe(protocol.queue.limits.maxDeferrals);
     // Below the limit: deferred.
-    const deferred = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 4, deferUntil: at('2026-12-10T09:00:00Z') }));
+    const deferred = await control(() => ok({ id: ITEM, status: 'deferred', final: false, attempt: 0, deferrals: 4, deferUntil: at('2026-12-10T09:00:00Z') }));
     const [first] = await run('deferQueueItem', deferred, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: 30 });
     expect(protocol.queue.parseDefer(deferred.seen[0].text)).toEqual({ lockToken: TOKEN, until: '2026-12-10T09:00:00.000Z', maxDeferrals: 30 });
-    expect(first[0].json).toEqual({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 4, deferUntil: at('2026-12-10T09:00:00Z') });
+    expect(first[0].json).toEqual({ id: ITEM, status: 'deferred', final: false, attempt: 0, deferrals: 4, deferUntil: at('2026-12-10T09:00:00Z') });
     // At the limit: RPA Queue put it in review, and the output says so; nothing fails.
-    const review = await control(() => ok({ id: ITEM, status: 'review', attempt: 0, deferrals: 30 }));
+    const review = await control(() => ok({ id: ITEM, status: 'review', final: true, attempt: 0, deferrals: 30 }));
     const [second] = await run('deferQueueItem', review, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: 30 });
-    expect(second[0].json).toEqual({ id: ITEM, status: 'review', attempt: 0, deferrals: 30 });
+    expect(second[0].json).toEqual({ id: ITEM, status: 'review', final: true, attempt: 0, deferrals: 30 });
     // 0 or empty: never, and no field is sent.
     for (const never of [0, '']) {
-      const c = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 31, deferUntil: at('2026-12-10T09:00:00Z') }));
+      const c = await control(() => ok({ id: ITEM, status: 'deferred', final: false, attempt: 0, deferrals: 31, deferUntil: at('2026-12-10T09:00:00Z') }));
       await run('deferQueueItem', c, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: never });
       expect(JSON.parse(c.seen[0].text)).not.toHaveProperty('maxDeferrals');
     }
