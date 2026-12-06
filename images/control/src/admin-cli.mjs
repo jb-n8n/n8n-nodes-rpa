@@ -4,7 +4,10 @@
 // 127.0.0.1:8081) and reads the admin key from ADMIN_KEY_FILE, the service's own settings (role.mjs: their prefix): nothing secret
 // is typed, and a key or token on the command line is refused. A token or client key is printed once, on stdout. While
 // the admin key is changed the file holds two keys: the command sends the first, and the second when the first is
-// refused as unauthorized (the replica that leads may not have been restarted with the new file yet).
+// refused as unauthorized (the replica that leads may not have been restarted with the new file yet). When the admin
+// listener serves TLS (the TLS_CERT_FILE setting is set and ADMIN_LISTEN is not loopback-only, as in the Helm chart's
+// pods) the command asks over HTTPS at the same address, trusting that certificate file alone and checking the first
+// host of PUBLIC_HOSTS (tls-client.mjs); without a first public host it refuses before it sends anything.
 //   token --pool <pool> [--uses <1-500>] [--hours <1-168>]
 //   token list | token revoke <id>
 //   machines
@@ -36,6 +39,7 @@ import { matchesFormat } from '../protocol/messages.mjs';
 import { adminKeyTexts, ConfigError, loadAdminCliConfig } from './config.mjs';
 import { PRODUCT, ROLES, setting } from './role.mjs';
 import { FEEDS_FORMS, parseFeeds, parseLimit, TARGET_TEXTS } from './targets.mjs';
+import { pinnedFetch, pinnedTlsOptions } from './tls-client.mjs';
 
 export const USAGE = `usage: entrypoint.sh control <command> [--json]
   token --pool <pool> [--uses <1-500>] [--hours <1-168>]   make an enrollment token (shown once)
@@ -90,10 +94,13 @@ const TIMEOUT_MS = 30_000;
 
 class UsageError extends Error {}
 
-/** The admin listener's URL as seen from inside the container: a wildcard address is reached on the loopback. */
-export function adminOrigin({ host, port }) {
+/**
+ * The admin listener's URL as seen from inside the container: a wildcard address is reached on the loopback; https://
+ * when it serves TLS.
+ */
+export function adminOrigin({ host, port }, { tls = false } = {}) {
   const h = host === undefined || host === '' || host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
-  return `http://${isIP(h) === 6 ? `[${h}]` : h}:${port}`;
+  return `${tls ? 'https' : 'http'}://${isIP(h) === 6 ? `[${h}]` : h}:${port}`;
 }
 
 function parse(argv) {
@@ -447,7 +454,7 @@ function text(method, path, json) {
  * @param {{ env?: Record<string, string | undefined>, readFile?: (path: string) => string, out?: (s: string) => void,
  *   err?: (s: string) => void, fetchImpl?: typeof fetch }} [options]
  */
-export async function runAdminCli(argv, { env = process.env, readFile, out = (s) => process.stdout.write(`${s}\n`), err = (s) => process.stderr.write(`${s}\n`), fetchImpl = fetch } = {}) {
+export async function runAdminCli(argv, { env = process.env, readFile, out = (s) => process.stdout.write(`${s}\n`), err = (s) => process.stderr.write(`${s}\n`), fetchImpl } = {}) {
   let parsed;
   let req;
   try {
@@ -464,6 +471,8 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
   }
   let origin;
   let keys;
+  let send = fetchImpl ?? fetch;
+  let tls = false;
   try {
     const config = loadAdminCliConfig(env, readFile ? { readFile } : {});
     keys = adminKeyTexts(env, readFile ? { readFile } : {});
@@ -476,7 +485,17 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
       err(`the admin key expired on ${config.adminKey.expiresAt}: set ${setting('ADMIN_KEY_EXPIRES')} to a future time and start ${PRODUCT} again with the new value`);
       return EXIT.refused;
     }
-    origin = adminOrigin(config.admin);
+    tls = config.tls !== undefined;
+    origin = adminOrigin(config.admin, { tls });
+    if (tls) {
+      try {
+        // The stand-in fetch of the tests, when given, takes the request as it is.
+        send = fetchImpl ?? pinnedFetch(pinnedTlsOptions(config.tls.cert, config.tls.name));
+      } catch (e) {
+        err(`${setting('TLS_CERT_FILE')} holds no certificate the command can trust (${typeof e?.code === 'string' ? e.code : 'error'})`);
+        return EXIT.refused;
+      }
+    }
   } catch (e) {
     err(e instanceof ConfigError ? e.message : 'cannot read the settings');
     return EXIT.refused;
@@ -488,7 +507,7 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
     // The keys of the file in its order; the next one only when the one before was refused as unauthorized (a refused
     // request changes nothing, so trying again cannot do anything twice).
     for (const key of keys) {
-      res = await fetchImpl(`${origin}${path}`, {
+      res = await send(`${origin}${path}`, {
         method,
         redirect: 'manual',
         signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -498,8 +517,13 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
       answer = await res.json().catch(() => undefined);
       if (res.status !== 401) break;
     }
-  } catch {
-    err(`${PRODUCT}'s admin listener does not answer at ${origin}.`);
+  } catch (e) {
+    // Over TLS the error's code says what failed (a certificate that is not the one of TLS_CERT_FILE, or not for the
+    // first public host); never the certificate itself.
+    const code = typeof e?.code === 'string' ? e.code : undefined;
+    err(tls
+      ? `${PRODUCT}'s admin listener does not answer at ${origin} over TLS checked against ${setting('TLS_CERT_FILE')} and the first host of ${setting('PUBLIC_HOSTS')}${code ? ` (${code})` : ''}.`
+      : `${PRODUCT}'s admin listener does not answer at ${origin}.`);
     return EXIT.refused;
   }
   // With two replicas a command works in either: the replica that does not lead passes it on to the one that leads.

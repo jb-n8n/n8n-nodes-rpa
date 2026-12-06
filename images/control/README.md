@@ -81,7 +81,9 @@ step first, see below) and opens two listeners:
   itself when `RPA_CONTROL_TLS_CERT_FILE` and `RPA_CONTROL_TLS_KEY_FILE` are set (see [TLS and the one address](#tls-and-the-one-address)), and
   plain HTTP for a TLS proxy or load balancer in front otherwise, and
 - the **admin listener** (console, admin API and `/metrics`), on another port. It listens on `127.0.0.1` unless
-  `RPA_CONTROL_ADMIN_LISTEN` names another address. Every path there needs a credential: the admin key, a console
+  `RPA_CONTROL_ADMIN_LISTEN` names another address. With the two TLS files set and an address that is not the
+  loopback, it serves HTTPS with the same certificate ([TLS on the admin listener](#tls-on-the-admin-listener)).
+  Every path there needs a credential: the admin key, a console
   session, the metrics token or the health token. The labels of `/metrics` carry queue and pool names. When you open it to the network (to scrape metrics, or for the console), your network rules must keep n8n,
   its workers and everything else that is not an administrator or the metrics scraper off that port: n8n runs user
   code (Code nodes) and shares the network with the service.
@@ -129,7 +131,9 @@ healthcheck.mjs: no health token yet (the service writes it at start): the file 
 A file that holds no health token, and a token that the running service refuses (`401`), also exit `1` with one line
 on stderr that names the setting. Over HTTPS (when `RPA_CONTROL_TLS_CERT_FILE` is set) it validates the certificate.
 The file is its only trust anchor (no CA has to be in a trust store), and the name is checked against the first of
-`RPA_CONTROL_PUBLIC_HOSTS`. So the token goes to no other server.
+`RPA_CONTROL_PUBLIC_HOSTS`. So the token goes to no other server. Without a first public host, or with a certificate
+file it cannot read, it exits `1` at once with one line that names the setting. With `--admin-listener` it asks the
+admin listener in the same way: over HTTPS when that listener serves TLS, plain HTTP when it is on the loopback.
 
 **On Kubernetes**, the liveness and readiness probes run the health command (`exec`), on the service listener or,
 with `--admin-listener`, on the admin listener. An HTTP probe of the kubelet sends no token and gets `401`. A load
@@ -139,7 +143,8 @@ the process answers.
 **Scraping `/metrics`.** Set `RPA_CONTROL_METRICS_TOKEN_FILE` to a file that holds a metrics token, and give the
 scraper the same token as a bearer token ([Metrics](#metrics)). Set `RPA_CONTROL_ADMIN_LISTEN` to the pod's address
 (`$(POD_IP):8081` from the downward API, or `8081` for every address). Add a NetworkPolicy that admits only the
-metrics scraper to that port.
+metrics scraper to that port. With the TLS files set the admin listener then serves HTTPS, and the scraper checks the
+certificate ([TLS on the admin listener](#tls-on-the-admin-listener)).
 
 A setting that is missing or wrong, a database that does not answer, or a schema that does not match the build stops
 the service at start with one log line and exit code 1.
@@ -207,7 +212,7 @@ wait for approval.
 | `RPA_CONTROL_TLS_KEY_FILE` | A file holding that certificate's private key in PEM, unencrypted: a secret file like the others. Set both or neither. | none |
 | `RPA_CONTROL_TLS_POST_QUANTUM` | `prefer` or `require` ([Post-quantum key exchange](#post-quantum-key-exchange)). `prefer`: Node's own key exchange groups, the hybrid post-quantum `X25519MLKEM768` first when the client has it, a classical group otherwise. `require`: the service listener accepts only TLS 1.3 with a hybrid ML-KEM key exchange (`X25519MLKEM768`, `SecP256r1MLKEM768` or `SecP384r1MLKEM1024`) and refuses every other client. `require` needs the two TLS files above. | `prefer` |
 | `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` | Connections the service listener holds at most, 64 to 65536. Machines take at most three quarters of them, and the last 64 are kept for short requests (Request limits, under [Running the service](#running-the-service)). Size it as the larger of machines / 0.75 and machines + 2 x runs at once + connects and claims waiting + 64. | `8192` |
-| `RPA_CONTROL_ADMIN_LISTEN` | `[host:]port` of the admin listener; must be another port. A port alone means every address. | `127.0.0.1:8081` |
+| `RPA_CONTROL_ADMIN_LISTEN` | `[host:]port` of the admin listener; must be another port. A port alone means every address. With the two TLS files and an address that is not the loopback, the admin listener serves HTTPS ([TLS on the admin listener](#tls-on-the-admin-listener)). | `127.0.0.1:8081` |
 | `RPA_CONTROL_TRUSTED_PROXIES` | Addresses or CIDR ranges of the proxies in front of the service. When a connection comes from one, the per-address limits count the client address it reports in `X-Forwarded-For` (the nearest one no trusted proxy added); otherwise they count the connection's address. IPv6 addresses count by their /64. Refused: an IPv4 range wider than /8, an IPv6 range wider than /16, an IPv4-mapped IPv6 address or range (`::ffff:…`: write the IPv4 form), and an IPv6 range that holds the IPv4-mapped addresses (such as `::/16`, which would match every IPv4 client). | none |
 | `RPA_CONTROL_REQUIRE_POLICY` | `1`: refuse a worker that sends no policy hash (`X-RPA-Policy-Hash`). Only presence is checked: the hash is declared by the worker, not verified. | `0` |
 | `RPA_CONTROL_APPROVE_NEW_MACHINES` | `1`: a newly enrolled machine, and a machine that moves to a new key, is `pending` until an admin approves it. With `0` a machine with a valid token joins at once (every enrollment is still an audit event with an alert). | `0` |
@@ -267,8 +272,9 @@ TLS is served one of two ways:
 - **By RPA Control itself**: set `RPA_CONTROL_TLS_CERT_FILE` and `RPA_CONTROL_TLS_KEY_FILE`. The service listener then
   serves HTTPS and WSS (TLS 1.2 or later, Node's default cipher suites and key exchange groups, which put the hybrid
   post-quantum `X25519MLKEM768` first; with `RPA_CONTROL_TLS_POST_QUANTUM=require`, TLS 1.3 with a hybrid ML-KEM group
-  only; a handshake that has not finished within 10 s is dropped). The admin listener stays plain HTTP on its own port. The files are read once, at start: restart RPA Control
-  after renewing the certificate. Once the certificate has expired the container shows unhealthy, because the image's
+  only; a handshake that has not finished within 10 s is dropped). The admin listener serves HTTPS with the same files
+  when it is not on the loopback ([TLS on the admin listener](#tls-on-the-admin-listener)). The files are read once,
+  at start: restart RPA Control after renewing the certificate. Once the certificate has expired the container shows unhealthy, because the image's
   health check validates it (and so do the machines and n8n). Start fails with one line when one of the two is set without the other, a file
   cannot be read or holds no PEM certificate or key, the key is encrypted, or the key is not the first certificate's.
   A host of `RPA_CONTROL_PUBLIC_HOSTS` the certificate does not name is logged at error level at start (machines and n8n
@@ -278,6 +284,33 @@ TLS is served one of two ways:
 - **By a TLS proxy or load balancer in front**: leave both unset; the service listener serves plain HTTP to the proxy,
   and `RPA_CONTROL_PUBLIC_HOSTS` is the proxy's host and port, not the listener's. List the proxy's own addresses in
   `RPA_CONTROL_TRUSTED_PROXIES`. Keep the plain listener on a network only the proxy reaches.
+
+### TLS on the admin listener
+
+The admin listener carries the admin key, the console's session cookie and the metrics token. So when RPA Control has
+a certificate (`RPA_CONTROL_TLS_CERT_FILE` and `RPA_CONTROL_TLS_KEY_FILE`) and `RPA_CONTROL_ADMIN_LISTEN` is not on the
+loopback, the admin listener serves HTTPS with the same certificate and key. The loopback is `127.0.0.0/8`, `::1` and
+`localhost`. A port alone (every address), `0.0.0.0`, any other address and any other host name are not. On the
+loopback it stays plain HTTP: nothing there crosses a network. No setting turns this on or off, and the start line
+says which it is (`adminTls`). Without the two TLS files (TLS ends at a proxy in front) the admin listener is plain
+HTTP on every address, and what it carries crosses the network between the proxy and RPA Control in clear
+([Security](../../docs/reference/security.md#what-crosses-a-network-in-clear)).
+
+The admin listener always uses the default TLS options: TLS 1.2 or later and Node's own key exchange groups.
+`RPA_CONTROL_TLS_POST_QUANTUM=require` holds for the service listener only, so that a metrics scraper, an ingress
+controller and the health command connect in every mode.
+
+The clients inside the container connect to the address they always used and check the certificate the same way.
+The file of `RPA_CONTROL_TLS_CERT_FILE` is their only trust anchor, and the name is checked against the first host of
+`RPA_CONTROL_PUBLIC_HOSTS`, not the address they connect to (the certificates `init` makes name host names only, never
+an IP address). Without a first public host they refuse before they connect. These clients are the health command with
+`--admin-listener`, the `control` commands, and the hop from a replica that does not lead to the leader
+([Two replicas](#two-replicas)). A client outside the container, such as a metrics scraper or an ingress controller,
+must trust the certificate's CA and check that same name. `npx n8n-nodes-rpa control` takes `--ca-file` and
+`--tls-name` for this when it goes through a port forward to `127.0.0.1`.
+
+A plain HTTP request to an admin listener that serves TLS gets no HTTP answer: the TLS handshake fails and the
+connection ends.
 
 ### Post-quantum key exchange
 
@@ -304,11 +337,12 @@ What `require` means for each client of the service listener:
   `rpa status` on the machine says whether they are on). Every other Windows machine is refused, Windows Server 2019 (which has no TLS 1.3)
   included.
 - **The image's health check** is a Node client of the image's own Node: it passes. With the one argument
-  `--admin-listener` it asks the same `/healthz` on the admin listener (`RPA_CONTROL_ADMIN_LISTEN`), plain HTTP, and
-  uses no TLS at all; the Docker health check runs it without the argument, on the service listener.
+  `--admin-listener` it asks the same `/healthz` on the admin listener (`RPA_CONTROL_ADMIN_LISTEN`), which keeps the
+  default TLS options under `require` (HTTPS when it is not on the loopback, plain HTTP on it). The Docker health
+  check runs it without the argument, on the service listener.
 - **Kubernetes probes** over HTTPS come from the kubelet, a client of your cluster's, which may offer no hybrid group.
-  The Helm chart's value `control.tls.postQuantum: require` sets this setting and makes the probes run the image's
-  health check with `--admin-listener` in place of the kubelet's HTTPS request
+  The Helm chart's probes always run the image's health check in place of the kubelet's HTTPS request, on the
+  service listener, so `control.tls.postQuantum: require` (which sets this setting) leaves them working
   ([RPA Control on Kubernetes](../../docs/install/rpa-control-kubernetes.md#tls-in-the-pod)).
 - **The AWS network load balancer's HTTPS health check** (Terraform module `aws-ecs-control`, `type = "network"`) is a
   client of AWS's. We have not tested whether it offers a hybrid group; if it does not, every task fails the check and
@@ -740,8 +774,10 @@ changed without a moment where one replica refuses what the other accepts:
 and the second only when the first is refused as unauthorized.
 
 Two command lines use it. Inside the image, next to the service, `entrypoint.sh control <command>` reads the
-service's own settings: the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, on the loopback) and the admin key file, and
-no other (the service checks the rest when it starts). In the Compose stack, where the admin listener is on the container's loopback only:
+service's own settings: the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, reached on the loopback when it is on every
+address), the admin key file, and when the admin listener serves TLS the certificate file and the first public host
+([TLS on the admin listener](#tls-on-the-admin-listener)). It reads no other (the service checks the rest when it
+starts). In the Compose stack, where the admin listener is on the container's loopback only:
 
 ```sh
 docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool finance
@@ -767,7 +803,9 @@ docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control item resolve 
 ```
 
 From another computer that reaches the admin listener (a tunnel or `kubectl port-forward`), `npx n8n-nodes-rpa control`
-does the same with `--admin-url` and the admin key in a file or on standard input.
+does the same with `--admin-url` and the admin key in a file or on standard input. When the admin listener serves TLS,
+give it `--admin-url https://127.0.0.1:8081`, the CA in `--ca-file` and the certificate's name (the first public host)
+in `--tls-name`.
 
 Make an admin key once, into a file only the service can read:
 
@@ -847,7 +885,9 @@ vanished). `src/leader.mjs` has the details.
   on its own admin port, never a loopback or link-local one. The hop is encrypted and authenticated (AES-256-GCM) under
   a key the replicas share through the database (made once by a leader, never logged), so the caller's admin key or
   console cookie, the request and the answer (which may hold a key or token made just now) do not cross the network in
-  the clear between the replicas, and an address in the row that is not a replica learns nothing. The leader checks the
+  the clear between the replicas, and an address in the row that is not a replica learns nothing. When the admin
+  listener serves TLS ([TLS on the admin listener](#tls-on-the-admin-listener)) the hop is HTTPS as well, checked
+  against the certificate file and the first public host, with the same envelope inside. The leader checks the
   caller's admin key as for a direct request, and counts and records the caller's address. It refuses, and runs
   nothing for, an envelope that is not valid, was seen before, is for another leader's term, or whose time is more
   than 30 s off its own clock; it logs a warning (with the reason only, at most once a minute) to check that the

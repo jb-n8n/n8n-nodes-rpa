@@ -33,8 +33,13 @@
 // at: ms since 1970 }; answer { s: status, h: headers, b: body (base64) }. Associated data = version, direction, the
 // leader's holder and epoch, one per line; the answer's also the request's nonce (hex).
 //
-// The leader runs the inner request on its own admin listener without a network: an in-memory connection handed to its
-// HTTP server (server.emit('connection')), so the handlers get a real request and answer. The caller's address is tied
+// When the admin listener serves TLS (tls-client.mjs adminServesTls: the service has a certificate and the admin
+// listener is not loopback-only, which it never is when there is a hop), the hop is HTTPS as well: the replica that
+// does not lead trusts its certificate file alone and checks the name against the first public host (tls-client.mjs),
+// over a connection of its own, and follows no redirect. The envelope is the same inside it.
+//
+// The leader runs the inner request on its own admin listener without a network: an in-memory connection handed to the
+// listener's handlers (http.mjs acceptInner, never a TLS handshake), so the handlers get a real request and answer. The caller's address is tied
 // to that connection object and nothing else; no header can set it, and no request from outside reaches that
 // connection. A request that reaches a replica that does not lead on HOP_PATH is answered 503 not_leader, never passed
 // on again.
@@ -57,6 +62,7 @@
 // Cache-Control: no-store (as every answer of RPA Control has it), and the body.
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { duplexPair } from 'node:stream';
@@ -249,20 +255,25 @@ function exchange(options, body, { timeoutMs, maxBytes, request }) {
  * @param {{ pool: { query: Function }, writes: { query: Function }, log: any,
  *   leader: { holder: string | null, readonly epoch: number | null }, maxBodyBytes: number, now?: () => number,
  *   timeoutMs?: number, times?: typeof LEASE, request?: typeof httpRequest, acceptTarget?: (target: { host: string, port: number }, ownPort: number) => boolean,
- *   role?: typeof IMAGE_ROLE, gate?: (req: any, res: any, ctx: any) => boolean }} options role: the service's (config.role), whose name its messages give (the image's unless given);
+ *   role?: typeof IMAGE_ROLE, gate?: (req: any, res: any, ctx: any) => boolean, tls?: ReturnType<typeof import('./tls-client.mjs').pinnedTlsOptions> }} options
+ *   role: the service's (config.role), whose name its messages give (the image's unless given);
+ *   tls: the hop's TLS options when the admin listener serves TLS (server.mjs), plain HTTP without;
  *   gate: the check of a request before it is passed on (server.mjs): true when it has answered the request itself;
  *   pool: reads (the leader row, the key); writes: the leader's checked writes (leader.fenced), for making the key;
  *   leader: this replica's name and the epoch it leads under; maxBodyBytes: the admin API's body limit; now: the wall
  *   clock of the envelopes (tests move it); acceptTarget: targetAllowed (tests on one host allow the loopback)
  */
 export function createAdminForwarding({
-  pool, writes, log, leader, maxBodyBytes, now = Date.now, timeoutMs = FORWARD.timeoutMs, times = LEASE, request = httpRequest, acceptTarget = targetAllowed,
-  role = IMAGE_ROLE, gate,
+  pool, writes, log, leader, maxBodyBytes, now = Date.now, timeoutMs = FORWARD.timeoutMs, times = LEASE, request, acceptTarget = targetAllowed,
+  role = IMAGE_ROLE, gate, tls,
 }) {
   const texts = httpMessages(role);
+  /** The hop's client: HTTPS with the pinned options when the admin listener serves TLS. */
+  const hopRequest = request ?? (tls ? httpsRequest : httpRequest);
   /** The keys, once read (the shared key never changes). */
   let keys;
-  /** The admin listener's server (attach) and its port. */
+  /** The admin listener (attach): its server's port, and its handlers for inner requests. */
+  let listener;
   let server;
   /** In-memory connections of inner requests -> the caller's address. */
   const inner = new WeakMap();
@@ -341,9 +352,9 @@ export function createAdminForwarding({
     let got;
     try {
       got = await exchange(
-        { host: target.host, port: target.port, method: 'POST', path: HOP_PATH, headers: { host: hostPort(target.host, target.port), 'content-type': 'application/octet-stream', 'content-length': String(sent.bytes.length) } },
+        { ...tls, host: target.host, port: target.port, method: 'POST', path: HOP_PATH, headers: { host: hostPort(target.host, target.port), 'content-type': 'application/octet-stream', 'content-length': String(sent.bytes.length) } },
         sent.bytes,
-        { timeoutMs, maxBytes: Math.ceil(FORWARD.maxAnswerBytes * 1.4), request },
+        { timeoutMs, maxBytes: Math.ceil(FORWARD.maxAnswerBytes * 1.4), request: hopRequest },
       );
     } catch (err) {
       warn('unanswered', 'the replica that leads did not answer an admin request passed on to it', { error: { code: err?.code ?? err?.name } });
@@ -375,11 +386,11 @@ export function createAdminForwarding({
     return undefined;
   }
 
-  /** Runs an inner request on this listener over an in-memory connection; resolves to its answer. */
+  /** Runs an inner request on this listener over an in-memory connection (no TLS handshake); resolves to its answer. */
   function runInner({ m, t, h, b, a }) {
     const [mine, theirs] = duplexPair();
     inner.set(theirs, a);
-    server.emit('connection', theirs);
+    listener.acceptInner(theirs);
     const body = Buffer.from(b, 'base64');
     return exchange(
       { method: m, path: t, headers: { ...h, host: 'replica', 'content-length': String(body.length) }, createConnection: () => mine },
@@ -461,6 +472,7 @@ export function createAdminForwarding({
   return {
     /** Registers HOP_PATH on the admin listener and keeps its server (for inner requests and its own port). */
     attach(admin) {
+      listener = admin;
       server = admin.server;
       admin.route('POST', HOP_PATH, hopRoute);
     },
