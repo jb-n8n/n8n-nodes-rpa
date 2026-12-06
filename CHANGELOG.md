@@ -245,6 +245,21 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   - **Credential tests in n8n.** The RPA Control and RPA Queue credentials test with one request that carries the
     key. Windows machines take a `401` from `/healthz` with the service's error body as proof that RPA Control
     answers at the address.
+- **The admin listener of RPA Control and RPA Queue serves TLS** when the service has a certificate
+  (`RPA_CONTROL_TLS_CERT_FILE`, `RPA_QUEUE_TLS_CERT_FILE`) and the admin listener is not on loopback. There is no
+  setting for it. The admin key, the console session and the metrics token then cross the network encrypted, as the
+  client keys on the service listener do. A service without a certificate (behind a proxy or load balancer that ends
+  TLS) is unchanged, and [what crosses a network in clear](docs/reference/security.md#what-crosses-a-network-in-clear)
+  lists what that means.
+  - **In the container** the health command, the `control` commands and a replica that passes a request on to the
+    leader trust the certificate file and nothing else, and check the certificate against the first name in
+    `RPA_CONTROL_PUBLIC_HOSTS` or `RPA_QUEUE_PUBLIC_HOSTS`.
+  - **Chart.** The ServiceMonitors scrape over HTTPS and check the certificate's name. With a private CA, give the CA
+    in a ConfigMap: `control.serviceMonitor.caConfigMap` and `queue.serviceMonitor.caConfigMap` (`name`, `key`), or
+    `service_monitor.ca_config_map` in the `k8s-browser` module. A monitor never names the Secret that holds the key.
+    An Ingress for the console needs an HTTPS backend ([the console](docs/install/rpa-control-console.md)).
+  - **From your computer.** `npx n8n-nodes-rpa control` takes `--ca-file` (a CA or the certificate the listener
+    serves) and `--tls-name` (the name in the certificate, for a port forward).
 - The work queue patterns (`queue-work-items`, `queue-work-items-browser`) set **Items at Once** to 100, its most, so
   the limit on runs at once you give the queue decides how many items run. Lower Items at Once only to keep one
   workflow below the limit. A workflow built from a pattern earlier keeps the value it has, and the RPA Queue Trigger
