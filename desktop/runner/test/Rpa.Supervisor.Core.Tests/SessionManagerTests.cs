@@ -25,8 +25,7 @@ public sealed class SessionManagerTests : IDisposable
     private string StateFile => Path.Combine(_dir, "supervisor-state.json");
 
     private SessionManager Manager(int idleSeconds = 15, int readySeconds = 45, string user = Bot) =>
-        new(_sessions, _host, _remoteDesktop, new SupervisorOptions(user, [new PortMap(8765, 18765)], ["127.0.0.1"], idleSeconds,
-            readySeconds, StateFile), _log, _time);
+        new(_sessions, _host, _remoteDesktop, new SupervisorOptions(user, 8765, idleSeconds, readySeconds, StateFile), _log, _time);
 
     private void WriteState(uint sessionId, DateTimeOffset logonTime) =>
         File.WriteAllText(StateFile, new JsonObject { ["sessionId"] = sessionId, ["logonTime"] = logonTime }.ToJsonString());
@@ -262,7 +261,7 @@ public sealed class SessionManagerTests : IDisposable
         var again = new FakeRdpHost(_sessions, _time, []) { AttemptDuration = TimeSpan.FromSeconds(10) };
         again.Outcomes.Enqueue(SessionFailure.Timeout);
         again.AlwaysFail = SessionFailure.HostExited;
-        var slow = new SessionManager(_sessions, again, _remoteDesktop, new SupervisorOptions(Bot, [], [], ReadySeconds: 45), _log, _time);
+        var slow = new SessionManager(_sessions, again, _remoteDesktop, new SupervisorOptions(Bot, 8765, ReadySeconds: 45), _log, _time);
         var started = _time.GetTimestamp();
         Assert.Equal(SessionFailure.HostExited, (await Fails(() => slow.EnsureAsync(CancellationToken.None))).Reason);
         Assert.Equal(5, again.Calls);
@@ -270,7 +269,7 @@ public sealed class SessionManagerTests : IDisposable
 
         // Attempts that fail at once are spaced out, not repeated in a tight loop.
         var fast = new FakeRdpHost(_sessions, _time, []) { AlwaysFail = SessionFailure.HostExited };
-        var quick = new SessionManager(_sessions, fast, _remoteDesktop, new SupervisorOptions(Bot, [], [], ReadySeconds: 45), _log, _time);
+        var quick = new SessionManager(_sessions, fast, _remoteDesktop, new SupervisorOptions(Bot, 8765, ReadySeconds: 45), _log, _time);
         var e = await Drive(Fails(() => quick.EnsureAsync(CancellationToken.None)));
         Assert.Equal(SessionFailure.HostExited, e.Reason);
         Assert.InRange(fast.Calls, 2, 24);

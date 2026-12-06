@@ -12,7 +12,8 @@ $script:SupervisorService = 'RPA Supervisor'
 $script:RemoteDesktopUsers = 'S-1-5-32-555'
 # Where Windows keeps whether Remote Desktop is on: fDenyTSConnections 0 is on.
 $script:TerminalServer = 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server'
-# How long the installer waits for the first sign-in through the RPA Supervisor, which creates the bot user's profile.
+# How long the installer waits for the first sign-in through the RPA Supervisor, which creates the bot user's profile
+# (RpaSupervisor.exe sign-in waits as long for the service's answer).
 $script:FirstSignInSeconds = 120
 # The one Start menu entry of the install, in the Start menu of all users.
 $script:ShortcutName = 'RPA Recorder.lnk'
@@ -29,8 +30,7 @@ $script:KnownSteps = @(
   'keep the automatic sign-in password for the supervisor',
   'turn off automatic sign-in', 'allow the bot user to sign in through Remote Desktop', 'turn on Remote Desktop',
   "store the bot user's password for the supervisor", 'sign the bot user out', 'register the supervisor service',
-  'point the firewall rules at the supervisor', 'point the firewall rule at the supervisor', 'add the Start menu shortcut',
-  'start tasks', 'enroll this machine with RPA Control')
+  'add the Start menu shortcut', 'start tasks', 'enroll this machine with RPA Control')
 
 # ---- connection address: begin (the same text in scripts\Show-RpaConnection.ps1 and RpaInstall.Machine.ps1; a test
 # compares the two) ----
@@ -178,19 +178,17 @@ function Test-RpaAdministrator {
 
 # Whether the installed runner of an unattended install only waits for the RPA Supervisor to sign its session out:
 # every runner process (-Runners, with SessionId) runs in the session the supervisor's state file (-State, its text)
-# names as its own, the runner listens behind the supervisor, and no connection is open to the runner's or the
-# browser's port there (runnerInnerPort, browserInnerPort of -Install; -Connections, with LocalPort and State; each
-# run, and each other connection through the supervisor, holds one). Whatever is missing or does not fit counts as a run: false.
+# names as its own, the runner listens at its port (runnerPort of -Install), and no connection to that port is open
+# (-Connections, with LocalPort and State; the RPA Supervisor holds one for each run). Whatever is missing or does not
+# fit counts as a run: false.
 function Test-RpaRunnerIdle([object[]]$Runners, $Install, [string]$State, [object[]]$Connections) {
   if (@($Runners).Count -eq 0 -or -not $Install) { return $false }
   try { $session = (ConvertFrom-Json $State).sessionId } catch { return $false }
   if ($null -eq $session) { return $false }
   foreach ($runner in $Runners) { if ([string]$runner.SessionId -ne [string]$session) { return $false } }
-  # The ports install.json names, which the supervisor passes connections to.
-  $ports = @([int]$Install.runnerInnerPort)
-  if ($Install.browser -eq $true) { $ports += [int]$Install.browserInnerPort }
-  if ($ports -contains 0 -or -not @($Connections | Where-Object { [string]$_.State -eq 'Listen' -and [int]$_.LocalPort -eq $ports[0] })) { return $false }
-  @($Connections | Where-Object { [string]$_.State -eq 'Established' -and $ports -contains [int]$_.LocalPort }).Count -eq 0
+  $port = [int]$Install.runnerPort
+  if ($port -eq 0 -or -not @($Connections | Where-Object { [string]$_.State -eq 'Listen' -and [int]$_.LocalPort -eq $port })) { return $false }
+  @($Connections | Where-Object { [string]$_.State -eq 'Established' -and [int]$_.LocalPort -eq $port }).Count -eq 0
 }
 
 # install.json as an object, or nothing when there is no install.
@@ -556,9 +554,6 @@ function Get-RpaMachineFacts {
   }
 
   $ports = @([int]$Parameters.RunnerPort, [int]$Parameters.BrowserPort)
-  # With -Unattended the runner and the browser listen behind the RPA Supervisor, at their port + 10000; also without a
-  # sign-in mode, which can make the install unattended.
-  if ($Parameters.Unattended -or (Test-RpaNoModeGiven $Parameters) -or ($install -and $install.mode -eq 'unattended' -and -not $Parameters.UnattendedGiven)) { $ports += @($ports | ForEach-Object { $_ + $script:InnerPortOffset } | Where-Object { $_ -le 65535 }) }
   foreach ($port in $ports) {
     $listener = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($listener) {
@@ -1145,37 +1140,6 @@ public static class RpaAccounts {
     StringBuilder path = new StringBuilder(260);
     int result = CreateProfile(sid, userName, path, (uint)path.Capacity);
     if (result != 0 && result != ProfileExists) Marshal.ThrowExceptionForHR(result);
-  }
-}
-'@
-}
-
-# The installer's one connection through the RPA Supervisor (RpaProbe), compiled on its own: a PowerShell window that
-# loaded the compiled helpers of an earlier installer has the other types already, without this one.
-function Add-RpaProbeType {
-  if ('RpaProbe' -as [type]) { return }
-  Add-Type -TypeDefinition @'
-using System;
-// The installer's one connection through the RPA Supervisor: to the runner's port on 127.0.0.1, a TLS handshake that
-// takes any certificate (the runner's is its own; nothing is sent after the handshake, and the connection is closed).
-// Null when it finished within the time, else why not.
-public static class RpaProbe {
-  public static string Handshake(int port, int milliseconds) {
-    System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
-    try {
-      using (System.Net.Sockets.TcpClient client = new System.Net.Sockets.TcpClient()) {
-        if (!client.ConnectAsync(System.Net.IPAddress.Loopback, port).Wait(milliseconds)) return "no connection within " + (milliseconds / 1000) + " s";
-        int left = (int)Math.Max(1, milliseconds - watch.ElapsedMilliseconds);
-        client.ReceiveTimeout = left;
-        client.SendTimeout = left;
-        using (System.Net.Security.SslStream tls = new System.Net.Security.SslStream(client.GetStream(), false, delegate { return true; })) {
-          tls.AuthenticateAsClient("localhost", null, System.Security.Authentication.SslProtocols.Tls12, false);
-        }
-        return null;
-      }
-    } catch (Exception e) {
-      return e.GetBaseException().Message.TrimEnd('.', ' ', '\r', '\n');
-    }
   }
 }
 '@
@@ -1923,10 +1887,9 @@ function Remove-RpaTasks {
 # and ranges, or the word any) and publicNetwork whether they also apply on Public networks; a run that makes no rule
 # keeps what an earlier run recorded, and records the word none when no run has made a rule (-NoFirewall).
 # mode is unattended for an install with -Unattended, else signedIn; with unattended the record also holds what the
-# RPA Supervisor reads (desktop/runner/src/Rpa.Supervisor.Core/InstallFile.cs): the idle time, the ports the runner and
-# the browser listen on behind it (their port + 10000, on 127.0.0.1), and the addresses it listens on, which are those
-# the runner and the browser listen on in the signed-in mode; without a browser there is no browser port. The user is
-# a local user's plain name there, or DOMAIN\name. signInChanges are the records of what -AutoSignIn and -Unattended changed;
+# RPA Supervisor reads (desktop/runner/src/Rpa.Supervisor.Core/InstallFile.cs): the idle time and the runner's port,
+# and no browser port (an unattended install has no browser). The user is a local user's plain name there, or
+# DOMAIN\name. signInChanges are the records of what -AutoSignIn and -Unattended changed;
 # -Leftovers is the list an earlier uninstall left of what it could not put back, or nothing. No password goes in.
 function New-RpaInstallRecord {
   param([string]$Version, [hashtable]$Account, [hashtable]$Parameters, [hashtable]$Plan, $Previous, $Leftovers)
@@ -1980,27 +1943,18 @@ function New-RpaInstallRecord {
   if ($Previous -and $Previous.address -is [string] -and $Previous.address) { $address = $Previous.address }
   if ($Plan.Address) { $address = [string]$Plan.Address }
   if ($address) { $record.address = $address }
+  # An unattended install has no browser: RPA Control carries runs to the runner only.
   if ($Plan.Unattended) {
     $record.mode = 'unattended'
     $record.idleSeconds = [int]$Plan.IdleSeconds
-    $record.runnerInnerPort = [int]$Parameters.RunnerPort + $script:InnerPortOffset
-    if ($Parameters.NoBrowser) { $record.browserPort = $null }
-    else { $record.browserInnerPort = [int]$Parameters.BrowserPort + $script:InnerPortOffset }
-    $record.listenAddresses = @('0.0.0.0')
+    $record.browserPort = $null
   }
   # A machine that dials out to RPA Control (the plan's Outbound): connection outbound, which the RPA Supervisor and the
-  # start scripts read. No firewall rule lets anything in, so the supervisor listens on 127.0.0.1 only; an upgrade of
-  # a machine rpa enroll switched keeps where its supervisor listens, as it keeps what its record lets in. An install
-  # that enrolls the machine (its last step) leaves connection out until then: RpaSupervisor.exe enroll sets it, so
-  # that the RPA Supervisor, which starts before that step, does not report a machine that is not enrolled yet. Such
-  # a machine runs unattended, so its runner and its supervisor listen on 127.0.0.1 all the same.
-  if ($Plan.Outbound) {
-    if (@($Plan.Steps) -notcontains 'enroll this machine with RPA Control') { $record.connection = 'outbound' }
-    if ($Plan.Unattended) {
-      $record.listenAddresses = @('127.0.0.1')
-      if ($Previous -and $Previous.listenAddresses) { $record.listenAddresses = @($Previous.listenAddresses) }
-    }
-  }
+  # start scripts read. An install that enrolls the machine (its last step) leaves connection out until then:
+  # RpaSupervisor.exe enroll sets it, so that the RPA Supervisor, which starts before that step, does not report a
+  # machine that is not enrolled yet. Such a machine runs unattended, so its runner listens on 127.0.0.1 all the same
+  # (start-runner.ps1).
+  if ($Plan.Outbound -and @($Plan.Steps) -notcontains 'enroll this machine with RPA Control') { $record.connection = 'outbound' }
   $record.signInChanges = $changes
   $record
 }
@@ -2182,33 +2136,40 @@ function Remove-RpaSupervisor {
   if ([Diagnostics.EventLog]::SourceExists($script:SupervisorService)) { Remove-EventLog -Source $script:SupervisorService }
 }
 
-# One connection to the runner's port on this machine, through the RPA Supervisor, which signs the bot user in for it.
-# The first sign-in of a user creates its profile and takes tens of seconds, which n8n's first run would otherwise
-# wait for. The wait ends at the runner's answer (a TLS handshake; nothing is sent after it) or after 120 s, and says
-# how long it took. Not answered is a warning with the supervisor's last failure, not a failed install: a later
-# connection can still work. The supervisor signs the bot user out again after the idle time.
-function Wait-RpaFirstSignIn([hashtable]$Run, [int]$Port) {
+# The first sign-in of the bot user, which creates its profile and takes tens of seconds that n8n's first run would
+# otherwise wait for. It goes through no connection: RpaSupervisor.exe sign-in raises the service's local signal, which
+# only SYSTEM and administrators may open, and the service answers it with one sign-in. The wait ends at that answer or
+# after 120 s, and says how long it took. A sign-in that did not finish is a warning with the supervisor's last
+# failure, not a failed install: the first run can still sign the bot user in. The supervisor signs the bot user out
+# again after the idle time.
+function Wait-RpaFirstSignIn([hashtable]$Run) {
   # Whatever fails here is said in a warning; it does not fail the install.
   try {
     Write-Host ('    waiting for the first sign-in of {0} through the RPA Supervisor (up to {1} s)' -f $Run.Account.Display, $script:FirstSignInSeconds)
     $watch = [Diagnostics.Stopwatch]::StartNew()
+    $exe = Join-Path (Join-Path $Run.Layout.InstallDir 'runner') 'RpaSupervisor.exe'
+    # The program waits up to 15 s for the service's signal, then up to 120 s for its answer.
     try {
-      Add-RpaProbeType
-      $problem = [RpaProbe]::Handshake($Port, $script:FirstSignInSeconds * 1000)
+      $result = Invoke-RpaSupervisorProgram $exe 'sign-in' @() ($script:FirstSignInSeconds + 30) 'the first sign-in of the bot user'
+      $problem = $null
+      if ($result.Code -ne 0) {
+        $problem = (([string]$result.Error).Trim(), ([string]$result.Output).Trim() | Where-Object { $_ }) -join ' '
+        if (-not $problem) { $problem = 'RpaSupervisor.exe sign-in ended with {0}' -f $result.Code }
+      }
     } catch { $problem = $_.Exception.GetBaseException().Message }
     $seconds = [int]$watch.Elapsed.TotalSeconds
     if (-not $problem) {
-      Write-Host ('    {0} was signed in, and the runner answered after {1} s' -f $Run.Account.Display, $seconds)
+      Write-Host ('    {0} was signed in after {1} s' -f $Run.Account.Display, $seconds)
       return
     }
-    $text = 'The runner did not answer through the RPA Supervisor within {0} s ({1}).' -f $seconds, $problem
+    $text = 'The first sign-in of {0} through the RPA Supervisor did not finish within {1} s ({2}).' -f $Run.Account.Display, $seconds, $problem.TrimEnd('.')
     try {
       $failure = (Get-Content -Raw -LiteralPath (Join-Path $Run.Layout.SupervisorDir 'supervisor-state.json') -ErrorAction Stop | ConvertFrom-Json).lastFailure
       if ($failure) { $text += " The supervisor's last failure: $failure" }
     } catch { }
-    Write-Warning ('{0} A later connection can still work; see Show-RpaConnection.ps1 and {1}.' -f $text, (Join-Path $Run.Layout.SupervisorDir 'supervisor.log'))
+    Write-Warning ('{0} The first run can still sign it in; see rpa status and {1}.' -f $text, (Join-Path $Run.Layout.SupervisorDir 'supervisor.log'))
   } catch {
-    Write-Warning ('The first sign-in through the RPA Supervisor could not be checked: {0} A later connection can still work; see Show-RpaConnection.ps1.' -f $_.Exception.GetBaseException().Message)
+    Write-Warning ('The first sign-in through the RPA Supervisor could not be checked: {0} The first run can still sign the bot user in; see rpa status.' -f $_.Exception.GetBaseException().Message)
   }
 }
 
@@ -2498,35 +2459,10 @@ function Remove-RpaMachineKey([string]$Name) {
   $key.Delete()
 }
 
-# Points a firewall rule of the installer at another program; nothing when the rule is not there. Who may connect
-# (the addresses and networks) stays as it is.
-function Set-RpaFirewallRuleProgram([string]$Name, [string]$Program) {
-  $rule = Get-NetFirewallRule -Name $Name -ErrorAction SilentlyContinue
-  if ($rule) { $rule | Get-NetFirewallApplicationFilter | Set-NetFirewallApplicationFilter -Program $Program }
-}
-
-# The program a firewall rule of the installer is for in the signed-in mode: the runner, or the browser's node.exe.
-function Get-RpaSignedInProgram([string]$Rule) {
-  $installDir = (Get-RpaLayout).InstallDir
-  if ($Rule -eq $script:BrowserRule) { return Join-Path (Join-Path $installDir 'browser') 'node.exe' }
-  Join-Path (Join-Path $installDir 'runner') 'RpaRunner.exe'
-}
-
-# The rules for the runner's port and the browser's let connections in to the RPA Supervisor, which listens on both.
-function Set-RpaSupervisorFirewall([hashtable]$Run, [bool]$Browser) {
-  $exe = Join-Path (Join-Path $Run.Layout.InstallDir 'runner') 'RpaSupervisor.exe'
-  $rules = @($script:RunnerRule)
-  if ($Browser) { $rules += $script:BrowserRule }
-  foreach ($rule in $rules) {
-    Add-RpaSignInChange $Run ([ordered]@{ kind = 'firewall'; key = $rule; name = '' })
-    Set-RpaFirewallRuleProgram $rule $exe
-  }
-}
-
 # Whether a record in install.json is one of what -Unattended changed.
 function Test-RpaUnattendedChange($Change) {
   switch ([string]$Change.kind) {
-    { 'group', 'service', 'firewall' -contains $_ } { return $true }
+    { 'group', 'service' -contains $_ } { return $true }
     'secret' { return [string]$Change.key -eq $script:SupervisorSecret }
     'registry' { return [string]$Change.key -eq $script:TerminalServer -and [string]$Change.name -eq 'fDenyTSConnections' }
   }
@@ -2534,8 +2470,8 @@ function Test-RpaUnattendedChange($Change) {
 }
 
 # The step 'put back what -Unattended changed', for an install with -Unattended:$false over one with -Unattended: puts
-# back what install.json records of -Unattended (the firewall rules, the service, the stored password, Remote Desktop,
-# the group membership), the last first, and keeps in install.json only the records of what it could not put back. Those
+# back what install.json records of -Unattended (the service, the stored password, Remote Desktop, the group
+# membership), the last first, and keeps in install.json only the records of what it could not put back. Those
 # fail the step, so that the next run or Uninstall-Rpa.ps1 tries them again.
 function Undo-RpaUnattended([hashtable]$Run) {
   $changes = @($Run.Install.signInChanges | Where-Object { $_ -and (Test-RpaUnattendedChange $_) })
@@ -2548,9 +2484,9 @@ function Undo-RpaUnattended([hashtable]$Run) {
   if ($failed.Count -gt 0) { throw ('Could not put back: {0}' -f (@($failed | ForEach-Object { $_.Text }) -join '; ')) }
 }
 
-# On a failed upgrade: install.json's mode, the RPA Supervisor's fields and the browser port go back to what the
-# record before this run said (an older record without a mode was signed in), so that the start scripts do not move
-# the runner and the browser behind a supervisor that the undo removed.
+# On a failed upgrade: install.json's mode, the idle time and the browser port go back to what the record before this
+# run said (an older record without a mode was signed in), so that the start scripts start the runner and the browser
+# as that mode does, without the supervisor that the undo removed.
 # Not when the mode is the same, and not when a run with -Unattended:$false over an unattended install failed after it
 # began to put back what -Unattended changed: what the supervisor needs may be gone by then.
 function Restore-RpaModeBefore([hashtable]$Run) {
@@ -2559,7 +2495,7 @@ function Restore-RpaModeBefore([hashtable]$Run) {
   $had = [string]$before.mode
   if (-not $had) { $had = 'signedIn' }
   if ([string]$Run.Install.mode -eq $had -or ($had -eq 'unattended' -and $Run.UnattendedPutBack)) { return }
-  foreach ($field in 'browserPort', 'mode', 'idleSeconds', 'runnerInnerPort', 'browserInnerPort', 'listenAddresses') {
+  foreach ($field in 'browserPort', 'mode', 'idleSeconds') {
     $property = $before.PSObject.Properties[$field]
     if ($property) { $Run.Install[$field] = $property.Value }
     elseif ($field -eq 'mode') { $Run.Install[$field] = 'signedIn' }
@@ -2855,10 +2791,8 @@ function Invoke-RpaInstallPlan {
         }
         'register the supervisor service' {
           Register-RpaSupervisor $run
-          Wait-RpaFirstSignIn $run $runnerPort
+          Wait-RpaFirstSignIn $run
         }
-        'point the firewall rules at the supervisor' { Set-RpaSupervisorFirewall $run (-not $Parameters.NoBrowser) }
-        'point the firewall rule at the supervisor' { Set-RpaSupervisorFirewall $run (-not $Parameters.NoBrowser) }
         'add the Start menu shortcut' { Add-RpaStartMenuShortcut $run }
         'start tasks' { Start-RpaTasks }
         'enroll this machine with RPA Control' { Invoke-RpaEnrollment $run $Plan.ControlUrl $Parameters.EnrollmentToken $Plan.MachineName (Get-RpaProxyParameter $Parameters.Proxy) $Parameters.ProxyCredential $Parameters.ControlCa }

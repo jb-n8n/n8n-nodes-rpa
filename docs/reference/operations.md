@@ -247,6 +247,8 @@ Connection** **Direct**). Direct keeps working: move a workflow when its machine
 
 1. Enroll the machine ([install](../install/rpa-control.md#8-install-the-windows-machine)) and make a client key for its
    pool and the **RPA Control** credential ([steps 6 and 7](../install/rpa-control.md#6-make-a-client-key-for-n8n)).
+   A machine installed directly does not switch in place: remove RPA with `Uninstall-Rpa.ps1` and install it again
+   with `-ControlUrl` and an enrollment token, under the same computer name.
 2. Put an n8n API key in `N8N_API_KEY` (as the owner or an admin) and list what would change. The command only reads
    until you add `--apply`. `--machine` names, once for each RPA Desktop Runner credential, the machine it is:
 
