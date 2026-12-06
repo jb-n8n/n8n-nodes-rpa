@@ -468,6 +468,12 @@ async function scenario(sc) {
 async function setLimit(limit) {
   const out = await docker(['exec', ids.queue, '/opt/rpa-queue/entrypoint.sh', 'control', 'feeds', 'set', 'browser', '--limit', String(limit)], 60_000);
   log(`control feeds set browser --limit ${limit}: ${out.trim().split('\n').at(-1)}`);
+  // RPA Queue reuses one read of its numbers for a few seconds: the scenario starts when the metric shows the new limit.
+  for (let i = 0; i < 30; i += 1) {
+    if ((await feedsMetrics().catch(() => null))?.limit === limit) return;
+    await sleep(1_000);
+  }
+  throw new Error(`rpa_queue_feeds_limit did not read ${limit} within 30 s of the change`);
 }
 
 /** One bot alone, directly and through the queue: proves both paths and measures the bot by itself. */

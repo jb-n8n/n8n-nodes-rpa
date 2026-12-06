@@ -468,16 +468,64 @@ that add the items.
   Through the work queue with the limit 4, none failed and none was deferred in any of them. With the limit 10, 0 to 3
   items were deferred, and the burst took 153 to 229 seconds.
 
+### A pool of Windows machines at a fixed size
+
+The second job of the same workflow (`docker/test/load/scaling-load-pool.sh`) on commit `61ae3267`
+([run 47600975952](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47600975952)).
+
+- **The stack.** The same queue-mode stack with RPA Control, and RPA Queue with one queue that feeds the pool with the
+  limit 2.
+- **The machines.** 2 simulated machines (RPA Control's reference machine, run on the runner), enrolled with a token
+  like real ones. They stayed at 2. The bot was 10 approved and signed desktop steps of about a second each, run from
+  An Approved Bot through RPA Control (10.5 s alone, in Run Steps).
+- **The wait.** **Wait for a Free Machine** was 60 seconds for the runs started directly, to keep the test short (the
+  default is 300), and the 30 seconds of the pattern `queue-work-items` through the work queue.
+- **Machines off.** In the last two scenarios both machines were off before the burst and came back 60 seconds after
+  its first call, once without and once with RPA Queue following the pool's machines.
+- **What it checks.** Every job has an outcome, the pool never ran more than 2 bots at once, RPA Queue never had more
+  items in progress than its limit, and the jobs counted as done equal the bots the machines ran to the end, by the
+  machines' own count. With following on, no item was handed out and no attempt or deferral spent while the machines
+  were off.
+
+| Scenario | n8n workers | Jobs done | Jobs failed `busy` | n8n's queue, most waiting | Last execution waiting in n8n | n8n executions active, most | Runs waiting in RPA Control, most / longest wait | Items in progress, most | Deferrals | First call to last outcome | Wait for a worker slot, median / longest | Run Steps of the bots that ran, median / longest |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| P1. Directly, n8n at a fixed size | 2 | 60 | 0 | 50 | 278 s | 10 | 10 / 45 s | – | – | 333 s | 116.8 / 276.9 s | 55.2 / 55.4 s |
+| P2. Directly, n8n adds workers | 2 to 6 | 30 | 30 | 50 | 105 s | 30 | 30 / 60 s | – | – | 167 s | 42 / 104.6 s | 66.2 / 68.9 s |
+| P3. Work queue, limit 2, n8n at a fixed size | 2 | 60 | 0 | 50 | 4 s | 10 | 2 / 0.7 s | 2 | 0 | 335 s | 0 / 2.9 s | 10.9 / 11.0 s |
+| P4. Work queue, limit 2, n8n adds workers | 2 to 3 | 60 | 0 | 42 | 4 s | 10 | 2 / 0.8 s | 2 | 0 | 336 s | 0 / 2.8 s | 11.0 / 11.0 s |
+| P5. Work queue, limit 2, machines off for the first 60 s, pool followed | 2 | 60 | 0 | 39 | 5 s | 10 | 0 / – | 2 | 0 | 422 s | 0 / 0 s | 10.2 / 10.6 s |
+| P6. Work queue, limit 2, machines off for the first 60 s, pool not followed | 2 | 60 | 0 | 45 | 5 s | 10 | 2 / 29.1 s | 2 | 2 | 390 s | 0 / 3.5 s | 10.9 / 34.8 s |
+
+- **The wait for a machine has an order.** RPA Control keeps one line and gives a free machine to the run that waited
+  longest. With 10 runs in flight for 2 machines, each run waited up to 45 seconds inside its worker slot and none
+  failed. With 30 in flight the line was longer than the 60 seconds, and 30 of 60 jobs failed `busy`. The browser
+  service keeps no line, which is why some of its runs fail at a smaller overload.
+- **Started directly, the burst waits inside n8n.** 50 executions waited in n8n's queue, the last for 278 seconds.
+- **With a work queue and the limit at the machines, nothing waits.** At most 2 items were in progress, no run waited
+  more than a second for a machine, and all 60 jobs were done in 335 seconds, which is what 2 machines need for them.
+  The executions that add the items were gone from n8n's queue after 4 seconds, and with scaling on they added
+  one more worker.
+- **Machines off, pool followed.** Nothing was handed out for the first minute: no execution started, and no attempt
+  and no deferral was spent. The first item started within seconds of the machines coming back.
+- **Machines off, pool not followed.** Items were handed out to machines that were off. 2 runs waited their 30 seconds
+  and were refused, and their items were deferred and done later. The other runs in flight got a machine when it came
+  back.
+- **Following costs a little time per item.** RPA Queue learns that a machine is free at its next read of the pool, so
+  the next item starts a second or two later. After the machines were back, the followed burst took 362 seconds
+  where the plain one took 335, about 8% longer with bots of 10 seconds.
+
 ### What the scaling test does not cover
 
-A pool of Windows machines behind RPA Control. n8n's own autoscaler, or one of Kubernetes: the test's scaler is a
-stand-in. The default wait of 300 seconds, with which fewer runs fail `busy` and each holds its worker slot for longer.
+Real Windows machines: the pool's machines are simulated. n8n's own autoscaler, or one of Kubernetes: the test's scaler
+is a stand-in. The default wait of 300 seconds, with which fewer runs fail `busy` and each holds its worker slot for
+longer. Hosts of their own for each service, and a network between them: everything ran on one runner.
 More than one n8n version, bots of other lengths, and work that keeps arriving in place of one burst. The browser
 service adding replicas ([Browser service](#browser-service) and [Scaling](../guides/scaling.md#the-browser-service)).
 
 ### Run the scaling test
 
 Run the workflow `scaling-load` from the Actions tab. It also runs on a push to a branch `load/scaling**`.
-`docker/test/load/scaling-load.sh` runs it on a host with Docker, Node.js 22, curl and OpenSSL. `SCALE_JOBS` sets the
+`docker/test/load/scaling-load.sh` and `scaling-load-pool.sh` run the two halves on a host with Docker, Node.js 22,
+curl and OpenSSL. `SCALE_JOBS` sets the
 size of the burst and `SCALE_SCENARIOS` which scenarios run. It prints the table and writes it with a JSON file of
 every sample.

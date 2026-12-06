@@ -100,7 +100,7 @@ had 4 sessions and stayed at 4. n8n started with 2 workers of 5 executions each.
 - **More n8n workers made it worse.** With 6 workers, 30 runs were in flight for 4 sessions, and 10 of the 60
   jobs failed `busy`. Their work was kept nowhere.
 - **A freed session goes to the waiting run that asks next, not to the one that waited longest.** So a run can fail
-  `busy` while runs that started later get through. Started directly, the wait gives no order.
+  `busy` while runs that started later get through. The wait for a browser session has no order.
 - **A run that failed `busy` can look like a success in n8n.** With the node's error output on, n8n lists the execution
   as succeeded. Connect the error output to something that acts on it.
 - **Through a work queue with the limit at the sessions, every job was done and no run waited.** The burst took
@@ -111,7 +111,28 @@ had 4 sessions and stayed at 4. n8n started with 2 workers of 5 executions each.
   slot again, up to 60 seconds. A run that is refused `busy` there defers its item, so the work is kept and
   done later, but the burst takes longer (182 seconds here).
 
-The numbers are from one test on one machine. The whole table, and what the test does not cover, are in
+The same burst was sent to a pool of 2 Windows machines that stayed at 2. The machines were simulated, the bot took 10
+seconds, and **Wait for a Free Machine** was 60 seconds for the runs started directly.
+
+| How the burst was started | n8n workers | Jobs done | Jobs failed `busy` | Longest wait for a machine |
+| --- | --- | --- | --- | --- |
+| Directly, n8n at a fixed size | 2 | 60 | 0 | 45 s |
+| Directly, n8n adds workers | 2 to 6 | 30 | 30 | 60 s |
+| Work queue with the limit 2, n8n at a fixed size | 2 | 60 | 0 | under 1 s |
+| Work queue with the limit 2, n8n adds workers | 2 to 3 | 60 | 0 | under 1 s |
+
+- **RPA Control gives a free machine to the run that waited longest.** So with 2 workers every run got a machine, after
+  up to 45 seconds inside its worker slot. With 6 workers the line was longer than the wait, and 30 of the 60 jobs
+  failed `busy`.
+- **Through a work queue with the limit at the machines, every job was done and no run waited.**
+- **Machines that were off for the first minute.** With pool following on, RPA Queue handed out nothing while they were
+  off, and no attempt and no deferral was spent. Without it, items were handed out, 2 runs were refused after their
+  wait and their items deferred. Every job was done either way.
+- **Following a pool costs a little time.** RPA Queue learns that a machine is free again at its next read of the pool,
+  so the next item starts a second or two later. With bots of 10 seconds the burst took about 8% longer. With bots of
+  minutes it does not show.
+
+The numbers are from one test on one machine. The whole tables, and what the test does not cover, are in
 [Capacity](../reference/capacity.md#n8n-in-queue-mode-with-bots-at-a-fixed-size).
 
 For Windows machines that are off part of the day and that no tool starts, turn on following the pool's machines. RPA
