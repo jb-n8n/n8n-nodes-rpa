@@ -361,10 +361,11 @@ Control takes 10 seconds at most. When RPA Control itself is down,
 [RPAControlNotOneLeader](#rpacontrolnotoneleader) fires too.
 
 First run `control feeds list` in RPA Queue. Its line for the pool says why: RPA Control cannot be reached or did not
-answer in time, it refused the key, its answer has no such pool (the key does not name it, or no machine is enrolled
-in it), or its answer cannot be read. RPA Queue logs one line when the pool's state changes, with a code such as
-`ETIMEDOUT` or `HTTP 401`. Then fix the network path to RPA Control's service listener, or make a new read-only key
-that names the pool ([Follow the machines of a Windows pool](../install/rpa-queue.md#8-follow-the-machines-of-a-windows-pool),
+answer in time, it refused the key, the key is not a read-only key, its answer has no such pool (the key does not name
+it, or no machine is enrolled in it), or its answer cannot be read. RPA Queue takes a read-only key only: with any
+other key it hands out nothing to the pool and says why. RPA Queue logs one line when the pool's state changes, with a
+code such as `ETIMEDOUT`, `HTTP 401` or `key_not_read_only`. Then fix the network path to RPA Control's service
+listener, or make a new read-only key that names the pool ([Follow the machines of a Windows pool](../install/rpa-queue.md#8-follow-the-machines-of-a-windows-pool),
 [on Kubernetes](../install/rpa-queue-kubernetes.md#follow-the-machines-of-a-windows-pool),
 [on Amazon ECS](../install/rpa-queue-ecs.md#follow-a-windows-pools-machines)).
 

@@ -242,7 +242,8 @@ RPA Queue asks, and RPA Control answers. RPA Control never connects to RPA Queue
    ```
 
    Name every pool the queues feed, with commas. The key reads the machines and the capacity of those pools, and RPA
-   Control refuses it everything else.
+   Control refuses it everything else. RPA Queue takes a read-only key only: with any other key it hands out nothing to
+   the pool and says why.
 2. Add the inputs and run `terraform apply`:
 
    ```hcl
