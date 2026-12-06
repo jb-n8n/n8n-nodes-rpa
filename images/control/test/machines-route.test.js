@@ -228,29 +228,30 @@ test('the protocol names the pools path', () => {
   assert.equal(CONTROL_PATHS.pools, '/v1/pools');
 });
 
-test('a client key reads the capacity of its pools only, in the admin pool list\'s fields, names compared without ASCII case', async () => {
+test('a client key reads the capacity of its pools only, in the admin pool list\'s fields, names compared without ASCII case; the answer says it is not read-only', async () => {
   const key = newSecret('clientKey');
   await withPools(async ({ base, mem }) => {
     const r = await askPools(base, { Authorization: `Bearer ${key}` });
     assert.equal(r.status, 200);
     assert.equal(r.headers.get('cache-control'), 'no-store');
-    // By folded name, as the admin pool list: claims (a run waits, no machine enrolled), then Finance.
-    assert.deepEqual(r.json, { pools: [CLAIMS, FINANCE] });
+    // By folded name, as the admin pool list: claims (a run waits, no machine enrolled), then Finance. A full key of the
+    // pools gets the answer too, with readOnly false.
+    assert.deepEqual(r.json, { readOnly: false, pools: [CLAIMS, FINANCE] });
     // A pool name in the request changes nothing: the pools are the stored key's.
-    assert.deepEqual((await askPools(base, { Authorization: `Bearer ${key}` }, '?pool=hr&pools=ops')).json, { pools: [CLAIMS, FINANCE] });
+    assert.deepEqual((await askPools(base, { Authorization: `Bearer ${key}` }, '?pool=hr&pools=ops')).json, { readOnly: false, pools: [CLAIMS, FINANCE] });
     assert.doesNotMatch(r.text, /hr|ops|poolKey|"key"|rpa_ck_/);
     // No log line names a pool.
     assert.doesNotMatch(mem.text(), /finance|claims/i);
   }, { keys: { [key]: { id: 'k1', pools: ['FINANCE', 'claims', 'nowhere'], queues: ['q'] } } });
 });
 
-test('a read-only key reads the pools it reads, never the pools a key reaches; a key with queues only reads none, with no query', async () => {
+test('a read-only key reads the pools it reads, never the pools a key reaches, and the answer says it is read-only; a key with queues only reads none, with no query', async () => {
   const readOnly = newSecret('clientKey');
   const queuesOnly = newSecret('clientKey');
   await withPools(async ({ base, queries }) => {
-    assert.deepEqual((await askPools(base, { Authorization: `Bearer ${readOnly}` })).json, { pools: [HR, OPS] });
+    assert.deepEqual((await askPools(base, { Authorization: `Bearer ${readOnly}` })).json, { readOnly: true, pools: [HR, OPS] });
     const before = queries.length;
-    assert.deepEqual((await askPools(base, { Authorization: `Bearer ${queuesOnly}` })).json, { pools: [] });
+    assert.deepEqual((await askPools(base, { Authorization: `Bearer ${queuesOnly}` })).json, { readOnly: false, pools: [] });
     assert.equal(queries.length, before, 'no query for a key with no pool');
   }, {
     keys: {
@@ -418,6 +419,7 @@ test('a read-only key through the admin API: it reads the machines and capacity 
         await new Promise((r) => setTimeout(r, 20));
       }
       assert.equal(pools.status, 200);
+      assert.equal(pools.json.readOnly, true, 'the answer says the key is read-only');
       // Finance only: hr and ops are other pools; claims, of the key, has no machine and no run waiting.
       assert.equal(pools.json.pools.length, 1);
       const [finance] = pools.json.pools;
@@ -425,6 +427,9 @@ test('a read-only key through the admin API: it reads the machines and capacity 
       assert.deepEqual({ ...finance, longestWaitMs: 0 }, { pool: 'Finance', active: 1, online: 0, free: 0, runsWaiting: 1, runsWaitingForMachine: 0, longestWaitMs: 0 });
       assert.deepEqual((await read(`${CONTROL_PATHS.pools}?pool=hr`)).json.pools.map((p) => p.pool), ['Finance'], 'a pool in the request changes nothing');
       assert.deepEqual((await read(CONTROL_PATHS.machines)).json.machines.map((m) => m.name), ['PC-01']);
+      // The full key of the pool reads the same capacity, and the answer says it is not read-only.
+      const full = await read(CONTROL_PATHS.pools, plain.json.clientKey.split('@')[0]);
+      assert.deepEqual([full.status, full.json.readOnly, full.json.pools.map((p) => p.pool)], [200, false, ['Finance']]);
 
       // Everywhere else: 403 forbidden, by name where the route refuses audit keys by name.
       const forbidden = 'This client key is read-only: it only reads the machines and capacity of its pools.';

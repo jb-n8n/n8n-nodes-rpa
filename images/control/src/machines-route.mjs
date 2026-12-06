@@ -3,7 +3,8 @@
 //                     online, busy, lastSeen and, when a heartbeat declared one, the policyHash.
 //   GET /v1/pools     each pool's capacity now, for a tool that powers machines on and off: the entries of the admin
 //                     API's pool list (admin.mjs listPools: pool, active, online, free, runsWaiting,
-//                     runsWaitingForMachine, longestWaitMs) of the key's pools only, so at most one per pool it names.
+//                     runsWaitingForMachine, longestWaitMs) of the key's pools only, so at most one per pool it names,
+//                     and readOnly: whether the key that asked is a read-only key (RPA Queue takes the answer only then).
 // Both are authenticated by the client key alone (`Authorization: Bearer rpa_ck_…`, looked up before anything else of
 // the request is read; a missing, malformed, unknown, expired or revoked key is 401 unauthorized and learns nothing),
 // never by the admin key. Both answer from the replica that leads, which holds every machine's connection and the line
@@ -94,12 +95,13 @@ export function poolsRoute({ db, workerLeg, lookupClientKey, log, leading = () =
     const client = await readerOf(req, ctx, lookupClientKey, log);
     if (client === undefined) return undefined;
     const scope = readScope(client);
+    const readOnly = client.readOnly === true;
     // A key with no pool reads nothing: no query.
-    if (scope.size === 0) return ctx.json(200, { pools: [] });
+    if (scope.size === 0) return ctx.json(200, { readOnly, pools: [] });
     const all = await listPools({ db, workerLeg });
     // The listener answers this error 503 not_leader (http.mjs).
     if (!leading()) throw Object.assign(new Error('this replica stopped leading'), { code: 'not_leader' });
     const pools = all.filter((p) => scope.has(foldName(p.pool)));
-    return ctx.json(200, { pools });
+    return ctx.json(200, { readOnly, pools });
   };
 }
