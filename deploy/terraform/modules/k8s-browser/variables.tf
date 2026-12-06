@@ -580,6 +580,12 @@ variable "queue" {
     optional namespace_selector. admin_from: named namespaces and pods that may reach the admin listener. database_to:
     where the database is, { cidr } or { pod_selector and/or namespace_selector }.
     service_monitor, audit and console: as control's.
+    control: follow the machines of the Windows pools the queues feed (the chart's queue.control). Null (the default):
+    off. url: RPA Control's address, https://host[:port] with no path, the first of its public hosts. key: the
+    Secret holding the read-only client key that control key create --read-only --pools <names> printed. ca: the
+    ConfigMap with the private CA RPA Control's certificate chains to (null: the public CAs). to: where RPA Control's
+    service listener is, { cidr } or { pod_selector and/or namespace_selector }, egress on the url's port. Empty:
+    RPA Control's pods, when control is set with tls_mode pod.
   EOT
   type = object({
     replicas = optional(number, 1)
@@ -664,6 +670,22 @@ variable "queue" {
         key             = optional(string, "ca.crt")
       }))
       identity_provider_to = optional(list(object({
+        pod_selector       = optional(map(string))
+        namespace_selector = optional(map(string))
+        cidr               = optional(string)
+      })), [])
+    }))
+    control = optional(object({
+      url = string
+      key = object({
+        secret_name = string
+        key         = optional(string, "client-key")
+      })
+      ca = optional(object({
+        config_map_name = string
+        key             = optional(string, "ca.crt")
+      }))
+      to = optional(list(object({
         pod_selector       = optional(map(string))
         namespace_selector = optional(map(string))
         cidr               = optional(string)
