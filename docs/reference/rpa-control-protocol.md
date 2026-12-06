@@ -241,9 +241,11 @@ reason. A close the client sent itself is never an input.
   does not lead has reserved nothing for the worker, so the same connect, sent again, is the same request.
 - **n8n's HTTP requests answered `not_leader`.** The requests the RPA node and the RPA Queue Trigger send on the
   service listener (the work queue routes, the review list, the machine list, the credential tests) and the node's
-  audit events through RPA Control follow the same rule, only on `503` `not_leader`: the request is sent again on a new
-  connection after the same 250 ms plus a random part of up to half of that, without waiting for `Retry-After`, and
-  from the fifth `not_leader` in a row by the leader backoff below, with the `Retry-After` as its floor. Any other
+  audit events through RPA Control follow a rule of the same kind, only on `503` `not_leader`: the first twelve of a
+  row are sent again on a new connection after the same 250 ms plus a random part of up to half of that, without
+  waiting for `Retry-After`, and from the thirteenth by the leader backoff below, with the `Retry-After` as its floor.
+  Twelve, not four: such a request has 15 seconds in all, and each new connection is an even chance, so twelve quick
+  tries (under 5 seconds) and then the leader backoff leave under one request in 100,000 without a leader. Any other
   answer ends the row, and a `not_leader` does not raise the attempt count of any other back off. A request gives up
   15 seconds after its first try; the trigger's claim loop does not, and the audit route, which reads no body, takes
   any `503` from RPA Control as `not_leader`. With two replicas behind a load balancer that spreads new connections,
@@ -256,7 +258,7 @@ reason. A close the client sent itself is never an input.
 - **The leader backoff**, the one wait for "the leader is somewhere else": a random time between 0 and min(5 s,
   0.5 s × 2^attempt), whole milliseconds rounded down, attempt counting from 0, and at least the `Retry-After` when
   there is one (no random part is added to it). A worker's resume waits by it (see [Resuming](#resuming)), so do a
-  worker's connect and n8n's HTTP requests from the fifth `not_leader` in a row (above), and so does a machine leg refused with `503` `not_leader`, or closed with 1012 and `not_leader` (or 1012 without a reason the
+  worker's connect from the fifth `not_leader` in a row and n8n's HTTP requests from the thirteenth (above), and so does a machine leg refused with `503` `not_leader`, or closed with 1012 and `not_leader` (or 1012 without a reason the
   table knows): that try counts in the leader backoff's own attempts and does not raise the back off's attempt count.
   The leader backoff holds only while less than **60 seconds** have passed since the first `not_leader` of an unbroken
   row; a `welcome`, any other refusal or close, and a connection that breaks or gets no answer end the row, and the
@@ -1282,7 +1284,7 @@ not know `channel_unknown` reads the close code 4440 by its class, as a 4xx, and
 | The engine's budget per process: kept frames plus bytes queued on its sockets | 256 MiB | `engineBudgetBytes` |
 | An ack is due at once from this much received and not acknowledged; else within | 1 MiB; 1 s | `ackAfterBytes`, `ackDelayMs` |
 | Before `run.begin` names a lease, the window ends this long after `open`; the runner's longest lease, and the longest RPA Control keeps a dropped channel's record | 60 s; 600 s | `defaultResumeWindowMs`, `maxResumeWindowMs` |
-| The leader backoff (full jitter) of a worker's resume, of a worker's connect and n8n's HTTP requests from their fifth `not_leader` in a row and of a machine leg answered `not_leader`: first; longest | 500 ms; 5 s | `resumeBackoffInitialMs`, `resumeBackoffMaxMs` |
+| The leader backoff (full jitter) of a worker's resume, of a worker's connect from its fifth and n8n's HTTP requests from their thirteenth `not_leader` in a row and of a machine leg answered `not_leader`: first; longest | 500 ms; 5 s | `resumeBackoffInitialMs`, `resumeBackoffMaxMs` |
 
 ### Shared cases
 

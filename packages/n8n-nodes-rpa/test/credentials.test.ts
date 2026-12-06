@@ -938,11 +938,11 @@ describe('RPA Control credential test', () => {
     }
   });
 
-  it('asks again while RPA Control answers 503 not_leader: four times after about 250 ms, then by the leader backoff with its Retry-After as the floor; after about 15 s it says the replicas are changing over', async () => {
+  it('asks again while RPA Control answers 503 not_leader: twelve times after about 250 ms, then by the leader backoff with its Retry-After as the floor; after about 15 s it says the replicas are changing over', async () => {
     const protocol = await loadControlProtocol();
     const notLeader = (): Reply => ({ status: 503, body: { error: 'not_leader', message: 'not leading' }, headers: { 'retry-after': '1' } });
     // A clock of the test: sleeping moves it, so nothing waits. random 0.5: a quick try waits 250 ms plus half of its
-    // random part (312 ms) and does not wait for Retry-After; from the fifth, the leader backoff (half of 0.5 s × 2^k, at
+    // random part (312 ms) and does not wait for Retry-After; from the 13th, the leader backoff (half of 0.5 s × 2^k, at
     // most 2.5 s) with the floor of 1 s.
     const clock = () => {
       let at = 0;
@@ -965,9 +965,9 @@ describe('RPA Control credential test', () => {
       const r = await rpaControlTestResult({ url: stuck.url, clientKey: boundTo(newKey(), stuck.url) }, protocol, { ...quick, ...always });
       expect(r).toEqual({ status: 'Error', message: `${rpaControlReplicasChanging(stuck.url)} The client key was not checked.` });
       expect(rpaControlReplicasChanging('X')).toBe('RPA Control at X: its replicas are changing over (not_leader). Try again in a minute.');
-      expect(always.waits).toEqual([312, 312, 312, 312, 1000, 1000, 1000, 2000, 2500, 2500, 2500]);
+      expect(always.waits).toEqual([312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 1000, 1000, 1000, 2000, 2500, 2500]);
       expect(always.waits.reduce((a, b) => a + b, 0)).toBeLessThan(RPA_CONTROL_LEADER_WAIT_MS);
-      expect(stuck.seen).toHaveLength(1 + 12);
+      expect(stuck.seen).toHaveLength(1 + 19);
     } finally {
       await stuck.close();
     }

@@ -12,8 +12,11 @@
 //             answered between a fifth and four fifths of them (both pods are endpoints; anything else is no test).
 //   rounds    RPA_E2E_ROUNDS (150) rounds by two claimers at once, each an Add Queue Items of one item, a Get Next
 //             Queue Item and a Complete Queue Item as done: none fails.
-//   add time  the 90th percentile of an add's time is under RPA_E2E_ADD_P90_MS (2,000 ms). Four quick tries after
-//             not_leader wait 1.5 s at most; an add above that met five not_leader in a row (about one in 32).
+//   add time  the 90th percentile of an add's time is under RPA_E2E_ADD_P90_MS (2,000 ms). A quick try after
+//             not_leader waits 250 to 375 ms, so an add above 2 s met six or more not_leader in a row (about one in
+//             64): far fewer than one add in ten.
+// None of the 450 calls fails by chance: a call reaches the leader backoff only after 12 not_leader in a row, and
+// about 17 tries fit in its 15 s, so under 1 call in 100,000 ends without a leader (under 1 run in 200 of this test).
 //
 // Env: RPA_E2E_QUEUE_URL, RPA_E2E_QUEUE (a queue the key names, empty, at most 2 in progress), RPA_E2E_KEY_FILE
 // (rpa_ck_...@host, as queue-key prints it), RPA_E2E_CA_FILE. The key is read from its file and never printed; the

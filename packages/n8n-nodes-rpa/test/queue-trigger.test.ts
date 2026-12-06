@@ -129,14 +129,14 @@ describe('RPA Queue Trigger: claiming', () => {
     expect(JSON.stringify(f.logs)).not.toContain(SERVER_TEXT);
   });
 
-  it('a row of not_leader: four quick tries, then the leader backoff with Retry-After as its floor', async () => {
+  it('a row of not_leader: twelve quick tries, then the leader backoff with Retry-After as its floor', async () => {
     const notLeader = refusedWith(503, 'not_leader', SERVER_TEXT, { 'retry-after': '7' });
-    const c = await control((_, n) => (n <= 6 ? notLeader : n === 7 ? ok({ items: [claimed('b2')] }) : 'hang'));
+    const c = await control((_, n) => (n <= 14 ? notLeader : n === 15 ? ok({ items: [claimed('b2')] }) : 'hang'));
     const f = fakeTrigger({ credential: c.credential(newClientKey()) });
     const time = clock();
     await start(f, time.deps);
     await expect.poll(() => f.emitted.length).toBe(1);
-    expect(time.waits).toEqual([312, 312, 312, 312, 7000, 7000]);
+    expect(time.waits).toEqual([312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 7000, 7000]);
     expect(f.errors).toEqual([]);
   });
 
@@ -155,15 +155,15 @@ describe('RPA Queue Trigger: claiming', () => {
   });
 
   it('a stop during a wait for the leader sends no further claim and reports nothing (the real clock)', async () => {
-    // Retry-After: 60. Four quick tries, then a wait of a minute that the stop ends.
+    // Retry-After: 60. Twelve quick tries (about 4 s), then a wait of a minute that the stop ends.
     const c = await control(() => refusedWith(503, 'not_leader', SERVER_TEXT, { 'retry-after': '60' }));
     const f = fakeTrigger({ credential: c.credential(newClientKey()) });
     const r = await start(f, { random: () => 0.5 });
-    await expect.poll(() => c.seen.length, { timeout: 10_000 }).toBe(5);
+    await expect.poll(() => c.seen.length, { timeout: 15_000 }).toBe(13);
     const stopped = Date.now();
     await r.closeFunction?.();
     await new Promise((resolve) => setTimeout(resolve, 500));
-    expect(c.seen).toHaveLength(5);
+    expect(c.seen).toHaveLength(13);
     expect(Date.now() - stopped).toBeLessThan(5_000);
     expect(f.errors).toEqual([]);
   });

@@ -330,11 +330,16 @@ export const MAX_ANSWER_BYTES = 65_536;
 export const RPA_CONTROL_LEADER_WAIT_MS = 15_000;
 /**
  * 503 not_leader answers in a row that are asked again after the protocol's notLeaderRetryMs; later ones of the row wait
- * by the leader backoff. The rule of a worker's connect (docs/reference/rpa-control-protocol.md, Errors), for the same
- * reason: with two replicas behind a Service, a new connection reaches the one that does not lead about half of the
- * time, at any time, and the next new connection most likely reaches the leader.
+ * by the leader backoff (docs/reference/rpa-control-protocol.md, Errors). With two replicas behind a Service, a new
+ * connection reaches the one that does not lead about half of the time, at any time, not only during a takeover. A
+ * call has 15 s in all (RPA_CONTROL_LEADER_WAIT_MS), and each new connection is an even chance, so 12 quick tries (under
+ * 5 s) and then the leader backoff give about 17 tries, which leaves under 1 call in 100,000 without a leader when no
+ * takeover is under way. The expected number of tries stays 2, so the load on the service does not change; during a
+ * takeover a waiting call sends 12 requests in its first 5 s. A worker's connect in the engine keeps 4 quick tries: it
+ * waits for minutes (the run's time and the wait for a free machine), not 15 s, so its leader backoff has room for
+ * many more tries.
  */
-export const NOT_LEADER_QUICK_TRIES = 4;
+export const NOT_LEADER_QUICK_TRIES = 12;
 /** What is said when the replicas were still changing over after that. */
 export const rpaControlReplicasChanging = (at: string, s: RpaService = RPA_CONTROL) => `${s.name} at ${at}: its replicas are changing over (not_leader). Try again in a minute.`;
 
@@ -553,7 +558,7 @@ export function notLeaderDelayMs(protocol: ControlProtocol, row: number, o: { re
 
 /**
  * One request (`once`), asked again while RPA Control answers 503 with the code not_leader and only then (another 503, or a
- * 4xx, is final). Each wait is notLeaderDelayMs's: the first four after about 250 ms, later ones by the leader backoff
+ * 4xx, is final). Each wait is notLeaderDelayMs's: the first twelve after about 250 ms, later ones by the leader backoff
  * with the answer's Retry-After as its floor. No try starts RPA_CONTROL_LEADER_WAIT_MS or later after the first, and the
  * last answer is then returned (`leaderless`). A request that fails ends the call, as it did. `signal` ends a wait at
  * once (the request after it then fails with ABORTED).
