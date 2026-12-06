@@ -293,11 +293,12 @@ out. RPA Queue never moves it on by itself, with one exception: the workflow who
 token ([Statuses](../reference/rpa-control-protocol.md#statuses)).
 
 A person finds it in the mail **RPA: Operations** sends once for each item that goes to review, with **List Review
-Items** ([List Review Items](../reference/operations.md#list-review-items)), or on the console's **Queues** page, where
-a queue's **In review** count opens its items in review ([The pages](../install/rpa-control-console.md#the-pages)).
-None of them shows the payload, the result or the error text. With the admin key, the admin API's item route reads all
-three (`GET /v1/admin/items/<id>`), and its list of a queue's items shows the error text
-(`GET /v1/admin/queues/<queue>/items?status=review`).
+Items** ([List Review Items](../reference/operations.md#list-review-items)), on the console's **Queues** page, where
+a queue's **In review** count opens its items in review ([The pages](../install/rpa-control-console.md#the-pages)), or
+with `control items <queue> --status review` ([See the line](../reference/operator.md#see-the-line)). Each of them says
+why the item is in review: `submitted`, `deferred` or `lock_expired`. None of them shows the payload, the result or the
+error text. With the admin key, the admin API's item route reads all three (`GET /v1/admin/items/<id>`), and its list
+of a queue's items shows the error text and the reason (`GET /v1/admin/queues/<queue>/items?status=review`).
 
 An RPA Queue administrator then checks in the app or system whether the write went through, and decides: **done**
 when the work was done, **failed** when it must not be done, or **new** to run it again, so a write that went out may
@@ -338,9 +339,9 @@ See [Audit events](../reference/audit-events.md).
 - **Work queues**: the queue operations and the trigger record no event of their own. A refusal by the instance
   policy is `policy.refuse`. The Run Steps in the workflow records its runs as above. The queue events come from
   RPA Queue alone: `queue.item.failed` when an item fails, `queue.item.review` when it goes to review (an alert),
-  `queue.item.resolve` when it leaves review, and `queue.peek` when a test in the editor reads a queue or a
-  workflow reads one item with its payload ([Events](../reference/audit-events.md#events)). No event holds a
-  payload, a result or an error text.
+  `queue.item.resolve` when it leaves review or an admin cancels it while it waits, and `queue.peek` when a test in
+  the editor reads a queue or a workflow reads one item with its payload ([Events](../reference/audit-events.md#events)).
+  No event holds a payload, a result or an error text.
 
 ## What RPA does not do
 

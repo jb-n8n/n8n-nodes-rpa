@@ -109,6 +109,7 @@ machine series: no `rpa_queue_machines_connected`, `rpa_queue_channels_open`, `r
 | `rpa_queue_leader` | `1` while this replica leads |
 | `rpa_queue_service_connections` | Connections open on the service listener of this replica, at most `RPA_QUEUE_SERVICE_MAX_CONNECTIONS` |
 | `rpa_queue_items{queue,status}` | Work queue items not finished, by queue and status (`new`, `deferred`, `in_progress`, `review`) |
+| `rpa_queue_oldest_ready_seconds{queue}` | How long the oldest item that can be handed out now has been able to be handed out, in seconds, by queue. `0` for a queue with none |
 | `rpa_queue_feeds_limit{feeds}` | The limit on runs at once of what the queues feed, by `feeds`: `browser` (the browser service) or `pool:<name>` (a Windows pool) |
 | `rpa_queue_feeds_in_progress{feeds}` | Items in progress across the queues that feed it |
 | `rpa_queue_feeds_demand{feeds}` | Items in progress plus items ready now, across the queues that feed it (deferred items and items in review are left out) |
@@ -132,6 +133,13 @@ Two more `feeds` series exist when RPA Queue follows a Windows pool's machines (
 above 0 means no machine of the pool can take a run now, and its items wait untouched. `rpa_queue_feeds_read_up` at 0
 means RPA Queue cannot follow the pool, and nothing is handed out to it until it can: `feeds list` says why. Only the
 replica that leads has these two series, so read them with `max by (namespace, job, feeds)`.
+
+`rpa_queue_oldest_ready_seconds` is the age of the line in each queue. It counts from when the item could first be
+handed out: when it was added, or for a deferred item the time it was deferred to, or when it became `new` again after
+a failure with attempts left or a person's **Run it again**. A deferred item counts only once its time has come, and
+items in progress, in review or finished do not count. Every queue has a sample, `0` when nothing in it can be handed
+out. Each replica reads the same number from the database, so read it with `max by (namespace, job, queue)`.
+`control items <queue>` shows the items behind it ([See the line](operator.md#see-the-line)).
 
 No alert watches `rpa_queue_feeds_may_run` at 0 while items are ready. It looks the same for a machine that is off for
 the night or the weekend on purpose as for one that broke, and for a pool whose machines are busy with runs that did
@@ -213,6 +221,7 @@ each thing fed may run now against its limit.
 | [RPAQueueNothingInProgress](#rpaqueuenothinginprogress) | ticket | 10 minutes | Items are ready for one thing the queues feed, it may run them, and none is in progress |
 | [RPAQueueAtLimit](#rpaqueueatlimit) | ticket | 30 minutes | One thing the queues feed is at its limit on runs at once, and more items are ready |
 | [RPAQueueCannotFollowPool](#rpaqueuecannotfollowpool) | ticket | 10 minutes | RPA Queue cannot follow the machines of a Windows pool, and items for it are ready |
+| [RPAQueueItemWaitingLong](#rpaqueueitemwaitinglong) | ticket | 5 minutes | The oldest item of a queue that can be handed out has waited more than an hour |
 | [RPAQueueAuditLag](#rpaqueueauditlag) | ticket | 5 minutes | The oldest audit event waiting for delivery is more than an hour old |
 | [RPAQueueAuditAbandoned](#rpaqueueauditabandoned) | ticket | at once | The count of abandoned audit events went up in the last day |
 
@@ -366,6 +375,23 @@ code such as `ETIMEDOUT`, `HTTP 401` or `key_not_read_only`. Then fix the networ
 listener, or make a new read-only key that names the pool ([Follow the machines of a Windows pool](../install/rpa-queue.md#8-follow-the-machines-of-a-windows-pool),
 [on Kubernetes](../install/rpa-queue-kubernetes.md#follow-the-machines-of-a-windows-pool),
 [on Amazon ECS](../install/rpa-queue-ecs.md#follow-a-windows-pools-machines)).
+
+### RPAQueueItemWaitingLong
+
+For 5 minutes the oldest item of one work queue (the alert's `queue` label) that could be handed out had waited more
+than an hour. Nothing took it. The shipped rule says one hour: change the `3600` in its expression to the longest wait
+your work allows.
+
+First run `control items <queue>` in RPA Queue to see the line ([See the line](operator.md#see-the-line)). Then:
+
+1. The workflow that takes the queue's items, with the RPA Queue Trigger or Get Next Queue Item, is published and
+   active. [RPAQueueNothingInProgress](#rpaqueuenothinginprogress) fires too when nothing at all is in progress.
+2. `control feeds list`: what the queue feeds may be at its limit on runs at once, with other queues' items ahead
+   ([RPAQueueAtLimit](#rpaqueueatlimit)).
+3. Work may come faster than it runs for a while. The line then shortens once the burst is over.
+
+An item that must not run any more can be cancelled while it waits: `control item cancel <id>`
+([Cancel a waiting item](operator.md#cancel-a-waiting-item)).
 
 ### RPAQueueAuditLag
 

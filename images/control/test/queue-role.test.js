@@ -354,6 +354,7 @@ const QUEUE_SIDE = [
   ['GET', '/v1/admin/queues/invoices/items?status=review', undefined, 'queues.items'],
   ['GET', '/v1/admin/items/1', undefined, 'items.read'],
   ['POST', '/v1/admin/items/1/resolve', { to: 'new' }, 'items.resolve'],
+  ['POST', '/v1/admin/items/1/cancel', undefined, 'items.cancel'],
   ['GET', '/v1/admin/feeds', undefined, 'feeds.list'],
   ['POST', '/v1/admin/feeds', { feeds: 'browser', limit: 4 }, 'feeds.set'],
 ];
@@ -692,7 +693,7 @@ test('RPA Control leaves the rows of queues, items and a key that names a queue 
         const r = await call(service, method, path, { auth: key, ...(method === 'POST' ? { body: {} } : {}) });
         assert.deepEqual([r.status, r.json.error], [404, 'not_found'], `${method} ${path}`);
       }
-      for (const [method, path, body] of [['GET', '/v1/admin/queues'], ['GET', '/v1/admin/queues/invoices/items?status=review'], ['GET', `/v1/admin/items/${item}`], ['POST', `/v1/admin/items/${item}/resolve`, { to: 'done' }], ['GET', '/v1/admin/feeds']]) {
+      for (const [method, path, body] of [['GET', '/v1/admin/queues'], ['GET', '/v1/admin/queues/invoices/items?status=review'], ['GET', `/v1/admin/items/${item}`], ['POST', `/v1/admin/items/${item}/resolve`, { to: 'done' }], ['POST', `/v1/admin/items/${item}/cancel`], ['GET', '/v1/admin/feeds']]) {
         assert.equal((await call(admin, method, path, { auth: ADMIN_KEY, body })).json.error, 'queues_off', `${method} ${path}`);
       }
       const metrics = (await get(admin, '/metrics')).body;

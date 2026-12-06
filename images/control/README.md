@@ -55,8 +55,8 @@ listener has no queue, item or review route: `POST /v1/queues/…`, `POST /v1/it
 the answer of a path that never existed (`404` `not_found`), and RPA Control reads nothing of the request and looks no
 key up. Its admin API keeps the routes of the queues behind the admin key (`/v1/admin/queues`, `/v1/admin/items/…`,
 `/v1/admin/feeds`) and answers them `409` `queues_off` with the sentence `RPA Control connects Windows machines only,
-so it has no work queues: those are in RPA Queue.` `control queue create`, `control feeds`, `control item resolve`,
-`control key create --queues` (and a `queues` list in `POST /v1/admin/client-keys`) get `409` `queues_off` too, and
+so it has no work queues: those are in RPA Queue.` `control queue create`, `control feeds`, `control items`, `control
+item resolve`, `control item cancel`, `control key create --queues` (and a `queues` list in `POST /v1/admin/client-keys`) get `409` `queues_off` too, and
 `entrypoint.sh queue-key` prints the sentence and exits 2 before it reads a setting. A client key of RPA Control names
 pools, or is an audit key or a read-only key. Its console has no Queues page and no Queues field or column on Client
 keys, and its `/metrics` has no work queue series. Nothing of the work queues runs in the background: no long poll and
@@ -314,6 +314,13 @@ come from the replica that leads ([Following a pool's machines](#following-a-poo
 when it has a good answer from RPA Control of the last 15 seconds, else `0`). On the replica that does not lead they
 have no sample while pools are followed.
 
+RPA Queue has one more series per queue, label `queue`: `rpa_queue_oldest_ready_seconds`, how long the oldest item
+that can be handed out now has been able to be handed out, in seconds. It counts from when the item was added, from
+the time a deferred item was deferred to, or from when it became `new` again. Items in progress, in review or finished
+do not count, and a queue with none that can be handed out shows `0`. It is read through an index of the items that can
+be handed out (migration 0019), one row per queue however long the line. The alert `RPAQueueItemWaitingLong` reads it
+([Monitoring](../../docs/reference/monitoring.md#rpaqueueitemwaitinglong)).
+
 ### Logs
 
 One JSON object per line on stdout. Requests are logged by listener, method, path, status and duration; `/healthz` and
@@ -399,9 +406,19 @@ its attempt given back. The service sets no limit of its own: the caller names i
 `src/queues.mjs`.
 
 `control queue create <name> --feeds browser|pool:<name> [--limit <n>]` makes a queue (POST `/v1/admin/queues`). `control
-item resolve <id> --to new|done|failed` decides an item in `review` (POST `/v1/admin/items/<id>/resolve`). Both are
-RPA Queue's: RPA Control refuses them with `409` `queues_off` ([Two images](#two-images)). For `item resolve`, `new`
-runs it again, so a write that went out may be made twice; `done` and `failed` end it.
+item resolve <id> --to new|done|failed` decides an item in `review` (POST `/v1/admin/items/<id>/resolve`). For `item
+resolve`, `new` runs it again, so a write that went out may be made twice. `done` and `failed` end it.
+
+`control items <queue> [--status <status>] [--after <id>]` shows a queue's items of one status, `new` unless
+`--status` names another, 100 at a time by id (GET `/v1/admin/queues/<queue>/items`). Each line holds the id, the
+status, the attempt, how long ago the item last changed, its reference, and why it is in review or how it failed. It
+never shows a payload, a result or an error text (`--json` shows the error text). `control item cancel <id>` ends an
+item that waits, `new` or `deferred` (POST `/v1/admin/items/<id>/cancel`). It becomes `failed` with the failure kind
+`cancelled` and is never handed out. Any other status is `409` `invalid_state`: an item a bot holds cannot be
+cancelled. A cancel locks the item's row as a claim does, so of a cancel and a claim of one item exactly one wins. It
+writes the audit event `queue.item.resolve` with `from` the item's status, `to: "failed"` and `reason: "cancel"`.
+
+All four are RPA Queue's: RPA Control refuses them with `409` `queues_off` ([Two images](#two-images)).
 
 **Runs at once.** Every queue RPA Queue makes feeds one thing, named when the queue is made and never changed: the
 browser service (`--feeds browser`) or one Windows pool (`--feeds pool:<name>`, the pool's name in RPA Control). Each
@@ -414,8 +431,8 @@ hands out an item only while the items in progress across those queues are fewer
 its own Items at Once. When places are scarce, a free place goes to the queue whose next item has been ready longest,
 among the queues with a claim waiting that has room; a queue keeps its turn for 3 seconds after its last poll, so a
 workflow that is switched off holds no place back. A lower limit stops no run: claims hand out nothing more until fewer
-are in progress. A complete, a defer, a lock that runs out, a resolve or a raised limit wakes the waiting claims of
-every queue of that thing.
+are in progress. A complete, a defer, a lock that runs out, a resolve, a cancel or a raised limit wakes the waiting
+claims of every queue of that thing.
 
 #### Following a pool's machines
 
@@ -504,7 +521,7 @@ RPA Queue is the image without the machine side, for example for browser bots wi
   `machines_off` and the sentence `RPA Queue holds the work queues only, so it has no enrollment tokens, machines or
   pools: those are in RPA Control.` `key create --pools` and `key create --read-only` are refused with `409`
   `machines_off` too. `key create --queues`, `key create --audit`, `queue create`, `feeds list`, `feeds set`,
-  `item resolve`, `audit` and the other `key` commands work. A key's open connections are always 0.
+  `items`, `item resolve`, `item cancel`, `audit` and the other `key` commands work. A key's open connections are always 0.
 - **The console** has no Machines and no Enrollment tokens page, and its Client keys form makes keys for queues, or
   audit keys, only.
 - **`/metrics`** leaves the machine side's series out ([Metrics](#metrics)).
@@ -577,11 +594,13 @@ connections; POST `{name, pools, queues, audit?, readOnly?, expiresAt?}` (`audit
 `client-keys/<id>/values/<value id>/revoke`, POST `client-keys/<id>/revoke`),
 `queues` (RPA Queue: GET, each with what it feeds; POST `{name, feeds, limit?}`; GET `queues/<queue>/items?status=<status>[&after=<id>]`: a queue's items of one status,
 100 at a time by id, with `next` when there are more, each with its reference, attempts, deferrals, failure kind,
-error text and times but never its payload or result), `feeds` (RPA Queue: GET, each thing the queues feed with its
+`reason` when in review, error text and times but never its payload or result), `feeds` (RPA Queue: GET, each thing the queues feed with its
 limit, queues, items in progress and ready, what may run now and, for a pool, whether its machines are followed, the
 machines online and its state; POST `{feeds, limit}` sets a limit on runs at once), `items` (GET `items/<id>`: one item with its payload and result; POST
 `items/<id>/resolve` `{to}`: an item in `review` becomes `new`, `done` or `failed`, with the audit event
-`queue.item.resolve`; any other status is `409` `invalid_state`; RPA Control answers `queues`, `feeds` and `items`
+`queue.item.resolve`, and POST `items/<id>/cancel`: an item that waits, `new` or `deferred`, becomes `failed` with
+the failure kind `cancelled`, with the same event; any other status is `409` `invalid_state`; RPA Control answers
+`queues`, `feeds` and `items`
 with `409` `queues_off`, and a `queues` list in `client-keys` too) and `audit` (GET: the audit outbox, [Audit delivery](#audit-delivery)). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
 off unless `RPA_CONTROL_ADMIN_KEY_FILE` is set, always expires, and every use is an audit event `key.use`. A token or
 client key is shown once, in the answer that makes it. A client key is handed out as `rpa_ck_…@<host>[:<port>]`, bound

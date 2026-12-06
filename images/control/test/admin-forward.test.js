@@ -598,6 +598,12 @@ test('database: the leader writes its admin address with the lease and makes the
     const made = await call(b.admin, 'POST', '/v1/admin/queues', { body: { name: 'payroll', feeds: 'browser', limit: 2 }, headers: { 'X-Forwarded-For': CALLER } });
     assert.equal(made.status, 201, made.text);
     assert.equal((await db.query("SELECT count(*) AS n FROM queues WHERE name = 'payroll'")).rows[0].n, '1');
+    // A cancel of a waiting item, asked of the replica that does not lead, is the leader's.
+    const item = (await db.query("INSERT INTO items (queue, reference) VALUES ('payroll', 'P-1') RETURNING id")).rows[0].id;
+    const cancelled = await call(b.admin, 'POST', `/v1/admin/items/${item}/cancel`);
+    assert.equal(cancelled.status, 200, cancelled.text);
+    assert.deepEqual((await db.query('SELECT status, failure_kind FROM items WHERE id = $1', [item])).rows, [{ status: 'failed', failure_kind: 'cancelled' }]);
+    assert.ok(a.mem.entries().some((e) => e.msg === 'queue item cancelled' && e.item === String(item)), 'the leader cancelled it');
     // The caller's address reaches the leader's count of refused requests.
     assert.equal((await call(b.admin, 'GET', '/v1/admin/tokens', { key: issueSecret('adminKey').secret, headers: { 'X-Forwarded-For': CALLER } })).status, 401);
     await a.control.audit.flushRefused();

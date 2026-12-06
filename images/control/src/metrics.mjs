@@ -39,6 +39,13 @@
 // has a good answer of the last freshMs, else 0). Only the replica that leads reads the pools: on the other both have no sample, so an
 // alert on read_up 0 fires for the replica that leads alone.
 //
+// RPA Queue has one series of its own per queue, label queue, read with the queue items: rpa_queue_oldest_ready_seconds,
+// how long the oldest item that can be handed out now (new) has been able to be handed out, from items.ready_at (when it
+// was added, the time it was deferred to, or when it became new again), and 0 for a queue with none: a sample, never an
+// absent series. Deferred items count from the time they were deferred to, not from when they were added; items in
+// progress, in review or finished are not counted. It is read through items_ready_idx (migration 0019), one row per
+// queue however many items wait, and reads ready_at only: the order in which items are handed out does not change.
+//
 // A name is the prefix and the series' own part: rpa_control_leader, rpa_queue_leader. A part that starts with the
 // prefix's own word does not repeat it: queue_items, written below as rpa_control_queue_items, is rpa_queue_items
 // (metricName).
@@ -90,12 +97,17 @@ const FEEDS_HELP = {
   feeds_may_run: 'The most runs at once now, by feeds: the limit, or for a Windows pool whose machines are followed the smaller of the limit and what they can take now (on the replica that leads).',
   feeds_read_up: '1 when a followed Windows pool has a good answer from RPA Control of the last 15 seconds, else 0, by feeds (on the replica that leads).',
 };
+/** RPA Queue's own series per queue, by their part after the prefix, with their help texts. */
+const QUEUE_HELP = {
+  oldest_ready_seconds: 'How long the oldest work queue item that can be handed out now has been able to be handed out, by queue (0 for a queue with none).',
+};
 /** The series of the work queues among HELP's: in RPA Queue only. */
 const QUEUE_SERIES = 'rpa_control_queue_items';
 /** Every series' name with a prefix (RPA Queue's has the queue items and its own feeds series too). */
 export const metricNames = (prefix) => Object.freeze([
   ...Object.keys(HELP).filter((name) => prefix === ROLES.queue.metricsPrefix || name !== QUEUE_SERIES).map((name) => renamed(prefix, name)),
   ...(prefix === ROLES.queue.metricsPrefix ? Object.keys(FEEDS_HELP).map((part) => metricName(prefix, part)) : []),
+  ...(prefix === ROLES.queue.metricsPrefix ? Object.keys(QUEUE_HELP).map((part) => metricName(prefix, part)) : []),
 ]);
 /** Every series' name in this image. */
 export const METRIC_NAMES = metricNames(IMAGE_ROLE.metricsPrefix);
@@ -145,6 +157,15 @@ const QUERIES = {
             ORDER BY q.name, s.status`,
 };
 
+/**
+ * Each queue and how long its oldest item that can be handed out now has been able to be handed out, in whole seconds (0
+ * for a queue with none): the first of the queue's new items by ready_at, one step into items_ready_idx (0019).
+ */
+export const OLDEST_READY_SQL = `SELECT q.name AS queue, coalesce(greatest(0, floor(extract(epoch FROM now() - o.ready_at))), 0)::bigint AS seconds
+  FROM queues q
+  LEFT JOIN LATERAL (SELECT i.ready_at FROM items i WHERE i.queue = q.name AND i.status = 'new' ORDER BY i.ready_at LIMIT 1) o ON true
+ ORDER BY q.name`;
+
 /** A label value in the text format: backslash, double quote and line feed escaped. */
 const label = (v) => String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
 /** A sample value: a finite number (true is 1), else 0. pg returns counts as strings. */
@@ -188,6 +209,7 @@ export function createMetrics({
       const machines = machineSide ? (await q(QUERIES.machines)).rows : undefined;
       const queues = feedsSide ? (await q(QUERIES.queues, [QUEUE_STATUSES])).rows : undefined;
       const feeds = feedsSide ? (await q(TARGET_COUNTS_SQL)).rows : undefined;
+      const oldest = feedsSide ? (await q(OLDEST_READY_SQL)).rows : undefined;
       const outbox = { pending: 0, abandoned: (await q(OUTBOX_QUERIES.abandoned)).rows[0]?.abandoned, lag: 0 };
       if (delivers) {
         outbox.pending = (await q(OUTBOX_QUERIES.pending)).rows[0]?.pending;
@@ -195,7 +217,7 @@ export function createMetrics({
         outbox.lag = (await q(OUTBOX_QUERIES.lag)).rows[0]?.lag ?? 0;
       }
       await q('COMMIT');
-      return { machines, queues, feeds, outbox };
+      return { machines, queues, feeds, oldest, outbox };
     } catch (err) {
       failed = true;
       throw err;
@@ -283,6 +305,11 @@ export function createMetrics({
             QUEUE_SERIES,
             db.queues.filter((r) => QUEUE_STATUSES.includes(r.status)).map((r) => [`{queue="${label(r.queue)}",status="${r.status}"}`, r.n]),
           );
+        }
+        if (db.oldest) {
+          const name = metricName(prefix, 'oldest_ready_seconds');
+          lines.push(`# HELP ${name} ${QUEUE_HELP.oldest_ready_seconds}`, `# TYPE ${name} gauge`);
+          for (const r of db.oldest) lines.push(`${name}{queue="${label(r.queue)}"} ${num(r.seconds)}`);
         }
         if (db.feeds) {
           const of = (r) => `{feeds="${label(r.name)}"}`;

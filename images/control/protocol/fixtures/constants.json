@@ -816,7 +816,8 @@
   ],
   "failureKinds": [
     "business",
-    "system"
+    "system",
+    "cancelled"
   ],
   "queueOutcomes": [
     "done",
