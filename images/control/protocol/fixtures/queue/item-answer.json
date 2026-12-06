@@ -1,17 +1,19 @@
 {
-  "description": "POST /v1/items/<id>/complete, /extend and /defer: the 200 answer. parseQueueItemAnswer(text). The item's status and attempt; its deferrals (how often it was deferred: 0 or more, absent from an RPA Control older than the count); failureKind once it failed, or went to review by a failure; lockedUntil and lockSeconds while in_progress; deferUntil while deferred. status and failureKind are open enumerations: a value this version does not know, 1 to 32 of a-z 0-9 _ starting with a letter, is kept as given, so a newer RPA Control never breaks an older client after its write was applied. RPA Control's own request parsers stay strict.",
+  "description": "POST /v1/items/<id>/complete, /extend and /defer: the 200 answer. parseQueueItemAnswer(text). The item's status; final, whether the service does nothing more with the item by itself (true for done, failed and review), which a client acts on, also with a status it does not know; its attempt; its deferrals (how often it was deferred: 0 or more, absent from an RPA Control older than the count); failureKind once it failed, or went to review by a failure; lockedUntil and lockSeconds while in_progress; deferUntil while deferred. status and failureKind are open enumerations: a value this version does not know, 1 to 32 of a-z 0-9 _ starting with a letter, is kept as given, so a newer RPA Control never breaks an older client after its write was applied. RPA Control's own request parsers stay strict.",
   "cases": [
     {
       "name": "done",
       "message": {
         "id": "9001",
         "status": "done",
+        "final": true,
         "attempt": 1
       },
       "expect": {
         "value": {
           "id": "9001",
           "status": "done",
+          "final": true,
           "attempt": 1
         }
       }
@@ -21,6 +23,7 @@
       "message": {
         "id": "9001",
         "status": "failed",
+        "final": true,
         "attempt": 1,
         "failureKind": "business"
       },
@@ -28,6 +31,7 @@
         "value": {
           "id": "9001",
           "status": "failed",
+          "final": true,
           "attempt": 1,
           "failureKind": "business"
         }
@@ -38,12 +42,14 @@
       "message": {
         "id": "9001",
         "status": "new",
+        "final": false,
         "attempt": 1
       },
       "expect": {
         "value": {
           "id": "9001",
           "status": "new",
+          "final": false,
           "attempt": 1
         }
       }
@@ -53,6 +59,7 @@
       "message": {
         "id": "9001",
         "status": "review",
+        "final": true,
         "attempt": 2,
         "failureKind": "system"
       },
@@ -60,8 +67,38 @@
         "value": {
           "id": "9001",
           "status": "review",
+          "final": true,
           "attempt": 2,
           "failureKind": "system"
+        }
+      }
+    },
+    {
+      "name": "final missing",
+      "message": {
+        "id": "9001",
+        "status": "done",
+        "attempt": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "final"
+        }
+      }
+    },
+    {
+      "name": "final that is not a boolean",
+      "message": {
+        "id": "9001",
+        "status": "done",
+        "final": "true",
+        "attempt": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "final"
         }
       }
     },
@@ -70,6 +107,7 @@
       "message": {
         "id": "9001",
         "status": "in_progress",
+        "final": false,
         "attempt": 1,
         "lockedUntil": "2026-12-02T10:05:00.000Z",
         "lockSeconds": 600
@@ -78,6 +116,7 @@
         "value": {
           "id": "9001",
           "status": "in_progress",
+          "final": false,
           "attempt": 1,
           "lockedUntil": "2026-12-02T10:05:00.000Z",
           "lockSeconds": 600
@@ -89,6 +128,7 @@
       "message": {
         "id": "9001",
         "status": "deferred",
+        "final": false,
         "attempt": 0,
         "deferUntil": "2026-12-03T06:00:00.000Z"
       },
@@ -96,6 +136,7 @@
         "value": {
           "id": "9001",
           "status": "deferred",
+          "final": false,
           "attempt": 0,
           "deferUntil": "2026-12-03T06:00:00.000Z"
         }
@@ -106,6 +147,7 @@
       "message": {
         "id": "9001",
         "status": "done",
+        "final": true,
         "attempt": 1,
         "lockedUntil": "2026-12-02T10:05:00.000Z",
         "lockSeconds": 600
@@ -114,6 +156,7 @@
         "value": {
           "id": "9001",
           "status": "done",
+          "final": true,
           "attempt": 1
         }
       }
@@ -123,6 +166,7 @@
       "message": {
         "id": "9001",
         "status": "in_progress",
+        "final": false,
         "attempt": 1,
         "lockSeconds": 600
       },
@@ -138,6 +182,7 @@
       "message": {
         "id": "9001",
         "status": "deferred",
+        "final": false,
         "attempt": 0
       },
       "expect": {
@@ -152,12 +197,14 @@
       "message": {
         "id": "9001",
         "status": "on_hold",
+        "final": false,
         "attempt": 1
       },
       "expect": {
         "value": {
           "id": "9001",
           "status": "on_hold",
+          "final": false,
           "attempt": 1
         }
       }
@@ -167,6 +214,7 @@
       "message": {
         "id": "9001",
         "status": "on_hold",
+        "final": false,
         "attempt": 1,
         "lockedUntil": "x",
         "deferUntil": "x"
@@ -175,6 +223,7 @@
         "value": {
           "id": "9001",
           "status": "on_hold",
+          "final": false,
           "attempt": 1
         }
       }
@@ -184,6 +233,7 @@
       "message": {
         "id": "9001",
         "status": "In Progress",
+        "final": false,
         "attempt": 1
       },
       "expect": {
@@ -198,6 +248,7 @@
       "message": {
         "id": "9001",
         "status": 1,
+        "final": false,
         "attempt": 1
       },
       "expect": {
@@ -212,6 +263,7 @@
       "message": {
         "id": "9001",
         "status": "failed",
+        "final": true,
         "attempt": 1,
         "failureKind": "timeout"
       },
@@ -219,6 +271,7 @@
         "value": {
           "id": "9001",
           "status": "failed",
+          "final": true,
           "attempt": 1,
           "failureKind": "timeout"
         }
@@ -229,6 +282,7 @@
       "message": {
         "id": "9001",
         "status": "failed",
+        "final": true,
         "attempt": 1,
         "failureKind": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
       },
@@ -244,6 +298,7 @@
       "message": {
         "id": "9001",
         "status": "done",
+        "final": true,
         "attempt": -1
       },
       "expect": {
@@ -271,6 +326,7 @@
       "message": {
         "id": "9001",
         "status": "deferred",
+        "final": false,
         "attempt": 0,
         "deferrals": 3,
         "deferUntil": "2026-12-03T06:00:00.000Z"
@@ -279,6 +335,7 @@
         "value": {
           "id": "9001",
           "status": "deferred",
+          "final": false,
           "attempt": 0,
           "deferrals": 3,
           "deferUntil": "2026-12-03T06:00:00.000Z"
@@ -290,6 +347,7 @@
       "message": {
         "id": "9001",
         "status": "done",
+        "final": true,
         "attempt": 1,
         "deferrals": 30
       },
@@ -297,6 +355,7 @@
         "value": {
           "id": "9001",
           "status": "done",
+          "final": true,
           "attempt": 1,
           "deferrals": 30
         }
@@ -307,6 +366,7 @@
       "message": {
         "id": "42",
         "status": "review",
+        "final": true,
         "attempt": 0,
         "deferrals": 30
       },
@@ -314,6 +374,7 @@
         "value": {
           "id": "42",
           "status": "review",
+          "final": true,
           "attempt": 0,
           "deferrals": 30
         }
@@ -324,6 +385,7 @@
       "message": {
         "id": "9001",
         "status": "done",
+        "final": true,
         "attempt": 1,
         "deferrals": -1
       },
@@ -339,6 +401,7 @@
       "message": {
         "id": "9001",
         "status": "done",
+        "final": true,
         "attempt": 1,
         "deferrals": 2.5
       },

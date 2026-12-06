@@ -165,6 +165,8 @@ export const CONTROL_FORMATS = Object.freeze({
   queuePath: '^/v1/queues/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/(next|items)$',
   /** What a claimer does with one item it holds. */
   itemPath: '^/v1/items/([A-Za-z0-9_-]{1,64})/(complete|extend|defer)$',
+  /** One item read by its id. */
+  itemReadPath: '^/v1/items/([A-Za-z0-9_-]{1,64})$',
   watcher: '^[A-Za-z0-9_.:-]{1,128}$',
   /** A work queue item's status or failureKind in an answer: an open enumeration (a client keeps one it does not know). */
   queueEnumValue: '^[a-z][a-z0-9_]{0,31}$',

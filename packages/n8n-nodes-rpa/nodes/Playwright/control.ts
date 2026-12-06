@@ -98,6 +98,8 @@ export interface QueueItem {
 export interface QueueItemState {
   id: string;
   status: string;
+  /** Whether RPA Queue does nothing more with the item by itself (done, failed or review), also for a status this node does not know. */
+  final: boolean;
   attempt: number;
   /** How often the item was deferred. */
   deferrals: number;

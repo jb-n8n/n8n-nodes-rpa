@@ -164,7 +164,7 @@ test('the three ways into review: a system failure after a write is submitted, a
     await pool.query('UPDATE items SET deferrals = 2 WHERE id = $1', [d.id]);
     const until = new Date(Date.now() + 120_000).toISOString();
     const gaveUp = await call('POST', `/v1/items/${d.id}/defer`, key, { lockToken: d.lockToken, until, maxDeferrals: 2 });
-    assert.deepEqual(gaveUp.json, { id: d.id, status: 'review', attempt: 0, deferrals: 2 }, gaveUp.text);
+    assert.deepEqual(gaveUp.json, { id: d.id, status: 'review', final: true, attempt: 0, deferrals: 2 }, gaveUp.text);
     // The submitted one went in first and the deferred one last; make that so to the microsecond, whatever the clock did.
     await pool.query("UPDATE items SET updated_at = now() - interval '1 minute' WHERE id = $1", [a.id]);
     await pool.query("UPDATE items SET updated_at = now() + interval '1 second' WHERE id = $1", [d.id]);

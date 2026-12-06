@@ -390,6 +390,50 @@ function jsonObject(obj, name, maxBytes, prefix = '') {
 const REFERENCE_REFUSED = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const isReference = (v) => typeof v === 'string' && !REFERENCE_REFUSED.test(v) && [...v].length >= 1 && [...v].length <= QUEUE_LIMITS.maxReferenceChars;
 
+/** A query value as a form writes it: + is a space, and the percent escapes are UTF-8; undefined when they are not. */
+function queryValue(raw) {
+  try {
+    return decodeURIComponent(raw.replaceAll('+', ' '));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The read of one item: GET /v1/items/<id> (by id) or GET /v1/queues/<queue>/items?reference=<text> (by reference), its
+ * path as written and its query (the text after "?", or ""). Gives { id, payload } or { queue, reference, payload },
+ * payload true when the query asks for the payload. The query holds only `reference` (the queue path's, required there)
+ * and `payload=true`, each at most once; names are taken as written, the reference's value as a form writes it (+ for a
+ * space, percent escapes of UTF-8) and in the add's reference format. Throws invalid_message at `path` for a path that is
+ * not one of the two (the service answers it as a route it does not have), at `query` for a parameter this read does not
+ * take, else at the parameter.
+ */
+export function parseItemRead(path, query) {
+  const byId = F.itemReadPath.exec(typeof path === 'string' ? path : '');
+  let queue;
+  if (!byId) {
+    const m = F.queuePath.exec(typeof path === 'string' ? path : '');
+    if (!m || m[2] !== 'items') throw invalid('path');
+    queue = m[1];
+  }
+  const names = byId ? ['payload'] : ['reference', 'payload'];
+  const q = {};
+  for (const part of String(query ?? '').split('&')) {
+    if (part === '') continue;
+    const at = part.indexOf('=');
+    const name = at < 0 ? part : part.slice(0, at);
+    if (!names.includes(name)) throw invalid('query');
+    if (at < 0 || Object.hasOwn(q, name)) throw invalid(name);
+    q[name] = part.slice(at + 1);
+  }
+  if (Object.hasOwn(q, 'payload') && q.payload !== 'true') throw invalid('payload');
+  const payload = q.payload === 'true';
+  if (byId) return { id: byId[1], payload };
+  const reference = Object.hasOwn(q, 'reference') ? queryValue(q.reference) : undefined;
+  if (!isReference(reference)) throw invalid('reference');
+  return { queue, reference, payload };
+}
+
 /** The body of POST /v1/queues/<queue>/items: 1 to maxAddItems items, at most maxAddBytes in all. */
 export function parseQueueAdd(text) {
   const r = decodeObject(text, QUEUE_LIMITS.maxAddBytes);
@@ -504,11 +548,12 @@ export function parseQueueDefer(text) {
 }
 
 /**
- * The 200 answer of complete, extend and defer: the item's status and attempt, its deferrals (absent from an RPA Control
- * older than the count), its lock while in_progress (the lock
+ * The 200 answer of complete, extend and defer: the item's status, whether it is final (the service does nothing more
+ * with it by itself: done, failed or review), its attempt, its deferrals (absent from an RPA Control older than the
+ * count), its lock while in_progress (the lock
  * fields but the token), its failureKind once failed or in review by a failure, its time while deferred. status and
  * failureKind are open enumerations: a value this version does not know, in the queueEnumValue format, is kept as given
- * (a newer RPA Control applied the write; the client reports what it says).
+ * (a newer RPA Control applied the write; the client reports what it says), and `final` says what to do with it.
  */
 export function parseQueueItemAnswer(text) {
   const a = decodeObject(text);
@@ -517,6 +562,7 @@ export function parseQueueItemAnswer(text) {
   return defined({
     id,
     status,
+    final: field(a, 'final', isBool),
     attempt: field(a, 'attempt', integer(0, CONTROL_LIMITS.maxRunVersion)),
     deferrals: optional(a, 'deferrals', isDeferrals),
     failureKind: optional(a, 'failureKind', str(F.queueEnumValue)),

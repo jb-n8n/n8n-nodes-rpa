@@ -29,9 +29,15 @@ export const CONTROL_PATHS = Object.freeze({
   data: '/v1/data/',
   /** Enrollment (POST, JSON). */
   enroll: '/v1/enroll',
-  /** A queue's claim (POST, JSON) is this, the queue name, then "/next"; adding items, then "/items". */
+  /**
+   * A queue's claim (POST, JSON) is this, the queue name, then "/next"; adding items (POST, JSON), then "/items"; one
+   * item by its reference (GET, ?reference=), the same path.
+   */
   queues: '/v1/queues/',
-  /** An item a claimer holds (POST, JSON): this, the item id, then "/complete", "/extend" or "/defer". */
+  /**
+   * An item a claimer holds (POST, JSON): this, the item id, then "/complete", "/extend" or "/defer"; one item read by
+   * its id (GET): this and the id.
+   */
   items: '/v1/items/',
   /** The machines of the client key's pools (GET, JSON). */
   machines: '/v1/machines',
@@ -207,6 +213,8 @@ export const CONTROL_FORMATS = Object.freeze({
   queuePath: '^/v1/queues/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/(next|items)$',
   /** What a claimer does with one item it holds. */
   itemPath: '^/v1/items/([A-Za-z0-9_-]{1,64})/(complete|extend|defer)$',
+  /** One item read by its id (GET); read by its reference, it is the queuePath with "items". */
+  itemReadPath: '^/v1/items/([A-Za-z0-9_-]{1,64})$',
   watcher: '^[A-Za-z0-9_.:-]{1,128}$',
   /** A work queue item's status or failureKind in an answer: an open enumeration (a client keeps one it does not know). */
   queueEnumValue: '^[a-z][a-z0-9_]{0,31}$',
@@ -307,6 +315,12 @@ export const QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progres
 export const FAILURE_KINDS = Object.freeze(['business', 'system']);
 /** How a claimer completes an item: done, or failed as one of FAILURE_KINDS. */
 export const QUEUE_OUTCOMES = Object.freeze(['done', 'business', 'system']);
+/**
+ * The statuses in which the service does nothing more with an item by itself: an item answer (complete, extend, defer
+ * and the read of one item) says `final: true` for them. Only a person changes such an item (a resolve of one in review).
+ * The service's own rule: a client reads `final` and keeps no list of its own (constants.json does not hold it).
+ */
+export const FINAL_STATUSES = Object.freeze(['done', 'failed', 'review']);
 
 /**
  * POST /v1/queues/<queue>/next: max 1..maxItems, waitMs 0..maxWaitMs, lockSeconds minLockSeconds..maxLockSeconds, limit

@@ -438,6 +438,26 @@
         "/v1/items/9001/complete\r\n"
       ]
     },
+    "itemReadPath": {
+      "pattern": "^/v1/items/([A-Za-z0-9_-]{1,64})$",
+      "accept": [
+        "/v1/items/9001",
+        "/v1/items/iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii"
+      ],
+      "refuse": [
+        "/v1/items/",
+        "/v1/items/iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+        "/v1/items/9.1",
+        "/v1/items/90%301",
+        "/v1/items/9001/",
+        "/v1/items/9001/complete",
+        "/v1/items/9001?payload=true",
+        " /v1/items/9001",
+        "/v1/items/9001 ",
+        "/v1/items/9001\n",
+        "\n/v1/items/9001"
+      ]
+    },
     "watcher": {
       "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
       "accept": [
@@ -842,6 +862,7 @@
       "auditLimits",
       "formats.queuePath",
       "formats.itemPath",
+      "formats.itemReadPath",
       "formats.watcher",
       "formats.queueEnumValue",
       "formats.queueItemId",
