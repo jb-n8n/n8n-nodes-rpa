@@ -636,6 +636,16 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(seen).toHaveLength(3);
   });
 
+  it('key list marks a key whose every value is past its expiry as expired', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    answer = () => ({ status: 200, body: { clientKeys: [{ id, name: 'n8n-prod', pools: ['finance'], queues: [], createdAt: '2026-11-01T00:00:00.000Z', expiresAt: '2026-11-30T00:00:00.000Z', revokedAt: null, createdBy: 'admin-key', values: [
+      { id: '55555555-5555-4555-8555-555555555555', createdAt: '2026-11-01T00:00:00.000Z', expiresAt: '2026-11-30T00:00:00.000Z', expired: true, connections: 0 },
+    ] }] } });
+    const list = await control('key', 'list', ...auth());
+    expect(list.code).toBe(EXIT.ok);
+    expect(list.out).toMatch(new RegExp(`^${id}\\s+n8n-prod\\s+pools finance\\s+queues -\\s+expired 2026-11-30T00:00:00.000Z$`, 'm'));
+  });
+
   it('an admin key file with two keys (the key being changed): the first is sent, the second only when the first is refused', async () => {
     const next = secret('rpa_ak_');
     const both = join(dir, 'admin-keys');

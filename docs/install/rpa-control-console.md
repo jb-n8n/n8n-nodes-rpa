@@ -68,8 +68,9 @@ copy it, end it and make a new one.
 | Resolve an item in review | **Queues**, the queue's **In review** count, **Resolve** on the item's row, then **Run it again**, **Mark it done** or **Mark it failed**: 4 clicks. |
 
 To move n8n to a new value of its client key with no downtime: **Add a second value** on the key's row, then **Add a
-second value** (3 clicks, with an optional expiry); put the value shown into n8n's RPA Control credential; when the
-list shows no open connection for the old value, **End this value** on it and confirm (2 more clicks).
+second value** (3 clicks, with an optional expiry: left empty, the new value keeps the key's expiry); put the value
+shown into n8n's RPA Control credential; when the list shows no open connection for the old value, **End this value**
+on it and confirm (2 more clicks).
 
 ## How sign-in is protected
 

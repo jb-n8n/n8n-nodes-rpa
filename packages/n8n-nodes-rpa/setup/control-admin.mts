@@ -361,7 +361,7 @@ async function perform(command: string, origin: string, keys: string[], sub: str
       }));
       const rows = clientKeys.map((k) => [
         k.id, k.name, k.audit ? 'audit events only' : `pools ${(k.pools ?? []).join(',') || '-'}`, k.audit ? '' : k.readOnly ? 'read-only' : `queues ${(k.queues ?? []).join(',') || '-'}`,
-        k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active',
+        k.revokedAt ? `revoked ${k.revokedAt}` : k.values?.length && k.values.every((v) => v.expired) ? `expired ${k.expiresAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active',
       ].map((v) => printable(String(v))));
       const widths = [0, 1, 2, 3].map((i) => Math.max(...rows.map((row) => row[i].length), 0));
       // A key with two values (a rotation under way): the old and the new value, each with its open connections.

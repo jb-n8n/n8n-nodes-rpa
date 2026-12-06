@@ -20,7 +20,7 @@ import { createControl, createPool } from '../src/server.mjs';
 import { consoleRoutes, CONSOLE_HEADERS } from '../src/console/console.mjs';
 import { csrfToken } from '../src/console/csrf.mjs';
 import { htmlText, STYLESHEET } from '../src/console/html.mjs';
-import { keyConsequences, keysBody, valueConsequences } from '../src/console/pages/keys.mjs';
+import { keyConsequences, keyShown, keysBody, rotateForm, valueConsequences } from '../src/console/pages/keys.mjs';
 import { machineConsequences, machinesBody, machineState, poolsBody, waited } from '../src/console/pages/machines.mjs';
 import { sessionsBody, sessionsConsequences } from '../src/console/pages/sessions.mjs';
 import { tokensBody } from '../src/console/pages/tokens.mjs';
@@ -204,6 +204,14 @@ test('a viewer sees every list and no button; an operator approves and releases;
   // The rights: viewers read, operators run the fleet, admins grant and take away access.
   const actions = ['machines.approve', 'machines.release', 'machines.revoke', 'tokens.create', 'tokens.revoke', 'client-keys.create', 'client-keys.rotate', 'client-keys.revoke-value', 'client-keys.revoke', 'sessions.end'];
   assert.deepEqual(actions.map((a) => CONSOLE_RIGHTS[a]), ['operator', 'operator', ...Array(8).fill('admin')]);
+});
+
+test("adding a second value: the form says an empty expiry keeps the key's; the page shown says the new value's expiry, or no expiry", () => {
+  const k = twoValueKey({ values: [twoValueKey().values[0]] });
+  assert.match(htmlText(rotateForm({ csrf: 'c', k })), /Left empty, the new value ends when the key does/);
+  const made = (expiresAt) => ({ ...k, value: { id: NEW_VALUE, expiresAt }, oldValue: { id: OLD_VALUE } });
+  assert.match(htmlText(keyShown(made('2027-01-31T00:00:00.000Z'), 'rpa_ck_x@rpa.example.com', { rotated: true })), new RegExp(`<code>${NEW_VALUE}</code>, until <time datetime="2027-01-31T00:00:00.000Z">`));
+  assert.match(htmlText(keyShown(made(null), 'rpa_ck_x@rpa.example.com', { rotated: true })), new RegExp(`<code>${NEW_VALUE}</code>, with no expiry\\)`));
 });
 
 test('a narrow screen: every list scrolls in a box of its own, so the page (and its dark header) stays as wide as the screen', () => {

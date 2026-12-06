@@ -5,9 +5,10 @@
 //
 // Two values. A client key has one value or two (migration 0008), each with an id, the time it was made and an optional
 // expiry. Rotating makes the second value; both are accepted until one ends, so the RPA Control credential in n8n can
-// be moved to the new value with no downtime. Revoking a value ends it at once (revoking the first moves the second
-// into its place); revoking the key ends both. A value past its expiry is refused exactly like an unknown one
-// (secrets.mjs lookupClientKey). Only the SHA-256 of each value is stored. A new value is a property of the answer that
+// be moved to the new value with no downtime. The second value ends when the first one does unless the rotation gives
+// it an expiry of its own, so a rotation never lengthens a key's life unless the admin says so. Revoking a value ends
+// it at once (revoking the first moves the second into its place); revoking the key ends both. A value past its expiry
+// is refused exactly like an unknown one (secrets.mjs lookupClientKey). Only the SHA-256 of each value is stored. A new value is a property of the answer that
 // JSON and logs do not show (not enumerable), for the caller to show once.
 //
 // Races. Every change locks the key's row first (FOR UPDATE), so the changes of one key run one after the other,
@@ -49,6 +50,7 @@ export const CLIENT_KEY_ERRORS = Object.freeze({
   not_found: { status: 404, message: 'There is no such client key, or no such value of it (a value revoked before is gone).' },
   key_revoked: { status: 409, message: 'The client key is revoked: make a new one.' },
   two_values: { status: 409, message: 'The client key has two values already: revoke the one n8n no longer uses, then rotate again.' },
+  key_expired: { status: 409, message: 'The client key has expired: give the new value an expiry of its own (key rotate --expires), or make a new key.' },
   last_value: { status: 409, message: 'This is the only value of the client key: to turn the key off, revoke the key itself.' },
   form_used: { status: 409, message: 'This form was sent already: nothing else was made.' },
   machines_off: { status: 409, message: `${ROLES.queue.product} holds the work queues only, so a client key here names queues or is an audit key: pools and read-only keys are in ${ROLES.control.product}.` },
@@ -245,12 +247,14 @@ export async function createClientKey(pool, { name, pools: poolList, queues: que
 
 /**
  * Makes the second value of a client key. Throws ClientKeyRequestError for a wrong expiry, ClientKeyError not_found,
- * key_revoked or two_values.
+ * key_revoked, two_values, or key_expired (its value has expired and no expiry is given: keeping that expiry would make
+ * a value that never works, and giving none would lengthen the key's life).
+ * The key has one value here (two are refused), so the key's expiry is that value's, as the key list shows it.
  * @param {{ connect: Function }} pool
  * @param {string} id the key's id (a UUID in lowercase)
  * @param {{ expiresAt?: unknown, by?: { fields: object, createdBy: string }, actor?: string,
  *   guard?: (client: { query: Function }) => Promise<string | undefined>, now?: number }} request expiresAt: the new
- *   value's (default none)
+ *   value's; without it the new value ends when the key does (none if the key has no expiry)
  * @returns {Promise<ReturnType<typeof keyOf> & { value: object, oldValue: object, secret: string }>} value: the new
  *   value; oldValue: the one it is to replace; secret: the new value itself, not enumerable
  */
@@ -265,8 +269,10 @@ export async function rotateClientKey(pool, id, { expiresAt, by, actor, guard, n
     if (row === undefined) throw new ClientKeyError('not_found');
     if (row.revoked_at !== null) throw new ClientKeyError('key_revoked');
     if (row.next_value_id !== null) throw new ClientKeyError('two_values');
+    if (expires === null && row.expired) throw new ClientKeyError('key_expired');
+    // Without an expiry given, the new value takes the key's own (its one value's), read in the same locked row.
     const done = await client.query(
-      `UPDATE client_keys SET next_value_id = gen_random_uuid(), next_hash = $2, next_created_at = now(), next_expires_at = $3
+      `UPDATE client_keys SET next_value_id = gen_random_uuid(), next_hash = $2, next_created_at = now(), next_expires_at = COALESCE($3::timestamptz, expires_at)
         WHERE id = $1 AND next_hash IS NULL AND revoked_at IS NULL RETURNING ${COLUMNS}`,
       [id, hash, expires],
     );
