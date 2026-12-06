@@ -354,7 +354,8 @@ session or machine. These n8n settings matter for runs that last minutes.
 - **Concurrency.** A worker runs up to 10 executions at once by default (`n8n worker --concurrency`, or
   `N8N_CONCURRENCY_PRODUCTION_LIMIT` when it is set). Workers times concurrency is how many RPA runs can be in flight.
   When that is more than the browser sessions or machines you have, the runs above it wait inside their worker's slot
-  for as long as the wait option allows, and then fail `busy` with nothing written.
+  for as long as the wait option allows, and then fail `busy` with nothing written. A freed browser session goes to
+  the waiting run that asks next, not to the one that waited longest.
 - **More workers do not add sessions.** If your n8n adds workers when its queue grows, the new workers start more RPA
   runs, and those wait for the same sessions or machines. Bound the runs in flight with a
   [work queue](../guides/long-work.md), with its limit on runs at once at or below the sessions or machines you have,
