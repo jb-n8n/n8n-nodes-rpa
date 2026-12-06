@@ -422,10 +422,10 @@ test('RPA Control: the navigation has no Queues link, and the Client keys page h
   assert.match(form, /name="pools"[\s\S]*name="readOnly"/);
   assert.match(form, /It reaches only the pools you name/);
   const key = { id: '00000000-0000-0000-0000-000000000002', name: 'n8n', pools: ['finance'], queues: [], audit: false, readOnly: false, createdAt: '2026-01-01T00:00:00.000Z', createdBy: 'admin-key', expiresAt: null, revokedAt: null, values: [{ id: '00000000-0000-0000-0000-000000000003', createdAt: '2026-01-01T00:00:00.000Z', expiresAt: null, expired: false }] };
-  const list = keysBody({ keys: [key], total: 1, query: firstPage, session: adminSession, connections: () => 0, queues: false });
+  const list = htmlText(keysBody({ keys: [key], total: 1, query: firstPage, session: adminSession, connections: () => 0, queues: false }));
   assert.doesNotMatch(list, /<th scope="col">Queues<\/th>|name="queues"/);
   assert.match(list, /<th scope="col">Pools<\/th>/);
-  assert.match(keysBody({ keys: [key], total: 1, query: firstPage, session: adminSession, connections: () => 0, machines: false }), /<th scope="col">Queues<\/th>/, 'RPA Queue: the column');
+  assert.match(htmlText(keysBody({ keys: [key], total: 1, query: firstPage, session: adminSession, connections: () => 0, machines: false })), /<th scope="col">Queues<\/th>/, 'RPA Queue: the column');
   assert.doesNotMatch(htmlText(keyShown(key, 'rpa_ck_x@rpa.example.com', { queues: false })), /queues/);
   assert.match(htmlText(keyShown(key, 'rpa_ck_x@rpa.example.com')), /for pools finance and queues/, 'RPA Queue: as before');
 });
