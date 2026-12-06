@@ -14,8 +14,12 @@ test('the supervisor puts the gate in front of a loopback-only run-server on a r
   assert.match(entrypoint, /^#!\/bin\/sh\n/);
   // A random 128-bit run-server path per container start, handed to the gate only.
   assert.match(entrypoint, /^P="\$\(od -An -tx1 -N16 \/dev\/urandom \| tr -d ' \\n'\)"$/m);
-  // The run-server (and every browser it launches) starts without the gate token in its environment.
-  assert.match(entrypoint, /^env -u BROWSER_GATE_TOKEN \/opt\/rpa-browser\/server\/node_modules\/\.bin\/playwright run-server --port "\$\{BROWSER_UPSTREAM_PORT:-3001\}" --host 127\.0\.0\.1 --path "\/\$P" >\/dev\/null 2>&1 &$/m);
+  // The run-server (and every browser it launches) starts without the gate token in its environment, through the
+  // browser host's launcher: the path and the port in its environment, never on a command line, and stdin a pipe that
+  // stays open (the launcher exits when its stdin ends).
+  assert.match(entrypoint, /^sleep infinity \| RPA_RUN_SERVER_PATH="\/\$P" RPA_RUN_SERVER_PORT="\$\{BROWSER_UPSTREAM_PORT:-3001\}" env -u BROWSER_GATE_TOKEN node \/opt\/rpa-browser\/server\/host\/run-server\.mjs >\/dev\/null 2>&1 &$/m);
+  assert.doesNotMatch(entrypoint, /^[^#\n]*--path\b/m, 'the path is on no command line');
+  assert.doesNotMatch(entrypoint, /^[^#\n]*node_modules\/\.bin\/playwright/m, 'the run-server is never started without the launcher');
   assert.match(entrypoint, /^BROWSER_UPSTREAM_PATH="\/\$P" node \/opt\/rpa-browser\/gate\/gate\.mjs &$/m);
   assert.doesNotMatch(entrypoint, /export (P|BROWSER_UPSTREAM_PATH)\b/);
   assert.doesNotMatch(entrypoint, /run-server[^\n]*--unsafe/);
@@ -30,11 +34,17 @@ test('the supervisor puts the gate in front of a loopback-only run-server on a r
   assert.match(entrypoint, /^exit 1$/m);
 });
 
-test('the image pins tini and copies the gate, its ECS helper, the run-server manifest and the supervisor', () => {
+test('the image pins tini and copies the gate, its ECS helper, the health command, the launcher, the run-server manifest and the supervisor', () => {
   assert.match(dockerfile, /apt-get install -y --no-install-recommends tini=0\.19\.0-1\b/);
   assert.match(dockerfile, /^COPY --chmod=0644 gate\/gate\.mjs \/opt\/rpa-browser\/gate\/gate\.mjs$/m);
-  // gate.mjs imports ./ecs.mjs, so the image needs it next to the gate.
+  // gate.mjs imports ./ecs.mjs, so the image needs it next to the gate; healthcheck.mjs imports ./gate.mjs.
   assert.match(dockerfile, /^COPY --chmod=0644 gate\/ecs\.mjs \/opt\/rpa-browser\/gate\/ecs\.mjs$/m);
+  assert.match(dockerfile, /^COPY --chmod=0644 gate\/healthcheck\.mjs \/opt\/rpa-browser\/gate\/healthcheck\.mjs$/m);
+  // The launcher loads ../node_modules/playwright: it sits in host/ beside the run-server's node_modules.
+  assert.match(dockerfile, /^WORKDIR \/opt\/rpa-browser\/server$/m);
+  assert.match(dockerfile, /^COPY --chmod=0644 host\/run-server\.mjs \/opt\/rpa-browser\/server\/host\/run-server\.mjs$/m);
+  // The health command is the image's health check, for compose and plain docker.
+  assert.match(dockerfile, /^HEALTHCHECK --interval=10s --timeout=5s --start-period=60s --retries=3 CMD \["node", "\/opt\/rpa-browser\/gate\/healthcheck\.mjs"\]$/m);
   assert.match(dockerfile, /^COPY --chmod=0644 server\/package\.json server\/package-lock\.json \.\/$/m);
   assert.match(dockerfile, /^COPY --chmod=0755 entrypoint\.sh \/opt\/rpa-browser\/entrypoint\.sh$/m);
 });

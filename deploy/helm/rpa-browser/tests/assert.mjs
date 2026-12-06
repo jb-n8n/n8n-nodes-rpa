@@ -19,7 +19,7 @@ const METRICS_PORT = 9464;
 const SETS = [
   {
     name: 'keda', release: 'rpa-browser', namespace: 'rpa', mode: 'keda', drainSeconds: 600, sessions: 4,
-    secret: { name: 'rpa-browser-token', key: 'token' },
+    secret: { name: 'rpa-browser-token', key: 'token' }, metricsToken: { name: 'rpa-browser-metrics', key: 'metrics-token' },
     n8nPods: { 'app.kubernetes.io/name': 'n8n', 'app.kubernetes.io/component': 'worker' },
     n8nNamespaces: { 'kubernetes.io/metadata.name': 'n8n' },
     metricsFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'monitoring' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'prometheus' } } }],
@@ -430,7 +430,7 @@ for (const set of SETS) {
     assert.equal(c.envFrom, undefined, 'no envFrom');
     assert.equal(ofKind(all, 'Secret').length, 0, 'the chart never creates a secret');
     const refs = JSON.stringify(items).match(/"secretKeyRef":\{[^}]*\}/g) ?? [];
-    assert.equal(refs.length, 1, 'the token secret is the only secret the chart reads');
+    assert.equal(refs.length, 1, 'the token secret is the only secret the chart reads into the environment');
     assert.equal(deployment.spec.template.spec.automountServiceAccountToken, false, 'no Kubernetes API token in the browser pod');
     assert.equal(deployment.spec.template.spec.enableServiceLinks, false, 'no other services leak in as env');
   });
@@ -442,7 +442,30 @@ for (const set of SETS) {
     assert.deepEqual(svc.spec.selector, one(items, 'Deployment').spec.selector.matchLabels);
     for (const kind of ['Ingress', 'Route', 'Gateway', 'HTTPRoute']) assert.equal(ofKind(items, kind).length, 0, `no ${kind} for the browser service`);
     const ports = gateContainer(one(items, 'Deployment')).ports;
-    assert.deepEqual(ports, [{ name: 'gate', containerPort: GATE_PORT, protocol: 'TCP' }, { name: 'metrics', containerPort: METRICS_PORT, protocol: 'TCP' }]);
+    const metricsPort = set.metricsToken ? [{ name: 'metrics', containerPort: METRICS_PORT, protocol: 'TCP' }] : [];
+    assert.deepEqual(ports, [{ name: 'gate', containerPort: GATE_PORT, protocol: 'TCP' }, ...metricsPort], 'the metrics port only with a metrics token');
+  });
+
+  t('the metrics token is a file from its own Secret, and only with it does the gate open the metrics port', () => {
+    const deployment = one(items, 'Deployment');
+    const pod = deployment.spec.template.spec;
+    const c = gateContainer(deployment);
+    const env = Object.fromEntries((c.env ?? []).map((e) => [e.name, e]));
+    if (!set.metricsToken) {
+      assert.equal(env.BROWSER_GATE_METRICS_PORT, undefined);
+      assert.equal(env.BROWSER_GATE_METRICS_TOKEN_FILE, undefined);
+      assert.ok(!pod.volumes.some((v) => v.name === 'metrics-token'));
+      return;
+    }
+    assert.notEqual(set.metricsToken.name, set.secret.name, 'never the gate token Secret');
+    assert.deepEqual(env.BROWSER_GATE_METRICS_PORT, { name: 'BROWSER_GATE_METRICS_PORT', value: String(METRICS_PORT) });
+    const file = env.BROWSER_GATE_METRICS_TOKEN_FILE.value;
+    assert.equal(file, '/run/secrets/rpa-browser/metrics/metrics-token');
+    const mount = c.volumeMounts.find((m) => file.startsWith(`${m.mountPath}/`));
+    assert.equal(mount.readOnly, true);
+    const volume = pod.volumes.find((v) => v.name === mount.name);
+    assert.deepEqual(volume.secret, { secretName: set.metricsToken.name, defaultMode: 0o440, items: [{ key: set.metricsToken.key, path: 'metrics-token' }] });
+    assert.ok(!JSON.stringify(deployment).includes('rpa_mt_'), 'no metrics token in the manifest');
   });
 
   t('the gate gets its ports, session limit and probes', () => {
@@ -451,13 +474,15 @@ for (const set of SETS) {
     const env = Object.fromEntries((c.env ?? []).filter((e) => 'value' in e).map((e) => [e.name, e.value]));
     assert.equal(env.BROWSER_GATE_MAX_SESSIONS, String(set.sessions));
     assert.equal(env.BROWSER_GATE_PORT, String(GATE_PORT));
-    assert.equal(env.BROWSER_GATE_METRICS_PORT, String(METRICS_PORT));
     assert.equal(env.BROWSER_GATE_REQUIRE_POLICY, set.requirePolicy ? '1' : '0', 'requirePolicy, off unless set');
     assert.equal(env.XDG_CACHE_HOME, '/tmp/.cache', 'caches go to the writable /tmp');
     assert.equal(env.XDG_CONFIG_HOME, '/tmp/.config', 'config goes to the writable /tmp');
-    assert.deepEqual(c.readinessProbe.httpGet, { path: '/healthz', port: 'gate' });
+    // Readiness runs the image's health command (the health token from the gate's file); it fails while the gate drains,
+    // so the pod leaves the Service.
+    assert.deepEqual(c.readinessProbe, { exec: { command: ['node', '/opt/rpa-browser/gate/healthcheck.mjs'] }, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 2 });
     assert.deepEqual(c.livenessProbe.tcpSocket, { port: 'gate' });
-    assert.equal(c.livenessProbe.httpGet, undefined, 'liveness is TCP: a draining gate (healthz 503) must not be restarted');
+    assert.equal(c.livenessProbe.httpGet, undefined, 'liveness is TCP: a draining gate must not be restarted');
+    assert.equal(c.livenessProbe.exec, undefined, 'liveness is TCP: a draining gate must not be restarted');
   });
 
   t('the pod runs as pwuser with no privileges and a read-only root', () => {
@@ -504,6 +529,7 @@ for (const set of SETS) {
     assert.equal(ep.port, 'metrics');
     assert.equal(ep.path, '/metrics');
     assert.equal(ep.interval, set.interval, 'metrics.podMonitor.interval, the interval the rate window is five of');
+    assert.deepEqual(ep.authorization, { type: 'Bearer', credentials: { name: set.metricsToken.name, key: set.metricsToken.key } }, 'the scrape sends the metrics token');
     assert.ok(gateContainer(deployment).ports.some((p) => p.name === 'metrics' && p.containerPort === METRICS_PORT));
 
     // What each relabeling writes, as the value it takes for this pod.

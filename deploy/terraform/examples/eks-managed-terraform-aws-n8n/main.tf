@@ -181,6 +181,23 @@ resource "kubernetes_secret_v1" "gate_token" {
   data_wo_revision = 1
 }
 
+# The browser's metrics token, made the same way: rpa_mt_ and 43 letters and digits, written write-only. A Secret of its
+# own, because the Prometheus Operator reads it for the PodMonitor and must never read the gate token.
+ephemeral "random_password" "browser_metrics_token" {
+  length  = 43
+  special = false
+}
+
+resource "kubernetes_secret_v1" "browser_metrics_token" {
+  metadata {
+    name      = "rpa-browser-metrics"
+    namespace = kubernetes_namespace_v1.rpa_browser.metadata[0].name
+  }
+
+  data_wo          = { "metrics-token" = "rpa_mt_${ephemeral.random_password.browser_metrics_token.result}" }
+  data_wo_revision = 1
+}
+
 # ── Prometheus ───────────────────────────────────────────────────────────────
 # The Prometheus Operator with one Prometheus (kube-prometheus-stack, without Grafana, Alertmanager, the exporters and
 # the default rules), in the namespace "monitoring". It scrapes the browser pods through the chart's PodMonitor, which
@@ -261,6 +278,8 @@ module "browser" {
   metrics_from        = [local.prometheus_peer]
   pod_monitor_enabled = true
   pod_monitor_labels  = local.prometheus_monitor_labels
+  # The PodMonitor sends it on every scrape; the gate opens its metrics port only with it.
+  metrics_token_secret_name = kubernetes_secret_v1.browser_metrics_token.metadata[0].name
 
   # ── RPA Control: the control service of the Windows machines. Delete this argument without Windows machines. ──
   # TLS in the pod behind an internal network load balancer of the AWS Load Balancer Controller (n8n's module installs

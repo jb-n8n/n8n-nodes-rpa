@@ -7,6 +7,11 @@
 # does stop is first deregistered from the target group (no new connections; open ones are never cut, as
 # connection_termination is off) and gets SIGTERM only after the deregistration delay. Then the gate refuses new
 # sessions and Fargate allows 120 s (stopTimeout's maximum).
+#
+# Health: the target group checks TCP on 3000, so it sees only that the gate accepts connections. The container's own
+# health check runs the image's health command (GET /healthz with the health token the gate writes to /tmp at start),
+# and ECS replaces a task whose check fails. The gate's metrics port stays closed: on ECS the gate reports through EMF
+# lines in the log stream.
 
 locals {
   container_name = "rpa-browser"
@@ -21,12 +26,10 @@ locals {
 
     portMappings = [
       { name = "gate", containerPort = 3000, protocol = "tcp" },
-      { name = "metrics", containerPort = 9464, protocol = "tcp" },
     ]
 
     environment = [
       { name = "BROWSER_GATE_PORT", value = "3000" },
-      { name = "BROWSER_GATE_METRICS_PORT", value = "9464" },
       { name = "BROWSER_GATE_MAX_SESSIONS", value = tostring(var.sessions_per_task) },
       { name = "BROWSER_GATE_DRAIN_SECONDS", value = tostring(var.max_run_seconds) },
       { name = "BROWSER_GATE_REQUIRE_POLICY", value = var.require_policy ? "1" : "0" },
@@ -56,6 +59,17 @@ locals {
 
     # Fargate's maximum. Longer runs are covered by task protection and the load balancer's deregistration delay.
     stopTimeout = 120
+
+    # The image's health command: exit 0 on /healthz 200, 1 otherwise (also while the gate drains, which only happens
+    # after the task left the target group). Its own limit is 4 s. startPeriod covers the gate's start; ECS replaces a
+    # task that fails three checks in a row.
+    healthCheck = {
+      command     = ["CMD", "node", "/opt/rpa-browser/gate/healthcheck.mjs"]
+      interval    = 10
+      timeout     = 5
+      retries     = 3
+      startPeriod = 60
+    }
 
     logConfiguration = {
       logDriver = "awslogs"

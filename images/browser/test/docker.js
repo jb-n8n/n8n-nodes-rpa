@@ -5,12 +5,20 @@
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const IMAGE_DIR = fileURLToPath(new URL('../', import.meta.url));
 const ROOT = new URL('../../../', import.meta.url);
 export const TOKEN = 'e2e0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab';
+/** The metrics token of the containers started with `metrics` (a test value in the form the gate takes). */
+export const METRICS_TOKEN = `rpa_mt_${'test-metrics-token-'.padEnd(43, 'x')}`;
+/** Where those containers find it, and where the gate writes its health token (the image's default). */
+const METRICS_TOKEN_FILE = '/run/secrets/rpa-browser/metrics-token';
+export const HEALTH_TOKEN_FILE = '/tmp/rpa-browser/health-token';
 
 export const docker = (args, opts = {}) => spawnSync('docker', args, { encoding: 'utf8', timeout: 600_000, ...opts });
 /** Runs a docker command without blocking the event loop; resolves with its exit status. */
@@ -45,6 +53,17 @@ export function harness(label) {
   const image = prebuilt || `rpa-browser:${label}-test-${process.pid}`;
   const prefix = `rpa-browser-${label}-test-${process.pid}`;
   const started = [];
+  // The metrics token as a file to bind into the containers that serve metrics: in a folder only this user may open,
+  // readable by the container's user (pwuser), removed by cleanup().
+  let metricsDir;
+  const metricsTokenFile = () => {
+    if (metricsDir === undefined) {
+      metricsDir = mkdtempSync(join(tmpdir(), 'rpa-browser-test-'));
+      writeFileSync(join(metricsDir, 'metrics-token'), `${METRICS_TOKEN}\n`);
+      chmodSync(join(metricsDir, 'metrics-token'), 0o644);
+    }
+    return join(metricsDir, 'metrics-token');
+  };
   return {
     image,
     build() {
@@ -59,18 +78,22 @@ export function harness(label) {
       // -v: the image declares /tmp a VOLUME, so every container has an anonymous volume to remove with it.
       for (const name of started) docker(['rm', '-f', '-v', name]);
       if (!prebuilt) docker(['rmi', '-f', image]);
+      if (metricsDir !== undefined) rmSync(metricsDir, { recursive: true, force: true });
     },
     /**
      * Runs the image hardened like the compose stack (no capabilities, no privilege escalation, memory and process limits)
      * and waits for the gate. Not --rm: tests read the exit code afterwards; cleanup() removes every container.
      * `args` are extra `docker run` options (for example --read-only). Resolves with { container, port, metricsPort }
-     * (metricsPort is the published 9464 when `metrics` is set).
+     * (metricsPort is the published 9464 when `metrics` is set: the container then gets METRICS_TOKEN as its metrics
+     * token file, without which the gate opens no metrics port).
      */
     async start(suffix, { env = {}, metrics = false, args = [] } = {}) {
       const name = `${prefix}-${suffix}`;
       started.push(name);
-      const envArgs = Object.entries({ BROWSER_GATE_TOKEN: TOKEN, ...env }).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
-      const run = docker(['run', '-d', '--name', name, '-p', '127.0.0.1::3000', ...(metrics ? ['-p', '127.0.0.1::9464'] : []),
+      const metricsEnv = metrics ? { BROWSER_GATE_METRICS_TOKEN_FILE: METRICS_TOKEN_FILE } : {};
+      const envArgs = Object.entries({ BROWSER_GATE_TOKEN: TOKEN, ...metricsEnv, ...env }).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
+      const metricsArgs = metrics ? ['-p', '127.0.0.1::9464', '--mount', `type=bind,src=${metricsTokenFile()},dst=${METRICS_TOKEN_FILE},readonly`] : [];
+      const run = docker(['run', '-d', '--name', name, '-p', '127.0.0.1::3000', ...metricsArgs,
         ...envArgs, ...args, '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--memory', '2g', '--pids-limit', '1024', image]);
       assert.equal(run.status, 0, run.stderr);
       const container = run.stdout.trim();
@@ -111,9 +134,9 @@ export function upgrade(port, headers = {}) {
 }
 
 /** A plain HTTP request; resolves with { status, body }. */
-export function get(port, path, method = 'GET') {
+export function get(port, path, method = 'GET', headers = {}) {
   return new Promise((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port, path, method }, (res) => {
+    const req = request({ host: '127.0.0.1', port, path, method, headers }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (c) => { body += c; });
@@ -123,6 +146,15 @@ export function get(port, path, method = 'GET') {
     req.end();
   });
 }
+
+/** The exit status of the image's health command run in the container (0: the gate answered /healthz 200). */
+export const healthCommand = (id) => docker(['exec', id, 'node', '/opt/rpa-browser/gate/healthcheck.mjs']).status;
+
+/** The health token the gate of a container wrote at start, read from its file inside the container; '' when not there yet. */
+export const healthToken = (id) => {
+  const r = docker(['exec', id, 'cat', HEALTH_TOKEN_FILE]);
+  return r.status === 0 ? r.stdout.trim() : '';
+};
 
 /** One Prometheus sample's value from the metrics text, or undefined. */
 export const sample = (text, name) => {

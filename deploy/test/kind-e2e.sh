@@ -10,14 +10,16 @@
 #    other docker containers are never touched. Everything it creates is removed on exit, pass or fail.
 # 2. Builds images/browser under a unique tag (or uses RPA_BROWSER_IMAGE, a local image, and leaves it in place) and
 #    loads it into the cluster.
-# 3. Creates the token Secret from a random value, never printed.
+# 3. Creates the token Secret and the metrics token Secret (a Secret of its own) from random values, never printed.
 # 4. helm install of deploy/helm/rpa-browser: autoscaling none, 1 replica, 1 session per replica, a 60 s drain, no
 #    NetworkPolicy (kind's default CNI does not enforce one).
 # 5. Port-forwards the Service's 3000 and the pod's 9464; a playwright-core client opens and holds a session. Asserts
-#    /metrics shows 1 active session and a second connect gets 503 busy.
+#    /metrics, read with the metrics token, shows 1 active session (and refuses a read without it) and a second connect
+#    gets 503 busy.
 # 6. pod deletion waits for the session: kubectl delete pod --wait=false; 10 s later the pod is still Terminating, the
-#    gate refuses new sessions (503 draining) and the held session still works; after the session closes the pod is gone
-#    within 15 s.
+#    gate refuses new sessions (503 draining) and the held session still works; its readiness probe (the image's health
+#    command) has failed, so the pod is not Ready and its endpoint in the Service's EndpointSlice is not serving; after
+#    the session closes the pod is gone within 15 s.
 # 7. RPA Control: builds images/control and loads it; makes a test CA with certificates for RPA Control's Service and an
 #    audit receiver, and the database password and the collector's token from random values, each a file (0600) that
 #    becomes a Secret, never printed; deploy/scripts/rpa-secrets.sh makes rpa-control and rpa-queue (the admin keys and
@@ -142,13 +144,18 @@ forwarded_port() {
   fail "port-forward to $remote did not start: $(cat "$log")"
 }
 
-# One prometheus sample from the pod's /metrics, for example metric rpa_browser_sessions_active.
+# One prometheus sample from the pod's /metrics, for example metric rpa_browser_sessions_active. The metrics token is
+# read from its file inside node, so it is in no argument and no output.
 # shellcheck disable=SC2016 # JavaScript, not shell
 metric() { node -e '
-  fetch(`http://127.0.0.1:${process.argv[1]}/metrics`).then((r) => r.text()).then((t) => {
+  const token = require("fs").readFileSync(process.argv[3], "utf8").trim();
+  fetch(`http://127.0.0.1:${process.argv[1]}/metrics`, { headers: { authorization: `Bearer ${token}` } }).then((r) => r.text()).then((t) => {
     const line = t.split("\n").find((l) => l.startsWith(`${process.argv[2]} `));
     process.stdout.write(line === undefined ? "missing" : line.slice(process.argv[2].length + 1));
-  }).catch((e) => { process.stdout.write(`error ${e.message}`); });' "$METRICS_PORT" "$1"; }
+  }).catch((e) => { process.stdout.write(`error ${e.message}`); });' "$METRICS_PORT" "$1" "$WORK/metrics-token"; }
+# The status of a /metrics read without the metrics token.
+metrics_without_token() { node -e '
+  fetch(`http://127.0.0.1:${process.argv[1]}/metrics`).then((r) => process.stdout.write(String(r.status))).catch((e) => process.stdout.write(`error ${e.message}`));' "$METRICS_PORT"; }
 
 # The client: holds one browser session and answers one command per line on stdin with "ok <command>" or
 # "fail <command> <reason>". It reads the token from a file, so the token is in no argument, environment or output.
@@ -259,7 +266,11 @@ kubectl --kubeconfig "$KCFG" create namespace "$NAMESPACE" >/dev/null
 (umask 077 && openssl rand -hex 32 | tr -d '\n' >"$WORK/token")
 [ -s "$WORK/token" ] || fail "openssl produced no token"
 k create secret generic rpa-browser-token --from-file=token="$WORK/token" >/dev/null
-say "token secret created"
+# The metrics token: rpa_mt_ and 43 base64url characters, in a Secret of its own (the monitoring stack reads that one).
+(umask 077 && printf 'rpa_mt_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$WORK/metrics-token")
+grep -Eq '^rpa_mt_[A-Za-z0-9_-]{43}$' "$WORK/metrics-token" || fail "openssl produced no metrics token"
+k create secret generic rpa-browser-metrics --from-file=metrics-token="$WORK/metrics-token" >/dev/null
+say "token secrets created"
 
 # ---- 4. helm install
 cat >"$WORK/values.yaml" <<EOF
@@ -274,6 +285,9 @@ sessionsPerReplica: 1
 drainSeconds: $DRAIN_SECONDS
 token:
   existingSecret: rpa-browser-token
+metrics:
+  token:
+    existingSecret: rpa-browser-metrics
 networkPolicy:
   enabled: false
 # Small requests so the pod fits a kind node next to other containers.
@@ -315,7 +329,8 @@ ask open 90
 say "session open in $(since "$T") s"
 [ "$(metric rpa_browser_sessions_active)" = 1 ] || fail "metrics: rpa_browser_sessions_active is $(metric rpa_browser_sessions_active), expected 1"
 [ "$(metric rpa_browser_sessions_capacity)" = 1 ] || fail "metrics: rpa_browser_sessions_capacity is $(metric rpa_browser_sessions_capacity), expected 1"
-say "PASS metrics show 1 active session of 1"
+[ "$(metrics_without_token)" = 401 ] || fail "metrics: a read without the metrics token answered $(metrics_without_token), expected 401"
+say "PASS metrics show 1 active session of 1, and only with the metrics token"
 ask busy 30
 say "PASS a second connect gets 503 busy"
 
@@ -331,7 +346,21 @@ sleep 10
 [ "$(metric rpa_browser_sessions_active)" = 1 ] || fail "metrics: the session is no longer counted while draining"
 ask draining 30
 ask use 30
-say "PASS $(since "$DELETED") s after deletion the pod is Terminating, refuses new sessions (503 draining) and the held session still works"
+# The readiness probe runs the image's health command, which fails while the gate drains: the pod turns not Ready and
+# its endpoint stops serving, so the Service sends it nothing new (not even as a terminating endpoint).
+ready="" serving=""
+for _ in $(seq 1 100); do
+  ready="$(k get pod "$POD" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')"
+  serving="$(k get endpointslices -l "kubernetes.io/service-name=$RELEASE" \
+    -o jsonpath="{.items[*].endpoints[?(@.targetRef.name==\"$POD\")].conditions.serving}")"
+  [ "$ready" = False ] && [ "$serving" = false ] && break
+  sleep 0.2
+done
+[ "$ready" = False ] || fail "pod $POD is still Ready while it drains (Ready=$ready)"
+[ "$serving" = false ] || fail "the endpoint of pod $POD still serves while it drains (serving=$serving)"
+[ -n "$(k get pod "$POD" -o jsonpath='{.status.containerStatuses[0].state.running.startedAt}')" ] \
+  || fail "the container of pod $POD stopped while it drained"
+say "PASS $(since "$DELETED") s after deletion the pod is Terminating, refuses new sessions (503 draining), is not Ready and out of the Service, and the held session still works"
 
 ask close 30
 CLOSED="$EPOCHREALTIME"

@@ -67,11 +67,19 @@ add each pool's machines online and free and its longest wait.
 
 ### Browser service
 
-`GET /metrics` on port 9464 of each replica (`BROWSER_GATE_METRICS_PORT`, `0` turns it off), plain HTTP without a
-token. Whoever reaches the port may read it. With TLS on, the gate serves it on `127.0.0.1` only; otherwise on the
-address `BROWSER_GATE_HOST` names, unless `BROWSER_GATE_METRICS_HOST` names another. The chart's NetworkPolicy admits
-only `metrics.from` to 9464 and its Service never carries the port. The ECS module admits only `metrics_cidrs`, empty by
-default.
+`GET /metrics` on port 9464 of each replica (`BROWSER_GATE_METRICS_PORT`), plain HTTP, with
+`Authorization: Bearer <metrics token>`. Any other call gets `401`. The gate opens the port only when
+`BROWSER_GATE_METRICS_TOKEN_FILE` names a file with the metrics token: one or two lines, each `rpa_mt_` and at least 43
+base64url characters. Two lines let you change the token without a gap. Without the file there is no metrics port.
+With TLS on, the gate serves it on `127.0.0.1` only; otherwise on the address `BROWSER_GATE_HOST` names, unless
+`BROWSER_GATE_METRICS_HOST` names another. The chart's NetworkPolicy admits only `metrics.from` to 9464 and its Service
+never carries the port. On ECS the port stays closed: the gate reports through EMF lines in its log stream.
+
+In the chart, `metrics.token.existingSecret` names the Secret with the metrics token (key `metrics-token`, or
+`metrics.token.key`). The pods read it as a file, and the PodMonitor sends it on every scrape. Keep the browser's
+metrics token in a Secret of its own, for example `rpa-browser-metrics`, never in the gate token's Secret. Your
+monitoring stack reads the Secret a monitor names, so give it read access to that Secret only. The chart refuses the
+gate token's Secret here, and refuses `metrics.podMonitor.enabled` or KEDA without a metrics token Secret.
 
 | Metric | What it counts |
 |---|---|
@@ -262,7 +270,7 @@ For 2 minutes every replica was draining, or no replica reported metrics. Runs g
 their wait ends. With two browser services in one Prometheus, the "no metrics" part fires only when neither reports.
 
 First check that the pods or tasks run and are ready, and that no rollout is stuck. If they run, check that Prometheus
-reaches their port 9464 (`metrics.from` in the chart, `metrics_cidrs` on ECS): the dashboard's **Replicas serving and
+reaches their port 9464 (`metrics.from` in the chart) with the metrics token (`metrics.token`): the dashboard's **Replicas serving and
 draining** is empty then too.
 
 ### RPABrowserTokenRefused

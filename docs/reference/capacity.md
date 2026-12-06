@@ -360,9 +360,9 @@ The workflow `browser-load` (`.github/workflows/browser-load.yml`, which runs
 | One more connection to a full replica | `503` with `X-RPA-Browser: busy` in 1 ms (p50), at most 5 ms |
 | A run that waits, when a session closes: from the close to its session; to a usable page | p50 0.47 s, at most 0.89 s; p50 0.56 s, at most 0.97 s |
 | 8 clients for 2 free sessions, 20 s | 62 sessions and 122 busy answers; never more than 4 sessions open |
-| SIGTERM with 4 sessions working | new connections answered `503` with `X-RPA-Browser: draining` from 33 ms after it, none accepted; `/healthz` `503 draining`; the 4 sessions went on working, none cut |
+| SIGTERM with 4 sessions working | new connections answered `503` with `X-RPA-Browser: draining` from 33 ms after it, none accepted; `/healthz` with the health token `503 draining`; the 4 sessions went on working, none cut |
 | Exit after the drain | 0, 0.35 s after the last session closed |
-| A new replica started on the same port | answered `/healthz` 0.7 s after `docker run` |
+| A new replica started on the same port | answered `/healthz` (with the health token) 0.7 s after `docker run` |
 | The gate's counters against the clients' | equal: 73 sessions; refused 163 busy, 40 draining, 3 each without a token, with a launch option it does not allow, and not a WebSocket upgrade |
 | Invariants (no session above the limit, none accepted while draining, none cut, counters that add up) | all held |
 
@@ -393,7 +393,7 @@ The workflow `browser-load` (`.github/workflows/browser-load.yml`, which runs
   the gate answers busy. The waiting run got its session 0.5 s after the close at the median, 0.9 s at the most.
   A full replica answers one more connection at once, so a run that waits costs the replica next to nothing.
 - **A stop with sessions open.** On SIGTERM the gate refused every new connection with `503 draining`, `/healthz`
-  failed at once, and the open sessions went on until they closed. Then the replica exited. Set the drain time to
+  (asked with the health token) failed at once, and the open sessions went on until they closed. Then the replica exited. Set the drain time to
   your longest run.
 - **One replica alone has a gap at a restart.** Between the old replica's exit and the new replica's start, a
   connection gets no answer at all. The RPA node waits only on the gate's busy or draining answer, so a run that starts

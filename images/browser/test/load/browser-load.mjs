@@ -37,7 +37,8 @@
 // an invariant broke, 2 when the measurement could not be made.
 //
 // Settings (environment, set by browser-load.sh): RPA_BLOAD_IMAGE, RPA_BLOAD_ENV_FILE (the docker env file with the
-// gate's token), RPA_BLOAD_TOKEN_FILE, RPA_BLOAD_PAGE_HOST (the bridge's gateway address), RPA_BLOAD_LABEL (a label for
+// gate's token), RPA_BLOAD_TOKEN_FILE, RPA_BLOAD_METRICS_TOKEN_FILE (the metrics token, mounted into each replica),
+// RPA_BLOAD_PAGE_HOST (the bridge's gateway address), RPA_BLOAD_LABEL (a label for
 // the replicas), RPA_BLOAD_OUT. RPA_BLOAD_STEP_S: the steady part of each sweep level (30 s); RPA_BLOAD_PORT: the limit
 // and restart replicas' port on 127.0.0.1 (41980). Node 22 or later; the only dependency is the engine's playwright-core.
 import { execFile, spawn } from 'node:child_process';
@@ -68,6 +69,17 @@ try {
   stop('RPA_BLOAD_TOKEN_FILE must name a readable file');
 }
 if (TOKEN.length < 32) stop('RPA_BLOAD_TOKEN_FILE must hold a token of at least 32 characters');
+// The metrics token: the file is mounted into each replica (BROWSER_GATE_METRICS_TOKEN_FILE) and sent on every /metrics read.
+const METRICS_TOKEN_FILE = env.RPA_BLOAD_METRICS_TOKEN_FILE ?? '';
+let METRICS_TOKEN = '';
+try {
+  METRICS_TOKEN = readFileSync(METRICS_TOKEN_FILE, 'utf8').trim();
+} catch {
+  stop('RPA_BLOAD_METRICS_TOKEN_FILE must name a readable file');
+}
+if (!/^rpa_mt_[A-Za-z0-9_-]{43,}$/.test(METRICS_TOKEN)) stop('RPA_BLOAD_METRICS_TOKEN_FILE must hold a metrics token (rpa_mt_ and at least 43 base64url characters)');
+/** Where the image's gate writes its health token (BROWSER_GATE_HEALTH_TOKEN_FILE's default). */
+const HEALTH_TOKEN_FILE = '/tmp/rpa-browser/health-token';
 const PAGE_HOST = env.RPA_BLOAD_PAGE_HOST ?? '';
 if (!/^\d+\.\d+\.\d+\.\d+$/.test(PAGE_HOST)) stop('RPA_BLOAD_PAGE_HOST must be an IPv4 address');
 const LABEL = env.RPA_BLOAD_LABEL ?? '';
@@ -110,7 +122,7 @@ const failures = [];
 const problems = [];
 const result = { environment: {}, replicas: {}, phases: {} };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const scrub = (s) => String(s).split(TOKEN).join('<token>');
+const scrub = (s) => String(s).split(TOKEN).join('<token>').split(METRICS_TOKEN).join('<metrics token>');
 const firstLine = (e) => scrub(e?.message ?? e).split('\n').filter(Boolean).slice(0, 2).join(' / ').slice(0, 300);
 const log = (m) => process.stdout.write(`browser-load: ${m}\n`);
 const round = (x, d = 0) => (x === undefined || x === null || Number.isNaN(x) ? null : Math.round(x * 10 ** d) / 10 ** d);
@@ -136,9 +148,9 @@ async function dockerOk(args, what) {
   return r.stdout.trim();
 }
 
-function httpGet(port, path, timeout = 5_000) {
+function httpGet(port, path, headers = {}, timeout = 5_000) {
   return new Promise((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port, path, timeout }, (res) => {
+    const req = request({ host: '127.0.0.1', port, path, timeout, headers }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (c) => { body += c; });
@@ -151,8 +163,9 @@ function httpGet(port, path, timeout = 5_000) {
 }
 
 /**
- * Starts a replica and waits until /healthz answers 200 (the gate and the run-server both up). Returns its record:
- * { name, id, port, metricsPort, readyMs, tally, open, maxOpen }. `port` 0 publishes the gate on a free port.
+ * Starts a replica and waits until /healthz answers 200 (the gate and the run-server both up), asked with the health
+ * token the gate wrote in the container. Returns its record: { name, id, port, metricsPort, health, readyMs, tally,
+ * open, maxOpen }, where `health` is the Authorization header for /healthz. `port` 0 publishes the gate on a free port.
  */
 async function startReplica(name, spec, port = 0) {
   const envArgs = [];
@@ -161,6 +174,8 @@ async function startReplica(name, spec, port = 0) {
   const container = `${LABEL.split('=')[1].toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${name}`;
   const started = Date.now();
   const id = await dockerOk(['run', '-d', '--name', container, '--label', LABEL, '--env-file', ENV_FILE, ...envArgs,
+    '-e', 'BROWSER_GATE_METRICS_TOKEN_FILE=/run/secrets/rpa-browser/metrics-token',
+    '--mount', `type=bind,src=${METRICS_TOKEN_FILE},dst=/run/secrets/rpa-browser/metrics-token,readonly`,
     '-p', port ? `127.0.0.1:${port}:3000` : '127.0.0.1::3000', '-p', '127.0.0.1::9464',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
     '--memory', spec.memory, '--memory-swap', spec.memory, '--cpus', spec.cpus, '--pids-limit', String(spec.pids), IMAGE], `docker run ${name}`);
@@ -170,7 +185,11 @@ async function startReplica(name, spec, port = 0) {
   };
   const replica = { name, id, spec, port: await published(3000), metricsPort: await published(9464), tally: newTally(), open: new Set(), maxOpen: 0 };
   for (const until = Date.now() + 90_000; ; await sleep(200)) {
-    const h = await httpGet(replica.port, '/healthz').catch(() => null);
+    if (!replica.health) {
+      const read = await docker(['exec', id, 'cat', HEALTH_TOKEN_FILE], 10_000);
+      if (read.code === 0 && /^rpa_ht_[A-Za-z0-9_-]{43}$/.test(read.stdout.trim())) replica.health = { Authorization: `Bearer ${read.stdout.trim()}` };
+    }
+    const h = replica.health ? await httpGet(replica.port, '/healthz', replica.health).catch(() => null) : null;
     if (h?.status === 200) break;
     if (Date.now() > until) throw new Error(`replica ${name} did not answer /healthz 200 within 90 s; its log:\n${(await logsOf(id)).slice(-2000)}`);
   }
@@ -275,7 +294,7 @@ function windowOf(stats, from, to) {
 const newTally = () => ({ sessions: 0, capacity: 0, draining: 0, unauthorized: 0, forbidden: 0, bad_request: 0, unknown: 0 });
 
 async function metrics(r) {
-  const { status, body } = await httpGet(r.metricsPort, '/metrics');
+  const { status, body } = await httpGet(r.metricsPort, '/metrics', { Authorization: `Bearer ${METRICS_TOKEN}` });
   if (status !== 200) throw new Error(`/metrics answered ${status}`);
   const v = (name) => {
     const line = body.split('\n').find((l) => l.startsWith(`${name} `));
@@ -756,7 +775,7 @@ async function phaseRestart({ r, held }) {
       const a = await attempt(r);
       probes.push({ at: Date.now() - termAt, status: a.browser ? 'session' : a.refused ?? 'error', as: a.browser ? 'sessions' : a.refused ?? 'unknown', engine: true, ms: a.ms });
       if (a.browser) await a.browser.close().catch(() => {});
-      const h = await httpGet(r.port, '/healthz').catch((e) => ({ status: 0, body: e.message }));
+      const h = await httpGet(r.port, '/healthz', r.health).catch((e) => ({ status: 0, body: e.message }));
       health.push(`${h.status} ${String(h.body).trim()}`);
     }
     await sleep(250);

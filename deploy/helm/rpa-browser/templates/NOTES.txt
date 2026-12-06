@@ -33,7 +33,8 @@ DNSCache, add 169.254.20.10/32 to egress.dns.ipBlocks.
 {{- if and (eq $mode "keda") (not .Values.metrics.podMonitor.enabled) }}
 
 KEDA queries namespace="{{ .Release.Namespace }}",app_kubernetes_io_instance="{{ .Release.Name }}". Without
-metrics.podMonitor.enabled, your own scrape config must write those two labels on port 9464's samples.
+metrics.podMonitor.enabled, your own scrape config must write those two labels on port 9464's samples, and send the
+metrics token from the Secret {{ .Release.Namespace }}/{{ .Values.metrics.token.existingSecret }} as a Bearer token.
 {{- end }}
 {{- $minAvailable := .Values.podDisruptionBudget.minAvailable }}
 {{- if and .Values.podDisruptionBudget.enabled (not (kindIs "invalid" $minAvailable)) (not (kindIs "string" $minAvailable)) }}

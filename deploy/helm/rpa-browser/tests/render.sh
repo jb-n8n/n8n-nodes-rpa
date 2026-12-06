@@ -119,6 +119,17 @@ must_fail 'drainSeconds 0 (the gate takes 1-86400)' 'drainSeconds' "${BASE[@]}" 
 must_fail 'autoscaling.min above autoscaling.max' 'autoscaling.min .* above autoscaling.max' "${BASE[@]}" \
   --set autoscaling.min=5 --set autoscaling.max=3
 must_fail 'KEDA with the metrics port closed by the NetworkPolicy' 'metrics.from' "${BASE[@]}" --set metrics.from=null
+# Metrics need a metrics token from a Secret of its own; a peer in metrics.from names whom it admits.
+must_fail 'KEDA without a metrics token Secret' 'need metrics.token.existingSecret' "${BASE[@]}" --set metrics.token.existingSecret= \
+  --set metrics.podMonitor.enabled=false
+must_fail 'a PodMonitor without a metrics token Secret' 'need metrics.token.existingSecret' "${BASE[@]}" --set metrics.token.existingSecret= \
+  --set autoscaling.mode=hpa-cpu --set resources.requests.cpu=500m
+must_fail 'the gate token Secret as the metrics token Secret' 'names the Secret of the gate token' "${BASE[@]}" \
+  --set metrics.token.existingSecret=rpa-browser-token
+must_fail 'an empty podSelector in metrics.from' 'metrics.from .*podSelector of a peer is empty' "${BASE[@]}" \
+  --set-json 'metrics.from=[{"podSelector":{}}]'
+must_fail 'an empty namespaceSelector in metrics.from' 'metrics.from .*namespaceSelector of a peer is empty' "${BASE[@]}" \
+  --set-json 'metrics.from=[{"namespaceSelector":{},"podSelector":{"matchLabels":{"app":"prometheus"}}}]'
 # The rate window of runs waiting is five scrape intervals, so the interval must read as hours, minutes and seconds.
 must_fail 'KEDA with a scrape interval in milliseconds' 'metrics.podMonitor.interval must be a scrape interval' "${BASE[@]}" \
   --set-string metrics.podMonitor.interval=500ms

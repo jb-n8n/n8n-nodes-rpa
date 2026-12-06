@@ -85,19 +85,6 @@ resource "aws_vpc_security_group_ingress_rule" "task_from_lb" {
   tags                         = var.tags
 }
 
-resource "aws_vpc_security_group_ingress_rule" "task_metrics" {
-  for_each = toset(var.metrics_cidrs)
-
-  security_group_id = aws_security_group.task.id
-  description       = "Prometheus metrics"
-  cidr_ipv4         = strcontains(each.value, ":") ? null : each.value
-  cidr_ipv6         = strcontains(each.value, ":") ? each.value : null
-  ip_protocol       = "tcp"
-  from_port         = 9464
-  to_port           = 9464
-  tags              = var.tags
-}
-
 resource "aws_vpc_security_group_egress_rule" "task_web" {
   for_each = local.web_egress
 
@@ -172,16 +159,16 @@ resource "aws_lb_target_group" "this" {
   connection_termination = false
   tags                   = var.tags
 
-  # The gate answers /healthz with 503 while it drains; the open sessions on it must not be cut for that.
+  # A target that fails its check must keep its open sessions: they end with the gate's drain, not with the check.
   target_health_state {
     enable_unhealthy_connection_termination = false
   }
 
+  # TCP: the gate accepts connections on 3000. The container's health check (main.tf) asks /healthz with the health
+  # token; a task that fails it is replaced by ECS, and a stopping task leaves this group before it drains.
   health_check {
-    protocol            = "HTTP"
+    protocol            = "TCP"
     port                = "traffic-port"
-    path                = "/healthz"
-    matcher             = "200"
     interval            = 10
     timeout             = 5
     healthy_threshold   = 2

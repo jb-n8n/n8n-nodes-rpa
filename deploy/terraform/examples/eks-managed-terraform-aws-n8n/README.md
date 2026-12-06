@@ -172,7 +172,7 @@ Delete blocks rather than switch them off. Each block in `main.tf` says what it 
 - In `variables.tf`, also delete the section `RPA Queue and RPA Control`.
 - The apply order is then one `terraform apply` after step 1, then step 8 and the browser check of step 11. The example makes the token Secret itself, so nothing is made by hand.
 
-**Without the Prometheus** (scaling on CPU through the metrics-server of n8n's module): delete the resource `helm_release.prometheus` and its locals, and in `module "browser"` delete `prometheus_server`, `metrics_from`, `pod_monitor_enabled`, `pod_monitor_labels`, every `admin_from` and every `service_monitor`. The chart then scales the browser on CPU (`hpa-cpu`).
+**Without the Prometheus** (scaling on CPU through the metrics-server of n8n's module): delete the resource `helm_release.prometheus` and its locals, and in `module "browser"` delete `prometheus_server`, `metrics_from`, `pod_monitor_enabled`, `pod_monitor_labels`, `metrics_token_secret_name`, every `admin_from` and every `service_monitor`. Also delete `browser_metrics_token`, both the ephemeral resource and the Secret. The chart then scales the browser on CPU (`hpa-cpu`).
 
 ## What the example sets
 
@@ -214,7 +214,7 @@ The browser does not admit the main pod, so the RPA Browser credential's **Test*
 
 **The admin keys** work until `admin_key_expires`. After that time both services refuse them. Set a later time and apply again when you need them.
 
-**Scraping.** kube-prometheus-stack 94.5.0 runs the Prometheus Operator and one Prometheus in the namespace `monitoring`, without Grafana, Alertmanager, the exporters or the default rules. It scrapes the browser pods through the chart's PodMonitor, and RPA Queue and RPA Control through their ServiceMonitors. Each monitor carries `release: kube-prometheus-stack`, the label this Prometheus selects. Each admin NetworkPolicy admits the Prometheus pods and nothing else. The values are in [Monitoring](../../../../docs/reference/monitoring.md). To be told when an alert fires, load the alert rules as a PrometheusRule ([The alert rules](../../../../docs/reference/monitoring.md#the-alert-rules)) and add an Alertmanager of yours.
+**Scraping.** kube-prometheus-stack 94.5.0 runs the Prometheus Operator and one Prometheus in the namespace `monitoring`, without Grafana, Alertmanager, the exporters or the default rules. It scrapes the browser pods through the chart's PodMonitor, and RPA Queue and RPA Control through their ServiceMonitors. The PodMonitor sends the browser's metrics token from the Secret `rpa-browser-metrics`. The example makes that token like the gate token: generated, written write-only, never in the plan or the state. The Secret holds nothing else, because the Prometheus Operator reads it. Each monitor carries `release: kube-prometheus-stack`, the label this Prometheus selects. Each admin NetworkPolicy admits the Prometheus pods and nothing else. The values are in [Monitoring](../../../../docs/reference/monitoring.md). To be told when an alert fires, load the alert rules as a PrometheusRule ([The alert rules](../../../../docs/reference/monitoring.md#the-alert-rules)) and add an Alertmanager of yours.
 
 **Scaling.** KEDA, which n8n's module installs, scales the browser on the sessions in use plus the runs waiting, from that Prometheus, between `browser_min_replicas` and `browser_max_replicas`. RPA Queue's limit for the browser belongs with `browser_max_replicas`, as step 9 of the [Apply order](#apply-order) says.
 

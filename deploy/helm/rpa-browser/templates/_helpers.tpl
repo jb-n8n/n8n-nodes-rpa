@@ -248,6 +248,13 @@ secret, then the image, then the scaling settings, then the egress and NetworkPo
 {{- end -}}
 {{- end -}}
 {{- range .Values.egress.exceptCIDRs }}{{ $_ = include "rpa-browser.parseCidr" . }}{{ end -}}
+{{- $m := .Values.metrics -}}
+{{- if and (or $m.podMonitor.enabled (eq $mode "keda")) (empty $m.token.existingSecret) -}}
+{{- fail "metrics.podMonitor.enabled and autoscaling.mode keda need metrics.token.existingSecret: the name of an existing Secret in the release namespace that holds the metrics token (rpa_mt_ and at least 43 base64url characters) and nothing else; without it the gate opens no metrics port" -}}
+{{- end -}}
+{{- if and $m.token.existingSecret (eq $m.token.existingSecret .Values.token.existingSecret) -}}
+{{- fail "metrics.token.existingSecret names the Secret of the gate token: the monitoring stack reads the metrics token's Secret, so put the metrics token in a Secret of its own that holds nothing else" -}}
+{{- end -}}
 {{- if .Values.networkPolicy.enabled -}}
 {{- if empty .Values.n8n.podSelector -}}
 {{- fail "n8n.podSelector is required while networkPolicy.enabled: the matchLabels of the n8n pods that open browser sessions (the workers in queue mode)" -}}
@@ -255,6 +262,7 @@ secret, then the image, then the scaling settings, then the egress and NetworkPo
 {{- if and (eq $mode "keda") (empty .Values.metrics.from) -}}
 {{- fail "autoscaling.mode keda with networkPolicy.enabled needs metrics.from (your Prometheus pods): otherwise the NetworkPolicy blocks the scrape of port 9464 and KEDA sees no sessions" -}}
 {{- end -}}
+{{- include "rpa-browser.namedPeers" (dict "peers" (.Values.metrics.from | default list) "what" "metrics.from (your Prometheus pods, by their labels)") -}}
 {{- $_ = include "rpa-browser.webIpBlocks" . -}}
 {{- $_ = include "rpa-browser.dnsIpBlocks" . -}}
 {{- end -}}

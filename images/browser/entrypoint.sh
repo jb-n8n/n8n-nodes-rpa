@@ -11,6 +11,12 @@
 # so neither reaches the container logs. The gate's own output is kept: its errors still show in the logs. Never add
 # --unsafe to the run-server.
 #
+# The run-server is started through the browser host's launcher (server/host/run-server.mjs, from images/browser/host):
+# it takes the path and the port from two variables of its own environment (RPA_RUN_SERVER_PATH, RPA_RUN_SERVER_PORT),
+# so the path is on no command line; it answers 404 to every plain HTTP request, so Playwright never tells its path to
+# a GET /json from inside the container; and it closes any upgrade that is not for the path. The launcher exits when
+# its stdin ends, so its stdin is a pipe from a `sleep infinity` that only ends with the container.
+#
 # The run-server is started without BROWSER_GATE_TOKEN in its environment, so neither it nor the browsers it launches
 # ever hold the token; only the gate needs it.
 #
@@ -37,7 +43,7 @@ nap() {
 }
 
 P="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
-env -u BROWSER_GATE_TOKEN /opt/rpa-browser/server/node_modules/.bin/playwright run-server --port "${BROWSER_UPSTREAM_PORT:-3001}" --host 127.0.0.1 --path "/$P" >/dev/null 2>&1 &
+sleep infinity | RPA_RUN_SERVER_PATH="/$P" RPA_RUN_SERVER_PORT="${BROWSER_UPSTREAM_PORT:-3001}" env -u BROWSER_GATE_TOKEN node /opt/rpa-browser/server/host/run-server.mjs >/dev/null 2>&1 &
 RS=$!
 BROWSER_UPSTREAM_PATH="/$P" node /opt/rpa-browser/gate/gate.mjs &
 GATE=$!
