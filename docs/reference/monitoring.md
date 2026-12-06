@@ -36,15 +36,34 @@ without them the admin listener stays on the pod's loopback, or its NetworkPolic
 every 30 seconds (`queue.serviceMonitor.interval`). RPA Control's ServiceMonitor works the same way, with `control.` in
 place of `queue.`.
 
+With the [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) Terraform module, the same values are
+inputs. `network_policy_enabled` is on by default, and `queue` and `control` each take the other two:
+
+```hcl
+  queue = {
+    # ... as before
+    service_monitor = { enabled = true, labels = { release = "kube-prometheus-stack" } }
+    admin_from = [{
+      namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }
+      pod_selector       = { "app.kubernetes.io/name" = "prometheus" }
+    }]
+  }
+```
+
+The example [`eks-managed-terraform-aws-n8n`](../../deploy/terraform/examples/eks-managed-terraform-aws-n8n/README.md)
+sets them for both services, with the browser's PodMonitor, and installs a Prometheus that scrapes all three.
+
 ## The metrics
 
 The services serve counts with fixed names. The browser service's metrics are session counts and refusals only, never
 a header, a path or a token: nothing a client sent. RPA Control's and RPA Queue's are counts and fixed names, never a
-machine name, a key's name, a token, a hash or a payload. The labels that hold a name you chose are `queue`, the work
-queue's name, and RPA Queue's `feeds`, which names a Windows pool as `pool:<name>`. The metrics need no other label,
-and the files here read none.
+machine name, a key's name, a token, a hash or a payload. The labels that hold a name you chose are `pool`, the pool's
+name, on RPA Control's `rpa_control_runs_waiting` and `rpa_control_machines`, `queue`, the work queue's name, and RPA
+Queue's `feeds`, which names a Windows pool as `pool:<name>`. Nothing else in RPA Control's metrics names a pool, a
+machine or a key. The metrics need no other label.
 
-RPA Control's numbers per pool are not metrics: the console's Machines page and `control pools` show each pool.
+RPA Control's runs waiting and machines are shown by pool in the metrics. The console's Machines page and `control pools`
+add each pool's machines online and free and its longest wait.
 
 ### Browser service
 
@@ -79,10 +98,10 @@ and `rpa_control_database_up` is `0`.
 | `rpa_control_leader` | `1` while this replica leads |
 | `rpa_control_machines_connected` | Machines with an authenticated connection to this replica |
 | `rpa_control_channels_open` | Data channels open on this replica |
-| `rpa_control_runs_waiting` | Runs waiting for a free machine on this replica |
+| `rpa_control_runs_waiting{pool}` | Runs waiting for a free machine, by pool: one sample for each pool that has a machine row, `0` when none waits, on the replica that leads (the others show `0`) |
 | `rpa_control_service_connections` | Connections open on the service listener of this replica, at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` |
 | `rpa_control_data_channel_open_timeouts_total` | Counter: opens a machine did not answer with its data channel within 10 seconds, on this replica since it started |
-| `rpa_control_machines{status}` | Enrolled machines by status (`pending`, `active`, `revoked`, `released`) |
+| `rpa_control_machines{pool,status}` | Enrolled machines by pool and status (`pending`, `active`, `revoked`, `released`). A pool has one spelling here, whatever the letter case of its machines' pool names |
 | `rpa_control_audit_outbox_pending` | Audit events waiting for delivery to the audit address (`0` when no audit address is set) |
 | `rpa_control_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery, and kept |
 | `rpa_control_audit_outbox_lag_seconds` | Age of the oldest audit event waiting for delivery (`0` when none waits, or when no audit address is set) |
@@ -269,9 +288,9 @@ For 10 minutes runs waited in RPA Control for a free machine of their pool. Each
 Machine**. Waiting for that long means a pool has too few machines for its work, or its machines are offline or busy
 with long runs.
 
-First find the pool that is short: the **Pools** table on the console's **Machines** page, or `control pools`. It
-shows each pool's machines online and free and its runs waiting. Add machines to that pool, or spread the runs over
-the day.
+The alert has one `pool` label for each pool that waits. Look at that pool in the **Pools** table on the console's
+**Machines** page, or with `control pools`. It shows the pool's machines online and free and its runs waiting. Add
+machines to that pool, or spread the runs over the day.
 
 ### RPAControlAuditLag
 

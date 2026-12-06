@@ -288,9 +288,9 @@ public class PolicyCommandTests
 
     // The consoles a test can put the tool in. Each entry of the list is one other process attached to the console:
     // true when it is elevated.
-    private static readonly PolicyConsole Elevated = new([true], TakesKeys: false, Buffer: () => null);
-    private static readonly PolicyConsole OwnWindow = new([], TakesKeys: true, Buffer: () => null);
-    private static readonly PolicyConsole NoConsole = new(null, TakesKeys: false, Buffer: () => null);
+    private static readonly PolicyConsole Elevated = new([true], TakesKeys: false, Buffer: () => null, RunsAsSystem: false);
+    private static readonly PolicyConsole OwnWindow = new([], TakesKeys: true, Buffer: () => null, RunsAsSystem: false);
+    private static readonly PolicyConsole NoConsole = new(null, TakesKeys: false, Buffer: () => null, RunsAsSystem: false);
 
     /// <summary>Consoles in which whoever chose the arguments may not be an administrator.</summary>
     public static TheoryData<bool[]?, bool> OtherConsoles => new()
@@ -1130,11 +1130,11 @@ public class PolicyCommandTests
         // Whoever starts the tool chooses its arguments. When that may be a program that is not elevated, the change
         // is still shown and asked about.
         var policy = Path.Combine(RunnerOptions.DefaultDataDir(), "policy.json");
-        var tool = new Tool { Console = new PolicyConsole(others, takesKeys, () => null) };
+        var tool = new Tool { Console = new PolicyConsole(others, takesKeys, () => null, RunsAsSystem: false) };
         tool.Files.Text[policy] = Starter;
         var closing = tool.Console.ClosesWithTheTool ? $"{Closing}\n" : "";
         string[][] commands = [["apply", ChangePath, "--yes"], ["allow-app", ErpPath, "--yes"]];
-        var shown = "--yes is ignored: start RpaPolicy from an administrator console to use it\n" +
+        var shown = "--yes is ignored: start RpaPolicy from an administrator console or as SYSTEM\n" +
                     $"Changing the policy at {policy} (0 app(s), 0 helper process pattern(s) today).\n{AllowErp}\n{OneApp}\n{Prompt}";
         foreach (var command in commands)
         {
@@ -1155,32 +1155,107 @@ public class PolicyCommandTests
     {
         foreach (var takesKeys in new[] { false, true })
         {
-            var tool = new Tool { Console = new PolicyConsole(others, takesKeys, () => null) };
+            var tool = new Tool { Console = new PolicyConsole(others, takesKeys, () => null, RunsAsSystem: false) };
             Assert.Equal(0, tool.Run("", "apply", ChangePath, "--yes", "--policy", PolicyPath));
             Assert.Equal($"{Changing()}\n{AllowErp}\n{OneApp}\n{Updated}\n", tool.Output);
             Assert.Equal(PolicyPath, Assert.Single(tool.Files.Writes).Path);
         }
     }
 
+    private const string NeedsYes = "As SYSTEM with nobody to answer, the tool does not ask: run the command again with --yes to apply the change. Nothing was changed.";
+
+    [Fact]
+    public void Yes_is_honoured_as_system_without_a_console()
+    {
+        // A management tool runs the tool as SYSTEM, which the administrator prompt never gives: --yes and --policy are
+        // honoured, nothing is asked and nothing is read.
+        var tool = new Tool { Console = new PolicyConsole(null, TakesKeys: false, () => null, RunsAsSystem: true) };
+        Assert.Equal(0, tool.Run("n\n", "allow-app", ErpPath, "--yes", "--policy", PolicyPath));
+        Assert.Equal($"{Changing()}\n{AllowErp}\n{OneApp}\n{Updated}\n", tool.Output);
+        Assert.Equal("n\n", tool.Unread);
+        Assert.Equal(PolicyPath, Assert.Single(tool.Files.Writes).Path);
+        Assert.Equal(1, tool.Restarts);
+    }
+
+    [Fact]
+    public void Yes_is_not_honoured_for_an_administrator_alone_in_its_console()
+    {
+        var policy = Path.Combine(RunnerOptions.DefaultDataDir(), "policy.json");
+        var tool = new Tool { Console = new PolicyConsole([], TakesKeys: true, () => null, RunsAsSystem: false) };
+        tool.Files.Text[policy] = Starter;
+        Assert.Equal(3, tool.Run("", "allow-app", ErpPath, "--yes"));
+        Assert.Contains("--yes is ignored: start RpaPolicy from an administrator console or as SYSTEM\n", tool.Output);
+        Assert.Contains(Prompt, tool.Output);
+        Assert.Empty(tool.Files.Writes);
+    }
+
+    [Fact]
+    public void Yes_is_not_honoured_without_a_console_when_not_system()
+    {
+        var policy = Path.Combine(RunnerOptions.DefaultDataDir(), "policy.json");
+        var tool = new Tool { Console = new PolicyConsole(null, TakesKeys: false, () => null, RunsAsSystem: false) };
+        tool.Files.Text[policy] = Starter;
+        Assert.Equal(3, tool.Run("", "allow-app", ErpPath, "--yes"));
+        Assert.Contains("--yes is ignored: start RpaPolicy from an administrator console or as SYSTEM\n", tool.Output);
+        Assert.Contains(Prompt, tool.Output);
+        Assert.Empty(tool.Files.Writes);
+    }
+
+    [Fact]
+    public void Without_yes_as_system_with_nobody_to_answer_the_change_is_refused_at_once()
+    {
+        // No console, or a console of its own that nobody can type in (a scheduled task): the change is refused before
+        // the window's size or the input is looked at, so the tool never waits for an answer.
+        foreach (var others in new bool[]?[] { null, [] })
+        {
+            var asked = 0;
+            var tool = new Tool { Console = new PolicyConsole(others, TakesKeys: false, () => { asked++; return (120, 9001); }, RunsAsSystem: true) };
+            string[][] commands = [["apply", ChangePath, "--policy", PolicyPath], ["allow-app", ErpPath, "--policy", PolicyPath]];
+            foreach (var command in commands)
+            {
+                Assert.Equal(1, tool.Run("y\n", command));
+                Assert.Equal($"{Changing()}\n{R(NeedsYes)}\n", tool.Output);
+                Assert.Equal("y\n", tool.Unread);
+                Assert.Empty(tool.Files.Writes);
+                Assert.Equal(0, tool.Restarts);
+            }
+            Assert.Equal(0, asked);
+        }
+
+        // As SYSTEM in a console someone can type in, the tool asks as it does for anyone.
+        var typing = new Tool { Console = new PolicyConsole([true], TakesKeys: true, () => null, RunsAsSystem: true) };
+        Assert.Equal(3, typing.Run("n\n", "allow-app", ErpPath, "--policy", PolicyPath));
+        Assert.Equal($"{Changing()}\n{AllowErp}\n{OneApp}\n{Prompt}", typing.Output);
+        Assert.Empty(typing.Files.Writes);
+    }
+
     [Fact]
     public void The_console_decides_the_options_and_the_wait_separately()
     {
         // Options: at least one other process, and every one of them elevated.
-        Assert.True(new PolicyConsole([true], false, () => null).HonoursOptions);
-        Assert.True(new PolicyConsole([true, true], true, () => null).HonoursOptions);
-        Assert.False(new PolicyConsole([], true, () => null).HonoursOptions);
-        Assert.False(new PolicyConsole(null, false, () => null).HonoursOptions);
-        Assert.False(new PolicyConsole([false], true, () => null).HonoursOptions);
-        Assert.False(new PolicyConsole([true, false], false, () => null).HonoursOptions);
-        Assert.False(new PolicyConsole([false, true], false, () => null).HonoursOptions);
+        Assert.True(new PolicyConsole([true], false, () => null, RunsAsSystem: false).HonoursOptions);
+        Assert.True(new PolicyConsole([true, true], true, () => null, RunsAsSystem: false).HonoursOptions);
+        Assert.False(new PolicyConsole([], true, () => null, RunsAsSystem: false).HonoursOptions);
+        Assert.False(new PolicyConsole(null, false, () => null, RunsAsSystem: false).HonoursOptions);
+        Assert.False(new PolicyConsole([false], true, () => null, RunsAsSystem: false).HonoursOptions);
+        Assert.False(new PolicyConsole([true, false], false, () => null, RunsAsSystem: false).HonoursOptions);
+        Assert.False(new PolicyConsole([false, true], false, () => null, RunsAsSystem: false).HonoursOptions);
+        // Or the SYSTEM account, whatever the console.
+        Assert.True(new PolicyConsole(null, false, () => null, RunsAsSystem: true).HonoursOptions);
+        Assert.True(new PolicyConsole([], true, () => null, RunsAsSystem: true).HonoursOptions);
+        Assert.True(new PolicyConsole([false], false, () => null, RunsAsSystem: true).HonoursOptions);
 
         // The wait: alone in a console someone can type in. Company, elevated or not, means the console is not the tool's.
-        Assert.True(new PolicyConsole([], true, () => null).ClosesWithTheTool);
-        Assert.False(new PolicyConsole([], false, () => null).ClosesWithTheTool);
-        Assert.False(new PolicyConsole(null, false, () => null).ClosesWithTheTool);
-        Assert.False(new PolicyConsole(null, true, () => null).ClosesWithTheTool);
-        Assert.False(new PolicyConsole([true], true, () => null).ClosesWithTheTool);
-        Assert.False(new PolicyConsole([false], true, () => null).ClosesWithTheTool);
+        Assert.True(new PolicyConsole([], true, () => null, RunsAsSystem: false).ClosesWithTheTool);
+        Assert.False(new PolicyConsole([], false, () => null, RunsAsSystem: false).ClosesWithTheTool);
+        Assert.False(new PolicyConsole(null, false, () => null, RunsAsSystem: false).ClosesWithTheTool);
+        Assert.False(new PolicyConsole(null, true, () => null, RunsAsSystem: false).ClosesWithTheTool);
+        Assert.False(new PolicyConsole([true], true, () => null, RunsAsSystem: false).ClosesWithTheTool);
+        Assert.False(new PolicyConsole([false], true, () => null, RunsAsSystem: false).ClosesWithTheTool);
+        // The account changes nothing about the wait.
+        Assert.True(new PolicyConsole([], true, () => null, RunsAsSystem: true).ClosesWithTheTool);
+        Assert.False(new PolicyConsole([], false, () => null, RunsAsSystem: true).ClosesWithTheTool);
+        Assert.False(new PolicyConsole(null, false, () => null, RunsAsSystem: true).ClosesWithTheTool);
     }
 
     /// <summary>The rows a line takes in a window 77 columns wide.</summary>
@@ -1202,7 +1277,7 @@ public class PolicyCommandTests
             // In an administrator console, and where --policy is refused (the runner's own policy file is changed).
             foreach (var others in new bool[][] { [true], [false], [] })
             {
-                var tool = new Tool { Console = new PolicyConsole(others, TakesKeys: false, () => buffer) };
+                var tool = new Tool { Console = new PolicyConsole(others, TakesKeys: false, () => buffer, RunsAsSystem: false) };
                 var policy = tool.Console.HonoursOptions ? PolicyPath : Path.Combine(RunnerOptions.DefaultDataDir(), "policy.json");
                 tool.Files.Text[policy] = Starter;
                 var first = $"Changing the policy at {policy} (0 app(s), 0 helper process pattern(s) today).";
@@ -1221,7 +1296,7 @@ public class PolicyCommandTests
         (int Columns, int Rows)?[] enough = [(77, needed), (120, 9001), null];
         foreach (var buffer in enough)
         {
-            var tool = new Tool { Console = new PolicyConsole([true], TakesKeys: false, () => buffer) };
+            var tool = new Tool { Console = new PolicyConsole([true], TakesKeys: false, () => buffer, RunsAsSystem: false) };
             Assert.Equal(3, tool.Run("n\n", "apply", ChangePath, "--policy", PolicyPath));
             Assert.Equal($"{Changing()}\n{AllowErp}\n{OneApp}\n{Prompt}", tool.Output);
         }
@@ -1237,10 +1312,10 @@ public class PolicyCommandTests
             string.Join(", ", Enumerable.Range(0, 28).Select(i => $"{{ \"exe\": \"ErpDemo.exe\", \"automationId\": \"{i:D2}{new string('x', 198)}\" }}")) + "] }";
         var count = "This change: 0 app(s) allowed or updated, 0 helper process pattern(s), 28 write control(s), 0 gated key(s).";
         var needed = Rows77(Changing()) + 28 * 4 + Rows77(count) + 1;
-        tool.Console = new PolicyConsole([true], TakesKeys: false, () => (80, needed - 1));
+        tool.Console = new PolicyConsole([true], TakesKeys: false, () => (80, needed - 1), RunsAsSystem: false);
         Assert.Equal(1, tool.Run("y\n", "apply", ChangePath, "--policy", PolicyPath));
         Assert.Equal($"{Changing()}\n{R(CannotShow(needed))}\n", tool.Output);
-        tool.Console = new PolicyConsole([true], TakesKeys: false, () => (80, needed));
+        tool.Console = new PolicyConsole([true], TakesKeys: false, () => (80, needed), RunsAsSystem: false);
         Assert.Equal(3, tool.Run("n\n", "apply", ChangePath, "--policy", PolicyPath));
         // Printed: the first line, 28 lines of four rows, the count line and the prompt.
         Assert.Equal(1 + 28 * 4 + 1 + 1, tool.Output.Split('\n').Length);
@@ -1250,7 +1325,7 @@ public class PolicyCommandTests
     public void A_window_s_size_is_not_asked_about_when_the_tool_does_not_ask()
     {
         // --yes from an administrator console: nothing is asked, so nothing has to be read first.
-        var tool = new Tool { Console = new PolicyConsole([true], TakesKeys: false, () => (40, 3)) };
+        var tool = new Tool { Console = new PolicyConsole([true], TakesKeys: false, () => (40, 3), RunsAsSystem: false) };
         Assert.Equal(0, tool.Run("", "apply", ChangePath, "--yes", "--policy", PolicyPath));
         Assert.Equal($"{Changing()}\n{AllowErp}\n{OneApp}\n{Updated}\n", tool.Output);
         Assert.Equal(0, tool.Run("", "apply", ChangePath, "--yes", "--policy", PolicyPath));
@@ -1259,7 +1334,7 @@ public class PolicyCommandTests
 
         // The size is read once, when the tool is about to ask: not for a command that ends earlier.
         var asked = 0;
-        var counting = new Tool { Console = new PolicyConsole([true], TakesKeys: false, () => { asked++; return (120, 9001); }) };
+        var counting = new Tool { Console = new PolicyConsole([true], TakesKeys: false, () => { asked++; return (120, 9001); }, RunsAsSystem: false) };
         Assert.Equal(1, counting.Run("", "apply", Path.Combine(Root, "changes", "missing.json"), "--policy", PolicyPath));
         Assert.Equal(0, counting.Run("", "apply", ChangePath, "--yes", "--policy", PolicyPath));
         Assert.Equal(0, counting.Run("", "apply", ChangePath, "--policy", PolicyPath));
@@ -1271,12 +1346,12 @@ public class PolicyCommandTests
 
         // A --yes that is ignored still asks, so the window is looked at; and the tool's own window waits for Enter.
         var policy = Path.Combine(RunnerOptions.DefaultDataDir(), "policy.json");
-        var own = new Tool { Console = new PolicyConsole([], TakesKeys: true, () => (80, 3)) };
+        var own = new Tool { Console = new PolicyConsole([], TakesKeys: true, () => (80, 3), RunsAsSystem: false) };
         own.Files.Text[policy] = Starter;
         Assert.Equal(1, own.Run("y\n", "apply", ChangePath, "--yes"));
         var first = $"Changing the policy at {policy} (0 app(s), 0 helper process pattern(s) today).";
         Assert.Equal(
-            "--yes is ignored: start RpaPolicy from an administrator console to use it\n" +
+            "--yes is ignored: start RpaPolicy from an administrator console or as SYSTEM\n" +
             $"{first}\n{R(CannotShow(Rows77(first) + 1 + Rows77(OneApp) + 1))}\n{Closing}\n",
             own.Output);
         Assert.Empty(own.Files.Writes);
@@ -1348,7 +1423,7 @@ public class PolicyCommandTests
     {
         // No console (a hidden process), a console nobody can type in (a scheduled task), and consoles other
         // processes are attached to: nothing is added and nothing more is read, whatever the exit.
-        PolicyConsole[] consoles = [NoConsole, new([], TakesKeys: false, Buffer: () => null), Elevated, new([true], TakesKeys: true, Buffer: () => null), new([false], TakesKeys: true, Buffer: () => null)];
+        PolicyConsole[] consoles = [NoConsole, new([], TakesKeys: false, Buffer: () => null, RunsAsSystem: false), Elevated, new([true], TakesKeys: true, Buffer: () => null, RunsAsSystem: false), new([false], TakesKeys: true, Buffer: () => null, RunsAsSystem: false)];
         foreach (var console in consoles)
         {
             var tool = new Tool { Console = console };
@@ -1799,9 +1874,9 @@ public class PolicyCommandTests
         string[][] commands = [["apply", ChangePath, "--policy", PolicyPath], ["allow-app", ErpPath, "--policy", PolicyPath, "--yes"], ["show", "--policy", PolicyPath]];
         foreach (var command in commands)
         {
-            var tool = new Tool { Console = new PolicyConsole(others, takesKeys, () => null) };
+            var tool = new Tool { Console = new PolicyConsole(others, takesKeys, () => null, RunsAsSystem: false) };
             Assert.Equal(1, tool.Run("\n", command));
-            Assert.Equal($"--policy needs an administrator console\n{(tool.Console.ClosesWithTheTool ? Closing + "\n" : "")}", tool.Output);
+            Assert.Equal($"--policy needs an administrator console or the SYSTEM account\n{(tool.Console.ClosesWithTheTool ? Closing + "\n" : "")}", tool.Output);
             Assert.Empty(tool.Files.Reads);
             Assert.Empty(tool.Files.Opened);
             Assert.Empty(tool.Files.Writes);

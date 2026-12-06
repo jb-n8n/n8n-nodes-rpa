@@ -133,14 +133,19 @@ public sealed class PolicyAppearedException() : IOException("a policy file appea
 /// <param name="Buffer">Reads the size of the console screen buffer the tool prints into: its width in columns and
 /// the rows it keeps (what can be scrolled back to). The tool calls it when it is about to ask. It gives null when
 /// the tool's output is not a console (a file, a pipe).</param>
-public sealed record PolicyConsole(IReadOnlyList<bool>? OtherProcesses, bool TakesKeys, Func<(int Columns, int Rows)?> Buffer)
+/// <param name="RunsAsSystem">True when the tool's own process token is the LocalSystem account (S-1-5-18): not an
+/// administrator, not another service account, and not an identity a thread of the tool impersonates.</param>
+public sealed record PolicyConsole(IReadOnlyList<bool>? OtherProcesses, bool TakesKeys, Func<(int Columns, int Rows)?> Buffer, bool RunsAsSystem)
 {
     /// <summary>
-    /// <c>--yes</c> and <c>--policy</c> are honoured only when the tool shares its console with at least one other
-    /// process and every one of them is elevated. Alone in its console, without one, or beside a process that is not
-    /// elevated, the tool may have been given its arguments by a program that is not an administrator's.
+    /// <c>--yes</c> and <c>--policy</c> are honoured when the tool runs as the SYSTEM account, or when it shares its
+    /// console with at least one other process and every one of them is elevated. The administrator prompt never
+    /// gives a process the SYSTEM account: only a program that runs as SYSTEM or as an elevated administrator (a
+    /// service, a scheduled task, a management tool's agent) can start the tool so, and that program chose its
+    /// arguments. Otherwise, alone in its console, without one, or beside a process that is not elevated, the tool may
+    /// have been given its arguments by a program that is not an administrator's.
     /// </summary>
-    public bool HonoursOptions => OtherProcesses is { Count: > 0 } && OtherProcesses.All(elevated => elevated);
+    public bool HonoursOptions => RunsAsSystem || (OtherProcesses is { Count: > 0 } && OtherProcesses.All(elevated => elevated));
 
     /// <summary>
     /// The tool waits for Enter before it exits only when no other process is attached to its console and
@@ -188,12 +193,13 @@ public static class PolicyCommand
                         policy-changes beside the policy file)
           allow-app     Add an application to the policy's allowedApps
           --pin-hash    Also pin the application file's SHA-256
-          --yes         Do not ask before writing (only from an administrator console)
+          --yes         Do not ask before writing (only from an administrator console or as
+                        SYSTEM)
           --close-on-success
                         In a window of its own, close it once the change is applied instead of
                         waiting for Enter (the recorder starts the tool so)
           --policy      The policy file (default %ProgramData%\RPA Runner\policy.json; only from an
-                        administrator console)
+                        administrator console or as SYSTEM)
         """;
 
     private sealed record Arguments(string Command, string? Target, string? Policy, bool Yes, bool PinHash, bool CloseOnSuccess = false)
@@ -302,7 +308,9 @@ public static class PolicyCommand
     /// Runs one command. Whoever starts the tool chooses its arguments, and the Windows administrator prompt shows an
     /// administrator only the tool's name. So <c>--yes</c> is ignored and <c>--policy</c> is refused unless
     /// <paramref name="console"/> says the options can be honoured (<see cref="PolicyConsole.HonoursOptions"/>):
-    /// the change to the runner's own policy is then still shown and asked about. <c>--close-on-success</c> needs no
+    /// the change to the runner's own policy is then still shown and asked about. As SYSTEM with nobody to answer
+    /// (<see cref="PolicyConsole.TakesKeys"/> false), a change without <c>--yes</c> is refused instead of asked about,
+    /// so that the tool does not wait for an answer that never comes. <c>--close-on-success</c> needs no
     /// such console: it only leaves out the wait for Enter after a clean apply, whose summary the person has read and
     /// answered; after anything else the tool still waits.
     /// </summary>
@@ -344,10 +352,10 @@ public static class PolicyCommand
         }
         if (!console.HonoursOptions)
         {
-            if (arguments.Policy is not null) return Fail(output, "--policy needs an administrator console");
+            if (arguments.Policy is not null) return Fail(output, "--policy needs an administrator console or the SYSTEM account");
             if (arguments.Yes)
             {
-                Print(output, "--yes is ignored: start RpaPolicy from an administrator console to use it");
+                Print(output, "--yes is ignored: start RpaPolicy from an administrator console or as SYSTEM");
                 arguments = arguments with { Yes = false };
             }
         }
@@ -616,6 +624,12 @@ public static class PolicyCommand
         var rows = notes.Concat(PolicyChange.Printed(result.Summary)).ToList();
         if (rows.Prepend(Visible(first)).Sum(row => row.Length + 1) > MaxSummaryLength)
             return Fail(output, $"the summary of this change would be longer than {MaxSummaryLength} characters; split it into smaller changes");
+        // A management tool runs the tool as SYSTEM where nobody can type: a console of its own nobody sees, whose
+        // input may never give a line. Without --yes it is refused at once, before the window or the input is used.
+        if (!arguments.Yes && console.RunsAsSystem && !console.TakesKeys)
+        {
+            return Fail(output, "As SYSTEM with nobody to answer, the tool does not ask: run the command again with --yes to apply the change. Nothing was changed.");
+        }
         if (!arguments.Yes && console.Buffer() is { } buffer)
         {
             // The tool is about to ask, and whoever started it may have chosen the size of its console's buffer: a

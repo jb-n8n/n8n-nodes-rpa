@@ -3,7 +3,7 @@
 // no test waits for a backoff.
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ICredentialDataDecryptedObject, IDataObject, INode, INodeExecutionData, ITriggerFunctions, ITriggerResponse, WorkflowExecuteMode } from 'n8n-workflow';
-import { loadControlProtocol } from '../nodes/Playwright/control.js';
+import { loadControlProtocol, NOT_LEADER_SLOW_AFTER_MS, notLeaderDelayMs } from '../nodes/Playwright/control.js';
 import { COMPLETE_EVERY_ITEM, DEFAULT_LOCK_SECONDS } from '../nodes/Playwright/description/queues.js';
 import { POLICY_INVALID, readInstancePolicy, type PolicyState } from '../nodes/Playwright/policy.js';
 import { RpaQueueTrigger, startQueueTrigger, QUEUE_TRIGGER_WAIT_MS, type QueueTriggerDeps } from '../nodes/RpaQueueTrigger/RpaQueueTrigger.node.js';
@@ -66,6 +66,17 @@ function fakeTrigger(o: { params?: Record<string, unknown>; credential?: ICreden
 const clock = () => {
   const waits: number[] = [];
   return { waits, deps: { sleep: async (ms: number) => void waits.push(ms), random: () => 0.5 } satisfies QueueTriggerDeps };
+};
+
+/** The test's clock that moves by each wait it records: a minute without a leader passes at once. */
+const movingClock = () => {
+  let t = 0;
+  const waits: number[] = [];
+  const sleep = async (ms: number) => {
+    waits.push(ms);
+    t += ms;
+  };
+  return { waits, now: () => t, deps: { sleep, now: () => t, random: () => 0.5 } satisfies QueueTriggerDeps };
 };
 
 const start = async (f: Fake, deps: QueueTriggerDeps = clock().deps) => {
@@ -138,6 +149,61 @@ describe('RPA Queue Trigger: claiming', () => {
     await expect.poll(() => f.emitted.length).toBe(1);
     expect(time.waits).toEqual([312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 7000, 7000]);
     expect(f.errors).toEqual([]);
+  });
+
+  // A minute without a leader: 12 quick tries (312 ms), the leader backoff's steps, then its 2.5 s (random 0.5) until the
+  // try at 62,494 ms, the first a minute or more after the row began.
+  const FIRST_MINUTE = [...Array<number>(12).fill(312), 250, 500, 1000, 2000, ...Array<number>(22).fill(2500)];
+
+  it('waits 30 s between tries once a minute has passed without a leader; the first minute as before', async () => {
+    const time = movingClock();
+    const asked: number[] = [];
+    const c = await control(() => {
+      asked.push(time.now());
+      return time.now() <= 180_000 ? refusedWith(503, 'not_leader', SERVER_TEXT) : 'hang';
+    });
+    const f = fakeTrigger({ credential: c.credential(newClientKey()) });
+    await start(f, time.deps);
+    await expect.poll(() => time.now() > 180_000, { timeout: 10_000 }).toBe(true);
+    // 30 s plus half of its random part (random 0.5), from then on.
+    expect(time.waits).toEqual([...FIRST_MINUTE, 37_500, 37_500, 37_500, 37_500]);
+    expect(asked.filter((t) => t >= 60_000 && t < 180_000).length).toBeLessThanOrEqual(5);
+    expect(f.errors).toEqual([]);
+  });
+
+  it.each<[string, QueueReply, number[], number]>([
+    ['an answer from the leader', ok({ items: [claimed('e1')] }), [37_500, 312], 2],
+    ['another error', refusedWith(500, 'internal_error'), [37_500, 500, 312], 1],
+  ])('after %s the quick tries come back', async (_, reply, tail, items) => {
+    const time = movingClock();
+    const notLeader = refusedWith(503, 'not_leader', SERVER_TEXT);
+    let after = 0;
+    // not_leader for over a minute, then `reply`, then a standby once more, then the leader.
+    const c = await control(() => {
+      if (time.now() < 70_000) return notLeader;
+      after += 1;
+      return after === 1 ? reply : after === 2 ? notLeader : after === 3 ? ok({ items: [claimed('e2')] }) : 'hang';
+    });
+    const f = fakeTrigger({ credential: c.credential(newClientKey()) });
+    await start(f, time.deps);
+    await expect.poll(() => f.emitted.length, { timeout: 10_000 }).toBe(items);
+    expect(time.waits.slice(0, FIRST_MINUTE.length)).toEqual(FIRST_MINUTE);
+    expect(time.waits.slice(FIRST_MINUTE.length)).toEqual(tail);
+    expect(f.errors).toEqual([]);
+  });
+
+  it("after a minute without a leader: the longer of 30 s and the answer's Retry-After (at most the protocol's), plus up to half of it", async () => {
+    const p = await loadControlProtocol();
+    expect(NOT_LEADER_SLOW_AFTER_MS).toBe(60_000);
+    expect(notLeaderDelayMs(p, 0, { random: 0.5, leaderlessMs: 59_999 })).toBe(312);
+    expect(notLeaderDelayMs(p, 0, { random: 0.5, leaderlessMs: 60_000 })).toBe(37_500);
+    expect(notLeaderDelayMs(p, 40, { random: 0, leaderlessMs: 60_000, retryAfterSeconds: 7 })).toBe(30_000);
+    expect(notLeaderDelayMs(p, 40, { random: 0, leaderlessMs: 60_000, retryAfterSeconds: 45 })).toBe(45_000);
+    expect(notLeaderDelayMs(p, 40, { random: 0.5, leaderlessMs: 60_000, retryAfterSeconds: 45 })).toBe(56_250);
+    // A Retry-After above the protocol's most (an hour) is read as an hour.
+    expect(notLeaderDelayMs(p, 40, { random: 0, leaderlessMs: 60_000, retryAfterSeconds: p.retryAfterSeconds(['7200']) ?? 0 })).toBe(3_600_000);
+    // Without leaderlessMs (an operation's own wait of 15 s), as before: the leader backoff, Retry-After its floor.
+    expect(notLeaderDelayMs(p, 12, { random: 0.5, retryAfterSeconds: 7 })).toBe(7000);
   });
 
   it('not_leader does not count in the growing wait of other failures, which still grows; another answer ends a row of not_leader', async () => {

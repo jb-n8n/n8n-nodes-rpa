@@ -65,7 +65,7 @@ test('the sources still expose the metrics this test reads', () => {
   assert.ok(!METRICS.has('rpa_control_queue_items'), 'RPA Control has no work queues');
   for (const absent of ['rpa_queue_queue_items', 'rpa_queue_machines', 'rpa_queue_machines_connected', 'rpa_queue_runs_waiting']) assert.ok(!METRICS.has(absent), absent);
   assert.ok(REASONS.includes('capacity') && REASONS.includes('unauthorized'), `refusal reasons: ${REASONS.join(', ')}`);
-  for (const label of ['reason', 'status', 'queue', 'feeds']) assert.ok(LABELS.has(label), label);
+  for (const label of ['reason', 'status', 'queue', 'feeds', 'pool']) assert.ok(LABELS.has(label), label);
 });
 
 /** The names an expression uses: strings, range durations and Grafana variables left out. */

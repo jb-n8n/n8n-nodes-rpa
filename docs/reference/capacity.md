@@ -292,11 +292,11 @@ The alert rules and the dashboard in [Monitoring](monitoring.md) read these metr
   untouched, and no attempt and no deferral is spent. `RPAQueueNothingInProgress` stays quiet then.
   `rpa_queue_feeds_read_up` at 0 means RPA Queue cannot follow the pool, and nothing is handed out to it until it can
   (the alert `RPAQueueCannotFollowPool`).
-- Which pool is short: RPA Control's `/metrics` holds no pool name, so the numbers per pool are where a signed-in
-  person or the admin key reads them. The **Pools** table on the console's **Machines** page, `control pools` and
-  `GET /v1/admin/pools` show for each pool its active machines, how many are online and free now, the runs waiting
-  for one of its machines and the longest wait. Runs waiting with no machine free, and a longest wait that grows,
-  mean the pool needs more machines. `rpa_control_runs_waiting` is one count for all pools.
+- Which pool is short: `rpa_control_runs_waiting{pool}` and `rpa_control_machines{pool,status}` give the runs waiting
+  and the machines of each pool, and the alert `RPAControlRunsWaiting` names the pool. The **Pools** table on the
+  console's **Machines** page, `control pools` and `GET /v1/admin/pools` add for each pool its active machines, how
+  many are online and free now, and the longest wait. Runs waiting with no machine free, and a longest wait that
+  grows, mean the pool needs more machines.
 - `rpa_control_machines_connected` against three quarters of `RPA_CONTROL_SERVICE_MAX_CONNECTIONS`, and
   `rpa_control_service_connections` against the whole of it: machines refused with `429 too_many_connections` mean
   the limit is too small for the fleet.
