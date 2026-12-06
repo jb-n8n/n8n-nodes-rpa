@@ -118,7 +118,8 @@ async function itemCounts() {
   }
   return counts;
 }
-const FEEDS_JS = "const r = await fetch('http://127.0.0.1:8081/metrics'); process.stdout.write(await r.text());";
+// With the metrics token from the file RPA_QUEUE_METRICS_TOKEN_FILE names (scaling-load.compose.yml), in the container.
+const FEEDS_JS = "const { readFileSync } = await import('node:fs'); const token = readFileSync(process.env.RPA_QUEUE_METRICS_TOKEN_FILE, 'utf8').split('\\n')[0]; const r = await fetch('http://127.0.0.1:8081/metrics', { headers: { authorization: `Bearer ${token}` } }); process.stdout.write(await r.text());";
 async function feedsMetrics() {
   const t = await docker(['exec', ids.queue, 'node', '--input-type=module', '-e', FEEDS_JS], 15_000);
   const labels = { feeds: 'browser' };

@@ -594,7 +594,7 @@ case); a key that holds queues only gets an empty list. It is how the RPA node's
 
 RPA Queue has no machine list. It answers this path as a path that never existed (`404` `not_found`), before it reads
 anything of the request. RPA Control answers it without a key with `401` `unauthorized`, or `503` `not_leader` on a
-replica that does not lead. The RPA Queue credential's test asks it without a key to tell the two apart.
+replica that does not lead.
 
 ```json
 { "machines": [ { "name": "win-01", "pool": "finance", "status": "active", "version": "0.3.0", "online": true,
@@ -1043,7 +1043,9 @@ answer; a request refused with `400` or `413` would be refused again, so it is s
 
 ## Availability
 
-RPA Control can run as two replicas, of which one leads. Both answer `GET /healthz`. The replica that does not lead
+RPA Control can run as two replicas, of which one leads. Both answer `GET /healthz` to the image's health command,
+which sends the health token the replica wrote at start. Without that token `/healthz` answers `401`, the same in every
+state. The replica that does not lead
 answers every other request of the service listener (the machine leg, the worker leg, data channels, enrollment, the
 audit intake, and in RPA Queue the work queue API and the review list) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
 connections with close code `1012`. Clients back off as [Errors](#errors) says, which brings them to the leader: a

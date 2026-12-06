@@ -270,19 +270,18 @@ resource "aws_lb_target_group" "this" {
   load_balancing_algorithm_type = local.tls_in_task ? null : "round_robin"
   tags                          = var.tags
 
-  # /healthz on the service listener: 200 while RPA Control runs and has its database, on both tasks: the one that does
-  # not lead stays a healthy target (failing it would make ECS replace it, and the other could not take over). Over
-  # HTTPS when the task serves TLS (the load balancer does not check the certificate).
-  # Unhealthy after six failed checks 10 s apart, one minute, as the chart's liveness probe: ECS replaces an unhealthy
-  # target, and /healthz also fails while the database is away. RPA Control recovers by itself within a second of its
-  # database's return, so a database failover shorter than a minute replaces no task; a replacement would add a task
-  # start and a new registration to the outage, for both tasks at once. The start grace period (60 s) and the
-  # deregistration delay (30 s) do not depend on it.
+  # Whether the task answers, never more: /healthz needs the health token, which only the task holds, and the
+  # container's health check (main.tf) says whether RPA Control runs and has its database. network: a TCP connection to
+  # the service listener. application: GET /healthz, which answers 401 without the token; a 401 says the process
+  # answers. Both tasks pass it, also the one that does not lead. A task opens its listener only after its database
+  # answered, and leaves the target group before it stops (the deregistration delay, 30 s, then SIGTERM).
+  # Unhealthy after six failed checks 10 s apart, one minute, as the container's check. The start grace period (60 s)
+  # and the deregistration delay (30 s) do not depend on it.
   health_check {
-    protocol            = local.tls_in_task ? "HTTPS" : "HTTP"
+    protocol            = local.tls_in_task ? "TCP" : "HTTP"
     port                = "traffic-port"
-    path                = "/healthz"
-    matcher             = "200"
+    path                = local.tls_in_task ? null : "/healthz"
+    matcher             = local.tls_in_task ? null : "401"
     interval            = 10
     timeout             = 5
     healthy_threshold   = 2

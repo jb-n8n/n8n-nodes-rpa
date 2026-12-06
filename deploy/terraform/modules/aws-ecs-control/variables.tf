@@ -333,6 +333,17 @@ variable "admin_key_expires" {
   }
 }
 
+variable "metrics_token_secret_arn" {
+  description = "The secret holding the token /metrics on the admin listener asks for (Authorization: Bearer), one line of rpa_mt_ and 32 random bytes in base64url, or two such lines while you replace it. Given to the task as a file. Null: /metrics refuses every request."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.metrics_token_secret_arn == null || can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+-[A-Za-z0-9]{6}$", var.metrics_token_secret_arn))
+    error_message = "metrics_token_secret_arn must be a full Secrets Manager secret ARN, ending in the 6-character suffix."
+  }
+}
+
 variable "audit_url" {
   description = "The collector's https:// address RPA Control delivers its audit events to (RPA_CONTROL_AUDIT_URL; docs/reference/audit-events.md), without a query, user name or #fragment. HTTPS only, and the collector's certificate is always checked. Null (the default): events stay in RPA Control's database."
   type        = string

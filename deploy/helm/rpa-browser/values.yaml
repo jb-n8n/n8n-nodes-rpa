@@ -253,6 +253,13 @@ control:
     key: admin-key
     # Required with existingSecret: when the key stops working, an RFC 3339 time (2027-01-31T00:00:00Z).
     expires: ""
+  metricsToken:
+    # The token /metrics on the admin listener asks for (RPA_CONTROL_METRICS_TOKEN_FILE), sent as Authorization: Bearer:
+    # an existing Secret whose key holds one line, rpa_mt_ and 32 random bytes in base64url, or two such lines while you
+    # replace it. deploy/scripts/rpa-secrets.sh puts one in the Secret rpa-control. Required with serviceMonitor.enabled,
+    # whose ServiceMonitor reads the same Secret. Empty: /metrics refuses every request.
+    existingSecret: ""
+    key: metrics-token
   # Audit delivery to your SIEM (docs/reference/audit-events.md). Empty url (the default): events stay in RPA Control's
   # database and nothing else changes.
   audit:
@@ -361,7 +368,8 @@ control:
       # the load balancer's allow-list hold the cluster's outgoing (NAT) address.
       to: []
   serviceMonitor:
-    # A Prometheus Operator ServiceMonitor for /metrics on the admin listener. Needs networkPolicy.admin.from.
+    # A Prometheus Operator ServiceMonitor for /metrics on the admin listener, with the token of metricsToken. Needs
+    # networkPolicy.admin.from and metricsToken.existingSecret.
     enabled: false
     interval: 30s
     labels: {}
@@ -452,6 +460,11 @@ queue:
     existingSecret: ""
     key: admin-key
     expires: ""
+  # The token /metrics asks for (RPA_QUEUE_METRICS_TOKEN_FILE), as control.metricsToken. deploy/scripts/rpa-secrets.sh
+  # puts one in the Secret rpa-queue. Required with serviceMonitor.enabled.
+  metricsToken:
+    existingSecret: ""
+    key: metrics-token
   # Audit delivery to your SIEM, as control.audit (source rpa-queue). Empty url: events stay in RPA Queue's database.
   audit:
     url: ""

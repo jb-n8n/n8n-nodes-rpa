@@ -69,7 +69,7 @@ on the leader at most (8,000 machines in 72 s).
 | Machines connected; leader's memory | 6,144; 499 MiB of the 1 GiB limit |
 | 20 machines more | none connected: each try was answered `429 too_many_connections` with `Retry-After` (or `503 not_leader` by the other replica) |
 | Machines of the share that lost their connection meanwhile | none |
-| `/healthz` on the service port while the 20 kept trying | healthy, answered in 148 ms |
+| The health command on the service port while the 20 kept trying | healthy, answered in 148 ms |
 | A run started then | opened in 0.4 s and finished |
 | 300 machines all busy and 100 runs waiting; 1,000 busy and 400 waiting | 0.07 CPUs on the leader; 0.09 CPUs (0.07 and 0.08 with nothing waiting) |
 
@@ -118,8 +118,8 @@ Run the workflow `load` from the Actions tab, or `deploy/test/control-load.sh` o
 `pnpm install` and `pnpm --filter n8n-rpa-engine build`); `RPA_LOAD_MACHINES` and `RPA_LOAD_RUNS` set N and M. It
 prints the table above and writes it with a JSON file of every number. It fails only when a step ran twice, two
 replicas led at once, or a machine was not back within 30 s of the kill. `RPA_LOAD_SWEEP` (a list of machine
-counts) runs the sweep instead, which also fails when, at the machines' share, `/healthz` on the service port does
-not answer or a run does not open. Not measured here: real Windows
+counts) runs the sweep instead, which also fails when, at the machines' share, the health command on the service port
+fails or a run does not open. Not measured here: real Windows
 machines on their own addresses, RPA Control and PostgreSQL on hosts of their own, more than 8,000 machines, and
 more than 100 runs at once.
 

@@ -14,6 +14,7 @@ control = {
   database_ca     = { config_map_name = "rpa-control-db-ca" }
   migrate_url     = { secret_name = "rpa-control-db-owner" }
   admin_key       = { secret_name = "rpa-control-admin-key", expires = "2027-01-31T00:00:00Z" }
+  metrics_token   = { secret_name = "rpa-control-metrics" }
   service_type    = "LoadBalancer"
   # No service_from: the chart takes these ranges for the service listener's NetworkPolicy.
   load_balancer_source_ranges = ["198.51.100.0/24"]

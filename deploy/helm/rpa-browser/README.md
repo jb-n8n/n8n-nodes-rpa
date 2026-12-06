@@ -106,17 +106,20 @@ It adds:
 - a Deployment of the `rpa-control` image with one replica, or two of which one leads (`control.replicas: 2`, behind
   `networkPolicy.enabled`; more are refused, as one replica serves at a time): with two, a rolling update one pod at a
   time, a soft anti-affinity over nodes, and readiness on `/healthz` on both pods; non-root, with a read-only root
-  filesystem and probes on `/healthz`
+  filesystem. Readiness and liveness run the image's health command in the container. `/healthz` answers only a
+  request with the health token that the process writes under `/tmp` at start, and the command sends it.
 - the Service `<release>-control` for the machines' HTTPS address (443 with TLS in the pod, `control.tls.mode: pod`; 80
   behind your ingress, `proxy`), an optional Ingress, and the Service `<release>-control-admin` for the admin listener
 - with TLS in the pod, `control.tls.postQuantum` (default `prefer`): `require` makes RPA Control accept only TLS 1.3
-  with a hybrid post-quantum key exchange, so a machine or n8n that cannot do it cannot connect, and the probes run the
-  image's own health check on the admin listener, plain HTTP on the pod's loopback, in place of the kubelet's HTTPS
-  request ([TLS in the pod](../../../docs/install/rpa-control-kubernetes.md#tls-in-the-pod))
+  with a hybrid post-quantum key exchange, so a machine or n8n that cannot do it cannot connect, and the health command
+  then asks the admin listener, plain HTTP on the pod's loopback, in place of the service listener
+  ([TLS in the pod](../../../docs/install/rpa-control-kubernetes.md#tls-in-the-pod))
 - one NetworkPolicy per listener: the service listener from n8n and `control.networkPolicy.service.from`, the admin
   listener from the named pods and namespaces of `control.networkPolicy.admin.from` only; and one between RPA Control's
   own pods, on the admin port only, for the admin hop of two replicas
 - a migration Job (a Helm hook, with the database owner's URL), a PodDisruptionBudget and an optional ServiceMonitor
+- with `control.metricsToken.existingSecret`, the metrics token mounted as a file. `/metrics` answers only a request
+  with that token, and the ServiceMonitor sends it from the same Secret. The chart refuses a ServiceMonitor without it.
 - with `control.audit.url`, delivery of its audit events to your SIEM over HTTPS, signed with the key of
   `control.audit.hmacKeySecret` (and, for a collector that wants a token, the `Authorization` value of
   `control.audit.authorizationSecret`), and egress to `control.networkPolicy.audit.to` on the address's port
@@ -139,7 +142,8 @@ RPA Control's, without the keys only the machines need. It adds:
 - one NetworkPolicy per listener: the service listener admits n8n's pods (and the n8n pods of
   `queue.networkPolicy.service.from`) and nothing else. Egress is DNS, its database, the audit collector and, with
   the console, the console's identity provider. RPA Control too, with `queue.control.url` (below).
-- a migration Job, a PodDisruptionBudget and an optional ServiceMonitor
+- a migration Job, a PodDisruptionBudget and an optional ServiceMonitor, with the metrics token of
+  `queue.metricsToken.existingSecret` as for RPA Control
 - with `queue.control.url` only: RPA Queue follows the machines of the Windows pools its queues feed. It reads them
   from RPA Control with a read-only client key from an existing Secret (`queue.control.keySecret`). One more
   NetworkPolicy lets RPA Queue's pods reach RPA Control and nothing else: RPA Control's pods of the same release, or

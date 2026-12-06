@@ -50,6 +50,7 @@ case $3 in
         k = $1; sub(":$", "", k); v = $2; gsub("\"", "", v); keys = keys " " k
         if (k == "token" || k == "hmac-key") good = length(v) == 64 && v ~ "^[0-9a-f]+$"
         else if (k == "admin-key") good = length(v) == 50 && v ~ "^rpa_ak_[A-Za-z0-9_-]+$"
+        else if (k == "metrics-token") good = length(v) == 50 && v ~ "^rpa_mt_[A-Za-z0-9_-]+$"
         else good = 0
         if (!good) bad = 1
       }
@@ -108,8 +109,8 @@ run first "$P" --namespace t --control --queue
 printf '%s\n' "$OUT" | grep -qx 'made: rpa-browser-token rpa-control rpa-queue' || fail "first run: the Secrets were not made: $OUT"
 printf '%s\n' "$OUT" | grep -qx 'kept: none' || fail "first run: kept is not none"
 grep -qx 'name=rpa-browser-token keys=token bytes=[0-9]* values=ok' "$LOG/creates" || fail "first run: the token Secret is not as it should be: $(cat "$LOG/creates")"
-grep -qx 'name=rpa-control keys=admin-key hmac-key bytes=[0-9]* values=ok' "$LOG/creates" || fail "first run: rpa-control is not as it should be"
-grep -qx 'name=rpa-queue keys=admin-key hmac-key bytes=[0-9]* values=ok' "$LOG/creates" || fail "first run: rpa-queue is not as it should be"
+grep -qx 'name=rpa-control keys=admin-key hmac-key metrics-token bytes=[0-9]* values=ok' "$LOG/creates" || fail "first run: rpa-control is not as it should be"
+grep -qx 'name=rpa-queue keys=admin-key hmac-key metrics-token bytes=[0-9]* values=ok' "$LOG/creates" || fail "first run: rpa-queue is not as it should be"
 [ "$(grep -c . "$LOG/creates")" = 3 ] || fail "first run: not exactly three creates"
 ! grep -Eq 'apply|replace|patch|delete|--force|--save-config|--from-literal' "$LOG/args" || fail "first run: kubectl was asked to change something"
 no_value_shown "first run"

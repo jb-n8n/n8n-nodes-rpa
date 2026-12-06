@@ -560,6 +560,7 @@ run "control_maps_to_the_chart_values" {
       database_ca          = { config_map_name = "rpa-control-db-ca" }
       migrate_url          = { secret_name = "rpa-control-db-owner", key = "owner-url" }
       admin_key            = { secret_name = "rpa-control-admin-key", expires = "2027-01-31T00:00:00Z" }
+      metrics_token        = { secret_name = "rpa-control" }
       service_type         = "LoadBalancer"
       service_from         = [{ cidr = "198.51.100.0/24" }]
       admin_from           = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }, pod_selector = { "app.kubernetes.io/name" = "prometheus" } }]
@@ -585,6 +586,7 @@ run "control_maps_to_the_chart_values" {
         migrate          = { enabled = true, urlSecret = { name = "rpa-control-db-owner", key = "owner-url" } }
       }
       adminKey           = { existingSecret = "rpa-control-admin-key", key = "admin-key", expires = "2027-01-31T00:00:00Z" }
+      metricsToken       = { existingSecret = "rpa-control", key = "metrics-token" }
       approveNewMachines = true
       requirePolicy      = false
       service            = { type = "LoadBalancer", annotations = {}, loadBalancerSourceRanges = [] }
@@ -634,9 +636,10 @@ run "control_with_tls_at_an_ingress" {
       yamldecode(helm_release.this.values[0]).control.trustedProxies == ["10.42.7.0/28"] &&
       yamldecode(helm_release.this.values[0]).control.ingress == { enabled = true, className = "nginx", annotations = {}, tlsSecretName = "rpa-control-tls" } &&
       yamldecode(helm_release.this.values[0]).control.database.migrate == { enabled = false, urlSecret = { name = "", key = "url" } } &&
-      yamldecode(helm_release.this.values[0]).control.adminKey == { existingSecret = "", key = "admin-key", expires = "" }
+      yamldecode(helm_release.this.values[0]).control.adminKey == { existingSecret = "", key = "admin-key", expires = "" } &&
+      yamldecode(helm_release.this.values[0]).control.metricsToken == { existingSecret = "", key = "metrics-token" }
     )
-    error_message = "TLS at the ingress: trusted proxies, the Ingress, no migration Job, no admin key."
+    error_message = "TLS at the ingress: trusted proxies, the Ingress, no migration Job, no admin key, no metrics token."
   }
 }
 
@@ -997,6 +1000,24 @@ run "refuses_control_an_admin_key_without_expiry" {
   expect_failures = [var.control]
 }
 
+run "refuses_control_a_service_monitor_without_the_metrics_token" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" } }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+      service_monitor = { enabled = true }
+    }
+  }
+  expect_failures = [var.control]
+}
+
 run "refuses_control_an_address_range_on_the_admin_listener" {
   command = plan
   variables {
@@ -1130,6 +1151,7 @@ run "queue_maps_to_the_chart_values" {
       database_url    = { secret_name = "rpa-queue-db-app" }
       migrate_url     = { secret_name = "rpa-queue-db-owner", key = "owner-url" }
       admin_key       = { secret_name = "rpa-queue-admin-key", expires = "2027-01-31T00:00:00Z" }
+      metrics_token   = { secret_name = "rpa-queue", key = "token" }
       service_from    = [{ pod_selector = { "app.kubernetes.io/component" = "main" } }]
       admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }, pod_selector = { "app.kubernetes.io/name" = "prometheus" } }]
       database_to     = [{ cidr = "10.20.1.0/24" }]
@@ -1150,7 +1172,8 @@ run "queue_maps_to_the_chart_values" {
         allowNewerSchema = false
         migrate          = { enabled = true, urlSecret = { name = "rpa-queue-db-owner", key = "owner-url" } }
       }
-      adminKey = { existingSecret = "rpa-queue-admin-key", key = "admin-key", expires = "2027-01-31T00:00:00Z" }
+      adminKey     = { existingSecret = "rpa-queue-admin-key", key = "admin-key", expires = "2027-01-31T00:00:00Z" }
+      metricsToken = { existingSecret = "rpa-queue", key = "token" }
       networkPolicy = {
         service  = { from = [{ podSelector = { matchLabels = { "app.kubernetes.io/component" = "main" } } }] }
         admin    = { from = [{ namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "monitoring" } }, podSelector = { matchLabels = { "app.kubernetes.io/name" = "prometheus" } } }] }
@@ -1235,6 +1258,21 @@ run "refuses_queue_without_a_certificate" {
       database_url    = { secret_name = "rpa-queue-db-app" }
       migrate_url     = { secret_name = "rpa-queue-db-owner" }
       database_to     = [{ cidr = "10.20.1.0/24" }]
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "refuses_queue_a_service_monitor_without_the_metrics_token" {
+  command = plan
+  variables {
+    queue = {
+      tls_secret_name = "rpa-queue-tls"
+      database_url    = { secret_name = "rpa-queue-db-app" }
+      migrate_url     = { secret_name = "rpa-queue-db-owner" }
+      admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" } }]
+      database_to     = [{ cidr = "10.20.1.0/24" }]
+      service_monitor = { enabled = true }
     }
   }
   expect_failures = [var.queue]

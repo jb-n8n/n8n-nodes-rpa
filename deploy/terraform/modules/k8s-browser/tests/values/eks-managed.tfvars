@@ -37,6 +37,7 @@ control = {
   database_ca     = { config_map_name = "rpa-control-database-ca" }
   database_to     = [{ cidr = "10.0.48.0/24" }]
   admin_key       = { secret_name = "rpa-control", expires = "2027-01-31T18:00:00Z" }
+  metrics_token   = { secret_name = "rpa-control" }
 
   approve_new_machines = true
   service_type         = "LoadBalancer"
@@ -46,8 +47,7 @@ control = {
     "service.beta.kubernetes.io/aws-load-balancer-nlb-target-type"         = "ip"
     "service.beta.kubernetes.io/aws-load-balancer-subnets"                 = "subnet-0ccccccccccccccc1,subnet-0ccccccccccccccc2"
     "service.beta.kubernetes.io/aws-load-balancer-target-group-attributes" = "preserve_client_ip.enabled=true"
-    "service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol"    = "HTTPS"
-    "service.beta.kubernetes.io/aws-load-balancer-healthcheck-path"        = "/healthz"
+    "service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol"    = "TCP"
     "service.beta.kubernetes.io/aws-load-balancer-healthcheck-port"        = "traffic-port"
   }
   load_balancer_source_ranges = ["10.0.64.0/24", "10.0.65.0/24"]
@@ -78,6 +78,7 @@ queue = {
   database_ca     = { config_map_name = "rpa-queue-database-ca" }
   database_to     = [{ cidr = "10.0.48.0/24" }]
   admin_key       = { secret_name = "rpa-queue", expires = "2027-01-31T18:00:00Z" }
+  metrics_token   = { secret_name = "rpa-queue" }
   service_from = [{
     pod_selector       = { "app.kubernetes.io/name" = "n8n", "app.kubernetes.io/instance" = "n8n", "app.kubernetes.io/component" = "main" }
     namespace_selector = { "kubernetes.io/metadata.name" = "n8n" }

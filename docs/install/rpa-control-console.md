@@ -165,7 +165,7 @@ The issuer is `https://<keycloak host>/realms/<realm>`.
 
 The admin listener serves plain HTTP: put your TLS proxy in front of it, on the host of `RPA_CONTROL_CONSOLE_URL`,
 and send it **only the path `/console` and what is below it**. Do not route `/` there: the admin API and `/metrics`
-are on the same listener and do not belong on an address people browse to. Set `RPA_CONTROL_ADMIN_LISTEN` to an
+are on the same listener. Each asks for a credential of its own, and neither belongs on an address people browse to. Set `RPA_CONTROL_ADMIN_LISTEN` to an
 address the proxy reaches (it is `127.0.0.1:8081` by default), and keep everything that is not the proxy or your
 metrics scraper off that port; never n8n, which runs user code. RPA Control calls the identity provider directly over
 HTTPS, with no outbound proxy, so its host or pod must be allowed to reach the provider.

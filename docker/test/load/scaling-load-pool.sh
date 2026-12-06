@@ -16,6 +16,7 @@
 #     credential; for following the pool (section 8): a read-only key of RPA Control for the pool in
 #     rpa-queue-secrets/control_key, the CA's certificate in rpa-queue-secrets/control_ca.pem, and RPA_QUEUE_CONTROL_URL
 #     and RPA_QUEUE_CONTROL_CA_FILE in the env file (read only once the measurement names the pool-follow file);
+#   - RPA Queue's metrics token in rpa-queue-secrets/metrics_token, for the measurement's reads of its /metrics;
 #   - an enrollment token for the pool, with 2 uses, in a file for the measurement's 2 machines;
 #   - scaling-load-pool-setup.mjs inside n8n's container: the approved desktop bot and the three workflows.
 #
@@ -53,6 +54,8 @@ secrets="$work/secrets"
 follow_key_file="$root/rpa-queue-secrets/control_key"
 follow_ca_file="$root/rpa-queue-secrets/control_ca.pem"
 made_follow=0
+metrics_token_file="$root/rpa-queue-secrets/metrics_token"
+made_metrics_token=0
 mask() { if [ -n "${GITHUB_ACTIONS:-}" ] && [ -n "$1" ]; then printf '::add-mask::%s\n' "$1"; fi; }
 compose() {
   docker compose --project-directory "$root" -f "$root/docker-compose.yml" -f "$root/docker-compose.queue.yml" \
@@ -80,6 +83,7 @@ finish() {
   if [ "$made_follow" = 1 ]; then
     for f in "$follow_key_file" "$follow_ca_file"; do rm -f "$f" 2>/dev/null || sudo -n rm -f "$f"; done
   fi
+  if [ "$made_metrics_token" = 1 ]; then rm -f "$metrics_token_file" 2>/dev/null || sudo -n rm -f "$metrics_token_file"; fi
   rm -f "$env_file" "$jar" "$work/state.json" "$work/api-key" "$work/machine/enroll_token" \
     "$secrets/database_password" "$secrets/admin_key" "$secrets/tls_key.pem" "$work/ca/rpa-ca-key.pem"
   exit "$status"
@@ -87,7 +91,7 @@ finish() {
 trap finish EXIT
 trap 'echo "scaling-load-pool: failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
-for f in "$follow_key_file" "$follow_ca_file"; do
+for f in "$follow_key_file" "$follow_ca_file" "$metrics_token_file"; do
   [ ! -e "$f" ] || { echo "scaling-load-pool: $f exists already; the test makes its own and removes it" >&2; exit 2; }
 done
 
@@ -114,6 +118,15 @@ openssl x509 -req -in "$ca/rpa.csr" -CA "$ca/rpa-ca.pem" -CAkey "$ca/rpa-ca-key.
 rm -f "$ca/rpa-ca-key.pem"
 chmod 755 "$work" "$secrets"
 chmod 644 "$secrets/database_password" "$secrets/admin_key" "$secrets/tls_cert.pem" "$secrets/tls_key.pem"
+# RPA Queue's metrics token (scaling-load.compose.yml names it), readable by RPA Queue's user (1000) only: the
+# measurement reads RPA Queue's /metrics with it.
+made_metrics_token=1
+metrics_token="rpa_mt_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+mask "$metrics_token"
+printf '%s\n' "$metrics_token" >"$metrics_token_file"
+unset metrics_token
+chmod 600 "$metrics_token_file"
+if [ "$(id -u)" != 1000 ]; then sudo -n chown 1000 "$metrics_token_file"; fi
 
 echo "== scaling (pool): build"
 docker build -q -f "$root/docker/n8n.Dockerfile" -t n8n-rpa/n8n:queue "$root" >/dev/null

@@ -287,6 +287,9 @@ services:
       # /opt/rpa-control/entrypoint.sh control token --pool <pool>`): off unless both are set in .env (.env.example).
       RPA_CONTROL_ADMIN_KEY_FILE: ${RPA_CONTROL_ADMIN_KEY_FILE:-}
       RPA_CONTROL_ADMIN_KEY_EXPIRES: ${RPA_CONTROL_ADMIN_KEY_EXPIRES:-}
+      # The token /metrics on the admin listener asks for: off unless set in .env, as the path of a file in
+      # RPA_CONTROL_SECRETS_DIR (/run/secrets/rpa-control/metrics_token). Without it /metrics refuses every request.
+      RPA_CONTROL_METRICS_TOKEN_FILE: ${RPA_CONTROL_METRICS_TOKEN_FILE:-}
       # Audit delivery to a SIEM (docs/reference/audit-events.md): off unless RPA_CONTROL_AUDIT_URL is set in .env; the
       # key and the optional files are in RPA_CONTROL_SECRETS_DIR (the entrypoint above finds the key and the CA there).
       # Without it events are kept in RPA Control's database.
