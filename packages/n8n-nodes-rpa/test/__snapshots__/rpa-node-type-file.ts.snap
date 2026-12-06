@@ -9,9 +9,9 @@ export interface PlaywrightV21Params {
   operation?: 'screenshot' | 'getPage' | 'pdf' | 'extract' | 'fillForm' | 'download' | 'runSteps' | 'signSteps' | 'importSteps' | 'listMachines' | 'addQueueItems' | 'getNextQueueItem' | 'completeQueueItem' | 'extendQueueItem' | 'deferQueueItem' | 'listReviewItems';
 /**
  * This only chooses which credentials and fields the node asks for, and the steps themselves decide where they run
- * @hint Choosing A browser or A Windows desktop app removes a credential whose slot it hides
- * @displayOptions.show { operation: ["runSteps", "importSteps"] }
- * @default browserAndDesktop
+ * @hint The node shows only the credentials this choice uses. Changing it later removes a credential from a slot it hides
+ * @displayOptions.show { operation: ["runSteps"] }
+ * @default browser
  */
     runsOn?: 'browserAndDesktop' | 'browser' | 'desktop';
 /**
@@ -621,14 +621,14 @@ export interface PlaywrightV21Params {
  */
     idPattern?: string | Expression<string>;
 /**
- * The work queue's name in RPA Control: 1 to 63 letters, digits, dots, underscores or hyphens. The RPA Control credential's client key must name it.
+ * The work queue's name in RPA Queue: 1 to 63 letters, digits, dots, underscores or hyphens. The RPA Queue credential's client key must name it.
  * @displayOptions.show { operation: ["addQueueItems", "getNextQueueItem"] }
  * @required when the displayOptions conditions above match
  */
     queue?: string | Expression<string>;
 /**
  * What the bot needs to work the item, as a JSON object of at most 256 KiB, for example the invoice number and the amount
- * @hint Never put a secret (a password, a token, a key) in a payload: RPA Control stores it as given, hands it to every claimer and shows it to its admins. Put the name of an n8n credential in it instead.
+ * @hint Never put a secret (a password, a token, a key) in a payload: RPA Queue stores it as given, hands it to every claimer and shows it to its admins. Put the name of an n8n credential in it instead.
  * @displayOptions.show { operation: ["addQueueItems"] }
  * @default {}
  */
@@ -709,7 +709,7 @@ export interface PlaywrightV21Params {
  */
     deferUntil?: string | Expression<string>;
 /**
- * When the item was deferred this often already, RPA Control does not defer it again: it puts the item in review, where a person decides, with the reason that it was deferred too often, and gives its attempt back (nothing ran). 0: never. Needs RPA Control of this version or later.
+ * When the item was deferred this often already, RPA Queue does not defer it again: it puts the item in review, where a person decides, with the reason that it was deferred too often, and gives its attempt back (nothing ran). 0: never.
  * @hint The output's status says what happened: deferred, or review
  * @displayOptions.show { operation: ["deferQueueItem"] }
  * @default 0
@@ -1077,7 +1077,7 @@ export interface PlaywrightV21Credentials {
 
 export type PlaywrightV21Node = {
   type: 'playwright';
-  version: 1 | 2 | 2.1;
+  version: 2.1;
   config: NodeConfig<PlaywrightV21Params> & { credentials?: PlaywrightV21Credentials };
 };
 

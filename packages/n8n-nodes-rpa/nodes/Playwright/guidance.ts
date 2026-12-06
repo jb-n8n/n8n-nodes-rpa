@@ -90,12 +90,6 @@ export const SITE_ADDRESS_GUIDANCE =
 /** policy_violation because a field did not take a step's value (the engine's valueNotTaken: text in a date field). */
 export const VALUE_NOT_TAKEN_GUIDANCE =
   "A step's value does not fit its field; the message says which step and field. Correct that value in the steps (on the import form: Change values), or record the step again, and approve the new version.";
-/**
- * locked_out because of a breaker RPA 0.1.0 opened (execute.ts siteLoginLockedOutBeforeUpgrade): kept per Site Login, with
- * no login fingerprint, so a corrected login never clears it; only a new reset key does.
- */
-export const LOCKED_BEFORE_UPGRADE_GUIDANCE =
-  'A login failure before the upgrade stopped every account of this Site Login: type a new value (any text) in Options → Login Breaker Reset Key. Correcting the username or password alone does not clear it.';
 /** locked_out because a run changed the Site Login's password earlier in this execution (execute.ts SITE_LOGIN_PASSWORD_CHANGED). */
 export const PASSWORD_CHANGED_GUIDANCE =
   'A run changed this Site Login\'s password earlier in this execution. Store the new password where the Site Login reads it, then run again.';
@@ -262,7 +256,6 @@ export const CAUSES: readonly Cause[] = [
   { code: 'site_down', when: "the browser did not accept the site's certificate", is: (m) => /net::ERR_(CERT_|SSL_)/.test(m), guidance: fixed(SITE_ADDRESS_GUIDANCE), decidedBy: 'person' },
   { code: 'site_down', when: 'the browser could not reach the address: a name not found, a refused connection', is: (m) => /net::ERR_(NAME_NOT_RESOLVED|CONNECTION_REFUSED)/.test(m), guidance: fixed(SITE_ADDRESS_GUIDANCE), decidedBy: 'agent' },
   { code: 'locked_out', when: "a run changed this Site Login's password earlier in this execution", is: says('was changed earlier in this execution'), guidance: fixed(PASSWORD_CHANGED_GUIDANCE), decidedBy: 'person' },
-  { code: 'locked_out', when: 'a login failure before the upgrade from 0.1.0 stopped every account of the Site Login', is: says('before the upgrade stopped every account'), guidance: fixed(LOCKED_BEFORE_UPGRADE_GUIDANCE), decidedBy: 'person' },
   { code: 'incomplete', when: 'self-repair went in circles or used its actions or tokens', is: (m) => repairStopped('incomplete', m), guidance: fixed(REPAIR_STOPPED_GUIDANCE), decidedBy: 'agent', docs: 'a-repair-that-stops' },
   { code: 'incomplete', when: 'a download was of a type its step does not accept', is: (m) => DOWNLOAD_TYPE_WORDS.test(m), guidance: fixed(DOWNLOAD_TYPE_GUIDANCE), decidedBy: 'person' },
   { code: 'policy_violation', when: 'the step document does not follow the steps format', is: says(INVALID_STEPS_WORDS), guidance: fixed(INVALID_STEPS_GUIDANCE), decidedBy: 'agent' },

@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { NodeHelpers, type INode, type INodeParameters } from 'n8n-workflow';
 import { describe, expect, it } from 'vitest';
+import { NODE_VERSION } from '../nodes/Playwright/config.js';
 import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { SHIPPED_WORKFLOW_PROPERTY } from '../nodes/Playwright/description/index.js';
@@ -111,42 +112,38 @@ describe('how the build writes a stamp (stampTemplate): only those bytes change'
 
 describe('the hidden parameter that holds the stamp on an RPA node', () => {
   const stamp = { id: 'approve-by-email', version: '0.3.0' };
-  const node = (parameters: INodeParameters, typeVersion = 2): INode => ({ id: 'n1', name: 'Sign steps', type: RPA, typeVersion, position: [0, 0], parameters });
+  const node = (parameters: INodeParameters): INode => ({ id: 'n1', name: 'Sign steps', type: RPA, typeVersion: NODE_VERSION, position: [0, 0], parameters });
 
-  it('is declared, hidden, shown for every operation and version, and empty by default', () => {
+  it('is declared, hidden, shown for every operation, and empty by default', () => {
     const p = description.properties.find((x) => x.name === SHIPPED_WORKFLOW_PARAMETER);
     expect(p).toBe(SHIPPED_WORKFLOW_PROPERTY);
     expect(p).toEqual({ displayName: 'Shipped Workflow', name: SHIPPED_WORKFLOW_PARAMETER, type: 'hidden', default: {} });
     expect(p).not.toHaveProperty('displayOptions');
   });
 
-  it("survives n8n's editor: opened (getNodeParameters with defaults) and saved (without), for both node versions", () => {
-    for (const typeVersion of [1, 2]) {
-      const saved = { operation: 'signSteps', approverAllowlist: 'a@example.com', [SHIPPED_WORKFLOW_PARAMETER]: stamp };
-      const n = node(saved, typeVersion);
-      // useWorkflowNormalization resolveNodeParameters, then serializeNode (n8n 2.45.3 and 2.49.9 alike).
-      const opened = NodeHelpers.getNodeParameters(description.properties, n.parameters, true, false, n, description)!;
-      const again = NodeHelpers.getNodeParameters(description.properties, opened, false, false, n, description)!;
-      expect(again[SHIPPED_WORKFLOW_PARAMETER], `version ${typeVersion}`).toEqual(stamp);
-      expect(again.approverAllowlist).toBe('a@example.com');
-      // An undeclared parameter would be gone: what n8n does with a name the node does not declare.
-      const unknown = NodeHelpers.getNodeParameters(description.properties, { ...saved, notDeclared: stamp }, false, false, n, description)!;
-      expect(unknown).not.toHaveProperty('notDeclared');
-    }
+  it("survives n8n's editor: opened (getNodeParameters with defaults) and saved (without)", () => {
+    const saved = { operation: 'signSteps', approverAllowlist: 'a@example.com', [SHIPPED_WORKFLOW_PARAMETER]: stamp };
+    const n = node(saved);
+    // useWorkflowNormalization resolveNodeParameters, then serializeNode (n8n 2.45.3 and 2.49.9 alike).
+    const opened = NodeHelpers.getNodeParameters(description.properties, n.parameters, true, false, n, description)!;
+    const again = NodeHelpers.getNodeParameters(description.properties, opened, false, false, n, description)!;
+    expect(again[SHIPPED_WORKFLOW_PARAMETER]).toEqual(stamp);
+    expect(again.approverAllowlist).toBe('a@example.com');
+    // An undeclared parameter would be gone: what n8n does with a name the node does not declare.
+    const unknown = NodeHelpers.getNodeParameters(description.properties, { ...saved, notDeclared: stamp }, false, false, n, description)!;
+    expect(unknown).not.toHaveProperty('notDeclared');
   });
 
   it('a saved 0.2 node, without it, saves and runs as before: n8n adds only the empty default, and leaves it out when it saves', () => {
-    for (const typeVersion of [1, 2]) {
-      const saved: INodeParameters = { operation: 'runSteps', steps: '={{ $json.steps }}', signature: '={{ $json.signature }}' };
-      const n = node(saved, typeVersion);
-      const run = runParameters(n);
-      expect(run[SHIPPED_WORKFLOW_PARAMETER]).toEqual({});
-      const { [SHIPPED_WORKFLOW_PARAMETER]: _stamp, ...rest } = run;
-      const without = { ...description, properties: description.properties.filter((p) => p.name !== SHIPPED_WORKFLOW_PARAMETER) };
-      expect(rest).toEqual(runParameters(n, without));
-      const opened = NodeHelpers.getNodeParameters(description.properties, saved, true, false, n, description)!;
-      expect(NodeHelpers.getNodeParameters(description.properties, opened, false, false, n, description)).not.toHaveProperty(SHIPPED_WORKFLOW_PARAMETER);
-    }
+    const saved: INodeParameters = { operation: 'runSteps', steps: '={{ $json.steps }}', signature: '={{ $json.signature }}' };
+    const n = node(saved);
+    const run = runParameters(n);
+    expect(run[SHIPPED_WORKFLOW_PARAMETER]).toEqual({});
+    const { [SHIPPED_WORKFLOW_PARAMETER]: _stamp, ...rest } = run;
+    const without = { ...description, properties: description.properties.filter((p) => p.name !== SHIPPED_WORKFLOW_PARAMETER) };
+    expect(rest).toEqual(runParameters(n, without));
+    const opened = NodeHelpers.getNodeParameters(description.properties, saved, true, false, n, description)!;
+    expect(NodeHelpers.getNodeParameters(description.properties, opened, false, false, n, description)).not.toHaveProperty(SHIPPED_WORKFLOW_PARAMETER);
   });
 
   it('the node never reads it', () => {

@@ -150,7 +150,7 @@ nothing.
   **Through RPA Control** to **A Pool**, with that credential and no RPA Desktop Runner. The pool is **Options → Pool
   Name for the Workflow File** (`setup --control-pool`); left empty, **Pool Name** is yours to fill in on **Run
   steps**, and the note there says so. The work queue nodes of the file do not get it: they read the **RPA Queue**
-  credential (node version 2.1), which you pick on them, and **Set once** lists them. **Wait for a Free
+  credential, which you pick on them, and **Set once** lists them. **Wait for a Free
   Machine (Seconds)** is 300 to start ([Through RPA Control](operations.md#through-rpa-control)). Without RPA Control
   there, the workflow file runs desktop steps the direct way: **Desktop Connection** is left at **Direct**, its
   default, and **Run steps** gets the **RPA Desktop Runner** picked on **Import steps**, or names `RPA Desktop Runner`
@@ -566,17 +566,15 @@ on **Send alert**, and publishes it. On a workflow that is there it changes only
 credential slot, so what you changed (`retentionDays`, `poolsThatFollowDemand`, a replaced **Send alert**) stays. It
 makes no credential: **Send alert** gets the SMTP account the mail nodes of **RPA: Approve by email** use (one your
 project owns), **List review items** gets your project's RPA Queue credential when the project has exactly one,
-**List machines** gets your project's RPA Control credential when the project has exactly one, and **List review
-items (RPA Control)** gets the credential of **List machines**. Without an SMTP account the workflow is there with the
+and **List machines** gets your project's RPA Control credential when the project has exactly one. Without an SMTP account the workflow is there with the
 address but not published, and the command says to pick one (exit code 2). Without RPA Queue or RPA Control, the
-checks that read it are off and the command says so. By hand: import the file, fill those four slots and the address, set **Save successful production
+checks that read it are off and the command says so. By hand: import the file, fill those three slots and the address, set **Save successful production
 executions** to **Do not save** in its **⋯ → Settings** (n8n's import from file does not keep a workflow's settings),
 and publish it.
 
-It reads `playwright_steps` and `playwright_runs`, deletes rows of both, and calls three lists: RPA Control's machine
-list through **List machines**, RPA Queue's review list through **List review items**, and RPA Control's review list
-through **List review items (RPA Control)**. Each client key lists only the machines of its own pools or the items of
-its own queues, which for RPA Control are the queues it made on 0.3.0. It uses no n8n API and no other credential. It
+It reads `playwright_steps` and `playwright_runs`, deletes rows of both, and calls two lists: RPA Control's machine
+list through **List machines**, and RPA Queue's review list through **List review items**. Each client key lists only
+the machines of its own pools or the items of its own queues. It uses no n8n API and no other credential. It
 does not save successful executions: a check every 5 minutes would fill n8n's database with the steps
 table. Its state lives in the workflow's static data, which n8n keeps between production runs (not between runs by
 hand in the editor).
@@ -612,19 +610,17 @@ hand in the editor).
 - **A work queue item in review**, in the same check and the same mail: an item a person must decide, because its bot
   reported a system failure after a write may have gone out (`submitted`), its workflow deferred it as often as it
   allows and gave up (`deferred`), or its lock ran out before its bot reported a result (`lock_expired`). **List review
-  items** reads the items in review in RPA Queue, of the queues the RPA Queue credential's client key names. **List
-  review items (RPA Control)** reads those of the queues RPA Control made on 0.3.0, which the RPA Control credential's
-  key names. A key made since then names no queue there, so it reads none. Each reads the oldest 100
-  ([List Review Items](operations.md#list-review-items)). Each item is mailed once, when it shows up, with its queue
+  items** reads the items in review in RPA Queue, of the queues the RPA Queue credential's client key names, the oldest
+  100 ([List Review Items](operations.md#list-review-items)). Each item is mailed once, when it shows up, with its queue
   and service, id, reference, attempt and reason, and the two ways to decide it: the console's **Queues** page, or
   `control item resolve <id> --to new|done|failed`. For `submitted`, the line says that `new` may make the write twice.
   For `deferred`, it says how many times the item was deferred, that nothing ran on its last try, and that there is
   nothing to check before `new` runs it again. A reason the mail does not know is named as the service gives it.
   Nothing is mailed when it leaves review. When more than 100 are in review, the mail says how many, and the others are
   mailed as the oldest are decided. An item whose claimer reports late, after it went to review, can leave the oldest
-  100 and is mailed once more, with its new reason, when it comes back. When a review list cannot read its service,
-  that is one state of its own, and no item of that list is mailed until it reads it again. Without its credential, a
-  review list is off and sends nothing. RPA Queue and RPA Control also write `queue.item.review`, marked
+  100 and is mailed once more, with its new reason, when it comes back. When **List review items** cannot read RPA Queue,
+  that is one state of its own, and no item in review is mailed until it reads it again. Without its credential, the
+  review list is off and sends nothing. RPA Queue also writes `queue.item.review`, marked
   `alert: true`, for your audit receiver ([Audit events](audit-events.md)).
 - **When a bot workflow fails**: an Error Trigger. Set **RPA: Operations** as the **Error Workflow** of each bot
   workflow (its **⋯ → Settings**). The mail names the workflow, the execution and its address, the node it stopped at
@@ -640,12 +636,6 @@ hand in the editor).
 
 A mail holds machine, pool, bot and work queue names, versions, times, counts, and the ids and references of work queue
 items: never a key, a token, a policy, an error message, a typed value, a step or an item's payload or result.
-
-**From 0.3.0.** On 0.3.0, **List review items** read RPA Control. Now it reads RPA Queue (node version 2.1). The setup
-command, `--alerts` too, brings a copy of 0.3.0 that nobody changed up to this version, and moves the RPA Control
-credential of **List review items** to **List review items (RPA Control)**. `setup --alerts <address>` then also picks
-your project's RPA Queue credential on **List review items** when it has exactly one. Otherwise pick it there. A copy
-somebody changed is updated only when you answer yes at a terminal.
 
 ## Data Tables
 

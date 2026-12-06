@@ -30,7 +30,7 @@ function params(steps: unknown): Record<string, unknown> {
   // A key-pair approval for the harness's instance; desktop approvals bind no Site Login.
   const signature = stepSignature(steps, { approvedBy: APPROVER, at: SIGNED_AT });
   return {
-    operation: 'runSteps', steps, startUrl: '', requireSignedSteps: true, signature, approvedBy: APPROVER, aiRepair: false, goal: '',
+    operation: 'runSteps', runsOn: 'desktop', steps, startUrl: '', requireSignedSteps: true, signature, approvedBy: APPROVER, aiRepair: false, goal: '',
     options: { saveTrace: 'never', variables: VARIABLES, timeout: 2000 },
   };
 }

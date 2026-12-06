@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
+import { NODE_VERSION } from '../nodes/Playwright/config.js';
 import { NO_MODEL } from '../nodes/Playwright/operations/common.js';
 import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import {
@@ -10,10 +11,11 @@ import { AGENT_OUT_OF_BUDGET, CODE_WORKFLOW_REJECTED_TWICE, GROUP_VAR_INVALID_WO
 import { INPUTS_EXPRESSION, nodeInputs, nodeOutputs, OUTPUTS_EXPRESSION } from '../nodes/Playwright/description/io.js';
 import { OPERATIONS, properties, RPA_CONTROL_OPERATIONS, SUBTITLE, URL_HINT } from '../nodes/Playwright/description/index.js';
 import { ALL_OPERATIONS, ID_PATTERN_OPTION, QUICK_OPERATIONS } from '../nodes/Playwright/description/options.js';
-import { STEPS_PLACEHOLDER, UNSIGNED_NOTICE } from '../nodes/Playwright/description/runSteps.js';
-import { CODE_REFUSED_GUIDANCE, CODE_REFUSED_WORDS, CODE_WORKFLOW_GUIDANCE, GUIDANCE, guidanceFor, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_AFTER_CODE_WORDS, SEVERAL_MAILS_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, LOGIN_PAGE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE, PASSWORD_CHANGED_GUIDANCE, REPAIR_HELD_GUIDANCE, REPAIR_HELD_WORDS, REPAIR_STOPPED_GUIDANCE, REPAIR_STOPPED_WORDS, SAYS_WHAT_TO_DO, SITE_ADDRESS_GUIDANCE, VALUE_NOT_TAKEN_GUIDANCE, writeMarkGuidance, GROUP_VAR_WORDS, configGuidanceFor, GROUP_VAR_GUIDANCE, CONFIG_GUIDANCE, TOTP_REFUSED_WORDS, TOTP_REFUSED_GUIDANCE } from '../nodes/Playwright/errors.js';
+import { queueProperties, QUEUE_SERVICE_OPERATIONS } from '../nodes/Playwright/description/queues.js';
+import { definedTwice, SHARE_ACROSS_WORKERS_PROPERTY, STEPS_PLACEHOLDER, UNSIGNED_NOTICE } from '../nodes/Playwright/description/runSteps.js';
+import { CODE_REFUSED_GUIDANCE, CODE_REFUSED_WORDS, CODE_WORKFLOW_GUIDANCE, GUIDANCE, guidanceFor, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_AFTER_CODE_WORDS, SEVERAL_MAILS_GUIDANCE, LOGIN_PAGE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE, PASSWORD_CHANGED_GUIDANCE, REPAIR_HELD_GUIDANCE, REPAIR_HELD_WORDS, REPAIR_STOPPED_GUIDANCE, REPAIR_STOPPED_WORDS, SAYS_WHAT_TO_DO, SITE_ADDRESS_GUIDANCE, VALUE_NOT_TAKEN_GUIDANCE, writeMarkGuidance, GROUP_VAR_WORDS, configGuidanceFor, GROUP_VAR_GUIDANCE, CONFIG_GUIDANCE, TOTP_REFUSED_WORDS, TOTP_REFUSED_GUIDANCE } from '../nodes/Playwright/errors.js';
 import { runnerAppNotAllowed, secretAppNotListed, secretHostNotListed } from '../../engine/src/messages.js';
-import { SITE_LOGIN_PASSWORD_CHANGED, siteLoginLockedOut, siteLoginLockedOutAfterCode, siteLoginLockedOutBeforeUpgrade } from '../nodes/Playwright/execute.js';
+import { SITE_LOGIN_PASSWORD_CHANGED, siteLoginLockedOut, siteLoginLockedOutAfterCode } from '../nodes/Playwright/execute.js';
 import { COMPILERS, quickFieldNames, type QuickOp } from '../nodes/Playwright/operations/quick.js';
 import { executeRunSteps, STEPS_EMPTY_NEEDS_REPAIR } from '../nodes/Playwright/operations/runSteps.js';
 import { readRunStepsParams } from '../nodes/Playwright/operations/runStepsParams.js';
@@ -37,7 +39,7 @@ const CASES: [unknown, unknown, boolean][] = [
 ];
 /** The expert operations, after the quick ones: Run Steps, Sign Steps, then Import Steps. */
 const EXPERT = ['runSteps', 'signSteps', 'importSteps'];
-/** List Machines and the work queue operations close the menu: they talk only to RPA Control, open no browser and have no Options. */
+/** List Machines, the work queue operations and List Review Items close the menu: they talk only to their service, open no browser and have no Options. */
 const LAST = RPA_CONTROL_OPERATIONS;
 const SPEC_OPERATIONS = [
   { value: 'screenshot', action: 'Take a screenshot of a page' },
@@ -87,7 +89,7 @@ function n8nConnections(parameters: INodeParameters, type: INodeType = node): { 
   const d = type.description;
   const nodeTypes = { getByName: () => type, getByNameAndVersion: () => type, getKnownTypes: () => ({}) } as unknown as INodeTypes;
   const workflow = new Workflow({
-    nodes: [{ id: 'n1', name: 'Run steps', type: 'n8n-nodes-rpa.playwright', typeVersion: 1, position: [0, 0], parameters, onError: 'continueErrorOutput' }],
+    nodes: [{ id: 'n1', name: 'Run steps', type: 'n8n-nodes-rpa.playwright', typeVersion: NODE_VERSION, position: [0, 0], parameters, onError: 'continueErrorOutput' }],
     connections: {}, active: false, nodeTypes,
   });
   const loaded = workflow.getNode('Run steps');
@@ -122,6 +124,8 @@ describe('operations', () => {
       expect(Array.isArray(ops) && ops.length > 0, p.name).toBe(true);
       for (const op of ops ?? []) expect(operationValues).toContain(op);
     }
+    // The queue fields are one definition each.
+    for (const p of queueProperties) expect(d.properties.filter((x) => x.name === p.name), p.name).toHaveLength(1);
     for (const o of optionEntries) {
       const ops = o.displayOptions?.show?.['/operation'];
       expect(Array.isArray(ops) && ops.length > 0, o.name).toBe(true);
@@ -136,11 +140,11 @@ describe('Run Steps and Sign Steps fields', () => {
     if (!p) throw new Error(`no property "${name}"`);
     return p;
   };
-  it('Run Steps shows Desktop Connection (version 1), Steps, Start URL, Require Signed Steps, Signature, Approved By and AI Repair; Goal only with AI Repair on', () => {
-    // As n8n shows a Run Steps node of each version with nothing else set: the Parameters tab, then the Settings tab.
-    const shown = (typeVersion: number, settings: boolean) => {
+  it('Run Steps shows Steps, Start URL, Require Signed Steps and AI Repair, and Signature and Approved By on the Settings tab; Goal only with AI Repair on', () => {
+    // As n8n shows a Run Steps node with nothing else set: the Parameters tab, then the Settings tab.
+    const shown = (settings: boolean) => {
       const nodeTypes = { getByName: () => node, getByNameAndVersion: () => node, getKnownTypes: () => ({}) } as unknown as INodeTypes;
-      const n = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion, position: [0, 0] as [number, number], parameters: { operation: 'runSteps' } };
+      const n = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion: NODE_VERSION, position: [0, 0] as [number, number], parameters: { operation: 'runSteps' } };
       const loaded = new Workflow({ nodes: [n], connections: {}, active: false, nodeTypes }).getNode('RPA')!;
       return d.properties
         .filter((p) => p.name !== 'operation' && p.type !== 'notice' && p.type !== 'hidden' && !!p.isNodeSetting === settings)
@@ -148,17 +152,46 @@ describe('Run Steps and Sign Steps fields', () => {
         .filter((p) => !p.displayOptions?.show?.aiRepair)
         .map((p) => p.name);
     };
-    expect(shown(1, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'signature', 'approvedBy', 'aiRepair', 'options']);
-    expect(shown(1, true)).toEqual([]);
-    // Version 2: Signature and Approved By, which the import sets, are on the node's Settings tab; the Redis switch is new.
-    expect(shown(2, false)).toEqual(['runsOn', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'shareAcrossWorkers', 'options']);
-    expect(shown(2, true)).toEqual(['signature', 'approvedBy']);
+    expect(shown(false)).toEqual(['runsOn', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'shareAcrossWorkers', 'options']);
+    // Signature and Approved By, which the import sets, are on the node's Settings tab: one definition each.
+    expect(shown(true)).toEqual(['signature', 'approvedBy']);
+    for (const name of ['signature', 'approvedBy']) {
+      const defs = d.properties.filter((p) => p.name === name);
+      expect(defs, name).toHaveLength(1);
+      expect(defs[0], name).toMatchObject({ type: 'string', default: '', isNodeSetting: true });
+      expect(defs[0].displayOptions, name).toEqual({ show: { operation: ['runSteps'] }, hide: { stepsFrom: ['approved'] } });
+    }
+    expect(field('signature').displayName).toBe('Signature');
+    expect(field('approvedBy').displayName).toBe('Approved By');
     expect(field('requireSignedSteps')).toMatchObject({ displayName: 'Require Signed Steps', type: 'boolean', default: true, noDataExpression: true });
     expect(field('aiRepair')).toMatchObject({ displayName: 'AI Repair', type: 'boolean', default: false });
     expect(field('goal').displayOptions?.show).toEqual({ operation: ['runSteps'], aiRepair: [true] });
     expect(field('unsignedNotice')).toMatchObject({ type: 'notice', displayName: UNSIGNED_NOTICE, displayOptions: { show: { operation: ['runSteps'], requireSignedSteps: [false] }, hide: { stepsFrom: ['approved'] } } });
     expect(UNSIGNED_NOTICE).toBe('Unsigned steps run as written. Only turn this off for steps you typed here.');
     expect(field('steps')).toMatchObject({ displayName: 'Steps (JSON)', type: 'json', default: '' });
+  });
+  it('Steps From and Desktop Connection are two definitions each, split by Runs On A Windows desktop app; Share Login Breaker Across Workers two, split by Browser and desktop apps', () => {
+    const defs = (name: string) => d.properties.filter((p) => p.name === name);
+    // The first everywhere else the field shows, the second only on A Windows desktop app; the rest is the same.
+    const [from, fromDesktop] = defs('stepsFrom');
+    expect(defs('stepsFrom')).toHaveLength(2);
+    expect(from.displayOptions).toEqual({ show: { operation: ['runSteps'] }, hide: { runsOn: ['desktop'] } });
+    expect(fromDesktop.displayOptions).toEqual({ show: { operation: ['runSteps'], runsOn: ['desktop'] } });
+    expect({ ...fromDesktop, displayOptions: undefined }).toEqual({ ...from, displayOptions: undefined });
+    // Desktop Connection: A browser hides the first already; the second drops that hide, which can no longer match.
+    const [connection, connectionDesktop] = defs('desktopConnection');
+    expect(defs('desktopConnection')).toHaveLength(2);
+    expect(connection.displayOptions).toEqual({ show: { operation: ['runSteps'] }, hide: { runsOn: ['browser', 'desktop'] } });
+    expect(connectionDesktop.displayOptions).toEqual({ show: { operation: ['runSteps'], runsOn: ['desktop'] } });
+    expect({ ...connectionDesktop, displayOptions: undefined }).toEqual({ ...connection, displayOptions: undefined });
+    // Share Login Breaker Across Workers: A Windows desktop app hides both.
+    expect(SHARE_ACROSS_WORKERS_PROPERTY).toMatchObject({ name: 'shareAcrossWorkers', type: 'boolean', default: false, noDataExpression: true });
+    expect(SHARE_ACROSS_WORKERS_PROPERTY.displayOptions).toEqual({ show: { operation: ['runSteps', 'importSteps'] }, hide: { runsOn: ['desktop'] } });
+    expect(defs('shareAcrossWorkers')).toEqual(definedTwice(SHARE_ACROSS_WORKERS_PROPERTY, 'runsOn', ['browserAndDesktop']));
+    expect(defs('shareAcrossWorkers').map((p) => p.displayOptions)).toEqual([
+      { show: { operation: ['runSteps', 'importSteps'] }, hide: { runsOn: ['desktop', 'browserAndDesktop'] } },
+      { show: { operation: ['runSteps', 'importSteps'], runsOn: ['browserAndDesktop'] } },
+    ]);
   });
   it('Import Steps hides Start URL, AI Repair, Goal and ID Pattern for an RPA Recording only', () => {
     const field = (name: string) => {
@@ -255,7 +288,7 @@ describe('Run Steps and Sign Steps fields', () => {
   });
   it('Wait for a Free Browser Session shows for Run Steps with browser steps and for the quick operations, never for desktop steps, Import Steps or Sign Steps', () => {
     const entry = option('waitForSession');
-    const shown = (root: INodeParameters) => NodeHelpers.displayParameter({}, entry, { typeVersion: 2 }, d, root);
+    const shown = (root: INodeParameters) => NodeHelpers.displayParameter({}, entry, { typeVersion: NODE_VERSION }, d, root);
     for (const op of [...QUICK_OPERATIONS, 'runSteps']) expect(shown({ operation: op }), op).toBe(true);
     expect(shown({ operation: 'runSteps', runsOn: 'browser' })).toBe(true);
     expect(shown({ operation: 'runSteps', runsOn: 'browserAndDesktop' })).toBe(true);
@@ -263,11 +296,11 @@ describe('Run Steps and Sign Steps fields', () => {
     // Import Steps keeps the engine's 60 s: a person waits at its form.
     for (const op of ['importSteps', 'signSteps']) expect(shown({ operation: op, runsOn: 'browser' }), op).toBe(false);
   });
-  it('on desktop, a Run Steps node offers exactly the options a desktop run reads, in version 1 and version 2; every other Runs On offers what it did, and Import Steps what it passes on', () => {
-    // As n8n shows the Options of a stored node of each version: by its parameters as a run sees them (defaults filled in).
+  it('on desktop, a Run Steps node offers exactly the options a desktop run reads; every other Runs On offers what it did, and Import Steps what it passes on', () => {
+    // As n8n shows the Options of a stored node: by its parameters as a run sees them (defaults filled in).
     // An option of two entries (one for Run Steps, one for Import Steps) is offered once: the two never show together.
-    const offered = (parameters: INodeParameters, typeVersion: number): string[] => {
-      const stored: INode = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion, position: [0, 0], parameters: { operation: 'runSteps', ...parameters } };
+    const offered = (parameters: INodeParameters): string[] => {
+      const stored: INode = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion: NODE_VERSION, position: [0, 0], parameters: { operation: 'runSteps', ...parameters } };
       const root = runParameters(stored);
       const names = optionEntries.filter((o) => NodeHelpers.displayParameter({}, o, stored, d, root)).map((o) => o.name);
       expect(names, 'each option once').toEqual([...new Set(names)]);
@@ -284,49 +317,44 @@ describe('Run Steps and Sign Steps fields', () => {
       'variables', 'name', 'expectedVersion', 'allowUnsignedWrites', 'deliverUnconfirmed', 'maxActions', 'maxTokens', 'showModelScreenshots', 'repairResetKey', 'codeWorkflowId', 'codeTimeout', 'breakerResetKey',
       'saveTrace', 'maxItems',
     ];
-    for (const v of [1, 2]) {
-      expect(offered({ runsOn: 'desktop' }, v), `version ${v}`).toEqual(DESKTOP);
-      expect(offered({ runsOn: 'desktop', aiRepair: true }, v), `version ${v}`).toEqual(DESKTOP_AI_REPAIR);
-      // Steps From → An Approved Bot also hides Name, Expected Version and Allow Unsigned Writes.
-      expect(offered({ runsOn: 'desktop', stepsFrom: 'approved' }, v), `version ${v}`).toEqual(['timeout', 'maxSeconds', 'variables', 'maxItems']);
-      expect(offered({ runsOn: 'browserAndDesktop', aiRepair: true }, v), `version ${v}`).toEqual(EVERY);
-      // Runs On set by an expression (only a hand-written file holds one) hides nothing, as for the credential slots.
-      expect(offered({ runsOn: '={{ "desktop" }}', aiRepair: true }, v), `version ${v}`).toEqual(EVERY);
-      // A browser: everything but the desktop repair's screenshots, as before.
-      expect(offered({ runsOn: 'browser', aiRepair: true }, v), `version ${v}`).toEqual(EVERY.filter((n) => n !== 'showModelScreenshots'));
-      // Import Steps shares Runs On: on desktop it never adopts nor tries a step list (no browser, no Site Login) and writes
-      // none of Viewport, Login Breaker Reset Key and Debug Trace into the workflow file, so they go there too. Also Allow
-      // These Sites, Allow Private Network, One-Time Code Workflow and Code Timeout stay: a desktop import writes them into
-      // the workflow file's browser Run steps.
-      expect(offered({ operation: 'importSteps', runsOn: 'browserAndDesktop' }, v), `version ${v}`).toEqual(IMPORT);
-      expect(offered({ operation: 'importSteps', runsOn: 'desktop' }, v), `version ${v}`).toEqual(IMPORT.filter((n) => !['viewport', 'breakerResetKey', 'saveTrace'].includes(n)));
-    }
-    // Without Runs On: version 1 is Browser and desktop apps, version 2 A browser.
-    expect(offered({ aiRepair: true }, 1)).toEqual(EVERY);
-    expect(offered({ aiRepair: true }, 2)).toEqual(EVERY.filter((n) => n !== 'showModelScreenshots'));
+    expect(offered({ runsOn: 'desktop' })).toEqual(DESKTOP);
+    expect(offered({ runsOn: 'desktop', aiRepair: true })).toEqual(DESKTOP_AI_REPAIR);
+    // Steps From → An Approved Bot also hides Name, Expected Version and Allow Unsigned Writes.
+    expect(offered({ runsOn: 'desktop', stepsFrom: 'approved' })).toEqual(['timeout', 'maxSeconds', 'variables', 'maxItems']);
+    expect(offered({ runsOn: 'browserAndDesktop', aiRepair: true })).toEqual(EVERY);
+    // Runs On set by an expression (only a hand-written file holds one) hides nothing, as for the credential slots.
+    expect(offered({ runsOn: '={{ "desktop" }}', aiRepair: true })).toEqual(EVERY);
+    // A browser: everything but the desktop repair's screenshots.
+    expect(offered({ runsOn: 'browser', aiRepair: true })).toEqual(EVERY.filter((n) => n !== 'showModelScreenshots'));
+    // Import Steps shares Runs On: on desktop it never adopts nor tries a step list (no browser, no Site Login) and writes
+    // none of Viewport, Login Breaker Reset Key and Debug Trace into the workflow file, so they go there too. Also Allow
+    // These Sites, Allow Private Network, One-Time Code Workflow and Code Timeout stay: a desktop import writes them into
+    // the workflow file's browser Run steps.
+    expect(offered({ operation: 'importSteps', runsOn: 'browserAndDesktop' })).toEqual(IMPORT);
+    expect(offered({ operation: 'importSteps', runsOn: 'desktop' })).toEqual(IMPORT.filter((n) => !['viewport', 'breakerResetKey', 'saveTrace'].includes(n)));
+    // Without Runs On: A browser.
+    expect(offered({ aiRepair: true })).toEqual(EVERY.filter((n) => n !== 'showModelScreenshots'));
     // The quick operations have no Runs On: a value left in a hand-written file hides none of theirs.
-    expect(offered({ operation: 'extract', runsOn: 'desktop' }, 2)).toEqual(offered({ operation: 'extract' }, 2));
+    expect(offered({ operation: 'extract', runsOn: 'desktop' })).toEqual(offered({ operation: 'extract' }));
   });
   it("n8n keeps a saved Also Allow These Sites, Allow Private Network, One-Time Code Workflow and Code Timeout for a browser Run Steps node and for Import Steps, and leaves them out for a desktop Run Steps node", () => {
     const FOUR = { allowedHosts: 'cdn.example.com', allowPrivateNetwork: true, codeWorkflowId: { __rl: true, mode: 'id', value: 'wf-code-1' }, codeTimeout: 45 };
     const saved = (operation: string, runsOn: string): INodeParameters => ({ operation, runsOn, options: { ...FOUR, maxSeconds: 90 } });
     // n8n's getNodeParameters as the Workflow constructor calls it before a run (defaults filled in), and as the editor
     // saves a node (without defaults): the Options it keeps.
-    const kept = (parameters: INodeParameters, typeVersion: number, returnDefaults: boolean): INodeParameters => {
-      const n: INode = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion, position: [0, 0], parameters };
+    const kept = (parameters: INodeParameters, returnDefaults: boolean): INodeParameters => {
+      const n: INode = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion: NODE_VERSION, position: [0, 0], parameters };
       return NodeHelpers.getNodeParameters(d.properties, parameters, returnDefaults, false, n, d)!.options as INodeParameters;
     };
-    for (const v of [1, 2]) {
-      for (const returnDefaults of [true, false]) {
-        const at = `version ${v}, ${returnDefaults ? 'run' : 'save'}`;
-        for (const [operation, runsOn] of [['runSteps', 'browser'], ['runSteps', 'browserAndDesktop'], ['importSteps', 'desktop'], ['importSteps', 'browser'], ['importSteps', 'browserAndDesktop']]) {
-          expect(kept(saved(operation, runsOn), v, returnDefaults), `${operation} ${runsOn}, ${at}`).toEqual({ ...FOUR, maxSeconds: 90 });
-        }
-        // A desktop Run Steps node: the four are left out, the options a desktop run reads stay.
-        expect(kept(saved('runSteps', 'desktop'), v, returnDefaults), at).toEqual({ maxSeconds: 90 });
-        // Runs On set by an expression hides nothing.
-        expect(kept(saved('runSteps', '={{ "desktop" }}'), v, returnDefaults), at).toEqual({ ...FOUR, maxSeconds: 90 });
+    for (const returnDefaults of [true, false]) {
+      const at = returnDefaults ? 'run' : 'save';
+      for (const [operation, runsOn] of [['runSteps', 'browser'], ['runSteps', 'browserAndDesktop'], ['importSteps', 'desktop'], ['importSteps', 'browser'], ['importSteps', 'browserAndDesktop']]) {
+        expect(kept(saved(operation, runsOn), returnDefaults), `${operation} ${runsOn}, ${at}`).toEqual({ ...FOUR, maxSeconds: 90 });
       }
+      // A desktop Run Steps node: the four are left out, the options a desktop run reads stay.
+      expect(kept(saved('runSteps', 'desktop'), returnDefaults), at).toEqual({ maxSeconds: 90 });
+      // Runs On set by an expression hides nothing.
+      expect(kept(saved('runSteps', '={{ "desktop" }}'), returnDefaults), at).toEqual({ ...FOUR, maxSeconds: 90 });
     }
   });
   it('ID Pattern carries its description text verbatim', () => {
@@ -469,9 +497,9 @@ describe('Desktop Connection: how desktop steps reach a Windows machine', () => 
     return p;
   };
   /** What n8n shows of a Run Steps node with these parameters (its defaults filled in): the Parameters tab and the slots. */
-  const view = (parameters: INodeParameters, typeVersion = 2) => {
+  const view = (parameters: INodeParameters) => {
     const nodeTypes = { getByName: () => node, getByNameAndVersion: () => node, getKnownTypes: () => ({}) } as unknown as INodeTypes;
-    const n = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion, position: [0, 0] as [number, number], parameters: { operation: 'runSteps', ...parameters } };
+    const n = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion: NODE_VERSION, position: [0, 0] as [number, number], parameters: { operation: 'runSteps', ...parameters } };
     const loaded = new Workflow({ nodes: [n], connections: {}, active: false, nodeTypes }).getNode('RPA')!;
     return {
       fields: d.properties
@@ -501,7 +529,9 @@ describe('Desktop Connection: how desktop steps reach a Windows machine', () => 
 
   it('shows on Run Steps unless Runs On is A browser; Machine or Pool and the wait only Through RPA Control', () => {
     expect(view({ runsOn: 'browser' }).fields).not.toContain('desktopConnection');
-    expect(view({}, 1).fields.slice(0, 2)).toEqual(['runsOn', 'desktopConnection']);
+    // Without Runs On: A browser.
+    expect(view({}).fields).not.toContain('desktopConnection');
+    expect(view({ runsOn: 'browserAndDesktop' }).fields.slice(0, 2)).toEqual(['runsOn', 'desktopConnection']);
     const direct = view({ runsOn: 'desktop' }).fields;
     expect(direct.slice(0, 2)).toEqual(['runsOn', 'desktopConnection']);
     expect(direct.filter((f) => CONTROL_FIELDS.includes(f))).toEqual([]);
@@ -515,7 +545,10 @@ describe('Desktop Connection: how desktop steps reach a Windows machine', () => 
     expect(view({ runsOn: 'desktop' }).slots).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification']);
     expect(view({ runsOn: 'desktop', desktopConnection: 'control' }).slots).toEqual(['RPA Step Signing', 'RPA Control', 'RPA Secret Variables', 'RPA Step Verification']);
     expect(view({ runsOn: 'browserAndDesktop', desktopConnection: 'control' }).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Control', 'RPA Secret Variables', 'RPA Step Verification']);
-    expect(view({}, 1).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification']);
+    expect(view({ runsOn: 'browserAndDesktop' }).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification']);
+    expect(view({ runsOn: 'browserAndDesktop', shareAcrossWorkers: true }).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification']);
+    // Without Runs On: A browser, so neither desktop slot.
+    expect(view({}).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Secret Variables', 'RPA Step Verification']);
   });
 });
 
@@ -539,8 +572,16 @@ describe('credentials', () => {
       const first = (d.credentials ?? []).find((c) => c.name === type)!;
       expect(NodeHelpers.displayParameter({ operation: 'importSteps' }, first, null, d), type).toBe(false);
     }
-    // They talk only to RPA Control and run no browser.
-    for (const op of LAST) expect(shown(op), op).toEqual(['rpaControlApi']);
+    // They talk only to their service and run no browser: List Machines to RPA Control, the work queue operations and
+    // List Review Items to RPA Queue.
+    expect(shown('listMachines')).toEqual(['rpaControlApi']);
+    for (const op of QUEUE_SERVICE_OPERATIONS) expect(shown(op), op).toEqual(['rpaQueueApi']);
+    expect([...QUEUE_SERVICE_OPERATIONS, 'listMachines'].sort()).toEqual([...LAST].sort());
+    const entry = (type: string) => (d.credentials ?? []).find((c) => c.name === type)!;
+    expect(entry('rpaControlApi').displayOptions).toEqual({ show: { operation: ['runSteps', 'listMachines'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } });
+    expect(entry('rpaQueueApi').displayOptions).toEqual({
+      show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] },
+    });
     expect(shown('screenshot')).toEqual(['playwrightBrowserApi']); // quick operations take no Site Login
   });
   it('no credential is marked required (runtime checks per operation: Run Steps needs RPA Browser or RPA Desktop Runner by the steps\' surface)', () => {
@@ -629,10 +670,6 @@ describe('wording and guidance', () => {
     expect(TOTP_CODE_REFUSED.startsWith(TOTP_REFUSED_WORDS)).toBe(true);
     expect(guidanceFor('auth_blocked', `Sign in: detected:mfa_totp: ${TOTP_CODE_REFUSED}`)).toBe(TOTP_REFUSED_GUIDANCE);
     expect(guidanceFor('locked_out', siteLoginLockedOut('example.com'))).toBe(GUIDANCE.locked_out);
-    // B3c: a breaker 0.1.0 opened stops every account of the Site Login, and only a new reset key clears it.
-    expect(siteLoginLockedOutBeforeUpgrade('example.com')).toBe('A login failure on example.com before the upgrade stopped every account of this Site Login, so no login was tried.');
-    expect(LOCKED_BEFORE_UPGRADE_GUIDANCE).toBe('A login failure before the upgrade stopped every account of this Site Login: type a new value (any text) in Options → Login Breaker Reset Key. Correcting the username or password alone does not clear it.');
-    expect(guidanceFor('locked_out', siteLoginLockedOutBeforeUpgrade('example.com'))).toBe(LOCKED_BEFORE_UPGRADE_GUIDANCE);
     // A code the site refused, and the one-time sign-in code workflow's several-mails stop, each get guidance that
     // fits; pinned to the engine's words.
     expect(CODE_REFUSED_WORDS).toEqual([CODE_WORKFLOW_REJECTED_TWICE, CODE_WORKFLOW_SAME_CODE.split(';')[0]]);
@@ -648,7 +685,7 @@ describe('wording and guidance', () => {
     expect(siteLoginLockedOutAfterCode('example.com')).toContain(LOCKED_AFTER_CODE_WORDS);
     expect(guidanceFor('locked_out', siteLoginLockedOutAfterCode('example.com'))).toBe(LOCKED_AFTER_CODE_GUIDANCE);
     // No message names a version: the history of the breaker is in the changelog.
-    for (const text of [...Object.values(GUIDANCE), CODE_WORKFLOW_GUIDANCE, NO_TOTP_SECRET_GUIDANCE, LOGIN_PAGE_GUIDANCE, PASSWORD_CHANGED_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, siteLoginLockedOutBeforeUpgrade('example.com')]) {
+    for (const text of [...Object.values(GUIDANCE), CODE_WORKFLOW_GUIDANCE, NO_TOTP_SECRET_GUIDANCE, LOGIN_PAGE_GUIDANCE, PASSWORD_CHANGED_GUIDANCE]) {
       expect(text, text).not.toMatch(/\d+\.\d+\.\d+/);
     }
   });

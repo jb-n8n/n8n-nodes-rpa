@@ -358,7 +358,7 @@
       "id": "3d6f1a20-7b4c-4e8a-9c11-00000000060c",
       "name": "Read the code from the app",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [
         1100,
         0

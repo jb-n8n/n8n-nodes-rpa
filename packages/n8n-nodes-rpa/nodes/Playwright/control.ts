@@ -81,8 +81,8 @@ export interface QueueItem {
   reference?: string;
   payload: Record<string, unknown>;
   attempt: number;
-  /** How often the item was deferred; absent from an RPA Control older than the count. */
-  deferrals?: number;
+  /** How often the item was deferred. */
+  deferrals: number;
   lockToken?: string;
   lockedUntil?: string;
   lockSeconds?: number;
@@ -92,8 +92,8 @@ export interface QueueItemState {
   id: string;
   status: string;
   attempt: number;
-  /** How often the item was deferred; absent from an RPA Control older than the count. */
-  deferrals?: number;
+  /** How often the item was deferred. */
+  deferrals: number;
   failureKind?: string;
   lockedUntil?: string;
   lockSeconds?: number;
@@ -495,7 +495,7 @@ export const queueKeyOtherKind = (at: string) =>
 
 /** What the RPA Queue credential test says when the address answers as RPA Control (answersAsRpaControl). */
 const queueAddressIsControl = (at: string) =>
-  `The service at ${at} is RPA Control, not RPA Queue: give RPA Queue's address with a client key made in RPA Queue, or keep the RPA Control credential on workflows saved on 0.3.0.`;
+  `The service at ${at} is RPA Control, not RPA Queue: give RPA Queue's address with a client key made in RPA Queue.`;
 
 /** What is said of an answer that is not one of RPA Control's (or RPA Queue's): never its status or its text. */
 export const notRpaControl = (at: string, s: RpaService = RPA_CONTROL) =>
@@ -717,8 +717,8 @@ export interface ControlReviewItem {
   id: string;
   reference: string | null;
   attempt: number;
-  /** How often it was deferred; null from an RPA Control older than the count. */
-  deferrals: number | null;
+  /** How often it was deferred. */
+  deferrals: number;
   /**
    * submitted (a system failure after a write may have gone out), deferred (its workflow deferred it as often as it
    * allows; nothing ran on its last try) or lock_expired (its lock ran out with no result).
@@ -757,8 +757,8 @@ function reviewItemsOf(body: string, max: number): ControlReviewItem[] | undefin
     const reason = textOf(r.reason, 32);
     const since = textOf(r.since, 40);
     if (!queue || !id || !reason || !since || typeof r.attempt !== 'number' || !Number.isSafeInteger(r.attempt)) return undefined;
-    const deferrals = typeof r.deferrals === 'number' && Number.isSafeInteger(r.deferrals) && r.deferrals >= 0 ? r.deferrals : null;
-    out.push({ queue, id, reference: textOf(r.reference, 256) ?? null, attempt: r.attempt, deferrals, reason, since, total });
+    if (typeof r.deferrals !== 'number' || !Number.isSafeInteger(r.deferrals) || r.deferrals < 0) return undefined;
+    out.push({ queue, id, reference: textOf(r.reference, 256) ?? null, attempt: r.attempt, deferrals: r.deferrals, reason, since, total });
   }
   return out;
 }

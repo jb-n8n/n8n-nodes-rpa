@@ -90,8 +90,7 @@ by default. How many run at the same time is the queue's limit on runs at once, 
 feeds the same browser service or pool. **Items at Once** (1 to 100, 100 in the work queue patterns) is one workflow's
 share of it. Every item a workflow claims must reach Complete Queue Item, on success and on failure. An item that is
 never completed goes to review when its lock runs out. The work queue operations, List Review Items and the trigger use
-the RPA Queue credential, and List Machines the RPA Control credential, all without a browser. A workflow saved on 0.3.0
-keeps the RPA Control credential on its queue nodes and works unchanged.
+the RPA Queue credential, and List Machines the RPA Control credential, all without a browser.
 
 ## Through RPA Control
 

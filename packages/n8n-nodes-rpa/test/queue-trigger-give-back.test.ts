@@ -1,7 +1,7 @@
-// RPA Queue Trigger, every version: the items of a claim answered in the instant the trigger stops reach no execution,
+// RPA Queue Trigger: the items of a claim answered in the instant the trigger stops reach no execution,
 // so the trigger gives them back (Defer Queue Item with the protocol's shortest time and a margin), best effort, within
 // a short limit, beside n8n's shutdown and never in its way. The claim is the real one, against a stand-in service on
-// 127.0.0.1; the test only closes the trigger between the answer and the trigger's next step.
+// 127.0.0.1 (a stand-in RPA Queue); the test only closes the trigger between the answer and the trigger's next step.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ICredentialDataDecryptedObject, IDataObject, INode, INodeExecutionData, ITriggerFunctions, ITriggerResponse, WorkflowExecuteMode } from 'n8n-workflow';
 import { loadControlProtocol, RPA_QUEUE, rpaControlConfig } from '../nodes/Playwright/control.js';
@@ -39,12 +39,13 @@ const service = async (handler: QueueHandler) => {
 };
 
 interface Fake { ctx: ITriggerFunctions; emitted: IDataObject[]; errors: Error[]; logs: { level: string; message: string; meta?: unknown }[] }
-function fakeTrigger(credential: ICredentialDataDecryptedObject, typeVersion: number, mode: WorkflowExecuteMode = 'trigger'): Fake {
+/** n8n's trigger functions, as far as the trigger uses them, with `credential` attached as the RPA Queue credential. */
+function fakeTrigger(credential: ICredentialDataDecryptedObject, mode: WorkflowExecuteMode = 'trigger'): Fake {
   const emitted: IDataObject[] = [];
   const errors: Error[] = [];
   const logs: Fake['logs'] = [];
-  const node: INode = { id: 'trig-1', name: 'RPA Queue Trigger', type: 'n8n-nodes-rpa.rpaQueueTrigger', typeVersion, position: [0, 0], parameters: {} };
-  const type = typeVersion >= 1.1 ? 'rpaQueueApi' : 'rpaControlApi';
+  const node: INode = { id: 'trig-1', name: 'RPA Queue Trigger', type: 'n8n-nodes-rpa.rpaQueueTrigger', typeVersion: 1.1, position: [0, 0], parameters: {} };
+  const type = 'rpaQueueApi';
   const log = (level: string) => (message: string, meta?: unknown) => void logs.push({ level, message, meta });
   const ctx = {
     getNode: () => node,
@@ -80,15 +81,15 @@ async function startAndCloseAfterClaim(f: Fake): Promise<{ r: ITriggerResponse; 
 }
 const deferAnswer = (s: QueueSeen) => {
   const id = /^\/v1\/items\/([^/]+)\/defer$/.exec(s.path)?.[1];
-  return id ? ok({ id, status: 'deferred', attempt: 1, deferUntil: (s.body as { until: string }).until }) : undefined;
+  return id ? ok({ id, status: 'deferred', attempt: 1, deferrals: 1, deferUntil: (s.body as { until: string }).until }) : undefined;
 };
 const giveBackLine = (f: Fake) => f.logs.find((l) => l.message === 'RPA Queue Trigger: gave back the items of a claim answered while it stopped');
 
-describe.each([1, 1.1])('RPA Queue Trigger %s: the items of a claim answered as it stops go back to the queue', (typeVersion) => {
+describe('RPA Queue Trigger: the items of a claim answered as it stops go back to the queue', () => {
   it('defers each claimed item by the shortest time and a margin, starts no execution, and logs the item ids only', async () => {
     const protocol = await loadControlProtocol();
     const c = await service((s, n) => (n === 1 ? ok({ items: [claimed('g1', { payload: { secret: PAYLOAD_SECRET } }), claimed('g2')] }) : deferAnswer(s)));
-    const f = fakeTrigger(c.credential(newClientKey()), typeVersion);
+    const f = fakeTrigger(c.credential(newClientKey()));
     const before = Date.now();
     const { closed } = await startAndCloseAfterClaim(f);
     expect(await closed).toBeLessThan(500);
@@ -120,7 +121,7 @@ describe.each([1, 1.1])('RPA Queue Trigger %s: the items of a claim answered as 
 
   it('a refused or unanswered give-back keeps the item (it stays in progress until its lock runs out), within the limit, and the close never waits for it', async () => {
     const c = await service((s, n) => (n === 1 ? ok({ items: [claimed('k1'), claimed('k2')] }) : s.path === '/v1/items/k1/defer' ? refusedWith(409, 'lock_lost') : 'hang'));
-    const f = fakeTrigger(c.credential(newClientKey()), typeVersion);
+    const f = fakeTrigger(c.credential(newClientKey()));
     const { closed } = await startAndCloseAfterClaim(f);
     expect(await closed).toBeLessThan(500);
     const t = Date.now();
@@ -139,7 +140,7 @@ describe.each([1, 1.1])('RPA Queue Trigger %s: the items of a claim answered as 
 describe('giving back', () => {
   it('a test run in the editor peeks: a peeked item holds no lock, so nothing is given back', async () => {
     const c = await service((_, n) => (n === 1 ? ok({ items: [peeked('p1')] }) : undefined));
-    const f = fakeTrigger(c.credential(newClientKey()), 1.1, 'manual');
+    const f = fakeTrigger(c.credential(newClientKey()), 'manual');
     let r: ITriggerResponse | undefined;
     hooks.afterClaim = () => void r!.closeFunction!();
     r = await startQueueTrigger(f.ctx, deps);
