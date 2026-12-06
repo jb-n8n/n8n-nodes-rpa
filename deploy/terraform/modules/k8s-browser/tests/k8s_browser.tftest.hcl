@@ -352,9 +352,9 @@ run "no_output_contains_a_token_value" {
   assert {
     condition = alltrue([
       for m in regexall("variable \"([a-z0-9_]+)\"", file("${path.module}/variables.tf")) :
-      !can(regex("token|password|secret|api_key", m[0])) || contains(["token_secret_name", "token_secret_key"], m[0])
+      !can(regex("token|password|secret|api_key", m[0])) || contains(["token_secret_name", "token_secret_key", "metrics_token_secret_name", "metrics_token_secret_key"], m[0])
     ])
-    error_message = "No variable may carry a token, password, secret or API key value; only token_secret_name and token_secret_key name the Secret."
+    error_message = "No variable may carry a token, password, secret or API key value; only token_secret_name, token_secret_key, metrics_token_secret_name and metrics_token_secret_key name a Secret."
   }
   assert {
     condition     = !can(regex("kubernetes_secret|random_password|random_string|ephemeral", file("${path.module}/main.tf")))

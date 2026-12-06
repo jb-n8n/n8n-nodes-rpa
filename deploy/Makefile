@@ -25,6 +25,10 @@ TF_DATA_ROOT ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/rpa-deploy-check$(CURDIR)
 
 .PHONY: check fmt terraform tflint helm monitoring scripts
 
+# Every part runs, also after one failed, so that one run names everything that is wrong (--keep-going: make goes on
+# to the other parts, does not print "all passed" and still exits with an error).
+MAKEFLAGS += --keep-going
+
 check: fmt terraform tflint helm monitoring scripts
 	@echo "deploy check: all passed"
 
@@ -33,17 +37,20 @@ fmt:
 	terraform fmt -check -recursive -diff terraform
 
 terraform:
-	@set -euo pipefail; \
+	@failed=""; \
 	for root in $(TF_ROOTS); do \
 	  echo "== terraform $$root"; \
-	  export TF_DATA_DIR="$(TF_DATA_ROOT)/$$root"; \
-	  mkdir -p "$$TF_DATA_DIR"; \
-	  terraform -chdir="$$root" init -backend=false -input=false -no-color >"$$TF_DATA_DIR/init.log" 2>&1 \
-	    || { cat "$$TF_DATA_DIR/init.log" >&2; echo "terraform init failed in $$root" >&2; exit 1; }; \
-	  terraform -chdir="$$root" validate -no-color; \
-	  terraform -chdir="$$root" test -no-color; \
-	  if [ -x "$$root/tests/chart.sh" ]; then "$$root/tests/chart.sh"; fi; \
-	done
+	  ( \
+	    export TF_DATA_DIR="$(TF_DATA_ROOT)/$$root"; \
+	    mkdir -p "$$TF_DATA_DIR" || exit 1; \
+	    terraform -chdir="$$root" init -backend=false -input=false -no-color >"$$TF_DATA_DIR/init.log" 2>&1 \
+	      || { cat "$$TF_DATA_DIR/init.log" >&2; echo "terraform init failed in $$root" >&2; exit 1; }; \
+	    terraform -chdir="$$root" validate -no-color || exit 1; \
+	    terraform -chdir="$$root" test -no-color || exit 1; \
+	    if [ -x "$$root/tests/chart.sh" ]; then "$$root/tests/chart.sh" || exit 1; fi \
+	  ) || failed="$$failed $$root"; \
+	done; \
+	if [ -n "$$failed" ]; then echo "terraform: failed in:$$failed" >&2; exit 1; fi
 
 tflint:
 	@echo "== tflint"
