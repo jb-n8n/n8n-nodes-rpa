@@ -385,6 +385,13 @@ control:
     enabled: false
     interval: 30s
     labels: {}
+    # With tls.mode pod the admin listener serves HTTPS with tls.existingSecret's certificate, and the scrape checks it
+    # against the first public host. A ConfigMap in this namespace whose key holds the CA that issued that certificate
+    # (the public part only: never the Secret with the private key), for a private CA. Empty: Prometheus trusts its own
+    # roots, which fits a certificate from a public CA. Not used with tls.mode proxy (plain HTTP).
+    caConfigMap:
+      name: ""
+      key: ca.crt
   podDisruptionBudget:
     enabled: true
     # One pod at a time. With one replica a node drain may still move it (the machines reconnect); with two, one is
@@ -551,6 +558,11 @@ queue:
     enabled: false
     interval: 30s
     labels: {}
+    # The admin listener always serves HTTPS with tls.existingSecret's certificate: a ConfigMap whose key holds its CA,
+    # as control.serviceMonitor.caConfigMap.
+    caConfigMap:
+      name: ""
+      key: ca.crt
   podDisruptionBudget:
     enabled: true
     maxUnavailable: 1

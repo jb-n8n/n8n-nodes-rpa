@@ -258,7 +258,8 @@
           "properties": {
             "enabled": { "type": "boolean" },
             "interval": { "type": "string" },
-            "labels": { "type": "object", "additionalProperties": { "type": "string" } }
+            "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+            "caConfigMap": { "type": "object", "additionalProperties": false, "properties": { "name": { "type": "string" }, "key": { "type": "string", "minLength": 1 } } }
           }
         },
         "podDisruptionBudget": {
@@ -390,7 +391,8 @@
           "properties": {
             "enabled": { "type": "boolean" },
             "interval": { "type": "string" },
-            "labels": { "type": "object", "additionalProperties": { "type": "string" } }
+            "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+            "caConfigMap": { "type": "object", "additionalProperties": false, "properties": { "name": { "type": "string" }, "key": { "type": "string", "minLength": 1 } } }
           }
         },
         "podDisruptionBudget": {

@@ -361,12 +361,9 @@ spec:
             {{- end }}
           # The image's health command, in the container: /healthz refuses every request without the health token
           # that the process writes under /tmp at start, so the kubelet cannot ask it itself. The command reads the
-          {{- if $postQuantum }}
-          # token and asks the same /healthz (the same handler) on the admin listener, plain HTTP on the container's
-          # loopback ({{ $k.key }}.tls.postQuantum require: its HTTPS request may offer no hybrid group). That does not
-          # exercise the TLS listener, whose certificate and key are read once at start (a failed read ends the process).
-          {{- else }}
           # token and asks the service listener{{ if $tlsPod }} over HTTPS, pinned to the configured certificate{{ end }}.
+          {{- if $postQuantum }}
+          # It runs on the image's own Node, which offers the hybrid groups {{ $k.key }}.tls.postQuantum require asks for.
           {{- end }}
           # /healthz is 200 while the process runs and has its database, 503 otherwise and while it stops. A pod that
           # loses its database leaves the Service's endpoints after two failed checks, one that stops leaves them at
@@ -378,13 +375,13 @@ spec:
           # clients retry.
           readinessProbe:
             exec:
-              command: ["node", "{{ $k.home }}/healthcheck.mjs"{{ if $postQuantum }}, "--admin-listener"{{ end }}]
+              command: ["node", "{{ $k.home }}/healthcheck.mjs"]
             periodSeconds: 5
             timeoutSeconds: 5
             failureThreshold: 2
           livenessProbe:
             exec:
-              command: ["node", "{{ $k.home }}/healthcheck.mjs"{{ if $postQuantum }}, "--admin-listener"{{ end }}]
+              command: ["node", "{{ $k.home }}/healthcheck.mjs"]
             initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 5
@@ -762,6 +759,8 @@ spec:
 {{- define "rpa-browser.componentServiceMonitor" -}}
 {{- $k := include "rpa-browser.component" . | fromJson }}
 {{- $c := index .root.Values $k.key }}
+{{- $tlsPod := or (not $k.machines) (eq (dig "tls" "mode" "pod" $c) "pod") }}
+{{- $ca := dig "serviceMonitor" "caConfigMap" (dict) $c }}
 # Scrapes /metrics on the admin listener with the metrics token of {{ $k.key }}.metricsToken, which Prometheus reads from
 # that Secret and sends as Authorization: Bearer (the token is in no manifest). The admin NetworkPolicy admits only
 # {{ $k.key }}.networkPolicy.admin.from besides. The labels carry counts and fixed names, and queue and pool names, never a
@@ -788,7 +787,22 @@ spec:
   endpoints:
     - port: admin
       path: /metrics
+      {{- if $tlsPod }}
+      # HTTPS: the admin listener is on the pod's address with the certificate of {{ $k.key }}.tls.existingSecret. The
+      # scrape checks it against the first public host and {{ if $ca.name }}the CA of {{ $k.key }}.serviceMonitor.caConfigMap{{ else }}Prometheus's own roots{{ end }},
+      # and never reads the Secret that holds the private key.
+      scheme: https
+      tlsConfig:
+        serverName: {{ include "rpa-browser.componentPublicHosts" . | splitList "," | first | splitList ":" | first }}
+        {{- if $ca.name }}
+        ca:
+          configMap:
+            name: {{ $ca.name }}
+            key: {{ $ca.key | default "ca.crt" }}
+        {{- end }}
+      {{- else }}
       scheme: http
+      {{- end }}
       interval: {{ $c.serviceMonitor.interval }}
       authorization:
         type: Bearer
