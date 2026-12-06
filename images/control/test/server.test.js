@@ -453,6 +453,16 @@ test('stop: upgraded sockets held open do not hold it: the closers run, what is 
 
 /** Starts `node --disable-sigusr1 src/server.mjs` with the stub as its database; resolves once it logged "started". */
 async function child(stub, env = {}) {
+  // A free port can be taken by another process between the question and the start: such a start is tried again,
+  // unless the test chose the port itself.
+  const chosen = 'RPA_CONTROL_SERVICE_LISTEN' in env || 'RPA_CONTROL_ADMIN_LISTEN' in env;
+  for (let attempt = 1; ; attempt += 1) {
+    const c = await childOnce(stub, env);
+    if (c.ready || chosen || attempt === 3 || !`${c.out.stdout}${c.out.stderr}`.includes('EADDRINUSE')) return c;
+    await c.exited;
+  }
+}
+async function childOnce(stub, env) {
   const dir = mkdtempSync(join(tmpdir(), 'rpa-control-child-'));
   writeFileSync(join(dir, 'db-url'), stub ? stub.url() : 'postgres://rpa_control_app:wrong-pass-123@127.0.0.1:1/rpa_control');
   const servicePort = await freePort();
@@ -507,7 +517,7 @@ test('process: a second signal during the stop exits at once with code 1', { ski
   const stub = await startPgStub();
   try {
     const c = await child(stub);
-    assert.ok(c.ready);
+    assert.ok(c.ready, `started: ${c.out.stdout}${c.out.stderr}`);
     const held = raw(c.service, [[0, 'GET /healthz HTTP/1.1\r\n']], { waitMs: 8000 }); // holds the 5 s grace
     await sleep(100);
     c.p.kill('SIGTERM');
@@ -527,7 +537,7 @@ test('process: SIGUSR1 neither opens the inspector nor ends the process', { skip
   const stub = await startPgStub();
   try {
     const c = await child(stub);
-    assert.ok(c.ready);
+    assert.ok(c.ready, `started: ${c.out.stdout}${c.out.stderr}`);
     c.p.kill('SIGUSR1');
     // Still serving after the signal, and it then stops normally on SIGTERM.
     assert.equal((await get(c.service, '/healthz')).status, 200);
