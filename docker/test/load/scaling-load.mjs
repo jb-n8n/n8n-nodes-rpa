@@ -428,11 +428,12 @@ async function scenario(sc) {
     n8n: {
       source: metricsSource,
       waitingMax: max(samples.map(waitingOf)), activeMax: max(samples.map(activeOf)),
+      waitingLastS: samples.filter((x) => (waitingOf(x) ?? 0) > 0).at(-1)?.t ?? 0,
       bullWaitMax: max(samples.map((s) => s.bullWait)), bullActiveMax: max(samples.map((s) => s.bullActive)),
       metricsWaitingMax: max(samples.map((s) => s.n8nWaiting)), metricsActiveMax: max(samples.map((s) => s.n8nActive)),
     },
     workers: { start: workersOver[0] ?? null, max: max(workersOver), added: scalerEvents.map((e) => ({ ...e, healthyT: samples.find((s) => s.t >= e.t && (s.workersHealthy ?? 0) >= e.workers)?.t ?? null })) },
-    sessions: { max: sessionsMax, capacity: capacity[0] ?? null, refusedAtCapacity: refused.length ? refused.at(-1) - refused[0] : null },
+    sessions: { max: sessionsMax, mean: Math.round((samples.reduce((n, x) => n + (x.sessions ?? 0), 0) / Math.max(1, samples.length)) * 100) / 100, capacity: capacity[0] ?? null, refusedAtCapacity: refused.length ? refused.at(-1) - refused[0] : null },
     queue,
     outcome,
     reasons,
@@ -484,13 +485,15 @@ function markdown(result) {
     '',
     `Scaler (B, D): when executions waited in Bull's wait list at ${SCALER_STREAK} reads in a row, one more worker, at most one every ${SCALER_COOLDOWN_MS / 1000} s, up to ${MAX_WORKERS}. n8n's queue figures: ${[...new Set(result.scenarios.map((s) => s.n8n.source))].map((s) => (s === 'metrics' ? "n8n's Prometheus metrics (n8n_scaling_mode_queue_jobs_waiting and _active)" : "the Bull lists in Redis (bull:jobs:wait and bull:jobs:active): this n8n's metrics had no queue figures")).join('; ')}.`,
     '',
-    '| Scenario | Workers | n8n waiting, max | n8n active, max | Sessions in use, max | Gate refusals at capacity | Queue limit | Items in progress, max | Items ready, max | Deferrals | Done | Failed busy | Failed otherwise | Lost | First job to last outcome | Wait for a worker slot, median / max | Run steps time, median / max |',
-    '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|',
+    '| Scenario | Workers | n8n waiting, max | Last execution waiting in n8n | n8n active, max | Sessions in use, max / mean | Gate refusals at capacity | Queue limit | Items in progress, max | Items ready, max | Deferrals | Done | Failed busy | Failed otherwise | Lost | First job to last outcome | Wait for a worker slot, median / max | Run steps time, median / max |',
+    '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|',
   ];
   for (const s of result.scenarios) {
     const q = s.queue;
-    lines.push(`| ${s.id}. ${s.title} | ${cell(s.workers.start)}${s.workers.max !== s.workers.start ? ` to ${cell(s.workers.max)}` : ''} | ${cell(s.n8n.waitingMax)} | ${cell(s.n8n.activeMax)} | ${cell(s.sessions.max)} of ${cell(s.sessions.capacity)} | ${cell(s.sessions.refusedAtCapacity)} | ${q ? q.limit : '–'} | ${q ? cell(q.inProgressMax) : '–'} | ${q ? cell(q.readyMax) : '–'} | ${q ? cell(q.deferrals) : '–'} | ${s.outcome.done} | ${s.outcome.busy} | ${s.outcome.failedOther} | ${s.outcome.lost} | ${cell(s.firstToLastS)} s | ${cell(s.slotWaitS.median)} / ${cell(s.slotWaitS.max)} s | ${cell(s.runStepsS.median)} / ${cell(s.runStepsS.max)} s |`);
+    lines.push(`| ${s.id}. ${s.title} | ${cell(s.workers.start)}${s.workers.max !== s.workers.start ? ` to ${cell(s.workers.max)}` : ''} | ${cell(s.n8n.waitingMax)} | ${s.n8n.waitingLastS} s | ${cell(s.n8n.activeMax)} | ${cell(s.sessions.max)} of ${cell(s.sessions.capacity)} / ${cell(s.sessions.mean)} | ${cell(s.sessions.refusedAtCapacity)} | ${q ? q.limit : '–'} | ${q ? cell(q.inProgressMax) : '–'} | ${q ? cell(q.readyMax) : '–'} | ${q ? cell(q.deferrals) : '–'} | ${s.outcome.done} | ${s.outcome.busy} | ${s.outcome.failedOther} | ${s.outcome.lost} | ${cell(s.firstToLastS)} s | ${cell(s.slotWaitS.median)} / ${cell(s.slotWaitS.max)} s | ${cell(s.runStepsS.median)} / ${cell(s.runStepsS.max)} s |`);
   }
+  lines.push('');
+  lines.push('n8n waiting and active count every execution in n8n\'s queue: through RPA Queue (C to E) that includes the 60 short executions that add the items. Last execution waiting in n8n: the last sample, from the first call, with an execution waiting. Sessions in use, mean: over the samples from the first call to the last outcome.');
   lines.push('');
   lines.push('Wait for a worker slot: from the execution\'s creation to its start on a worker (n8n\'s execution data). Run steps time: the wait for a free browser session plus the bot. Through RPA Queue, "Failed busy" counts items sent to review after too many deferrals; a run refused busy there defers its item, counted under Deferrals.');
   for (const s of result.scenarios) {
