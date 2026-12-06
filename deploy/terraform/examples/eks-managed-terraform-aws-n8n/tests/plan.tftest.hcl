@@ -1,9 +1,15 @@
-# A plan of the whole example (n8n's module at its pinned version and the browser module) against mocked AWS,
-# Kubernetes, Helm and time providers. The random provider is real: mocks don't support the ephemeral password.
+# A plan of the whole example (n8n's module at its pinned version, Prometheus, and the browser module with RPA Queue and
+# RPA Control) against mocked AWS, Kubernetes, Helm and time providers. The random provider is real: mocks don't support
+# the ephemeral password.
 # terraform test fails a run on a failed check block, so this also proves that n8n's module's plan-time checks pass:
 # webhook_resources_sized_for_reinstall_missing_packages (the webhook sizing) and
 # autoscaling_maxima_fit_node_group_capacity (node_max).
-mock_provider "aws" {}
+mock_provider "aws" {
+  # The machines' subnets: RPA Control's source ranges and NetworkPolicy peers need a real CIDR.
+  mock_data "aws_subnet" {
+    defaults = { cidr_block = "10.0.64.0/24" }
+  }
+}
 mock_provider "kubernetes" {}
 mock_provider "helm" {}
 mock_provider "time" {}
@@ -19,6 +25,12 @@ variables {
   browser_image                = { repository = "ghcr.io/example/rpa-browser", tag = "1.63.0" }
   browser_allowed_egress_cidrs = ["0.0.0.0/0"]
   n8n_license_key              = "test-license-key"
+  rpa_database_cidrs           = ["10.0.48.0/24"]
+  admin_key_expires            = "2027-01-31T18:00:00Z"
+  audit_url                    = "https://siem.example.com/rpa-audit"
+  audit_cidrs                  = ["203.0.113.10/32"]
+  control_host                 = "rpa.example.com"
+  machine_subnet_ids           = ["subnet-0ccccccccccccccc1"]
 }
 
 run "plans_with_n8n_module_checks_passing" {
