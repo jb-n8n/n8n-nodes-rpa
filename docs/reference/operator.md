@@ -91,7 +91,7 @@ Workflow File**, only where that is empty, and the handed-over bots run on a fre
 form does ([Templates](templates.md#rpa-import-and-approve-a-bot)).
 
 **RPA Queue, for work queues: `--queue`.** `setup --queue <url>` makes the **RPA Queue** credential, which the RPA
-Queue Trigger (version 1.1) and the work queue nodes (version 2.1) of new workflows read. The client key comes from
+Queue Trigger and the work queue nodes read. The client key comes from
 `queue-key` in the RPA Queue container, or on Amazon ECS from `control key create --queues` through RPA Queue's admin
 listener ([RPA Queue on Amazon ECS](../install/rpa-queue-ecs.md#5-make-a-queue-key)). It reaches the command in the
 environment variable `RPA_QUEUE_KEY` or in a file for `--queue-key-file <file>`, never in a flag. Give it in one of the two: both, or neither, is refused with one
@@ -441,9 +441,7 @@ keys hold a short SHA-256 of the username, so they can also test a guessed usern
 
 n8n saves the breaker with the workflow's static data only for production runs, not for manual executions: a breaker
 tripped in a manual execution holds until n8n restarts. With RPA Redis it is kept in Redis. The Site Login and username
-also key the run lock: two workflows with the same Site Login and username share it (`busy`). A breaker that opened in
-0.1.0 is kept under the Site Login alone and stops every account until you type a new reset key; its message says
-`before the upgrade`. A Site
+also key the run lock: two workflows with the same Site Login and username share it (`busy`). A Site
 Login that n8n reports without an id is a configuration error (`The RPA Site Login credential has no id. Save the credential, then select it again on this node.`).
 
 ## Other settings
