@@ -1,6 +1,6 @@
 // `npx n8n-nodes-rpa machines migrate [--apply]`: moves the workflows that reach a Windows machine directly, with the
 // RPA Desktop Runner credential, to RPA Control. It finds every Run Steps node that uses the runner directly (Desktop
-// Connection is Direct, or not set because the node was saved before that field) and, with --apply, switches it to
+// Connection is Direct, set or by its default, and Runs On is not A browser) and, with --apply, switches it to
 // Desktop Connection: Through RPA Control, Machine or Pool: One Machine, and the machine's name, through n8n's public API.
 // Without --apply it only lists what it would do.
 //
@@ -24,6 +24,7 @@
 //
 // Secrets: the n8n API key comes from N8N_API_KEY only, the RPA Control client key from the file --control-key-file names;
 // a key on the command line is refused. Nothing prints either of them.
+import { RUNS_ON_DEFAULT } from '../nodes/Playwright/config.js';
 import { loadControlProtocol, listRpaControlMachines, rpaControlConfig, RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { failure, readArgs, usageAnswer } from './command.mjs';
 import { PROTOCOL_DIR, readControl } from './control.mjs';
@@ -77,8 +78,9 @@ function directRunner(node: Json): { id: string; name: string } | undefined {
   if (node?.type !== RPA_NODE || node.parameters?.operation !== 'runSteps') return undefined;
   const connection = node.parameters?.desktopConnection;
   if (connection !== undefined && connection !== 'direct') return undefined;
-  // A browser run never reads the runner credential: whatever it still holds is stale.
-  if (node.parameters?.runsOn === 'browser') return undefined;
+  // A browser run never reads the runner credential: whatever it still holds is stale. Runs On is read as the node reads
+  // it (operations/common.ts runsOn): without a value, its default, A browser.
+  if ((node.parameters?.runsOn ?? RUNS_ON_DEFAULT) === 'browser') return undefined;
   const c = node.credentials?.[RUNNER];
   const id = typeof c?.id === 'string' || typeof c?.id === 'number' ? String(c.id) : '';
   return id && typeof c?.name === 'string' ? { id, name: c.name } : undefined;
