@@ -288,6 +288,11 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   message that says to make a key pair.
 - The stricter n8n API key of the setup command needs no Data Table scopes: they were read only to check a 0.2 key
   against 0.2 approvals.
+- **Running bots on a Windows package of release 0.2.** The node needs the Windows package of its own release or a
+  later one. It refuses an older runner before any step runs, on a direct connection and through RPA Control, with a
+  message that names the version to install. Upgrade the Windows package together with the node. Gone with it: the
+  separate refusals of a `readTable` step and of a row target on a 0.2 machine, and the list of what a 0.2 machine
+  cannot do on the Compatibility page.
 - `deploy/scripts/configure-n8n.mjs`, the second script that set n8n up. The setup command makes the same RPA Browser
   credential. It does not import the example workflows: import the ones you want from the package's `templates/`
   folder.
