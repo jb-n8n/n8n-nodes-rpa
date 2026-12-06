@@ -248,6 +248,25 @@ Without `queue.control.url` the chart renders exactly as before, and the chart r
 To turn it off, remove the values and run `helm upgrade`. Then delete the Secret, and revoke the key on RPA Control
 with `control key revoke <id>`.
 
+**With Terraform**, steps 1 and 2 are the same. For step 3, add `control` to the module's `queue` input and run
+`terraform apply`:
+
+```hcl
+  queue = {
+    # ... as before
+    control = {
+      url = "https://rpa.example.com"
+      key = { secret_name = "rpa-queue-control-key" }
+      ca  = { config_map_name = "rpa-control-ca" } # only with a private CA
+      to  = [{ cidr = "10.0.30.0/24" }]           # the network path, otherwise
+    }
+  }
+```
+
+`url`, `key`, `ca` and `to` are the chart's `queue.control.url`, `queue.control.keySecret`,
+`queue.control.caConfigMap` and `queue.networkPolicy.control.to`. Leave `to` out when the module's `control` input is
+set with `tls_mode = "pod"`. To turn it off, remove `control` from `queue` and run `terraform apply`.
+
 ## Move the work queues from RPA Control
 
 RPA Control still serves the queues it made on 0.3.0, for this release only. It makes no new queue. Move
