@@ -359,6 +359,8 @@ session or machine. These n8n settings matter for runs that last minutes.
   runs, and those wait for the same sessions or machines. Bound the runs in flight with a
   [work queue](../guides/long-work.md), with its limit on runs at once at or below the sessions or machines you have,
   and let the browser service scale on its own figure ([Kubernetes](../deploy/kubernetes.md), [Amazon ECS](../deploy/aws-ecs.md)).
+  The steps for a browser service or machines at a fixed size:
+  [When n8n scales and the browser service or the machines do not](../guides/scaling.md#when-n8n-scales-and-the-browser-service-or-the-machines-do-not).
 - **Execution timeout.** If you set `EXECUTIONS_TIMEOUT`, keep it above the same longest run. n8n cancels an execution
   that passes it.
 

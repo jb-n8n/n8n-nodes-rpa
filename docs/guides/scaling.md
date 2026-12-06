@@ -1,6 +1,6 @@
 # Scaling
 
-**For:** the person who operates RPA. **What:** what scales and what waits, where work queue items wait in RPA Queue, the browser service at a fixed size or on demand, and pools of Windows machines that follow demand.
+**For:** the person who operates RPA. **What:** what scales and what waits, what to do when n8n scales and the browser service or the Windows machines do not, where work queue items wait in RPA Queue, the browser service at a fixed size or on demand, and pools of Windows machines that follow demand.
 
 This page gives the order in which you decide things. The reference pages it links hold the details.
 
@@ -32,6 +32,58 @@ each of those has a limit on runs at once that you set. RPA Queue hands out an i
 progress than that limit. The rest stays in the queue. It holds no n8n worker, and it is not an n8n execution yet. So
 n8n's own autoscaler, which follows the executions waiting in n8n's queue, stays quiet for this backlog. That is on
 purpose: more n8n workers would not run it sooner.
+
+## When n8n scales and the browser service or the machines do not
+
+This is the usual setup. n8n runs in queue mode and adds workers when its queue grows. The browser service has a fixed
+size, or the Windows machines are a fixed set, down to one physical machine. A bot runs only when a browser session or
+a machine is free, so more n8n workers do not make the bot work faster.
+
+There are two queues, and they hold different things:
+
+| | n8n's queue | RPA Queue |
+| --- | --- | --- |
+| Holds | Executions that have started | Work items that have not started |
+| Waits for | A free n8n worker | A free place at the browser service or in a Windows pool |
+| Who sizes it | n8n. It adds workers when this queue grows | You, with one number for each thing fed: the limit on runs at once |
+
+You size and watch RPA Queue. n8n's queue is n8n's own, and with the three steps below it stays short.
+
+1. **Put the bot work in a work queue.** Make a queue in RPA Queue that feeds `browser` or `pool:<name>`. The workflow
+   that receives the work (a webhook, a schedule, a form) only adds an item and ends: the pattern `queue-add-items`. A
+   second workflow starts with the RPA Queue Trigger and runs the bot: `queue-work-items-browser` or
+   `queue-work-items` ([Many items and long work](long-work.md#work-queues)).
+2. **Set the limit on runs at once to what you have.** For a browser service at a fixed size, its replicas times the
+   sessions of each. For a pool, its machines. For one machine, 1. You give the limit when you make the first queue
+   that feeds the thing, and `control feeds set browser --limit <n>` or `control feeds set pool:<name> --limit <n>`
+   changes it.
+3. **Send every run of that browser service or pool through its queues.** A run that a schedule or a webhook starts
+   directly takes a session or a machine that the limit counted on.
+
+What happens then:
+
+- A burst waits in RPA Queue as items. At most the limit are in progress.
+- n8n starts an execution only for an item that RPA Queue handed out, so it runs at most the limit of them. The backlog
+  is not in n8n's queue, and n8n adds no workers for it.
+- An execution that starts finds a session or a machine free. It does not hold an n8n worker while it waits.
+- When n8n has fewer free worker slots than the limit, the executions wait in n8n's queue and n8n adds workers. That is
+  the case its scaling is for, and it needs nothing from you.
+- When the fixed size is too small for the load, the alert `RPAQueueAtLimit` says so
+  ([Monitoring](../reference/monitoring.md#rpaqueueatlimit)). Add sessions or machines and raise the limit. More n8n
+  workers change nothing.
+
+Without a work queue, each run takes an n8n worker slot first and waits there for a session or a machine. When runs
+arrive faster than the bots finish them, this happens:
+
+1. The waiting runs fill n8n's workers, and n8n's queue grows.
+2. n8n adds workers. They start more runs, and those wait for the same sessions and machines.
+3. A run that waited its whole wait fails `busy`. Nothing was written, and the work is not kept anywhere.
+
+So start a bot directly only for work that arrives more slowly than the bots finish it. Put everything else in a queue.
+
+For Windows machines that are off part of the day and that no tool starts, turn on following the pool's machines. RPA
+Queue then hands out nothing to the pool while its machines are off, and the items wait untouched
+([One machine that is not scaled](#one-machine-that-is-not-scaled)).
 
 ## Work queues for bursts
 
