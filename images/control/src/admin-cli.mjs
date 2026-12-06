@@ -51,7 +51,8 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
                                                            capacity of those pools (GET /v1/machines, GET /v1/pools)
   key list                                                 list the client keys (id, name, scope, state; never a key)
   key rotate <id> [--expires <time>]                       make a second value of a client key (shown once); both
-                                                           work until you revoke the old one
+                                                           work until you revoke the old one. The new value ends
+                                                           when the key does, unless --expires is given
   key revoke <id> [--value <value id>]                     turn a client key off at once and end its connections; with
                                                            --value, end only that value (as key rotate and key list show it)
   queue create <name> --feeds browser|pool:<name> [--limit <n>]
@@ -270,6 +271,13 @@ export function auditText(a) {
   ].join('\n');
 }
 
+/** A client key's state, as `key list` shows it: revoked, expired (every value past its expiry), expires or active. */
+function keyStateText(k) {
+  if (k.revokedAt) return `revoked ${k.revokedAt}`;
+  if (Array.isArray(k.values) && k.values.length > 0 && k.values.every((v) => v.expired === true)) return `expired ${k.expiresAt}`;
+  return k.expiresAt ? `expires ${k.expiresAt}` : 'active';
+}
+
 /** What a client key reaches, as `key list` names it: its pools, its queues, or both. */
 export function keyScope(k) {
   const parts = [];
@@ -323,7 +331,7 @@ function text(method, path, json) {
     return json.clientKeys
       .map((k) => {
         const scope = k.audit ? ['audit events only'] : k.readOnly ? [`pools ${k.pools.join(',') || '-'}`, 'read-only'] : [`pools ${k.pools.join(',') || '-'}`, `queues ${k.queues.join(',') || '-'}`];
-        const line = [k.id, k.name, ...scope, k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active'].join('  ');
+        const line = [k.id, k.name, ...scope, keyStateText(k)].join('  ');
         const values = Array.isArray(k.values) && k.values.length === 2 && !k.revokedAt ? [valueLine(k.values[0], 'old'), valueLine(k.values[1], 'new')] : [];
         return [line, ...values].join('\n');
       })

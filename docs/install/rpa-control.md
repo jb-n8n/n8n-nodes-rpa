@@ -273,7 +273,8 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
   Make a new one (step 6) and paste it into the credential.
 - **A new value for a client key, with no downtime**: `control key rotate <id>` prints a second value; paste it into
   the credential; once `control key list` shows 0 open connections for the old value, end it with the command
-  `key rotate` printed (`control key revoke <id> --value <value id>`). The steps:
+  `key rotate` printed (`control key revoke <id> --value <value id>`). The new value keeps the key's expiry unless you
+  give `--expires`. The steps:
   [Changing a client key](../../images/control/README.md#changing-a-client-key-with-no-downtime).
 - **A key for a tool that powers machines on and off**: `control key create --read-only --pools erp` makes a read-only
   key. It reads the machines and the capacity of its pools (`GET /v1/machines` and `GET /v1/pools`) and nothing else:

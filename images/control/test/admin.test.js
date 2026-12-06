@@ -637,6 +637,7 @@ test('key rotation: the new value is shown once and stored hashed; old and new b
     assert.ok(await lookupClientKey(pool, next), 'a refused request changes nothing');
     const third = await rotate(admin, k.id);
     assert.equal(third.status, 201, 'a later rotation');
+    assert.equal(third.json.value.expiresAt, '2999-06-30T00:00:00.000Z', "without expiresAt it keeps the key's expiry");
 
     // Every change is an event and every use a key.use event; no event or log line holds a value or its hash.
     const rotations = await eventsOf(pool, 'client-key.rotate');
@@ -710,7 +711,8 @@ test('a value past its expiry is refused exactly like an unknown one, and the co
     await addMachine(pool, 'PC-01');
     const soon = new Date(Date.now() + 3000).toISOString();
     const k = await madeKey(admin, { name: 'n8n-prod', pools: ['Finance'], expiresAt: soon });
-    const r = await rotate(admin, k.id);
+    // An expiry of its own: without one the new value would end with the key.
+    const r = await rotate(admin, k.id, { expiresAt: '2999-06-30T00:00:00.000Z' });
     const next = bare(r.json.clientKey);
     const onOld = await workerConnect(service, k.secret);
     const onNew = await workerConnect(service, next);
@@ -728,6 +730,89 @@ test('a value past its expiry is refused exactly like an unknown one, and the co
     assert.ok(await lookupClientKey(pool, next));
     assert.deepEqual((await listKeys(admin))[0].values.map((v) => [v.id, v.expired]), [[k.valueId, true], [r.json.value.id, false]]);
     onNew.conn.destroy();
+  });
+});
+
+test("key rotate without expiresAt keeps the key's expiry, with it the time given; a key with no expiry stays without; scopes stay as they are", { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ admin, pool }) => {
+    const ENDS = '2999-03-01T00:00:00.000Z';
+    const LATER = '2999-09-01T00:00:00.000Z';
+    const k = await madeKey(admin, { name: 'n8n-prod', pools: ['Finance'], expiresAt: ENDS });
+    const r = await rotate(admin, k.id);
+    assert.equal(r.status, 201);
+    assert.equal(r.json.value.expiresAt, ENDS, "the answer says the new value's expiry: the key's");
+    const next = bare(r.json.clientKey);
+    assert.equal((await lookupClientKey(pool, next)).expiresAt, ENDS);
+    assert.ok(await lookupClientKey(pool, k.secret), 'both values work until the old one is revoked');
+    // The steps of a rotation: once the old value is revoked, the key still ends on its date.
+    assert.equal((await revokeValue(admin, k.id, k.valueId)).status, 200);
+    const after = (await listKeys(admin)).find((x) => x.id === k.id);
+    assert.equal(after.expiresAt, ENDS);
+    assert.deepEqual(after.values.map((v) => [v.id, v.expiresAt]), [[r.json.value.id, ENDS]]);
+    // With expiresAt the admin gives the new value its time, later or earlier.
+    const given = await rotate(admin, k.id, { expiresAt: LATER });
+    assert.equal(given.json.value.expiresAt, LATER);
+    assert.equal((await lookupClientKey(pool, bare(given.json.clientKey))).expiresAt, LATER);
+
+    const open = await madeKey(admin, { name: 'no-end', pools: ['Finance'] });
+    const openRotated = await rotate(admin, open.id);
+    assert.equal(openRotated.json.value.expiresAt, null, 'a key with no expiry stays without');
+    assert.equal((await lookupClientKey(pool, bare(openRotated.json.clientKey))).expiresAt, null);
+
+    // A read-only key and an audit key: the new value reaches exactly what the key reached, and keeps its expiry.
+    for (const body of [{ name: 'scaler', pools: ['Finance'], readOnly: true, expiresAt: ENDS }, { name: 'n8n-audit', audit: true, expiresAt: ENDS }]) {
+      const made = await madeKey(admin, body);
+      const before = (await listKeys(admin)).find((x) => x.id === made.id);
+      const rotated = await rotate(admin, made.id);
+      assert.equal(rotated.json.value.expiresAt, ENDS, body.name);
+      const now = (await listKeys(admin)).find((x) => x.id === made.id);
+      assert.deepEqual([now.pools, now.queues, now.audit, now.readOnly, now.expiresAt], [before.pools, before.queues, before.audit, before.readOnly, before.expiresAt], body.name);
+      const reach = (found) => ({ ...found, valueId: undefined, expiresAt: undefined });
+      assert.deepEqual(reach(await lookupClientKey(pool, bare(rotated.json.clientKey))), reach(await lookupClientKey(pool, made.secret)), body.name);
+    }
+
+    // The audit event carries the new value's expiry, as the answer does.
+    const events = await eventsOf(pool, 'client-key.rotate');
+    assert.deepEqual(events.map((e) => e.value.expiresAt), [ENDS, LATER, null, ENDS, ENDS]);
+  });
+});
+
+test('a rotated value stops working at the expiry it kept; a key whose value has expired is rotated only with an expiry given', { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ admin, pool }) => {
+    // The lookup uses the database's clock: every time of the row is moved back by the same interval rather than waiting,
+    // so the row stays as valid as it was (each expiry after its creation).
+    const later = (id, interval) => pool.query(
+      `UPDATE client_keys SET created_at = created_at - $2::interval, value_created_at = value_created_at - $2::interval,
+              expires_at = expires_at - $2::interval, next_created_at = next_created_at - $2::interval,
+              next_expires_at = next_expires_at - $2::interval
+        WHERE id = $1`, [id, interval],
+    );
+    const ends = new Date(Date.now() + 3_600_000).toISOString();
+    const k = await madeKey(admin, { name: 'n8n-prod', pools: ['Finance'], expiresAt: ends });
+    const r = await rotate(admin, k.id);
+    assert.equal(r.json.value.expiresAt, ends);
+    const next = bare(r.json.clientKey);
+    await later(k.id, '59 minutes');
+    assert.ok(await lookupClientKey(pool, next), 'a minute before the expiry it works');
+    await later(k.id, '2 minutes');
+    assert.equal(await lookupClientKey(pool, next), undefined, 'past the expiry the new value is refused');
+    assert.equal(await lookupClientKey(pool, k.secret), undefined, 'and so is the old one');
+    assert.deepEqual((await listKeys(admin))[0].values.map((v) => v.expired), [true, true]);
+
+    // A key whose only value has expired: without an expiry the rotation is refused and changes nothing.
+    const old = await madeKey(admin, { name: 'old', pools: ['Finance'], expiresAt: ends });
+    await later(old.id, '2 hours');
+    const refused = await rotate(admin, old.id);
+    assert.deepEqual([refused.status, refused.json.error], [409, 'key_expired']);
+    assert.equal(refused.json.clientKey, undefined, 'no value is shown');
+    assert.equal((await pool.query('SELECT next_hash FROM client_keys WHERE id = $1', [old.id])).rows[0].next_hash, null, 'nothing changed');
+    assert.equal(await lookupClientKey(pool, old.secret), undefined);
+    // With an expiry given, the admin gives the key a new end in the same command.
+    const renewed = await rotate(admin, old.id, { expiresAt: '2999-03-01T00:00:00.000Z' });
+    assert.equal(renewed.status, 201);
+    assert.equal(renewed.json.value.expiresAt, '2999-03-01T00:00:00.000Z');
+    assert.ok(await lookupClientKey(pool, bare(renewed.json.clientKey)));
+    assert.deepEqual((await eventsOf(pool, 'client-key.rotate')).map((e) => e.value.expiresAt), [ends, '2999-03-01T00:00:00.000Z'], 'the refusal left no event');
   });
 });
 
