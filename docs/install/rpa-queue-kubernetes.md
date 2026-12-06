@@ -208,7 +208,8 @@ RPA Queue asks, and RPA Control answers. RPA Control never connects to RPA Queue
    rm control-key
    ```
 
-   The key reads the machines and the capacity of those pools, and RPA Control refuses it everything else.
+   The key reads the machines and the capacity of those pools, and RPA Control refuses it everything else. RPA Queue
+   takes a read-only key only: with any other key it hands out nothing to the pool and says why.
 2. If a private CA issued RPA Control's certificate, put that CA's certificate in a ConfigMap. RPA Queue then trusts
    that CA alone for RPA Control.
 

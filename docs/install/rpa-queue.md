@@ -226,7 +226,8 @@ RPA Queue asks, and RPA Control answers. RPA Control never connects to RPA Queue
    ```
 
    Name every pool the queues feed, with commas. The key reads the machines and the capacity of those pools, and RPA
-   Control refuses it everything else. On a Linux host where `id -u` is not 1000, also run
+   Control refuses it everything else. RPA Queue takes a read-only key only: with any other key it hands out nothing to
+   the pool and says why. On a Linux host where `id -u` is not 1000, also run
    `sudo chown 1000 rpa-queue-secrets/control_key`.
 2. Add these two lines to `.env`. The second is RPA Control's address: `https://` and `RPA_CONTROL_HOST`, with
    `:RPA_CONTROL_PORT` when the port is not 443. It is the address after the `@` of the key.
