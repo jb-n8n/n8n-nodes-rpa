@@ -93,8 +93,9 @@ queues through this credential.
 
 **RPA Queue, for work queues: `--queue`.** `setup --queue <url>` makes the **RPA Queue** credential, which the RPA
 Queue Trigger (version 1.1) and the work queue nodes (version 2.1) of new workflows read. The client key comes from
-`queue-key` in the RPA Queue container, and reaches the command in the environment variable `RPA_QUEUE_KEY` or in a
-file for `--queue-key-file <file>`, never in a flag. Give it in one of the two: both, or neither, is refused with one
+`queue-key` in the RPA Queue container, or on Amazon ECS from `control key create --queues` through RPA Queue's admin
+listener ([RPA Queue on Amazon ECS](../install/rpa-queue-ecs.md#5-make-a-queue-key)). It reaches the command in the
+environment variable `RPA_QUEUE_KEY` or in a file for `--queue-key-file <file>`, never in a flag. Give it in one of the two: both, or neither, is refused with one
 sentence before anything is sent. `--queue-ca-file <file>` adds the certificate of the authority that made RPA Queue's
 certificate, when n8n does not trust it already. The credential stores the key with that address (`rpa_ck_…@host`) and
 sends it nowhere else. Then the command tests it and says
@@ -167,6 +168,15 @@ project has none (an upgrade from 0.2 gets **RPA: Approved steps** this way, mad
 From 0.1.0, run the setup command of 0.3.0 first (`npx n8n-nodes-rpa@0.3.0 setup`, with the same options), which
 brings 0.1.0's import form up to date, or make a new form with `--new-workflow`. This version no longer updates a form
 0.1.0 made: it stops on it and changes nothing.
+
+From 0.3.0, the work queues move to RPA Queue, a service of its own. Install it first:
+[with the compose stack](../install/rpa-queue.md#6-upgrade-from-030), [on Kubernetes](../install/rpa-queue-kubernetes.md)
+or [on Amazon ECS](../install/rpa-queue-ecs.md). Install the new package on every n8n process, the main instance and
+every worker, and run the setup command once as above. With an instance policy, then put RPA Queue's address on it
+([Upgrade from 0.3.0](instance-policy.md#upgrade-from-030)). Then `setup --queue` makes the **RPA Queue** credential
+([above](#the-setup-command)), and `setup --alerts <address>` picks it on **RPA: Operations**
+([From 0.3.0](templates.md#rpa-operations)). The order of every component:
+[Compatibility](compatibility.md#upgrade-from-030).
 
 ## Where the browser runs
 
@@ -349,6 +359,8 @@ session or machine. These n8n settings matter for runs that last minutes.
   runs, and those wait for the same sessions or machines. Bound the runs in flight with a
   [work queue](../guides/long-work.md), with its limit on runs at once at or below the sessions or machines you have,
   and let the browser service scale on its own figure ([Kubernetes](../deploy/kubernetes.md), [Amazon ECS](../deploy/aws-ecs.md)).
+  The steps for a browser service or machines at a fixed size:
+  [When n8n scales and the browser service or the machines do not](../guides/scaling.md#when-n8n-scales-and-the-browser-service-or-the-machines-do-not).
 - **Execution timeout.** If you set `EXECUTIONS_TIMEOUT`, keep it above the same longest run. n8n cancels an execution
   that passes it.
 

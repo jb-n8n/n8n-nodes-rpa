@@ -175,6 +175,22 @@ when `n8n_pod_selector` names the workers only:
     service_from = [{ pod_selector = { "app.kubernetes.io/component" = "main" } }]
 ```
 
+RPA Queue can follow the machines of the Windows pools its queues feed. It then hands out an item of a pool only while
+one of its machines can take it. `queue.control` turns this on, and it is `null` by default: off. The client key is
+named by an existing Secret, never given:
+
+```hcl
+    control = {
+      url = "https://rpa.example.com"
+      key = { secret_name = "rpa-queue-control-key" }
+      ca  = { config_map_name = "rpa-control-ca" } # only with a private CA
+      to  = [{ cidr = "10.0.30.0/24" }]           # where RPA Control is reached
+    }
+```
+
+`url` is RPA Control's address, the first of its public hosts, with no path. Leave `to` empty when `control` is set in
+the same release with `tls_mode = "pod"`. RPA Queue then reaches RPA Control's pods.
+
 The variable's description lists every field. What to create first, the queue key and how n8n connects:
 [RPA Queue on Kubernetes](../../../../docs/install/rpa-queue-kubernetes.md).
 
@@ -207,7 +223,7 @@ The variable's description lists every field. What to create first, the queue ke
 | `resources` | `any` | `null` | Container resources. `null` keeps the chart's defaults (2 CPU / 4Gi). |
 | `extra_values` | `list(string)` | `[]` | More chart values as YAML maps, merged after the module's own (for example `nodeSelector`, `tolerations` or `podDisruptionBudget`). They may not set `fullnameOverride`, `nameOverride`, `token`, `n8n`, `networkPolicy`, `egress`, `control` or `queue`. Those are module inputs, and the endpoint output depends on the names. |
 | `control` | `object` | `null` | RPA Control in the same release; see [RPA Control](#rpa-control). |
-| `queue` | `object` | `null` | RPA Queue in the same release; see [RPA Queue](#rpa-queue). |
+| `queue` | `object` | `null` | RPA Queue in the same release; see [RPA Queue](#rpa-queue). `queue.control` (`url`, `key`, `ca`, `to`) makes it follow the machines of a Windows pool. `null` by default: off. |
 | `timeout_seconds` | `number` | `600` | How long Helm waits for the rollout. |
 | `node_package_name` | `string` | `"n8n-nodes-rpa"` | The RPA node package, for `n8n_settings` and `configure_command`. |
 | `n8n_url` | `string` | `null` | n8n's base URL for `configure_command`. If it is `null`, the command has a placeholder. |

@@ -607,12 +607,14 @@ an empty list, and an audit key `403` `forbidden`. The replica that leads answer
 `not_leader`, and the caller asks again.
 
 ```json
-{ "pools": [ { "pool": "finance", "active": 4, "online": 3, "free": 0, "runsWaiting": 5,
+{ "readOnly": true,
+  "pools": [ { "pool": "finance", "active": 4, "online": 3, "free": 0, "runsWaiting": 5,
                "runsWaitingForMachine": 2, "longestWaitMs": 125000 } ] }
 ```
 
 | Field | Value |
 |---|---|
+| `readOnly` | Next to `pools`: `true` when the key that asked is a read-only key, `false` for any other client key. Both get the same pools. |
 | `pool` | The pool's name, as a machine of it enrolled. Names compare without ASCII case. |
 | `active` | Its machines with the status `active`, online or not. |
 | `online`, `free` | Its machines online now, and those of them free (not busy and not reserved for a run). |
@@ -625,7 +627,8 @@ an empty list, and an audit key `403` `forbidden`. The replica that leads answer
 an audit key, and what it reads never changes after it is made. The tool sends the part of the key before the `@`.
 The pools a key reads come from the stored key, never from the request. The answer holds no machine id, key, token or
 address. The key is looked up before anything else of the request is read: a missing, malformed, unknown, expired or
-revoked key is `401` `unauthorized`.
+revoked key is `401` `unauthorized`. RPA Queue takes a read-only key only: when the answer's `readOnly` is not `true`
+it hands out nothing to the pool and says why.
 
 ## Enrollment
 
