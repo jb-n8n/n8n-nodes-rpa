@@ -84,11 +84,11 @@ With n8n's `n8n_license_key_secret_ref`, the licence lives in a Secret that you 
 2. Create the licence Secret in n8n's namespace (`n8n` unless you set `namespace`), with the key from a pipe so it is in no command line. The Secret's name and key are the `name` and `key` you gave in `n8n_license_key_secret_ref` (the key defaults to `license-key`):
 
    ```sh
-   kubectl -n n8n create secret generic n8n-license \
+   printf '%s' "$(cat)" | kubectl -n n8n create secret generic n8n-license \
      --from-file=license-key=/dev/stdin
    ```
 
-   Paste the key, then press Ctrl-D.
+   Paste the key, press Enter, then Ctrl-D. The command substitution drops the line break, and `printf` is a shell builtin, so the key is in no process list.
 3. Run the full `terraform apply`.
 
 The RPA Secrets follow the same rule. The release of the browser service reads the gate token Secret, and this example writes it in the same apply, before the release, so it needs no step of its own. A Secret that you keep outside Terraform, for the browser, RPA Queue or RPA Control, must exist in its namespace before the release that reads it. In that case create the namespace in step 1 with one more `-target`, and the Secret in step 2.

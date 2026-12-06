@@ -282,5 +282,8 @@ with `control key revoke <id>`.
 `url`, `key`, `ca` and `to` are the chart's `queue.control.url`, `queue.control.keySecret`,
 `queue.control.caConfigMap` and `queue.networkPolicy.control.to`. Leave `to` out when the module's `control` input is
 set with `tls_mode = "pod"` and `url` resolves to RPA Control's Service inside the cluster (the CoreDNS rewrite above).
-When `url` resolves to a load balancer, set `to` to its addresses, and RPA Control's load balancer must admit the
-cluster's outgoing address. To turn it off, remove `control` from `queue` and run `terraform apply`.
+When `url` resolves to a load balancer instead, set `to` to its addresses and its port, and RPA Control must admit
+RPA Queue's pods where they arrive from: their own addresses through an internal load balancer that keeps the client's
+address (add them to RPA Control's `service_from`), the cluster's outbound address through a public one. The same-node
+limit of [RPA Control's page](rpa-control-kubernetes.md#tls-in-the-pod) applies there too, so the Service route is the
+one to use. To turn it off, remove `control` from `queue` and run `terraform apply`.

@@ -145,7 +145,9 @@ sends the outbox to that address:
 - **To an n8n webhook from inside the same cluster.** The address must be HTTPS, so it is n8n's public address, and the
   connection leaves the cluster and comes back through n8n's load balancer. Open two things: the load balancer's
   allow-list must hold the cluster's outgoing (NAT) address, and the NetworkPolicy's `audit.to` must hold the load
-  balancer's addresses (chart: `control.networkPolicy.audit.to`, `queue.networkPolicy.audit.to`).
+  balancer's addresses (chart: `control.networkPolicy.audit.to`, `queue.networkPolicy.audit.to`). An application load balancer's
+  addresses can change over time: when deliveries start failing with a connection error, compare `audit.to` with the
+  addresses again. The outbox keeps the events meanwhile, for 7 days.
 - **Accepted** means any `2xx` answer, its body included, within 30 s. The body is read and dropped.
 - **Lanes.** Events go out in one lane per source: RPA Control's own events, and the events each audit key posted
   ([Through RPA Control](#through-rpa-control)). Everything below about order, retries and the 7 days holds within a
