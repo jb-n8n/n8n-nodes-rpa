@@ -718,8 +718,8 @@ A workflow adds items to a named queue; a claimer (the RPA Queue Trigger, or any
 items, each under a lock that runs out, and completes each one as done or as a failure. RPA Queue serves these routes
 and the review list, and RPA Control has none of them ([Without the machine side](#without-the-machine-side)). In this
 section, "the service" is RPA Queue. Five routes, each a `POST` with
-`Authorization: Bearer rpa_ck_…` and a JSON body, all served by the replica that leads (the other answers `503`
-`not_leader`):
+`Authorization: Bearer rpa_ck_…` and a JSON body, and the read of one item, a `GET` with the same header, all served by
+the replica that leads (the other answers `503` `not_leader`):
 
 | Route | What it does |
 |---|---|
@@ -728,6 +728,7 @@ section, "the service" is RPA Queue. Five routes, each a `POST` with
 | `/v1/items/<id>/complete` | Completes a claimed item: done, a business failure or a system failure. |
 | `/v1/items/<id>/extend` | Lengthens a claimed item's lock. |
 | `/v1/items/<id>/defer` | Gives a claimed item back, not to be claimed before a time. |
+| `GET /v1/items/<id>`, `GET /v1/queues/<queue>/items?reference=<text>` | Reads one item as it is now, by its id or by its reference ([Reading one item](#reading-one-item)). |
 
 The queue is a name (format above) and the id 1 to 64 of `A-Z a-z 0-9 _ -`; both are taken as written and never
 percent-decoded, and a queue name is compared without ASCII case like machine and pool names.
@@ -735,7 +736,8 @@ percent-decoded, and a queue name is compared without ASCII case like machine an
 **Which queues a key reaches.** A client key reaches the queues its list of queues names, as it reaches the pools its
 list of pools names; there is no key for "all queues". A queue the key does not name and a queue that does not exist
 get the same answer, `403` `forbidden`. On the three item routes, an item of a queue the key does not name gets
-`409` `lock_lost`, as an unknown id does.
+`409` `lock_lost`, as an unknown id does. Read by its id, an item of a queue the key does not name gets `404`
+`not_found`, as an unknown id does.
 
 **Never put a secret in a payload.** The service stores a payload as given, hands it to every claimer and shows it to
 an admin who reads the item. Put the name of an n8n credential in it, never the secret.
@@ -894,6 +896,7 @@ Each answers `200` with the item as it now is:
 |---|---|
 | `id` | The item's id. |
 | `status` | Its status (below). |
+| `final` | `true` when the service does nothing more with the item by itself: `done`, `failed` and `review` ([Statuses](#statuses)). `false` otherwise. A client decides by `final`, also for a status it does not know. Checked after `status`. |
 | `attempt` | The attempts it has had, 0 to 2,147,483,647. |
 | `deferrals` | How often it was deferred, 0 to 2,147,483,647. Optional for a client, as in a claim. |
 | `failureKind` | Optional: `business` or `system`, once it failed, or went to `review` by a failure. |
@@ -927,6 +930,12 @@ one exception to `lock_lost`: a complete with the item's lock token is accepted 
 lock ran out (the token shows it is the claimer, and nobody else was handed the item meanwhile). An extend or a defer
 of such an item stays `lock_lost`. Only "system failure, nothing submitted" is tried again by itself.
 
+**Final.** `done`, `failed` and `review` are final: the service does nothing more with such an item by itself. Only a
+person changes it, by resolving an item in `review`. An item in any other status moves on with no person: a `new` item
+is claimed, a `deferred` one becomes `new` when its time comes, and an item `in_progress` is completed or goes to
+`review` when its lock runs out. The item answers say which with `final`, so a workflow that tells someone how an item
+ended does so when `final` is `true`.
+
 The service records an audit event when an item fails and when it goes to `review`.
 
 ### The review list
@@ -957,6 +966,47 @@ The answer holds no payload, result, error text or lock token. The key is looked
 is read: a missing, malformed, unknown, expired or revoked key is `401` `unauthorized`, and an audit key or a read-only
 key `403` `forbidden`, in the words of the queue routes. An admin decides an item with `POST /v1/admin/items/<id>/resolve` on the
 admin API (`control item resolve <id> --to new|done|failed`).
+
+### Reading one item
+
+`GET /v1/items/<id>` or `GET /v1/queues/<queue>/items?reference=<text>` on the service listener, with
+`Authorization: Bearer rpa_ck_…` (the client key; never the admin key). It answers `200` with one item of a queue the
+key names, as it is now: by the id an add answered, or by the item's reference in that queue. A workflow uses it to
+find out what happened to an item it added, so it keeps no record of its own. The replica that leads answers it;
+another answers `503` `not_leader`.
+
+The query holds only `reference` (on the queue path, where it is required) and `payload=true`, each at most once.
+Escape the reference as `encodeURIComponent` does: percent escapes of its UTF-8 bytes. A `+` stands for a space, as
+in a form. Parameter names are taken as written. Any other parameter, a parameter given twice, `payload` with another
+value, a percent escape that is not UTF-8, and a reference that is missing or outside the format of an add's
+`reference` are `400` `invalid_message`. A path that is neither read is `404` `not_found`.
+
+```json
+{ "id": "42", "queue": "invoices", "reference": "INV-1001", "status": "done", "final": true, "attempt": 1,
+  "deferrals": 0, "createdAt": "2026-12-03T09:30:00.000Z", "updatedAt": "2026-12-03T09:31:12.000Z",
+  "result": { "booked": "B-9" } }
+```
+
+| Field | Value |
+|---|---|
+| `id`, `queue`, `reference` | The item's id, its queue as stored, and its reference when it has one. |
+| `status`, `final` | Its status and whether it is final, as in the answer of a complete ([Statuses](#statuses)). |
+| `attempt` | The attempts it has had. |
+| `deferrals` | How often it was deferred. |
+| `failureKind` | `business` or `system`, once it failed, or went to `review` by a failure. |
+| `reason` | In `review` only: `submitted`, `deferred` or `lock_expired`, as in [The review list](#the-review-list). |
+| `createdAt`, `updatedAt` | When it was added, and when it last changed. |
+| `lockedUntil` | While `in_progress`: when its lock runs out. |
+| `deferUntil` | While `deferred`: when it can be claimed again. |
+| `result`, `error` | The result and the error text its claimer gave with its last complete, when it gave them. |
+| `payload` | Only with `payload=true`: the item's payload, as a claim hands it out. |
+
+The answer never holds the lock token. Each read with `payload=true` is recorded as the audit event `queue.peek`, with
+the queue and the item's id; a read without the payload is not recorded. The key is looked up before anything else of
+the request is read, with the answers of the review list: `401` `unauthorized`, and `403` `forbidden` for an audit key
+or a read-only key. By id, an item of a queue the key does not name and an id no item has get the same `404`
+`not_found`. By reference, a queue the key does not name and a queue that does not exist get the same `403`
+`forbidden`, as an add to it does, and a reference the queue does not hold is `404` `not_found`.
 
 ## Audit intake
 

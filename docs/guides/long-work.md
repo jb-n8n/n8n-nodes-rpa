@@ -338,8 +338,9 @@ See [Audit events](../reference/audit-events.md).
 - **Work queues**: the queue operations and the trigger record no event of their own. A refusal by the instance
   policy is `policy.refuse`. The Run Steps in the workflow records its runs as above. The queue events come from
   RPA Queue alone: `queue.item.failed` when an item fails, `queue.item.review` when it goes to review (an alert),
-  `queue.item.resolve` when it leaves review, and `queue.peek` when a test in the editor reads a queue
-  ([Events](../reference/audit-events.md#events)). No event holds a payload, a result or an error text.
+  `queue.item.resolve` when it leaves review, and `queue.peek` when a test in the editor reads a queue or a
+  workflow reads one item with its payload ([Events](../reference/audit-events.md#events)). No event holds a
+  payload, a result or an error text.
 
 ## What RPA does not do
 

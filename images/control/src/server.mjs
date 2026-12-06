@@ -60,6 +60,7 @@ import { auditIntakeRoute } from './audit-intake.mjs';
 import { createChannelRecords, createChannelStore } from './channel-records.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
+import { itemReadRoute } from './item-read-route.mjs';
 import { createLeader, LEASE, replicaName, soleReplica } from './leader.mjs';
 import { createLogger } from './log.mjs';
 import { machinesRoute, poolsRoute } from './machines-route.mjs';
@@ -237,8 +238,9 @@ function createMachineSide({ config, pool, writes, log, audit, leader, service, 
 }
 
 /**
- * The work queues of RPA Queue (role.workQueues, queues.mjs): the queue and item routes, the review list, the long poll
- * and the sweeper on the replica that leads, and the admin API's review routes and routes of what queues feed.
+ * The work queues of RPA Queue (role.workQueues, queues.mjs): the queue and item routes, the review list, the read of
+ * one item, the long poll and the sweeper on the replica that leads, and the admin API's review routes and routes of
+ * what queues feed.
  * queueOptions: the sweeper's interval (start() runs it; without one only sweep() does) and, in tests, the clock.
  */
 function createWorkQueues({ config, pool, writes, log, audit, leader, service, admin, adminApi, poolRead, closers, queueOptions }) {
@@ -249,6 +251,10 @@ function createWorkQueues({ config, pool, writes, log, audit, leader, service, a
   service.route('POST', { prefix: CONTROL_PATHS.queues }, queues.queueRoute);
   service.route('POST', { prefix: CONTROL_PATHS.items }, queues.itemRoute);
   service.route('GET', CONTROL_PATHS.review, reviewRoute({ pool, lookupClientKey: (key) => lookupClientKey(pool, key), log, role: config.role }));
+  // One item, by its id or by its queue and reference: one handler for both paths.
+  const itemRead = itemReadRoute({ pool, lookupClientKey: (key) => lookupClientKey(pool, key), audit, log, role: config.role });
+  service.route('GET', { prefix: CONTROL_PATHS.queues }, itemRead);
+  service.route('GET', { prefix: CONTROL_PATHS.items }, itemRead);
   queues.adminRoutes(admin, { ...adminApi, db: writes });
   closers.push(() => queues.close());
   return queues;

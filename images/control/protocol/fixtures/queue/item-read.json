@@ -1,0 +1,373 @@
+{
+  "description": "GET /v1/items/<id> and GET /v1/queues/<queue>/items?reference=<text>: the read of one item. parseItemRead(path, query) gives { id, payload } or { queue, reference, payload }: the path as written, never percent-decoded, and the query as sent (the text after \"?\"). The query holds only reference (on the queue path, where it is required) and payload=true, each at most once, the names as written; the reference's value as a form writes it (+ for a space, percent escapes of UTF-8), in the format of an add's reference. A path that is neither is refused at path, a parameter the read does not take at query, else at the parameter.",
+  "cases": [
+    {
+      "name": "one item by id",
+      "path": "/v1/items/9001",
+      "query": "",
+      "expect": {
+        "value": {
+          "id": "9001",
+          "payload": false
+        }
+      }
+    },
+    {
+      "name": "by id with its payload",
+      "path": "/v1/items/9001",
+      "query": "payload=true",
+      "expect": {
+        "value": {
+          "id": "9001",
+          "payload": true
+        }
+      }
+    },
+    {
+      "name": "empty parts are passed over",
+      "path": "/v1/items/9001",
+      "query": "&payload=true&",
+      "expect": {
+        "value": {
+          "id": "9001",
+          "payload": true
+        }
+      }
+    },
+    {
+      "name": "a reference on the id path",
+      "path": "/v1/items/9001",
+      "query": "reference=INV-1",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "query"
+        }
+      }
+    },
+    {
+      "name": "payload=false",
+      "path": "/v1/items/9001",
+      "query": "payload=false",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "payload"
+        }
+      }
+    },
+    {
+      "name": "payload in another case",
+      "path": "/v1/items/9001",
+      "query": "payload=TRUE",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "payload"
+        }
+      }
+    },
+    {
+      "name": "payload without a value",
+      "path": "/v1/items/9001",
+      "query": "payload",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "payload"
+        }
+      }
+    },
+    {
+      "name": "payload twice",
+      "path": "/v1/items/9001",
+      "query": "payload=true&payload=true",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "payload"
+        }
+      }
+    },
+    {
+      "name": "a parameter this read does not take",
+      "path": "/v1/items/9001",
+      "query": "x=1",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "query"
+        }
+      }
+    },
+    {
+      "name": "a parameter name in another case",
+      "path": "/v1/items/9001",
+      "query": "Payload=true",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "query"
+        }
+      }
+    },
+    {
+      "name": "an id of 65 characters",
+      "path": "/v1/items/iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+      "query": "",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "path"
+        }
+      }
+    },
+    {
+      "name": "an item action is not a read",
+      "path": "/v1/items/9001/complete",
+      "query": "",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "path"
+        }
+      }
+    },
+    {
+      "name": "a slash at the end",
+      "path": "/v1/items/9001/",
+      "query": "",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "path"
+        }
+      }
+    },
+    {
+      "name": "one item by its reference, the queue name as written",
+      "path": "/v1/queues/Invoices/items",
+      "query": "reference=INV-1001",
+      "expect": {
+        "value": {
+          "queue": "Invoices",
+          "reference": "INV-1001",
+          "payload": false
+        }
+      }
+    },
+    {
+      "name": "a reference with characters a form escapes",
+      "path": "/v1/queues/invoices/items",
+      "query": "reference=a%20b%2Fc%3Fd%26e%3D%C3%BC",
+      "expect": {
+        "value": {
+          "queue": "invoices",
+          "reference": "a b/c?d&e=ü",
+          "payload": false
+        }
+      }
+    },
+    {
+      "name": "+ is a space, %2B a plus",
+      "path": "/v1/queues/invoices/items",
+      "query": "reference=INV+1%2B2",
+      "expect": {
+        "value": {
+          "queue": "invoices",
+          "reference": "INV 1+2",
+          "payload": false
+        }
+      }
+    },
+    {
+      "name": "by reference with its payload",
+      "path": "/v1/queues/invoices/items",
+      "query": "payload=true&reference=INV-1",
+      "expect": {
+        "value": {
+          "queue": "invoices",
+          "reference": "INV-1",
+          "payload": true
+        }
+      }
+    },
+    {
+      "name": "a reference of 256 characters",
+      "path": "/v1/queues/invoices/items",
+      "query": "reference=rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "expect": {
+        "value": {
+          "queue": "invoices",
+          "reference": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+          "payload": false
+        }
+      }
+    },
+    {
+      "name": "a reference of 257 characters",
+      "path": "/v1/queues/invoices/items",
+      "query": "reference=rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "reference"
+        }
+      }
+    },
+    {
+      "name": "no reference",
+      "path": "/v1/queues/invoices/items",
+      "query": "",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "reference"
+        }
+      }
+    },
+    {
+      "name": "only the payload",
+      "path": "/v1/queues/invoices/items",
+      "query": "payload=true",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "reference"
+        }
+      }
+    },
+    {
+      "name": "an empty reference",
+      "path": "/v1/queues/invoices/items",
+      "query": "reference=",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "reference"
+        }
+      }
+    },
+    {
+      "name": "a reference without a value",
+      "path": "/v1/queues/invoices/items",
+      "query": "reference",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "reference"
+        }
+      }
+    },
+    {
+      "name": "a reference twice",
+      "path": "/v1/queues/invoices/items",
+      "query": "reference=a&reference=a",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "reference"
+        }
+      }
+    },
+    {
+      "name": "a reference with a line feed",
+      "path": "/v1/queues/invoices/items",
+      "query": "reference=a%0Ab",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "reference"
+        }
+      }
+    },
+    {
+      "name": "a reference with U+2028",
+      "path": "/v1/queues/invoices/items",
+      "query": "reference=a%E2%80%A8b",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "reference"
+        }
+      }
+    },
+    {
+      "name": "a percent escape that is not one",
+      "path": "/v1/queues/invoices/items",
+      "query": "reference=a%ZZ",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "reference"
+        }
+      }
+    },
+    {
+      "name": "percent escapes that are not UTF-8",
+      "path": "/v1/queues/invoices/items",
+      "query": "reference=a%C3",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "reference"
+        }
+      }
+    },
+    {
+      "name": "an escaped surrogate",
+      "path": "/v1/queues/invoices/items",
+      "query": "reference=%ED%A0%80",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "reference"
+        }
+      }
+    },
+    {
+      "name": "a percent-escaped parameter name",
+      "path": "/v1/queues/invoices/items",
+      "query": "%72eference=INV-1",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "query"
+        }
+      }
+    },
+    {
+      "name": "a claim path is not a read",
+      "path": "/v1/queues/invoices/next",
+      "query": "reference=INV-1",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "path"
+        }
+      }
+    },
+    {
+      "name": "a queue name of 64 characters",
+      "path": "/v1/queues/qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/items",
+      "query": "reference=INV-1",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "path"
+        }
+      }
+    },
+    {
+      "name": "the review path is not a read",
+      "path": "/v1/review",
+      "query": "",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "path"
+        }
+      }
+    }
+  ]
+}

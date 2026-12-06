@@ -1,5 +1,6 @@
 // Work queues (docs/reference/rpa-control-protocol.md, Work queues): the five routes on the service listener, the long
-// poll of a claim, the sweeper, and the admin API's review routes.
+// poll of a claim, the sweeper, and the admin API's review routes. The service listener's reads, the review list and one
+// item, are review-route.mjs and item-read-route.mjs.
 //
 //   POST /v1/queues/<queue>/items     adds 1 to 100 items in one transaction; a reference the queue holds is skipped
 //   POST /v1/queues/<queue>/next      claims (or peeks at) items, waiting up to waitMs for one
@@ -76,12 +77,13 @@
 //
 // What is recorded. Audit events (written in the transaction of the change, as its last statement): queue.item.failed,
 // queue.item.review (reason submitted, deferred or lock_expired), queue.item.resolve, queue.feeds.limit (a limit on runs
-// at once changed; the first is written where the queue is made, targets.mjs), and queue.peek (written on its own). Events
+// at once changed; the first is written where the queue is made, targets.mjs), and queue.peek (written on its own; also by
+// a read of one item with its payload, item-read-route.mjs). Events
 // and log lines name the queue, the item's id and reference, its status and attempt: never a payload, a result or an
 // error text, which are kept only in the item's own fields.
 import { timingSafeEqual } from 'node:crypto';
 import { ControlProtocolError } from '../protocol/errors.mjs';
-import { CONTROL_ERRORS, CONTROL_LIMITS, QUEUE_ITEM_STATUSES, QUEUE_LIMITS, QUEUE_NEXT, QUEUE_TARGETS } from '../protocol/limits.mjs';
+import { CONTROL_ERRORS, CONTROL_LIMITS, FINAL_STATUSES, QUEUE_ITEM_STATUSES, QUEUE_LIMITS, QUEUE_NEXT, QUEUE_TARGETS } from '../protocol/limits.mjs';
 import {
   parseClientKey, parseItemPath, parseQueueAdd, parseQueueClaim, parseQueueComplete, parseQueueDefer, parseQueueExtend, parseQueuePath,
   requestHeaders,
@@ -210,9 +212,9 @@ function sameToken(stored, given) {
 
 const iso = (d) => (d === null || d === undefined ? undefined : d.toISOString());
 
-/** What complete, extend and defer answer: the item as it now is. */
+/** What complete, extend and defer answer: the item as it now is, and whether it is final (FINAL_STATUSES). */
 function itemAnswer(row, lockSeconds) {
-  const answer = { id: String(row.id), status: row.status, attempt: row.attempts, deferrals: row.deferrals };
+  const answer = { id: String(row.id), status: row.status, final: FINAL_STATUSES.includes(row.status), attempt: row.attempts, deferrals: row.deferrals };
   if (row.failure_kind !== null && row.failure_kind !== undefined) answer.failureKind = row.failure_kind;
   if (row.status === 'in_progress') Object.assign(answer, { lockedUntil: iso(row.locked_until), lockSeconds });
   if (row.status === 'deferred') answer.deferUntil = iso(row.defer_until);

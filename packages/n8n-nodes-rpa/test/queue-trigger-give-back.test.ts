@@ -81,7 +81,7 @@ async function startAndCloseAfterClaim(f: Fake): Promise<{ r: ITriggerResponse; 
 }
 const deferAnswer = (s: QueueSeen) => {
   const id = /^\/v1\/items\/([^/]+)\/defer$/.exec(s.path)?.[1];
-  return id ? ok({ id, status: 'deferred', attempt: 1, deferrals: 1, deferUntil: (s.body as { until: string }).until }) : undefined;
+  return id ? ok({ id, status: 'deferred', final: false, attempt: 1, deferrals: 1, deferUntil: (s.body as { until: string }).until }) : undefined;
 };
 const giveBackLine = (f: Fake) => f.logs.find((l) => l.message === 'RPA Queue Trigger: gave back the items of a claim answered while it stopped');
 
