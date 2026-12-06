@@ -259,7 +259,7 @@ with `control key revoke <id>`.
       url = "https://rpa.example.com"
       key = { secret_name = "rpa-queue-control-key" }
       ca  = { config_map_name = "rpa-control-ca" } # only with a private CA
-      to  = [{ cidr = "10.0.30.0/24" }]           # the network path, otherwise
+      to  = [{ cidr = "10.0.30.0/24" }]           # where RPA Control is reached
     }
   }
 ```
