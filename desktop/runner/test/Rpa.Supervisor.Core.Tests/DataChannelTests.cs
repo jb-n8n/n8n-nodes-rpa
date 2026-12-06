@@ -761,6 +761,51 @@ public sealed class DataChannelTests : IAsyncLifetime
     }
 
     [Fact]
+    public void A_run_begin_sent_before_the_one_before_it_is_answered_never_shortens_the_hold()
+    {
+        // run.begin 1 (the runner accepts it), then run.begin 2 before 1 is answered, then 1 accepted and 2 refused
+        // (busy, because run 1 is active): run 1 holds the runner, so the lease still holds.
+        var watch = new RunWatch(_time);
+        watch.ToRunner(Utf8(RunBegin(60_000).Replace("\"id\":2", "\"id\":1", StringComparison.Ordinal)), WebSocketMessageType.Text, true);
+        watch.ToRunner(Utf8(RunBegin(60_000)), WebSocketMessageType.Text, true);
+        watch.FromRunner(Utf8(BeginOk.Replace("\"id\":2", "\"id\":1", StringComparison.Ordinal)), WebSocketMessageType.Text, true);
+        watch.FromRunner(Utf8(BeginBusy), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.FromSeconds(60), watch.Remaining);
+        Assert.True(watch.LeaseNamed);
+
+        // The same with the answers the other way round.
+        var reversed = new RunWatch(_time);
+        reversed.ToRunner(Utf8(RunBegin(60_000).Replace("\"id\":2", "\"id\":1", StringComparison.Ordinal)), WebSocketMessageType.Text, true);
+        reversed.ToRunner(Utf8(RunBegin(60_000)), WebSocketMessageType.Text, true);
+        reversed.FromRunner(Utf8(BeginBusy), WebSocketMessageType.Text, true);
+        reversed.FromRunner(Utf8(BeginOk.Replace("\"id\":2", "\"id\":1", StringComparison.Ordinal)), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.FromSeconds(60), reversed.Remaining);
+
+        // After run.end, a run.begin with none waiting is watched again: its refusal puts the hold back.
+        watch.ToRunner(Utf8(RunEnd), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.Zero, watch.Remaining);
+        watch.ToRunner(Utf8(RunBegin(60_000)), WebSocketMessageType.Text, true);
+        watch.FromRunner(Utf8(BeginBusy), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.Zero, watch.Remaining);
+    }
+
+    [Fact]
+    public void A_single_refused_run_begin_puts_the_hold_back_and_a_single_accepted_one_holds_the_lease()
+    {
+        var refused = new RunWatch(_time);
+        refused.ToRunner(Utf8(RunBegin(60_000)), WebSocketMessageType.Text, true);
+        refused.FromRunner(Utf8(BeginBusy), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.Zero, refused.Remaining);
+        Assert.False(refused.LeaseNamed);
+
+        var accepted = new RunWatch(_time);
+        accepted.ToRunner(Utf8(RunBegin(60_000)), WebSocketMessageType.Text, true);
+        accepted.FromRunner(Utf8(BeginOk), WebSocketMessageType.Text, true);
+        Assert.Equal(TimeSpan.FromSeconds(60), accepted.Remaining);
+        Assert.True(accepted.LeaseNamed);
+    }
+
+    [Fact]
     public async Task A_channel_whose_run_begin_the_runner_refused_frees_the_machine_when_it_closes()
     {
         var (channels, session, control, runner) = Make();

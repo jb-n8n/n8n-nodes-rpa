@@ -12,7 +12,8 @@ namespace Rpa.Supervisor.Core.Control;
 /// runs out, and a heartbeat must not offer the machine meanwhile. The hold starts when run.begin goes to the runner, not
 /// when it is answered, so a channel that drops while run.begin is under way still holds the machine. An error answer to
 /// that run.begin (the runner refused it: busy, no usable desktop, a parameter) means no run began: the hold goes back to
-/// what it was before it. Only a text message of at most MaxReadBytes is read each way (run.begin, run.end and the
+/// what it was before it. A run.begin sent while another one waits for its answer stops that watch: both hold as sent,
+/// so a hold is never shortened below a run the runner may have begun. Only a text message of at most MaxReadBytes is read each way (run.begin, run.end and the
 /// runner's answer to run.begin are far smaller), and the runner's messages only while a run.begin waits for its answer;
 /// nothing is changed, kept or logged.
 /// </summary>
@@ -93,9 +94,15 @@ internal sealed class RunWatch(TimeProvider time)
                     {
                         _holdBefore = _hold;
                         _namedBefore = _named;
+                        // A run.begin without an id gets no answer to wait for: it holds as sent.
+                        _beginId = (root.TryGetProperty("id", out var id) && id.ValueKind is JsonValueKind.Number or JsonValueKind.String) ? id.GetRawText() : null;
                     }
-                    // A run.begin without an id gets no answer to wait for: it holds as sent.
-                    _beginId = (root.TryGetProperty("id", out var id) && id.ValueKind is JsonValueKind.Number or JsonValueKind.String) ? id.GetRawText() : null;
+                    else
+                    {
+                        // Another run.begin still waits for its answer, and the runner may accept that one: no answer
+                        // is watched any more, so both hold as sent, until run.end or a run.begin with none waiting.
+                        _beginId = null;
+                    }
                     _hold = lease;
                     _named = true;
                     break;
