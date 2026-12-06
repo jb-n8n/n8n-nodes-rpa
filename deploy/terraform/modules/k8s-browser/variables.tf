@@ -580,6 +580,12 @@ variable "queue" {
     optional namespace_selector. admin_from: named namespaces and pods that may reach the admin listener. database_to:
     where the database is, { cidr } or { pod_selector and/or namespace_selector }.
     service_monitor, audit and console: as control's.
+    control: follow the machines of the Windows pools the queues feed (the chart's queue.control). Null (the default):
+    off. url: RPA Control's address, https://host[:port] with no path, the first of its public hosts. key: the
+    Secret holding the read-only client key that control key create --read-only --pools <names> printed. ca: the
+    ConfigMap with the private CA RPA Control's certificate chains to (null: the public CAs). to: where RPA Control's
+    service listener is, { cidr } or { pod_selector and/or namespace_selector }, egress on the url's port. Empty:
+    RPA Control's pods, when control is set with tls_mode pod.
   EOT
   type = object({
     replicas = optional(number, 1)
@@ -664,6 +670,22 @@ variable "queue" {
         key             = optional(string, "ca.crt")
       }))
       identity_provider_to = optional(list(object({
+        pod_selector       = optional(map(string))
+        namespace_selector = optional(map(string))
+        cidr               = optional(string)
+      })), [])
+    }))
+    control = optional(object({
+      url = string
+      key = object({
+        secret_name = string
+        key         = optional(string, "client-key")
+      })
+      ca = optional(object({
+        config_map_name = string
+        key             = optional(string, "ca.crt")
+      }))
+      to = optional(list(object({
         pod_selector       = optional(map(string))
         namespace_selector = optional(map(string))
         cidr               = optional(string)
@@ -770,5 +792,17 @@ variable "queue" {
       )
     )
     error_message = "queue.audit needs url, the collector's https:// address (no query, user name or #fragment), hmac_key.secret_name (the Secret with the key that signs every delivery), authorization.secret_name when authorization is given, and to (where the collector is: { cidr } or { pod_selector and/or namespace_selector }) while network_policy_enabled."
+  }
+  # As the chart checks queue.control: to may stay empty while RPA Control is in this release with TLS in its pods.
+  validation {
+    condition = var.queue == null ? true : (
+      var.queue.control == null ? true : (
+        can(regex("^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?/?$", var.queue.control.url)) &&
+        var.queue.control.key.secret_name != "" &&
+        alltrue([for p in var.queue.control.to : (p.cidr != null) != (p.pod_selector != null || p.namespace_selector != null) && (p.cidr == null ? true : can(cidrhost(p.cidr, 0)))]) &&
+        (!var.network_policy_enabled || length(var.queue.control.to) > 0 || try(var.control.tls_mode, "") == "pod")
+      )
+    )
+    error_message = "queue.control needs url, RPA Control's https://host[:port] address with no path (the first of its public hosts), key.secret_name (the Secret with the read-only client key), and to (where RPA Control's service listener is: { cidr } or { pod_selector and/or namespace_selector }) while network_policy_enabled, unless control is set with tls_mode pod."
   }
 }

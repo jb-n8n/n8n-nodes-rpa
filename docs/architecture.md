@@ -273,6 +273,7 @@ stateDiagram-v2
   deferred --> new: its time comes
   new --> in_progress: claimed, one more attempt
   in_progress --> deferred: Defer Queue Item, attempt given back
+  in_progress --> review: Defer Queue Item, deferred too often, attempt given back
   in_progress --> done: Done
   in_progress --> failed: Business Failure, or System Failure with no attempt left
   in_progress --> new: System Failure, attempts left, nothing written

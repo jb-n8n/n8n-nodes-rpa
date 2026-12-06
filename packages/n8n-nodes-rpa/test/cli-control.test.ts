@@ -102,6 +102,9 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(seen[0]).toMatchObject({ method: 'POST', path: '/v1/admin/client-keys', body: { name: 'n8n', pools: ['finance'], queues: ['invoices'], expiresAt: '2027-06-30T00:00:00.000Z' } });
     expect(count(r.out, CLIENT_KEY)).toBe(1);
     expect(r.out).toContain(bound);
+    // A key with a pool belongs in the RPA Control credential.
+    expect(r.out).toContain('Paste it as the Client Key of the RPA Control credential in n8n, or save it as the key file of npx n8n-nodes-rpa setup --control:');
+    expect(r.out).not.toContain('RPA Queue');
   });
 
   it('key create --audit: an audit key with no pools or queues, printed once for the instance policy; listed as such', async () => {
@@ -563,8 +566,12 @@ describe('npx n8n-nodes-rpa control', () => {
   it('key create takes --queues alone and a date or a time without milliseconds; a usage mistake is exit 1, a refusal exit 2', async () => {
     answer = () => ({ status: 201, body: { id: 'k-1', name: 'n8n', pools: [], queues: ['invoices'], expiresAt: null, clientKey: `${CLIENT_KEY}@rpa.example.com` } });
     for (const given of ['2027-06-30', '2027-06-30T00:00:00Z']) {
-      expect((await control('key', 'create', '--queues', 'invoices', '--expires', given, ...auth())).code).toBe(EXIT.ok);
+      const made = await control('key', 'create', '--queues', 'invoices', '--expires', given, ...auth());
+      expect(made.code).toBe(EXIT.ok);
       expect(seen.at(-1)?.body).toEqual({ name: 'n8n', pools: [], queues: ['invoices'], expiresAt: '2027-06-30T00:00:00.000Z' });
+      // A key with queues and no pool comes from RPA Queue (RPA Control makes none): it belongs in the RPA Queue credential.
+      expect(made.out).toContain('It is shown this once (RPA Queue keeps only its hash). Paste it as the Client Key of the RPA Queue credential in n8n, or save it as the file --queue-key-file names for npx n8n-nodes-rpa setup --queue:');
+      expect(made.out).not.toContain('RPA Control');
     }
     expect((await control('key', 'create', '--pools', 'finance', '--expires', 'tomorrow', ...auth())).code).toBe(EXIT.usage);
     answer = () => ({ status: 401, body: { error: 'unauthorized', message: 'no' } });
