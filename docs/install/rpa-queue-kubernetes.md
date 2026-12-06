@@ -106,6 +106,8 @@ queue:
 - `queue.replicas` is 1 by default. Set 2 to keep RPA Queue up while a pod is replaced: one pod leads and the other
   takes over.
 - `queue.image.tag` is not set. RPA Queue takes the browser's `image.tag`, so a new browser tag also upgrades RPA Queue.
+  With `queue.enabled`, that tag must be this release or a later one: no `rpa-queue` image has an earlier tag. To keep
+  an earlier browser tag, set `queue.image.tag` to this release.
 - `queue.audit`, `queue.console` and `queue.adminKey` work as the `control` keys of the same name.
 
 With RPA Control in the same release, the chart checks that RPA Queue has a database, a certificate and an admin key of
@@ -167,7 +169,10 @@ To change a limit later, use `control feeds set browser --limit <n>` with RPA Qu
 The setup command makes the same credential and tests it: `setup --queue <address> --queue-ca-file <file>`, with the
 key in the environment variable `RPA_QUEUE_KEY` ([The setup command](../reference/operator.md#the-setup-command)).
 
-Build the workflows that add and work the items as [Many items and long work](../guides/long-work.md#work-queues) says.
+If n8n has an instance policy with `services.queue` or `services.control`, add RPA Queue's address to `services.queue`
+before you connect n8n: with `services.control` alone, the credential's test fails on an address that list does not
+hold ([RPA Queue addresses](../reference/instance-policy.md#rpa-queue-addresses)). Build the workflows that add and work the items as
+[Many items and long work](../guides/long-work.md#work-queues) says.
 
 ## 7. Upgrade
 
@@ -179,6 +184,12 @@ claimed item stays claimed under its lock. With two replicas the pods are replac
 
 To roll back by one release, run `helm upgrade` with the previous `queue.image.tag` and
 `queue.database.allowNewerSchema: true`. Turn the switch off again when you roll forward.
+
+Back to 0.3.0 there is no previous `rpa-queue` image: RPA Queue is new in this release. Go back with the 0.3.0 chart and
+the values file you used for 0.3.0, with `control.database.allowNewerSchema: true` so that RPA Control 0.3.0 starts
+on the database this release migrated. The 0.3.0 chart has no `queue` section and refuses one, so Helm removes RPA
+Queue's objects. Its database and Secrets stay, with the items, until you upgrade again. Do the steps in n8n first:
+[Go back to 0.3.0](rpa-queue.md#go-back-to-030), steps 1 to 3.
 
 RPA Queue reads its certificate at start. After you renew the Secret, run
 `kubectl -n rpa rollout restart deploy/rpa-browser-queue`.
@@ -250,10 +261,14 @@ with `control key revoke <id>`.
 
 ## Move the work queues from RPA Control
 
-RPA Control still serves the queues it made on 0.3.0, for this release only. It makes no new queue. Move
-each queue to RPA Queue like this:
+RPA Control still serves the queues it made on 0.3.0, for this release only. It makes no new queue. Move the queues
+to RPA Queue in the three steps of
+[Moving work queues to RPA Queue](rpa-control.md#moving-work-queues-to-rpa-queue):
 
-1. Make the queue in RPA Queue with `queue-key` (step 5), and the credential in n8n (step 6).
-2. Switch the credential on new nodes to the RPA Queue credential. New items then go to RPA Queue.
-3. Let the old queue in RPA Control run empty. Leave the nodes that work it on the RPA Control credential until no item
-   is left, then switch them to the RPA Queue credential too.
+1. Make every queue you move in RPA Queue with one `queue-key`, the queues named with commas (step 5), and the
+   credential in n8n (step 6). A credential holds one key, and the key reaches only the queues it was made for.
+2. Point the new work at RPA Queue. A node saved on 0.3.0 shows no RPA Queue credential and cannot be switched: add the
+   node again from the node panel (it is then version 2.1, or 1.1 for the RPA Queue Trigger), pick the RPA Queue
+   credential, and delete the old node. Do this first for the nodes that add items. For the workflow that works the
+   items, duplicate it, replace its nodes in the copy the same way, and turn the copy on.
+3. Let the old queue in RPA Control run empty, none in review included. Then turn off the workflow that works it.
