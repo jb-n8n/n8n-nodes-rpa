@@ -114,18 +114,56 @@ percent-encoding; a password of your own does, beyond letters, digits, `-`, `.`,
 ## 3. The secrets
 
 The chart never creates a Secret and never takes a secret as a value. Each secret comes from a Secret you make in the
-release namespace (by hand, as below, or with External Secrets), and the chart mounts it into the pod as a file:
-RPA Control refuses a secret in its environment. Make them in the folder of section 2, and remove it afterwards.
+release namespace (with the script and the commands below, or with External Secrets), and the chart mounts it into
+the pod as a file: RPA Control refuses a secret in its environment. RPA Control takes three: one for the values RPA
+makes itself, one for the database URLs and one for the certificate. Make them in the folder of section 2, and remove
+it afterwards.
 
-**The database URLs**, and the database's CA certificate when the URLs name it (section 2):
+**The values RPA makes itself.** `deploy/scripts/rpa-secrets.sh` makes them. Run it from a checkout of this
+repository, with `kubectl` on your cluster's context and `openssl`:
 
 ```sh
-kubectl -n rpa create secret generic rpa-control-database --from-file=url=app.url
-kubectl -n rpa create secret generic rpa-control-database-owner --from-file=url=owner.url
+deploy/scripts/rpa-secrets.sh --namespace rpa --control --queue
+```
+
+- `rpa-control` holds RPA Control's admin key under `admin-key` and its audit signing key under `hmac-key`.
+- `rpa-queue` holds the same two for RPA Queue ([RPA Queue on Kubernetes](rpa-queue-kubernetes.md)). Leave `--queue`
+  out when you do not install RPA Queue.
+- `rpa-browser-token` holds the browser service's token under `token`, the one
+  [the runbook](../deploy/kubernetes.md#4-create-the-token-secret) makes. A token Secret that is there stays as it is.
+
+Each value is 32 random bytes from `openssl rand`, which go through a pipe into `kubectl create`. No value is written to
+a file, put on a command line or shown on your terminal. The script makes a Secret only where it is missing. A Secret
+that is there is kept as it is, whatever it holds, so you can run the script again. It ends with three lists: what it
+made, what it kept, and what is still needed from you, with the heading of the page that says how. `--dry-run` prints
+the lists and makes nothing.
+
+The audit key signs every delivery to your SIEM ([Audit delivery](#audit-delivery)), and your collector checks the
+signature with the same key. Give the collector a copy, read into a file in the folder of section 2:
+
+```sh
+kubectl -n rpa get secret rpa-control -o jsonpath='{.data.hmac-key}' | base64 -d > hmac-key
+```
+
+The admin key is for an install without the console, or for the time sign-in to the console does not work
+([6. Admin commands](#6-admin-commands)). It lets the `control` commands make enrollment tokens and client keys, and
+it works only while `control.adminKey` names it, until the time you set in `control.adminKey.expires`. The admin
+commands run inside the pod, which reads the key from its own file, so you need no copy.
+
+The script never replaces a value. For new ones, delete the Secret (`kubectl -n rpa delete secret rpa-control`), run
+the script again and restart RPA Control ([7. Upgrade and roll back](#7-upgrade-and-roll-back)). That makes a new audit
+key too, so give your collector the new copy.
+
+**The database URLs**, one Secret with a key for each role, and the database's CA certificate when the URLs name it
+(section 2):
+
+```sh
+kubectl -n rpa create secret generic rpa-control-database --from-file=url=app.url --from-file=owner-url=owner.url
 kubectl -n rpa create configmap rpa-control-database-ca --from-file=ca.crt=<your provider's CA bundle>.pem
 ```
 
-Only the migration Job mounts the owner's URL; the service never sees it.
+The service's pod mounts `url` alone. Only the migration Job mounts `owner-url`, so the service never sees the owner's
+URL.
 
 **The certificate**, with TLS in the pod (the chain, the server's certificate first, and its unencrypted key):
 
@@ -133,25 +171,7 @@ Only the migration Job mounts the owner's URL; the service never sees it.
 kubectl -n rpa create secret tls rpa-control-tls --cert=chain.pem --key=key.pem
 ```
 
-**The audit key**, when RPA Control delivers its audit events to your SIEM ([Audit delivery](#audit-delivery)): every
-delivery is signed with it, and your collector checks the signature with the same key, so give the collector a copy:
-
-```sh
-openssl rand -hex 32 > hmac-key
-kubectl -n rpa create secret generic rpa-control-audit --from-file=hmac-key=hmac-key
-```
-
-**The admin key**, only for an install without the console, or for the time sign-in to the console does not work
-([6. Admin commands](#6-admin-commands)): it lets the `control` commands make enrollment tokens and client keys. It
-always has an end, which you set in `control.adminKey.expires`:
-
-```sh
-printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > admin-key
-kubectl -n rpa create secret generic rpa-control-admin --from-file=admin-key=admin-key
-```
-
-Then remove the folder:
-`rm -f owner.pw app.pw app.url owner.url hmac-key admin-key && cd && rmdir ~/rpa-control-secrets`. The admin commands run inside the pod, which reads the key from its own file, so you do not need a copy.
+Then remove the folder: `rm -f owner.pw app.pw app.url owner.url hmac-key && cd && rmdir ~/rpa-control-secrets`.
 
 ## 4. The values
 
@@ -174,7 +194,8 @@ control:
       name: rpa-control-database-ca
     migrate:
       urlSecret:
-        name: rpa-control-database-owner
+        name: rpa-control-database
+        key: owner-url
   networkPolicy:
     database:
       to:
@@ -194,13 +215,13 @@ is 1 by default; 2 keeps RPA Control up while a replica dies or is upgraded ([8.
 
 **The console or the admin key.** With [the console](rpa-control-console.md) (`control.console`, as
 [On Kubernetes](rpa-control-console.md#on-kubernetes) shows), administrators make enrollment tokens and client keys
-in a browser after signing in, and the install needs no admin key. Without the console, add the admin key of
+in a browser after signing in, and the install needs no admin key. Without the console, turn on the admin key of
 section 3:
 
 ```yaml
 control:
   adminKey:
-    existingSecret: rpa-control-admin
+    existingSecret: rpa-control
     expires: "2027-01-31T18:00:00Z"
 ```
 
@@ -353,10 +374,9 @@ control:
   audit:
     url: https://siem.example.com/rpa-audit
     hmacKeySecret:
-      name: rpa-control-audit
+      name: rpa-control
     authorizationSecret:               # only for a collector that wants a token
-      name: rpa-control-audit
-      key: authorization
+      name: rpa-control-audit-authorization
   networkPolicy:
     audit:
       to:
@@ -369,9 +389,10 @@ control:
   (`kubectl -n rpa create configmap rpa-control-audit-ca --from-file=ca.crt=<the CA's certificate>.pem`) and set
   `control.audit.caConfigMap.name: rpa-control-audit-ca`.
 - A collector that wants a token takes the whole `Authorization` value (`Bearer <token>`, with the scheme it names)
-  from `control.audit.authorizationSecret`, a key of an existing Secret, mounted as a file like the HMAC key. It may be
-  another key of the audit Secret: put the value in a file and add `--from-file=authorization=<that file>` to the
-  command of section 3. The chart refuses it without `control.audit.url`.
+  from `control.audit.authorizationSecret`, a key of an existing Secret, mounted as a file like the HMAC key. Put the
+  value in a file in the folder of section 2 and make a Secret of it:
+  `kubectl -n rpa create secret generic rpa-control-audit-authorization --from-file=authorization=<that file>`. The
+  chart refuses it without `control.audit.url`.
 - `control.networkPolicy.audit.to` is where the collector is (with `networkPolicy.enabled`): the pod may connect there on
   the address's port (443 when it names none). The chart refuses an
   address without `hmacKeySecret.name`, without `networkPolicy.audit.to` while the NetworkPolicy is on, and a range that
@@ -433,8 +454,8 @@ module "rpa_browser" {
     tls_secret_name             = "rpa-control-tls"
     database_url                = { secret_name = "rpa-control-database" }
     database_ca                 = { config_map_name = "rpa-control-database-ca" }
-    migrate_url                 = { secret_name = "rpa-control-database-owner" }
-    admin_key                   = { secret_name = "rpa-control-admin", expires = "2027-01-31T18:00:00Z" }
+    migrate_url                 = { secret_name = "rpa-control-database", key = "owner-url" }
+    admin_key                   = { secret_name = "rpa-control", expires = "2027-01-31T18:00:00Z" }
     service_type                = "LoadBalancer"
     load_balancer_source_ranges = ["192.0.2.0/24"]
     database_to                 = [{ cidr = "10.0.20.0/24" }]
@@ -452,8 +473,8 @@ Its output `control_address` is the one address.
 RPA Control refuses every admin command and every call to the admin API. A console-only install therefore has no
 command line, and `control audit` (the audit backlog and the last delivery error), which the console does not show,
 waits until you turn the key on; the metrics above show the backlog meanwhile. When sign-in does not work, the admin
-key is also the way in. To turn it on: make it (section 3), add `control.adminKey` (section 4) and upgrade; turn it off
-again as below.
+key is also the way in. To turn it on: add `control.adminKey` (section 4), which names the key the script of section 3
+made, and upgrade. Turn it off again as below.
 
 **Without the console**, the admin commands run inside the pod, which reaches the admin listener on its own loopback
 with its own admin key. Nothing outside the pod needs the key:
@@ -480,8 +501,9 @@ and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on th
 
 - **Who may run them**: whoever may `exec` into pods of the namespace. Give that right (`pods/exec`) to administrators
   of RPA Control only.
-- **Turn the admin key off** when you are done: remove `control.adminKey` from the values and upgrade, then delete the
-  Secret `rpa-control-admin`. To turn it on again, make a new key (section 3) with a new `expires`.
+- **Turn the admin key off** when you are done: remove `control.adminKey` from the values and upgrade. The key stays in
+  the Secret `rpa-control`, beside the audit key, and RPA Control takes no admin key without `control.adminKey`. To turn
+  it on again with a new key, make new values as section 3 says, then add `control.adminKey` with a new `expires`.
 - **The admin listener on the network.** With `networkPolicy.enabled` the admin listener (8081: admin API and
   `/metrics`) listens on the pod's address behind its own NetworkPolicy and the Service `rpa-browser-control-admin`.
   Only the pods and namespaces in `control.networkPolicy.admin.from` reach it, for example your Prometheus with
