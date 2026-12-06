@@ -1,10 +1,11 @@
 # n8n operator reference
 
 **For:** whoever runs n8n with the RPA node. **What:** installing and upgrading the node, the setup command, where the
-browser runs and how it is guarded, queue mode, and the n8n settings that matter.
+browser runs and how it is guarded, queue mode, the line of work in RPA Queue, and the n8n settings that matter.
 
 **Contents:** [Install the node](#install-the-node) · [The setup command](#the-setup-command) · [Upgrade the node](#upgrade-the-node) ·
-[Where the browser runs](#where-the-browser-runs) · [Queue mode](#queue-mode) · [Login breaker and run lock](#login-breaker-and-run-lock) ·
+[Where the browser runs](#where-the-browser-runs) · [Queue mode](#queue-mode) · [The line in RPA Queue](#the-line-in-rpa-queue) ·
+[Login breaker and run lock](#login-breaker-and-run-lock) ·
 [Other settings](#other-settings)
 
 ## Install the node
@@ -424,6 +425,53 @@ not be reached (...)`, and the credential test says the same.
 only for the credential test's check: without it the test warns). On the sentinels it sends only
 `SENTINEL GET-MASTER-ADDR-BY-NAME` after authenticating, so a sentinel user needs
 `ACL SETUSER rpa-sentinel on >PASSWORD +sentinel|get-master-addr-by-name` and nothing else.
+
+## The line in RPA Queue
+
+Work handed to RPA Queue waits in its queues until a workflow takes it. These commands run in RPA Queue's container
+with its admin key, which is off until you turn it on ([RPA Queue: the admin key](../install/rpa-queue.md#7-the-admin-key)).
+On the compose stack each starts with `docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh`, on Kubernetes with
+`kubectl -n rpa exec deploy/rpa-browser-queue -- /opt/rpa-queue/entrypoint.sh`.
+
+### See the line
+
+`control items <queue>` lists the items of one queue that can be handed out now, by id, 100 at a time.
+Each line holds the item's id, its status, its attempt, how long ago it last changed (`45s`, `12m`, `3h`, `2d`), its
+reference, and why it is in review or how it failed. It never shows a payload, a result or an error text.
+
+```
+control items invoices
+ID  STATUS  ATTEMPT  SINCE  REFERENCE  REASON
+41  new  0  12m  INV-1041  -
+42  new  1  3m  INV-1042  -
+```
+
+`--status` picks another status: `new` (the default), `deferred`, `in_progress`, `done`, `failed` or `review`. For an
+item in review the last column says why: `submitted` (it failed after a write may have gone out), `deferred` (it was
+deferred too often, and nothing ran on its last try) or `lock_expired` (its lock ran out with no result). For a failed
+item it says `business`, `system` or `cancelled`. When there are more items, the last line gives the command for the
+next page, with `--after <id>`. `--json` prints the admin API's answer as it came, error texts included
+(`GET /v1/admin/queues/<queue>/items`).
+
+### Cancel a waiting item
+
+`control item cancel <id>` ends an item that waits, `new` or `deferred`: it becomes `failed` with the failure kind
+`cancelled` and is never handed out. It no longer counts as work waiting for what its queue feeds. An item a bot holds
+cannot be cancelled: the command is refused with `invalid_state`, and the item runs on. Neither can a finished item or
+one in review (decide that one with `control item resolve`). Cancel and a claim of the same item at the same moment
+never both happen: one of them wins.
+
+A cancel is recorded as the audit event `queue.item.resolve`, with `from` the status the item had, `to: "failed"` and
+`reason: "cancel"` ([Audit events](audit-events.md#events)). No workflow runs for it. A read of the item shows it
+`failed` and final, with `failureKind: "cancelled"` ([Reading one item](rpa-control-protocol.md#reading-one-item)).
+The admin API's route is
+`POST /v1/admin/items/<id>/cancel` ([Admin API](../../images/control/README.md#admin-api)).
+
+### An alert on the oldest waiting item
+
+`rpa_queue_oldest_ready_seconds{queue}` says how long the oldest item that can be handed out has waited in each queue,
+and the alert `RPAQueueItemWaitingLong` fires when that passes an hour for 5 minutes. The hour is yours to change in
+the rule ([RPAQueueItemWaitingLong](monitoring.md#rpaqueueitemwaitinglong)).
 
 ## Login breaker and run lock
 

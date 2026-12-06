@@ -311,8 +311,11 @@ export const MACHINE_CLOSES = Object.freeze({
  * lock ran out with no result).
  */
 export const QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review']);
-/** What a failed item's failureKind says: a business rule refused it, or something broke. */
-export const FAILURE_KINDS = Object.freeze(['business', 'system']);
+/**
+ * What a failed item's failureKind says: a business rule refused it, something broke, or an admin cancelled it while it
+ * waited.
+ */
+export const FAILURE_KINDS = Object.freeze(['business', 'system', 'cancelled']);
 /** How a claimer completes an item: done, or failed as one of FAILURE_KINDS. */
 export const QUEUE_OUTCOMES = Object.freeze(['done', 'business', 'system']);
 /**

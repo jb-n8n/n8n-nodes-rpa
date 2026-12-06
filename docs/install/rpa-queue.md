@@ -176,6 +176,9 @@ n8n up with ([Upgrade the node](../reference/operator.md#upgrade-the-node)).
 - **An item in review.** An item whose bot failed after a write went out, or whose lock ran out, waits in `review` for a
   person. `control item resolve <id> --to new` runs it again, so a write that went out may be made twice. `--to done`
   or `--to failed` ends it. The id is in the review mail and in the output of **List Review Items**.
+- **The line.** `control items <queue>` shows the items that wait in a queue, and `--status review` those in review.
+  `control item cancel <id>` ends an item that waits, so it is never handed out. An item a bot holds cannot be
+  cancelled ([The line in RPA Queue](../reference/operator.md#the-line-in-rpa-queue)).
 - **The most runs at once.** `control feeds list` shows what the queues feed, with the most runs at once, the runs in
   progress and the items ready. `control feeds set browser --limit <n>` changes the limit. A lower limit stops no run.
 - **The client keys.** `control key list` shows them, never a key. `control key revoke <id>` turns one off at once.
@@ -216,6 +219,8 @@ container:
 
 ```sh
 docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control item resolve <id> --to new
+docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control items <queue>
+docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control item cancel <id>
 docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control feeds list
 docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control feeds set browser --limit 4
 docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control key list

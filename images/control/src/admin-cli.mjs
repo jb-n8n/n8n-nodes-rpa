@@ -18,17 +18,20 @@
 //   key revoke <id> [--value <value id>]
 //   queue create <name> --feeds browser|pool:<name> [--limit <n>]
 //   feeds list | feeds set <browser|pool:name> --limit <n>
+//   items <queue> [--status <status>] [--after <id>]
 //   item resolve <id> --to new|done|failed
+//   item cancel <id>
 //   audit
 // RPA Queue refuses token, machines, pools, approve, release, revoke, key create --pools and key create --read-only;
-// RPA Control refuses queue create, feeds, item resolve and key create --queues. The command prints the service's one
-// sentence (exit 2).
+// RPA Control refuses queue create, feeds, items, item resolve, item cancel and key create --queues. The command prints
+// the service's one sentence (exit 2).
 // --json prints the service's answer as it came. `help`, --help or -h prints the usage on stdout. Exit codes (as npx
 // n8n-nodes-rpa control): 0 done (and the usage asked for), 1 usage (a command that is not one, or none), 2 refused or
 // unreachable.
 import { realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { QUEUE_ITEM_STATUSES } from '../protocol/limits.mjs';
 import { matchesFormat } from '../protocol/messages.mjs';
 import { adminKeyTexts, ConfigError, loadAdminCliConfig } from './config.mjs';
 import { PRODUCT, ROLES, setting } from './role.mjs';
@@ -63,18 +66,25 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
                                                            ready, what may run now and a followed pool's machines
                                                            online; change the most runs at once (a lower limit stops
                                                            no run: claims wait until fewer are in progress)
+  items <queue> [--status <status>] [--after <id>]         a queue's items of one status (new unless --status says),
+                                                           100 at a time by id: id, status, attempt, time since it
+                                                           last changed, reference, and why it is in review or how
+                                                           it failed
   item resolve <id> --to new|done|failed                   decide an item in review: new runs it again (a write that
                                                            went out may be made twice), done or failed ends it
+  item cancel <id>                                         end an item that waits (new or deferred): it fails as
+                                                           cancelled and is never handed out; an item a bot holds
+                                                           cannot be cancelled
   audit                                                    the audit outbox: where events go, the backlog, the last error
 A machine, pool, queue or key name is 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.
 The admin key is read from ${setting('ADMIN_KEY_FILE')}; the admin listener from ${setting('ADMIN_LISTEN')}.
 ${ROLES.queue.product} refuses token, machines, pools, approve, release, revoke and keys for pools; ${ROLES.control.product} refuses
-queue create, feeds, item resolve and keys for queues.
+queue create, feeds, items, item resolve, item cancel and keys for queues.
 help, --help or -h prints this.`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SECRET_LIKE = /rpa_(?:ak|ck|et|cs|ch)_/;
-const FLAGS = new Set(['--pool', '--uses', '--hours', '--pools', '--queues', '--name', '--expires', '--value', '--to', '--feeds', '--limit']);
+const FLAGS = new Set(['--pool', '--uses', '--hours', '--pools', '--queues', '--name', '--expires', '--value', '--to', '--feeds', '--limit', '--status', '--after']);
 const EXIT = Object.freeze({ ok: 0, usage: 1, refused: 2 });
 const TIMEOUT_MS = 30_000;
 
@@ -134,7 +144,7 @@ export function expiry(text) {
   return at.toISOString();
 }
 
-/** The request a command makes: [method, path, body]. */
+/** The request a command makes: [method, path, body, { quiet5xx }] (quiet5xx: a 5xx is said by its status alone). */
 function request({ words, flags }) {
   const [command, ...rest] = words;
   if (command === 'token' && rest.length === 1 && rest[0] === 'list') return ['GET', '/v1/admin/tokens'];
@@ -201,6 +211,17 @@ function request({ words, flags }) {
     if (flags.limit === undefined) throw new UsageError('feeds set needs --limit <n>: the most runs at once');
     return ['POST', '/v1/admin/feeds', { feeds, limit: limitOf(flags.limit) }];
   }
+  if (command === 'items' && rest.length === 1) {
+    const queue = named(rest[0], 'a queue name');
+    const status = flags.status ?? 'new';
+    if (!ITEM_STATUSES.includes(status)) throw new UsageError(`--status is one of ${ITEM_STATUSES.join(', ')}`);
+    if (flags.after !== undefined && !ITEM_ID.test(flags.after)) throw new UsageError('--after needs an item id, as the last line of the list names it');
+    return ['GET', `/v1/admin/queues/${queue}/items?status=${status}${flags.after !== undefined ? `&after=${flags.after}` : ''}`, undefined, { quiet5xx: true }];
+  }
+  if (command === 'item' && rest.length === 2 && rest[0] === 'cancel') {
+    if (!matchesFormat('queueItemId', rest[1])) throw new UsageError('an item id is 1 to 64 of A-Z a-z 0-9 _ -, as control items shows it');
+    return ['POST', `/v1/admin/items/${rest[1]}/cancel`, undefined, { quiet5xx: true }];
+  }
   if (command === 'item' && rest.length === 2 && rest[0] === 'resolve') {
     if (!matchesFormat('queueItemId', rest[1])) throw new UsageError('an item id is 1 to 64 of A-Z a-z 0-9 _ -, as the review mail and List Review Items show it');
     if (!RESOLVE_TO.includes(flags.to)) throw new UsageError('item resolve needs --to new, done or failed: new runs the item again, done and failed end it');
@@ -249,6 +270,38 @@ const FEEDS_REFUSALS = new Set(['limit_differs', 'not_found']);
 
 /** What `item resolve --to` takes: what an admin may make of an item in review. */
 const RESOLVE_TO = ['new', 'done', 'failed'];
+
+/** What `items --status` takes: the statuses of an item, as the admin API's list takes them. */
+const ITEM_STATUSES = QUEUE_ITEM_STATUSES;
+/** What `items --after` takes: an item id as the list names it (digits, no leading zero). */
+const ITEM_ID = /^[1-9][0-9]{0,18}$/;
+
+/** A time span as a person reads it at a terminal: 45s, 12m, 3h, 2d (whole units, rounded down; 0s at least). */
+export function shortAge(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86_400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86_400)}d`;
+}
+
+/** A text from the service as one terminal line: control characters as spaces, so a reference cannot move the cursor. */
+const oneLine = (text) => String(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ');
+
+/**
+ * What `items` prints: a header and one line per item (id, status, attempt, the time since it last changed, reference,
+ * and the review reason or failure kind; '-' for none), never a payload, a result or an error text; then, when there
+ * are more, a line with the command for the next page. One plain line when there is none.
+ */
+export function itemsText({ queue, status, items, next }, { after, now = Date.now() } = {}) {
+  if (items.length === 0) return `Queue ${queue} has no ${status} item${after ? ` after ${after}` : ''}.`;
+  const rows = items.map((i) => [
+    i.id, i.status, i.attempts, shortAge(now - Date.parse(i.updatedAt)), i.reference === undefined ? '-' : oneLine(i.reference), i.reason ?? i.failureKind ?? '-',
+  ]);
+  const lines = [['ID', 'STATUS', 'ATTEMPT', 'SINCE', 'REFERENCE', 'REASON'], ...rows].map((row) => row.join('  '));
+  if (next !== undefined) lines.push(`More items follow: control items ${queue} --status ${status} --after ${next}`);
+  return lines.join('\n');
+}
 
 /** A value of a client key as `key list` shows it (a key with two values): which, its id, its times, its connections. */
 function valueLine(v, which) {
@@ -367,6 +420,10 @@ function text(method, path, json) {
     const lower = json.limit < json.from ? ' The runs in progress go on: claims hand out nothing more until fewer are in progress.' : '';
     return `${json.feeds} takes ${json.limit} runs at once now (it was ${json.from}).${lower}`;
   }
+  if (method === 'GET' && path.startsWith('/v1/admin/queues/')) return itemsText(json, { after: new URLSearchParams(path.split('?')[1]).get('after') ?? undefined });
+  if (path.startsWith('/v1/admin/items/') && path.endsWith('/cancel')) {
+    return `Item ${json.id}${json.reference !== undefined ? ` (reference ${oneLine(json.reference)})` : ''} of queue ${json.queue} is cancelled: it is failed (cancelled) and is never handed out.`;
+  }
   if (path.startsWith('/v1/admin/items/') && path.endsWith('/resolve')) {
     const what = json.status === 'new' ? 'it is claimed again, as its next attempt' : `it is ${json.status} and is not run again`;
     return `Item ${json.id}${json.reference !== undefined ? ` (reference ${json.reference})` : ''} of queue ${json.queue} is decided: ${what}.`;
@@ -424,7 +481,7 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
     err(e instanceof ConfigError ? e.message : 'cannot read the settings');
     return EXIT.refused;
   }
-  const [method, path, body] = req;
+  const [method, path, body, { quiet5xx } = {}] = req;
   let res;
   let answer;
   try {
@@ -467,8 +524,10 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
     err(answer.message);
     return EXIT.refused;
   }
+  // items and item cancel say nothing from a 5xx body: only its status.
+  const said = res.status >= 500 && quiet5xx === true ? undefined : answer;
   if (!res.ok || answer === undefined) {
-    err(`${PRODUCT} refused: ${typeof answer?.error === 'string' ? answer.error : `HTTP ${res.status}`}${typeof answer?.message === 'string' ? ` (${answer.message})` : ''}`);
+    err(`${PRODUCT} refused: ${typeof said?.error === 'string' ? said.error : `HTTP ${res.status}`}${typeof said?.message === 'string' ? ` (${said.message})` : ''}`);
     return EXIT.refused;
   }
   // A replica of an older version leads (an upgrade under way): it made a key for the pools, not a read-only one.

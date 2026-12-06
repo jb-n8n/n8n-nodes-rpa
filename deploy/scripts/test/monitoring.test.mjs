@@ -39,6 +39,9 @@ const MACHINE_SIDE = new Set([
 for (const name of written.filter((n) => !MACHINE_SIDE.has(n))) METRICS.set(queueName(name.slice('rpa_control_'.length)), METRICS.get(name));
 const feedsHelp = /const FEEDS_HELP = \{([\s\S]*?)\n\};/.exec(control)?.[1] ?? '';
 for (const m of feedsHelp.matchAll(/^\s+([a-z0-9_]+):/gm)) METRICS.set(queueName(m[1]), 'gauge');
+// And its series per queue (QUEUE_HELP).
+const queueHelp = /const QUEUE_HELP = \{([\s\S]*?)\n\};/.exec(control)?.[1] ?? '';
+for (const m of queueHelp.matchAll(/^\s+([a-z0-9_]+):/gm)) METRICS.set(queueName(m[1]), 'gauge');
 // RPA Control has no work queues: the queue items are RPA Queue's series alone.
 const QUEUE_SERIES = /const QUEUE_SERIES = '(rpa_control_[a-z0-9_]+)'/.exec(control)?.[1] ?? '';
 METRICS.delete(QUEUE_SERIES);
@@ -61,6 +64,7 @@ test('the sources still expose the metrics this test reads', () => {
   assert.equal(METRICS.get('rpa_queue_items'), 'gauge');
   assert.equal(METRICS.get('rpa_queue_audit_delivered_total'), 'counter');
   assert.equal(METRICS.get('rpa_queue_feeds_demand'), 'gauge');
+  assert.equal(METRICS.get('rpa_queue_oldest_ready_seconds'), 'gauge');
   assert.equal(QUEUE_SERIES, 'rpa_control_queue_items');
   assert.ok(!METRICS.has('rpa_control_queue_items'), 'RPA Control has no work queues');
   for (const absent of ['rpa_queue_queue_items', 'rpa_queue_machines', 'rpa_queue_machines_connected', 'rpa_queue_runs_waiting']) assert.ok(!METRICS.has(absent), absent);

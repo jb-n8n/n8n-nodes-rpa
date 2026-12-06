@@ -243,7 +243,7 @@ export const CONTROL_MACHINE_CLOSES = Object.freeze({ silence: 1001, welcomeTime
  * completes an item.
  */
 export const CONTROL_QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review'] as const);
-export const CONTROL_FAILURE_KINDS = Object.freeze(['business', 'system'] as const);
+export const CONTROL_FAILURE_KINDS = Object.freeze(['business', 'system', 'cancelled'] as const);
 export const CONTROL_QUEUE_OUTCOMES = Object.freeze(['done', 'business', 'system'] as const);
 /**
  * POST /v1/queues/<queue>/next: max 1..maxItems, waitMs 0..maxWaitMs, lockSeconds min..max (asked; the answer has what

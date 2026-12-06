@@ -10,7 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { connect } from 'node:net';
 import { auditStatus } from '../src/audit.mjs';
 import { migrate } from '../src/db.mjs';
-import { createMetrics, METRIC_NAMES, metricName, metricNames, metricsRoute } from '../src/metrics.mjs';
+import { createMetrics, METRIC_NAMES, metricName, metricNames, metricsRoute, OLDEST_READY_SQL } from '../src/metrics.mjs';
 import { ROLES } from '../src/role.mjs';
 import { createControl, createPool } from '../src/server.mjs';
 import { dbSkip, makeQueues, withDatabase } from './helpers.js';
@@ -21,7 +21,7 @@ import { get, LOOPBACK, memoryLog, testConfig } from './service-helpers.js';
  * A stand-in pool whose clients answer the statistics transaction by the table each query reads. Records the
  * statements and how each client was released (true: destroyed).
  */
-function fakePool({ fail = false, queues = [], feeds = [], machines = [], outbox = { pending: 0, abandoned: 0, lag: null } } = {}) {
+function fakePool({ fail = false, queues = [], feeds = [], machines = [], oldest = [], outbox = { pending: 0, abandoned: 0, lag: null } } = {}) {
   const pool = {
     connects: 0,
     statements: [],
@@ -35,6 +35,7 @@ function fakePool({ fail = false, queues = [], feeds = [], machines = [], outbox
           if (fail) throw Object.assign(new Error('the database system is shutting down'), { code: '57P03' });
           if (/FROM machines/.test(text)) return { rows: machines };
           if (/FROM queue_targets/.test(text)) return { rows: feeds };
+          if (/ready_at/.test(text)) return { rows: oldest };
           if (/FROM queues/.test(text)) return { rows: queues };
           if (/FROM audit_outbox/.test(text)) return { rows: [outbox] };
           throw new Error(`unexpected query ${text}`);
@@ -137,6 +138,28 @@ test('RPA Control: the work queues\' series are absent, not 0, and neither the q
   assert.equal(pool.statements.filter((t) => /\bqueues\b|queue_targets|\bitems\b/.test(t)).length, 0, 'no read of the queues, their items or what they feed');
   // Its names hold no series of the work queues either.
   assert.ok(metricNames(ROLES.control.metricsPrefix).every((n) => !/queue|items|feeds/.test(n)), metricNames(ROLES.control.metricsPrefix).join(' '));
+});
+
+test('RPA Queue: rpa_queue_oldest_ready_seconds has one sample per queue, 0 for a queue with none; RPA Control has none and reads none', async () => {
+  const oldest = [{ queue: 'empty', seconds: '0' }, { queue: 'invoices', seconds: '95' }];
+  const pool = fakePool({ oldest });
+  const text = await createMetrics({ pool, cacheMs: 0, machines: false, feeds: true, prefix: ROLES.queue.metricsPrefix }).render();
+  const s = parse(text, metricNames('rpa_queue_'));
+  assert.equal(value(s, 'rpa_queue_oldest_ready_seconds', 'queue="invoices"'), 95);
+  assert.equal(value(s, 'rpa_queue_oldest_ready_seconds', 'queue="empty"'), 0, 'a sample of 0, not an absent series');
+  assert.match(text, /^# TYPE rpa_queue_oldest_ready_seconds gauge$/m);
+  assert.match(text, /^# HELP rpa_queue_oldest_ready_seconds How long the oldest work queue item that can be handed out now has been able to be handed out, by queue \(0 for a queue with none\)\.$/m);
+  assert.deepEqual(pool.statements.filter((t) => /ready_at/.test(t)), [OLDEST_READY_SQL], 'one read, in the scrape\'s read-only transaction');
+  assert.ok(pool.statements.indexOf(OLDEST_READY_SQL) > pool.statements.indexOf('BEGIN READ ONLY'));
+  assert.ok(metricNames('rpa_queue_').includes('rpa_queue_oldest_ready_seconds'));
+  // The read: new items only, the first by ready_at of each queue, every queue with a row.
+  assert.match(OLDEST_READY_SQL, /FROM queues q\s+LEFT JOIN LATERAL \(SELECT i\.ready_at FROM items i WHERE i\.queue = q\.name AND i\.status = 'new' ORDER BY i\.ready_at LIMIT 1\) o ON true/);
+  // RPA Control: no such series, and no read of it.
+  const control = fakePool({ oldest });
+  const c = await createMetrics({ pool: control, cacheMs: 0, machines: ROLES.control.machines, feeds: ROLES.control.workQueues, prefix: ROLES.control.metricsPrefix }).render();
+  assert.doesNotMatch(c, /oldest_ready/);
+  assert.equal(control.statements.filter((t) => /ready_at/.test(t)).length, 0);
+  assert.ok(!metricNames(ROLES.control.metricsPrefix).some((n) => /oldest_ready/.test(n)));
 });
 
 test('without an audit address nothing waits for delivery: pending and lag are 0 and not read, abandoned events are counted', async () => {
@@ -575,5 +598,28 @@ test('the outbox numbers of a scrape and of control audit are read through parti
     assert.equal(value(off, 'rpa_control_audit_outbox_pending'), 0);
     assert.equal(value(off, 'rpa_control_audit_outbox_lag_seconds'), 0);
     assert.equal(value(off, 'rpa_control_audit_outbox_abandoned'), 200);
+  });
+});
+
+test('the oldest ready item of each queue is read through items_ready_idx, one row per queue however deep the queue', { skip: dbSkip, timeout: 120_000 }, async (t) => {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    await makeQueues(pool, ['deep', 'later', 'empty']);
+    // deep: 20,000 items ready for 1 to 20,000 seconds, every second one of them in progress; later: 5,000 deferred.
+    await pool.query("INSERT INTO items (queue, ready_at) SELECT 'deep', now() - g * interval '1 second' FROM generate_series(1, 20000) g");
+    await pool.query("UPDATE items SET status = 'in_progress', attempts = 1, lock_token = gen_random_uuid(), locked_until = now() + interval '1 hour' WHERE queue = 'deep' AND id % 2 = 0");
+    await pool.query("INSERT INTO items (queue, status, defer_until, ready_at) SELECT 'later', 'deferred', now() + g * interval '1 second', now() + g * interval '1 second' FROM generate_series(1, 5000) g");
+    await pool.query('ANALYZE items');
+    const nodes = await plan(pool, OLDEST_READY_SQL);
+    t.diagnostic(planLine(nodes));
+    assert.deepEqual(nodes.filter((n) => /Seq Scan/.test(n['Node Type']) && n['Relation Name'] === 'items').length, 0, `no sequential scan of items: ${planLine(nodes)}`);
+    assert.ok(nodes.some((n) => n['Index Name'] === 'items_ready_idx'), `through items_ready_idx: ${planLine(nodes)}`);
+    assert.ok(!nodes.some((n) => n['Node Type'] === 'Sort' && (n['Sort Key'] ?? []).some((k) => k.includes('ready_at'))), 'no sort of the items');
+    const { rows } = await pool.query(OLDEST_READY_SQL);
+    const by = Object.fromEntries(rows.map((r) => [r.queue, Number(r.seconds)]));
+    assert.deepEqual(Object.keys(by), ['deep', 'empty', 'later']);
+    assert.ok(by.deep >= 19_998 && by.deep < 20_100, `the oldest new item of deep: ${by.deep}`);
+    assert.equal(by.later, 0, 'deferred items cannot be handed out yet');
+    assert.equal(by.empty, 0);
   });
 });

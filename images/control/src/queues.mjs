@@ -11,6 +11,7 @@
 //   GET  /v1/admin/queues/<queue>/items?status=<status>[&after=<id>]   the admin API: a queue's items by status
 //   GET  /v1/admin/items/<id>                                          one item, with its payload and result
 //   POST /v1/admin/items/<id>/resolve  { to: new | done | failed }      decides an item in review
+//   POST /v1/admin/items/<id>/cancel                                   ends an item that waits (new or deferred)
 //
 // The console's Queues page (console/pages/queues.mjs) decides an item in review through the same resolve, its event
 // naming the person signed in rather than the admin key.
@@ -21,6 +22,13 @@
 // (403 forbidden), whatever their lists hold. A queue the key does not name and a
 // queue that does not exist get the same 403 forbidden; on the item routes, an item of a queue the key does not name
 // gets 409 lock_lost, as an unknown id does, so nothing tells a caller which items exist.
+//
+// Cancel. An admin ends an item that waits, new or deferred: it becomes failed with the failure kind cancelled, and is
+// never handed out. Cancel and claim both lock the item's row: a claim takes new items FOR UPDATE SKIP LOCKED, a cancel
+// locks the row FOR UPDATE and decides on the row as it is once locked, so of a cancel and a claim of one item exactly
+// one wins. An item a claimer holds (in progress) is never cancelled: 409 invalid_state. A waiting item holds no place
+// of its target's limit; once cancelled it no longer counts as ready (demand), and the claims of its target are woken,
+// as after a resolve.
 //
 // Locks. A claim locks each item it hands out for the lock asked, at most the queue's own (visibility_s), with a new
 // random token. The token stays with the item after a complete, with the outcome the claimer reported, until the item
@@ -76,7 +84,8 @@
 // sets no limit of its own, and a defer without it defers as before.
 //
 // What is recorded. Audit events (written in the transaction of the change, as its last statement): queue.item.failed,
-// queue.item.review (reason submitted, deferred or lock_expired), queue.item.resolve, queue.feeds.limit (a limit on runs
+// queue.item.review (reason submitted, deferred or lock_expired), queue.item.resolve (also for a cancel: from new or
+// deferred, reason cancel), queue.feeds.limit (a limit on runs
 // at once changed; the first is written where the queue is made, targets.mjs), and queue.peek (written on its own; also by
 // a read of one item with its payload, item-read-route.mjs). Events
 // and log lines name the queue, the item's id and reference, its status and attempt: never a payload, a result or an
@@ -197,8 +206,14 @@ const MAX_BIGINT = 9223372036854775807n;
 export const isItemId = (id) => typeof id === 'string' && ITEM_ID.test(id) && BigInt(id) <= MAX_BIGINT;
 /** What an item in review is resolved to. */
 export const RESOLVE_TO = Object.freeze(['new', 'done', 'failed']);
+/** What a cancel takes: an item that waits. */
+export const CANCEL_FROM = Object.freeze(['new', 'deferred']);
+/** The key.use action of a POST under /v1/admin/items/: items.cancel for a cancel, items.resolve for anything else. */
+export const adminItemAction = (path) => (/\/cancel$/.test(path) ? 'items.cancel' : 'items.resolve');
 /** The admin API's resolve, as its event names it: the admin key, reason admin. */
 const ADMIN_RESOLVE = Object.freeze({ fields: Object.freeze({ actor: 'admin-key' }), reason: 'admin' });
+/** The admin API's cancel, as its event names it: the admin key, reason cancel. */
+const ADMIN_CANCEL = Object.freeze({ fields: Object.freeze({ actor: 'admin-key' }), reason: 'cancel' });
 /** The admin API's change of a limit, as its event and the row name it: the admin key. */
 const ADMIN_LIMIT = Object.freeze({ fields: Object.freeze({ actor: 'admin-key' }), createdBy: 'admin-key' });
 
@@ -1074,6 +1089,55 @@ export function createQueues({
     return result;
   }
 
+  // ---- cancelling an item that waits (the admin API's route)
+
+  /**
+   * Ends an item that waits (new or deferred): failed, failure kind cancelled, never handed out. In one transaction on
+   * `db`, the leader's checked writes: the item, locked FOR UPDATE and decided on as it is once locked, and the audit
+   * event queue.item.resolve (from its status, to failed, reason cancel, the admin key) as its last statement.
+   *
+   * Of a cancel and a claim of one new item, exactly one wins. The claim takes new items FOR UPDATE SKIP LOCKED. When the
+   * cancel locks the row first, the claim skips it and the cancel ends it. When the claim locks it first, the cancel
+   * waits for the claim's transaction and then reads the row as the claim left it, in progress: 409 invalid_state. A
+   * claim that read the row as new before a cancel committed takes its lock only after that commit, finds it failed and
+   * skips it. The sweeper's move of a deferred item to new is the same: one of the two goes first, and a cancel of an
+   * item just made new still ends it.
+   *
+   * A waiting item holds no place of its target's limit (only items in progress count) and counted as ready in its
+   * target's demand while it was new; once failed it counts as neither. The claims of its target are woken, as after a
+   * resolve, since the share-out of the target's places reads each queue's next item.
+   * @param {{ query: Function, connect: Function }} db
+   * @param {string} id the item's id as a path holds it
+   * @returns {Promise<{ item: object } | { error: 404 | 409, code: string, message: string }>}
+   */
+  async function cancel(db, id) {
+    if (!isItemId(id)) return { error: 404, code: 'not_found', message: 'There is no such item.' };
+    const result = await inTransaction(db, async (c) => {
+      const { rows } = await c.query(
+        'SELECT id, queue, reference, status, attempts, (SELECT q.target FROM queues q WHERE q.name = items.queue) AS target FROM items WHERE id = $1 FOR UPDATE',
+        [id],
+      );
+      const row = rows[0];
+      if (row === undefined) return { error: 404, code: 'not_found', message: 'There is no such item.' };
+      if (!CANCEL_FROM.includes(row.status)) return { error: 409, code: 'invalid_state', message: 'Only an item that waits can be cancelled.' };
+      const { rows: [updated] } = await c.query(
+        `UPDATE items SET status = 'failed', failure_kind = 'cancelled', locked_until = NULL, defer_until = NULL, updated_at = now() WHERE id = $1
+          RETURNING id, queue, reference, status, attempts, deferrals, failure_kind, error, created_at, updated_at, locked_until, defer_until`,
+        [row.id],
+      );
+      await recordEvent(c, 'queue.item.resolve', {
+        ...ADMIN_CANCEL.fields, queue: row.queue, item: { id: String(row.id), reference: row.reference ?? undefined }, from: row.status, to: 'failed',
+        attempt: row.attempts, reason: ADMIN_CANCEL.reason,
+      });
+      return { item: updated, target: row.target, from: row.status };
+    });
+    if (result.item !== undefined) {
+      log.info('queue item cancelled', { queue: result.item.queue, item: String(result.item.id), from: result.from, attempt: result.item.attempts });
+      notify(result.item.queue, result.target);
+    }
+    return result;
+  }
+
   // ---- a target's limit (the admin API's route and the console's page)
 
   /**
@@ -1097,6 +1161,11 @@ export function createQueues({
   /**
    * Adds the review routes and the routes of what queues feed to the admin listener, behind the admin key (guarded,
    * withBody: admin.mjs):
+   *   GET  /v1/admin/queues/<queue>/items?status=<status>[&after=<id>]  a queue's items of one status, 100 by id: each
+   *                                             with its reason when in review (reviewReason), never a payload or result
+   *   GET  /v1/admin/items/<id>                 one item, with its payload and result
+   *   POST /v1/admin/items/<id>/resolve  { to } decides an item in review (resolve)
+   *   POST /v1/admin/items/<id>/cancel          ends an item that waits (cancel); no body is read
    *   GET  /v1/admin/feeds                      each target: its limit, queues, items in progress and ready (targets.mjs),
    *                                             and what it may run now, with a pool's machines online and state (feedsNow)
    *   POST /v1/admin/feeds  { feeds, limit }    sets a target's limit (setLimit)
@@ -1115,7 +1184,7 @@ export function createQueues({
       const queue = await pool.query(`SELECT name FROM queues WHERE ${foldSql('name')} = $1`, [foldName(m[1])]);
       if (queue.rows.length === 0) return ctx.error(404, 'not_found', 'There is no such queue.');
       const { rows } = await pool.query(
-        `SELECT id, reference, status, attempts, deferrals, failure_kind, error, created_at, updated_at, locked_until, defer_until FROM items
+        `SELECT id, reference, status, attempts, deferrals, failure_kind, error, created_at, updated_at, locked_until, defer_until, outcome FROM items
           WHERE queue = $1 AND status = $2 AND id > $3 ORDER BY id LIMIT $4`,
         [queue.rows[0].name, status, after, ADMIN_PAGE + 1],
       );
@@ -1139,14 +1208,24 @@ export function createQueues({
       });
     }));
     const RESOLVE = /^\/v1\/admin\/items\/([^/]+)\/resolve$/;
-    admin.route('POST', { prefix: '/v1/admin/items/' }, guarded('items.resolve', withBody(async (body, ctx) => {
-      const m = RESOLVE.exec(ctx.path);
-      if (!m || !isItemId(m[1])) return ctx.error(404, 'not_found', 'There is no such item.');
-      if (!RESOLVE_TO.includes(body?.to)) return ctx.error(400, 'invalid_message', 'to must be new, done or failed.');
-      const result = await resolve(db, m[1], body.to, ADMIN_RESOLVE);
-      if (result.error) return ctx.error(result.error, result.code, result.message);
-      return ctx.json(200, { ...listed(result.item), queue: result.item.queue });
-    })));
+    const CANCEL = /^\/v1\/admin\/items\/([^/]+)\/cancel$/;
+    admin.route('POST', { prefix: '/v1/admin/items/' }, guarded((ctx) => adminItemAction(ctx.path), async (req, res, ctx) => {
+      const cancelled = CANCEL.exec(ctx.path);
+      if (cancelled) {
+        if (!isItemId(cancelled[1])) return ctx.error(404, 'not_found', 'There is no such item.');
+        const result = await cancel(db, cancelled[1]);
+        if (result.error) return ctx.error(result.error, result.code, result.message);
+        return ctx.json(200, { ...listed(result.item), queue: result.item.queue });
+      }
+      return withBody(async (body) => {
+        const m = RESOLVE.exec(ctx.path);
+        if (!m || !isItemId(m[1])) return ctx.error(404, 'not_found', 'There is no such item.');
+        if (!RESOLVE_TO.includes(body?.to)) return ctx.error(400, 'invalid_message', 'to must be new, done or failed.');
+        const result = await resolve(db, m[1], body.to, ADMIN_RESOLVE);
+        if (result.error) return ctx.error(result.error, result.code, result.message);
+        return ctx.json(200, { ...listed(result.item), queue: result.item.queue });
+      })(req, res, ctx);
+    }));
     admin.route('GET', '/v1/admin/feeds', guarded('feeds.list', async (req, res, ctx) => {
       return ctx.json(200, { feeds: feedsNow(await listTargets(pool)) });
     }));
@@ -1164,7 +1243,10 @@ export function createQueues({
     })));
   }
 
-  /** An item as the admin list shows it: never its payload or result. */
+  /**
+   * An item as the admin list shows it: never its payload or result. reason: why it is in review (reviewReason), for an
+   * item in review only (the row must hold its outcome then).
+   */
   function listed(r) {
     return {
       id: String(r.id),
@@ -1173,6 +1255,7 @@ export function createQueues({
       attempts: r.attempts,
       deferrals: r.deferrals,
       ...(r.failure_kind !== null ? { failureKind: r.failure_kind } : {}),
+      ...(r.status === 'review' ? { reason: reviewReason(r) } : {}),
       ...(r.error !== null ? { error: r.error } : {}),
       createdAt: iso(r.created_at),
       updatedAt: iso(r.updated_at),
