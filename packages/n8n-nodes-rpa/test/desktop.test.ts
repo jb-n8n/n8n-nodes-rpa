@@ -120,7 +120,7 @@ describe('RPA Desktop Runner credential', () => {
     );
   });
 
-  it('the credential test refuses a runner no run would use, in the run\'s words: older than 0.2.0, no version, another protocol', async () => {
+  it('the credential test refuses a runner no run would use, in the run\'s words: older than the oldest, no version, another protocol', async () => {
     const answer = async (opts: { version?: string | null; protocol?: number }) => {
       runner = await FakeRunner.start(opts);
       const r = await desktopRunnerTestResult(runner.endpoint, engine);
@@ -129,19 +129,19 @@ describe('RPA Desktop Runner credential', () => {
       runner = undefined;
       return r;
     };
-    expect(await answer({ version: '0.1.0' })).toEqual({
+    expect(await answer({ version: '0.2.9' })).toEqual({
       status: 'Error',
-      message: "the desktop runner on that machine reports version 0.1.0; this node needs the Windows package 0.2.0 or later: upgrade the Windows package on that machine to this node's version",
+      message: "the desktop runner on that machine reports version 0.2.9; this node needs the Windows package 0.3.0 or later: upgrade the Windows package on that machine to this node's version",
     });
     expect(await answer({ version: null })).toEqual({
       status: 'Error',
-      message: "the desktop runner on that machine reports no version; this node needs the Windows package 0.2.0 or later: upgrade the Windows package on that machine to this node's version",
+      message: "the desktop runner on that machine reports no version; this node needs the Windows package 0.3.0 or later: upgrade the Windows package on that machine to this node's version",
     });
     expect(await answer({ protocol: 2 })).toEqual({
       status: 'Error',
       message: "the desktop runner speaks protocol 2, newer than this node's 1: upgrade the RPA node (n8n-nodes-rpa) in n8n to the version of the Windows package on that machine",
     });
-    expect((await answer({ version: '0.2.0' })).status).toBe('OK');
+    expect((await answer({ version: '0.3.0' })).status).toBe('OK');
   });
 });
 

@@ -7,32 +7,25 @@ import { peerText } from './peer-text.js';
 
 export const PROTOCOL_VERSION = 1;
 /**
- * The oldest Windows package this node runs on: the node works with the package of its own minor version and of the one
- * before (0.1 had none). A runner that reports an older version, or no version of the form major.minor.patch, is refused.
+ * The oldest Windows package this node runs on: the one of this release (the <Version> of desktop/Directory.Build.props;
+ * desktop-runner-version.test.ts pins the two together). A runner that reports an older version, or no version of the
+ * form major.minor.patch, is refused.
  */
-export const OLDEST_RUNNER_VERSION = '0.2.0';
-
-/** The first Windows package whose runner does readTable steps and row targets (needsRunner03). */
-export const RUNNER_0_3 = '0.3.0';
+export const OLDEST_RUNNER_VERSION = '0.3.0';
 
 /**
- * Whether the version a runner reports in hello is older than `min` (major.minor.patch) or is not a version. A
- * pre-release or build of `min` counts as `min`.
+ * Whether the version a runner reports in hello is older than OLDEST_RUNNER_VERSION or is not a version. A pre-release
+ * or build of the oldest counts as the oldest.
  */
-export function runnerVersionBelow(version: unknown, min: string): boolean {
+export function runnerVersionTooOld(version: unknown): boolean {
   const m = typeof version === 'string' ? /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:[-+][0-9A-Za-z.+-]{0,80})?$/.exec(version) : null;
   if (!m) return true;
-  const oldest = min.split('.').map(Number);
+  const oldest = OLDEST_RUNNER_VERSION.split('.').map(Number);
   for (let i = 0; i < 3; i++) {
     const part = Number(m[i + 1]);
     if (part !== oldest[i]) return part < oldest[i]!;
   }
   return false;
-}
-
-/** Whether the version a runner reports in hello is older than OLDEST_RUNNER_VERSION or is not a version. */
-export function runnerVersionTooOld(version: unknown): boolean {
-  return runnerVersionBelow(version, OLDEST_RUNNER_VERSION);
 }
 /** The runner's default port, used when the credential URL names none. */
 export const DEFAULT_RUNNER_PORT = 8765;

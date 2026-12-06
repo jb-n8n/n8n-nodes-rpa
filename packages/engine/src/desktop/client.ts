@@ -447,7 +447,7 @@ export function helloRefusal(hello: HelloResult): string | undefined {
     const newer = typeof protocol === 'number' && protocol > PROTOCOL_VERSION;
     return runnerOtherProtocol(peerText(String(protocol), 20), PROTOCOL_VERSION, newer);
   }
-  // The node runs on the Windows package of its own minor version and of the one before: an older runner is refused.
+  // The node runs on the Windows package of its own release and later: an older runner is refused.
   const version: unknown = hello.runner?.version;
   if (runnerVersionTooOld(version)) return runnerTooOld(typeof version === 'string' && version !== '' ? peerText(version, 40) : undefined, OLDEST_RUNNER_VERSION);
   return undefined;
