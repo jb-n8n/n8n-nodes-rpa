@@ -66,7 +66,7 @@ control = {
     namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }
     pod_selector       = { "app.kubernetes.io/name" = "prometheus" }
   }]
-  service_monitor = { enabled = true, labels = { release = "kube-prometheus-stack" } }
+  service_monitor = { enabled = true, labels = { release = "kube-prometheus-stack" }, ca_config_map = { name = "rpa-ca" } }
   audit = {
     url      = "https://siem.example.com/rpa-audit"
     hmac_key = { secret_name = "rpa-control" }
@@ -90,7 +90,7 @@ queue = {
     namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }
     pod_selector       = { "app.kubernetes.io/name" = "prometheus" }
   }]
-  service_monitor = { enabled = true, labels = { release = "kube-prometheus-stack" } }
+  service_monitor = { enabled = true, labels = { release = "kube-prometheus-stack" }, ca_config_map = { name = "rpa-ca" } }
   audit = {
     url      = "https://siem.example.com/rpa-audit"
     hmac_key = { secret_name = "rpa-queue" }

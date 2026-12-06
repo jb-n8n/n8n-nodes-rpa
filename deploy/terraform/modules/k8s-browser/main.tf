@@ -104,7 +104,12 @@ locals {
         )
       ] }
     })
-    serviceMonitor = var.control.service_monitor
+    serviceMonitor = merge(
+      { enabled = var.control.service_monitor.enabled, interval = var.control.service_monitor.interval, labels = var.control.service_monitor.labels },
+      var.control.service_monitor.ca_config_map == null ? {} : {
+        caConfigMap = { name = var.control.service_monitor.ca_config_map.name, key = var.control.service_monitor.ca_config_map.key }
+      },
+    )
     }, var.control.audit == null ? {} : {
     audit = merge(
       {
@@ -205,7 +210,12 @@ locals {
       }, var.queue.control == null ? {} : {
       control = { to = local.queue_peers.control_to }
     })
-    serviceMonitor = var.queue.service_monitor
+    serviceMonitor = merge(
+      { enabled = var.queue.service_monitor.enabled, interval = var.queue.service_monitor.interval, labels = var.queue.service_monitor.labels },
+      var.queue.service_monitor.ca_config_map == null ? {} : {
+        caConfigMap = { name = var.queue.service_monitor.ca_config_map.name, key = var.queue.service_monitor.ca_config_map.key }
+      },
+    )
     }, var.queue.audit == null ? {} : {
     audit = merge(
       {

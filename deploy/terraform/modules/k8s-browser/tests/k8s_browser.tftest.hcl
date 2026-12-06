@@ -1326,6 +1326,82 @@ run "refuses_queue_a_service_monitor_without_the_metrics_token" {
   expect_failures = [var.queue]
 }
 
+run "passes_the_service_monitor_ca_of_control_on" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      metrics_token   = { secret_name = "rpa-control-metrics" }
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" } }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+      service_monitor = { enabled = true, ca_config_map = { name = "rpa-ca" } }
+    }
+  }
+  assert {
+    condition     = yamldecode(helm_release.this.values[0]).control.serviceMonitor == { enabled = true, interval = "30s", labels = {}, caConfigMap = { name = "rpa-ca", key = "ca.crt" } }
+    error_message = "control.service_monitor.ca_config_map is the chart's control.serviceMonitor.caConfigMap, with ca.crt as the default key."
+  }
+}
+
+run "passes_the_service_monitor_ca_of_queue_on" {
+  command = plan
+  variables {
+    queue = {
+      tls_secret_name = "rpa-queue-tls"
+      database_url    = { secret_name = "rpa-queue-db-app" }
+      migrate_url     = { secret_name = "rpa-queue-db-owner" }
+      metrics_token   = { secret_name = "rpa-queue-metrics" }
+      admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" } }]
+      database_to     = [{ cidr = "10.20.1.0/24" }]
+      service_monitor = { enabled = true, ca_config_map = { name = "rpa-ca", key = "ca.pem" } }
+    }
+  }
+  assert {
+    condition     = yamldecode(helm_release.this.values[0]).queue.serviceMonitor == { enabled = true, interval = "30s", labels = {}, caConfigMap = { name = "rpa-ca", key = "ca.pem" } }
+    error_message = "queue.service_monitor.ca_config_map is the chart's queue.serviceMonitor.caConfigMap, with its key."
+  }
+}
+
+run "refuses_control_a_service_monitor_ca_without_a_configmap_name" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      metrics_token   = { secret_name = "rpa-control-metrics" }
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" } }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+      service_monitor = { enabled = true, ca_config_map = { name = "" } }
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_queue_a_service_monitor_ca_with_a_bad_key" {
+  command = plan
+  variables {
+    queue = {
+      tls_secret_name = "rpa-queue-tls"
+      database_url    = { secret_name = "rpa-queue-db-app" }
+      migrate_url     = { secret_name = "rpa-queue-db-owner" }
+      metrics_token   = { secret_name = "rpa-queue-metrics" }
+      admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" } }]
+      database_to     = [{ cidr = "10.20.1.0/24" }]
+      service_monitor = { enabled = true, ca_config_map = { name = "rpa-ca", key = "ca/crt" } }
+    }
+  }
+  expect_failures = [var.queue]
+}
+
 run "refuses_queue_with_the_database_of_control" {
   command = plan
   variables {
