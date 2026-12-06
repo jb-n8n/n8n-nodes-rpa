@@ -55,13 +55,14 @@ To keep image pulls inside your network, copy the image into your own registry, 
 
 n8n's credential and the gate share one token, 32 characters or more. The chart and the module never create it and never take it as a value, so it stays out of Helm values and Terraform state.
 
-**By hand.** The token goes from `openssl` to the Secret through a pipe, so it is in no command line and no shell history:
+**With the script.** From the repository root, `deploy/scripts/rpa-secrets.sh` makes the Secret `rpa-browser-token` with the token under `token`: 32 random bytes from `openssl rand`, as 64 hex characters, which go through a pipe into `kubectl create`. The token is in no file, no command line and no shell history, and the script never shows it. It makes the Secret only when it is missing and never replaces one that is there, so you can run it again:
 
 ```sh
 kubectl create namespace rpa-browser
-openssl rand -hex 32 | tr -d '\n' \
-  | kubectl -n rpa-browser create secret generic rpa-browser-token --from-file=token=/dev/stdin
+deploy/scripts/rpa-secrets.sh --namespace rpa-browser
 ```
+
+It ends with three lists: what it made, what it kept, and what is still needed. With RPA Control and RPA Queue in the same release, `--control` and `--queue` make their Secrets too ([RPA Control on Kubernetes](../install/rpa-control-kubernetes.md#3-the-secrets)). `--dry-run` prints the lists and makes nothing.
 
 **With External Secrets**, from a secret in AWS Secrets Manager whose value is the token:
 

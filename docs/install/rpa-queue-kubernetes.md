@@ -46,11 +46,11 @@ listener's Service) and `rpa-browser-queue-migrate` (the migration Job).
    printf 'postgres://rpa_queue_owner:%s@db.example.com:5432/rpa_queue?sslmode=verify-full\n' "$(cat owner.pw)" > owner.url
    ```
 
-3. Put them in two Secrets. Only the migration Job mounts the owner's URL.
+3. Put them in one Secret, with a key for each role. The service's pod mounts `url` alone. Only the migration Job
+   mounts `owner-url`.
 
    ```sh
-   kubectl -n rpa create secret generic rpa-queue-database --from-file=url=app.url
-   kubectl -n rpa create secret generic rpa-queue-database-owner --from-file=url=owner.url
+   kubectl -n rpa create secret generic rpa-queue-database --from-file=url=app.url --from-file=owner-url=owner.url
    ```
 
 4. Put the certificate in a Secret: the chain with the server's certificate first, and its unencrypted key.
@@ -59,7 +59,20 @@ listener's Service) and `rpa-browser-queue-migrate` (the migration Job).
    kubectl -n rpa create secret tls rpa-queue-tls --cert=chain.pem --key=key.pem
    ```
 
-5. Remove the folder: `rm -f owner.pw app.pw app.url owner.url && cd && rmdir ~/rpa-queue-secrets`.
+5. Make the values RPA Queue makes itself, unless you ran the script with `--queue` on
+   [RPA Control's page](rpa-control-kubernetes.md#3-the-secrets) already. Run it from a checkout of this repository,
+   with `kubectl` on your cluster's context and `openssl`:
+
+   ```sh
+   deploy/scripts/rpa-secrets.sh --namespace rpa --queue
+   ```
+
+   It makes the Secret `rpa-queue`, with RPA Queue's admin key under `admin-key` and its audit signing key under
+   `hmac-key`, and the browser service's token Secret `rpa-browser-token` when it is missing. Each value goes from
+   `openssl rand` through a pipe into `kubectl create`, and none is written to a file or shown. A Secret that is there
+   is kept as it is. The script ends with three lists: what it made, what it kept, and what is still needed from you,
+   with the heading that says how. `--dry-run` prints the lists and makes nothing.
+6. Remove the folder: `rm -f owner.pw app.pw app.url owner.url && cd && rmdir ~/rpa-queue-secrets`.
 
 When your database's certificate comes from a CA of its own (Amazon RDS and Cloud SQL do: with `verify-full` and
 Node.js's public authorities alone, the connection fails), add `&sslrootcert=/etc/rpa-queue/database-ca/ca.crt` to both
@@ -90,7 +103,8 @@ queue:
       name: rpa-queue-database
     migrate:
       urlSecret:
-        name: rpa-queue-database-owner
+        name: rpa-queue-database
+        key: owner-url
   networkPolicy:
     database:
       to:
@@ -126,7 +140,9 @@ queue:
 - `queue.image.tag` is not set. RPA Queue takes the browser's `image.tag`, so a new browser tag also upgrades RPA Queue.
   With `queue.enabled`, that tag must be this release or a later one: no `rpa-queue` image has an earlier tag. To keep
   an earlier browser tag, set `queue.image.tag` to this release.
-- `queue.audit`, `queue.console` and `queue.adminKey` work as the `control` keys of the same name. For events sent to
+- `queue.audit`, `queue.console` and `queue.adminKey` work as the `control` keys of the same name. The audit key and
+  the admin key are in the Secret `rpa-queue` of section 2: `queue.audit.hmacKeySecret.name: rpa-queue` and
+  `queue.adminKey.existingSecret: rpa-queue` ([below](#5-make-a-queue-key)). For events sent to
   an n8n webhook from inside the same cluster, see
   [the note on RPA Control's page](rpa-control-kubernetes.md#audit-delivery): the load balancer's allow-list must hold
   the cluster's NAT address, and `queue.networkPolicy.audit.to` must hold the load balancer's addresses.
@@ -153,7 +169,11 @@ With Terraform, set the module's `queue` input. Its output `queue_address` is th
 
 ## 5. Make a queue key
 
-Run `queue-key` in the RPA Queue pod. It makes the queues you name and prints one client key for them, once:
+There is one way to make queues: `queue-key` for the first queue and its key, then the `control` commands for every
+queue and key after it.
+
+**The first queue and its key.** Run `queue-key` in the RPA Queue pod. It makes the queue and prints one client key
+for it, once:
 
 ```sh
 kubectl -n rpa exec deploy/rpa-browser-queue -- /opt/rpa-queue/entrypoint.sh queue-key invoices --feeds browser --limit 40
@@ -170,14 +190,33 @@ kubectl -n rpa exec deploy/rpa-browser-queue -- /opt/rpa-queue/entrypoint.sh que
 - RPA Queue hands out an item only while fewer runs are in progress. The rest waits in the queue and not on an n8n
   worker.
 
-The key looks like `rpa_ck_…@rpa-browser-queue.rpa.svc.cluster.local`: the key, then `@` and RPA Queue's address. Name
-more queues with commas, for example `queue-key invoices,orders --feeds browser`. Give each team a key of its own.
-
-To change a limit later, use `control feeds set browser --limit <n>` with RPA Queue's admin key
-([RPA Queue and RPA Control](../../images/control/README.md)).
+The key looks like `rpa_ck_…@rpa-browser-queue.rpa.svc.cluster.local`: the key, then `@` and RPA Queue's address.
 
 `queue-key` needs no admin key. Whoever may `exec` into the namespace's pods may run it, so give that right
 (`pods/exec`) to administrators only.
+
+**Every queue and key after it.** These are the `control` commands
+([RPA Queue and RPA Control](../../images/control/README.md)), which need RPA Queue's admin key. Turn it on with the key
+the script made in section 2, with a time when it stops working, and run the same `helm upgrade`:
+
+```yaml
+queue:
+  adminKey:
+    existingSecret: rpa-queue
+    expires: "2027-01-31T18:00:00Z"
+```
+
+Then make a queue, and a client key that names every queue a team works:
+
+```sh
+kubectl -n rpa exec deploy/rpa-browser-queue -- /opt/rpa-queue/entrypoint.sh control queue create orders --feeds browser
+kubectl -n rpa exec deploy/rpa-browser-queue -- /opt/rpa-queue/entrypoint.sh control key create --queues invoices,orders
+```
+
+`control queue create` makes a queue without a key, with the same `--feeds` and `--limit` as `queue-key`.
+`control key create --queues` prints a client key once, for the queues it names, which may feed different things.
+Give each team a key of its own. To change a limit later, use `control feeds set browser --limit <n>`.
+After its time the admin key stops working: set a later `expires` and upgrade when you need it again.
 
 ## 6. Connect n8n
 
@@ -194,6 +233,25 @@ If n8n has an instance policy with `services.queue` or `services.control`, add R
 before you connect n8n: with `services.control` alone, every RPA Queue credential is refused, even at an address that
 list holds ([RPA Queue addresses](../reference/instance-policy.md#rpa-queue-addresses)). Build the workflows that add and work the items as
 [Many items and long work](../guides/long-work.md#work-queues) says.
+
+### Mail the items in review
+
+An item whose bot failed after a write may have gone out, or whose lock ran out, waits in review for a person. The
+shipped workflow **RPA: Operations** mails each one once, with how to decide it
+([RPA: Operations](../reference/templates.md#rpa-operations)). Its **List review items** node reads them with an
+**RPA Queue** credential, and it sees only the queues that credential's client key names. Without that credential the
+review mail is off.
+
+1. Give it a key that names every queue to watch: the key of section 5 when it names them all, or a new one,
+   `control key create --queues invoices,orders` (section 5). Save it as an RPA Queue credential, as above.
+2. Run `npx n8n-nodes-rpa setup --alerts <address>`, with `--url` and the API key as for the rest of setup
+   ([The setup command](../reference/operator.md#the-setup-command)). It sets the address on **Send alert**, puts your
+   project's RPA Queue credential on **List review items** when the project has exactly one, and publishes the
+   workflow. When it says `List review items has no RPA Queue credential`, pick the credential on that node in n8n.
+   By hand: on **List review items**, pick the credential, then publish the workflow.
+3. Check it: open **RPA: Operations** in n8n, open **List review items** and click **Execute step**. It ends without
+   an error, with one item for each item in review, or with no item when none is. An error names the cause
+   ([List Review Items](../reference/errors.md#list-review-items)).
 
 ## 7. Upgrade
 

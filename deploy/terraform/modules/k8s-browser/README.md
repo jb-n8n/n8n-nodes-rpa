@@ -101,7 +101,7 @@ enters Terraform state:
     tls_mode                    = "pod"
     tls_secret_name             = "rpa-control-tls"
     database_url                = { secret_name = "rpa-control-database" }
-    migrate_url                 = { secret_name = "rpa-control-database-owner" }
+    migrate_url                 = { secret_name = "rpa-control-database", key = "owner-url" }
     service_type                = "LoadBalancer"
     load_balancer_source_ranges = ["192.0.2.0/24"]
     database_to                 = [{ cidr = "10.0.20.0/24" }]
@@ -117,13 +117,14 @@ proxies TCP and the pod sees the load balancer's own addresses.
 Audit delivery to your SIEM is `control.audit`: the collector's `https://` address, the Secret with the HMAC key that
 signs every delivery, and where the collector is (the NetworkPolicy's egress, on the address's port). A collector that
 wants a token takes its whole `Authorization` value (`Bearer <token>`, with the scheme it names) from `authorization`,
-a Secret and key mounted as a file like the HMAC key (it may be another key of the same Secret):
+a Secret and key mounted as a file like the HMAC key. `deploy/scripts/rpa-secrets.sh` makes the HMAC key and the
+admin key, in the Secret `rpa-control` (the keys `hmac-key` and `admin-key`):
 
 ```hcl
     audit = {
       url           = "https://siem.example.com/rpa-audit"
-      hmac_key      = { secret_name = "rpa-control-audit" }
-      authorization = { secret_name = "rpa-control-audit", key = "authorization" }
+      hmac_key      = { secret_name = "rpa-control" }
+      authorization = { secret_name = "rpa-control-audit-authorization" }
       to            = [{ cidr = "192.0.2.10/32" }]
     }
 ```
@@ -160,7 +161,7 @@ or ConfigMap and its key, never given:
   queue = {
     tls_secret_name = "rpa-queue-tls"
     database_url    = { secret_name = "rpa-queue-database" }
-    migrate_url     = { secret_name = "rpa-queue-database-owner" }
+    migrate_url     = { secret_name = "rpa-queue-database", key = "owner-url" }
     database_to     = [{ cidr = "10.0.21.0/24" }]
   }
 ```

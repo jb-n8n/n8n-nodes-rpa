@@ -177,7 +177,8 @@ jobs:
         run: node .github/scripts/ci-result.mjs packages engine:engine acceptance:acceptance
 
   # make -C deploy check: terraform fmt/init/validate/test for every module and example, tflint, the Helm chart's render
-  # checks and promtool on deploy/monitoring's alert rules (both in the 1.16.7 leg only); tflint is required here (REQUIRE_TFLINT=1), unlike locally. Two Terraform versions:
+  # checks, promtool on deploy/monitoring's alert rules and the secrets script's test, against a stand-in kubectl with the
+  # runner's sh, awk and openssl (all three in the 1.16.7 leg only); tflint is required here (REQUIRE_TFLINT=1), unlike locally. Two Terraform versions:
   # - 1.11.4, the floor every root declares (>= 1.11), over every root (the default set, so a new root can't skip the floor). The managed example composes
   #   n8n-io/terraform-aws-n8n at its pinned release 0.5.0, which still accepts 1.11. Its main branch requires >= 1.13
   #   and documents that `terraform test` on 1.11/1.12 can leak provider processes; the managed example's plan-only test
@@ -196,8 +197,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The Helm chart's render checks and the alert rules (the Makefile's helm and monitoring targets) do not use
-          # Terraform: one leg runs them.
+          # The Helm chart's render checks, the alert rules and the secrets script's test (the Makefile's helm, monitoring
+          # and scripts targets) do not use Terraform: one leg runs them.
           - terraform: 1.11.4
             terraform_sha256: 1ce994251c00281d6845f0f268637ba50c0005657eb3cf096b92f753b42ef4dc
             make_targets: fmt terraform tflint

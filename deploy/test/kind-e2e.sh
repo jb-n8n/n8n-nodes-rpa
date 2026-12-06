@@ -19,13 +19,14 @@
 #    gate refuses new sessions (503 draining) and the held session still works; after the session closes the pod is gone
 #    within 15 s.
 # 7. RPA Control: builds images/control and loads it; makes a test CA with certificates for RPA Control's Service and an
-#    audit receiver, and the database password, the admin key, the audit HMAC key and the collector's token from random
-#    values, each a file (0600) that becomes a Secret, never printed; starts a Postgres and the HTTPS audit receiver
-#    (deploy/test/audit-receiver.mjs, which checks every delivery's X-RPA-Signature as docs/reference/audit-events.md
-#    says, and its Authorization header) in the cluster.
+#    audit receiver, and the database password and the collector's token from random values, each a file (0600) that
+#    becomes a Secret, never printed; deploy/scripts/rpa-secrets.sh makes rpa-control and rpa-queue (the admin keys and
+#    the audit HMAC keys) as an install does, and keeps the test's own token Secret; starts a Postgres and the HTTPS
+#    audit receiver (deploy/test/audit-receiver.mjs, which checks every delivery's X-RPA-Signature as
+#    docs/reference/audit-events.md says, and its Authorization header) in the cluster.
 # 8. helm upgrade of the same release with control.enabled (an existing release upgrades in place): the migration Job,
-#    RPA Control ready, with control.audit set to the receiver (its CA from a ConfigMap, the key and the Authorization
-#    value from a Secret).
+#    RPA Control ready, with its admin key and audit HMAC key from rpa-control and control.audit set to the receiver
+#    (its CA from a ConfigMap, the Authorization value from a Secret of its own).
 # 9. An admin call in the pod makes an enrollment token; the repository's fake machine (deploy/test/fake-machine.mjs), in
 #    a pod, enrolls through the Service at its one address and connects: `control machines` lists it online. The
 #    receiver must have verified the machine.enroll and key.use events, `control audit` must come to a backlog of 0, and
@@ -34,8 +35,8 @@
 #    health check), the fake machine connects again and is online, and in the cluster a client offering the hybrid
 #    X25519MLKEM768 is accepted while one offering X25519 alone is refused in the handshake.
 # 11. RPA Queue: builds images/control with --target queue and loads it; a second Postgres (RPA Queue's own database)
-#    and a certificate for its Service from the test CA; helm upgrade with queue.enabled (two replicas) and
-#    networkPolicy.enabled for the whole release. Its migration Job ends, both pods are ready and exactly one leads,
+#    and a certificate for its Service from the test CA; helm upgrade with queue.enabled (two replicas, its admin key
+#    from rpa-queue) and networkPolicy.enabled for the whole release. Its migration Job ends, both pods are ready and exactly one leads,
 #    RPA Control is ready again and the fake machine online. `queue-key` prints a key bound to RPA Queue's address. A pod
 #    with n8n's labels (deploy/test/queue-client.mjs) adds an item, claims it and completes it over TLS with the test CA,
 #    and RPA Queue answers /v1/connect and /v1/machines with 404. Then n8n's own queue client (the node package's
@@ -367,28 +368,40 @@ leaf() { # leaf <file name> <host>: a server certificate for the host, from the 
 }
 leaf control "$CONTROL_HOST"
 leaf receiver "$RECEIVER_HOST"
-# The secrets: random values into 0600 files, each file into a Secret. None is printed or on a command line of its own
-# (printf is the shell's builtin).
+# The test's own secrets: random values into 0600 files, each file into a Secret. None is printed or on a command line
+# of its own (printf is the shell's builtin).
 (
   umask 077
   openssl rand -hex 32 | tr -d '\n' >"$WORK/db-password"
-  openssl rand -hex 32 | tr -d '\n' >"$WORK/audit-hmac-key"
   openssl rand -hex 32 | tr -d '\n' >"$WORK/audit-token"
   printf 'Bearer %s' "$(cat "$WORK/audit-token")" >"$WORK/audit-authorization"
-  printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$WORK/admin-key"
   printf 'postgres://rpa_control:%s@control-db:5432/rpa_control' "$(cat "$WORK/db-password")" >"$WORK/db-url"
 )
-for f in db-password audit-hmac-key audit-token audit-authorization admin-key db-url; do [ -s "$WORK/$f" ] || fail "no $f was made"; done
-# On Actions, the runner hides each value should anything print it after all.
-if [ -n "${GITHUB_ACTIONS:-}" ]; then
-  for f in db-password audit-hmac-key audit-token admin-key; do printf '::add-mask::%s\n' "$(cat "$WORK/$f")"; done
-fi
+for f in db-password audit-token audit-authorization db-url; do [ -s "$WORK/$f" ] || fail "no $f was made"; done
 k create secret generic control-db --from-file=password="$WORK/db-password" >/dev/null
 k create secret generic rpa-control-database --from-file=url="$WORK/db-url" >/dev/null
-k create secret generic rpa-control-admin --from-file=admin-key="$WORK/admin-key" >/dev/null
-k create secret generic rpa-control-audit --from-file=hmac-key="$WORK/audit-hmac-key" \
-  --from-file=authorization="$WORK/audit-authorization" >/dev/null
+k create secret generic rpa-control-audit-authorization --from-file=authorization="$WORK/audit-authorization" >/dev/null
 k create secret tls rpa-control-tls --cert="$CA/control.pem" --key="$CA/control.key" >/dev/null
+# The values RPA generates, made as an install makes them: rpa-secrets.sh pipes each from openssl into its Secret and
+# prints none. The token Secret is the test's own (step 3: its client must present the token), so the script keeps it.
+sh "$ROOT/deploy/scripts/rpa-secrets.sh" --namespace "$NAMESPACE" --control --queue >"$WORK/rpa-secrets.out" 2>&1 \
+  || { cat "$WORK/rpa-secrets.out" >&2; fail "deploy/scripts/rpa-secrets.sh failed"; }
+grep -qx 'made: rpa-control rpa-queue' "$WORK/rpa-secrets.out" && grep -qx 'kept: rpa-browser-token' "$WORK/rpa-secrets.out" \
+  || { cat "$WORK/rpa-secrets.out" >&2; fail "rpa-secrets.sh did not make rpa-control and rpa-queue and keep the token Secret"; }
+# The log check below needs the audit HMAC key, and the runner masks each value: read back from the Secrets into 0600
+# files, never printed.
+secret_value() { k get secret "$1" -o "go-template={{index .data \"$2\"}}" | base64 -d; }
+(
+  umask 077
+  secret_value rpa-control hmac-key >"$WORK/audit-hmac-key"
+  secret_value rpa-control admin-key >"$WORK/admin-key"
+  secret_value rpa-queue admin-key >"$WORK/queue-admin-key"
+) || fail "could not read back the values rpa-secrets.sh made"
+for f in audit-hmac-key admin-key queue-admin-key; do [ -s "$WORK/$f" ] || fail "rpa-secrets.sh made no $f"; done
+# On Actions, the runner hides each value should anything print it after all.
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+  for f in db-password audit-hmac-key audit-token admin-key queue-admin-key; do printf '::add-mask::%s\n' "$(cat "$WORK/$f")"; done
+fi
 k create secret tls audit-receiver-tls --cert="$CA/receiver.pem" --key="$CA/receiver.key" >/dev/null
 k create configmap e2e-ca --from-file=ca.crt="$CA/ca.pem" >/dev/null
 # The receiver and the fake machine with the protocol modules, run by the RPA Control image's Node. Every module of the
@@ -471,7 +484,11 @@ spec:
   volumes:
     - { name: code, configMap: { name: e2e-code, items: [{ key: receiver.mjs, path: receiver.mjs }] } }
     - { name: tls, secret: { secretName: audit-receiver-tls } }
-    - { name: hmac, secret: { secretName: rpa-control-audit } }
+    - name: hmac
+      projected:
+        sources:
+          - secret: { name: rpa-control, items: [{ key: hmac-key, path: hmac-key }] }
+          - secret: { name: rpa-control-audit-authorization, items: [{ key: authorization, path: authorization }] }
 ---
 apiVersion: v1
 kind: Service
@@ -505,14 +522,14 @@ control:
       urlSecret:
         name: rpa-control-database
   adminKey:
-    existingSecret: rpa-control-admin
+    existingSecret: rpa-control
     expires: "$EXPIRES"
   audit:
     url: "https://$RECEIVER_HOST:8443/rpa-audit"
     hmacKeySecret:
-      name: rpa-control-audit
+      name: rpa-control
     authorizationSecret:
-      name: rpa-control-audit
+      name: rpa-control-audit-authorization
     caConfigMap:
       name: e2e-ca
   resources:
@@ -771,6 +788,9 @@ queue:
     migrate:
       urlSecret:
         name: rpa-queue-database
+  adminKey:
+    existingSecret: rpa-queue
+    expires: "$EXPIRES"
   networkPolicy:
     database:
       to:
