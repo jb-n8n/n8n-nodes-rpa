@@ -136,11 +136,15 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   a pool of Windows machines follows demand by powering machines on and off, with a drain before each stop. It says
   what to do when n8n scales and the browser service or the Windows machines do not: the two queues and what each
   holds, three steps, and what happens without a work queue.
-- A load test of n8n in queue mode with the browser service at a fixed size (the workflow `scaling-load`, repository
-  only, on demand and on a push to a branch `load/scaling**`): a burst of 60 bot jobs for 4 sessions, started directly
-  and through a work queue, with n8n at a fixed size and with workers added while its queue grows. Started directly, 3
-  of 60 jobs failed `busy` with 2 workers and 10 with 6. Through a work queue with the limit at the sessions, all 60
-  were done and no run waited. The numbers are on the
+- A load test of n8n in queue mode with the browser service, and with a pool of Windows machines, at a fixed size (the
+  workflow `scaling-load`, repository only, on demand and on a push to a branch `load/scaling**`): a burst of 60 bot
+  jobs for 4 sessions, and the same burst for 2 simulated machines, started directly and through a work queue, with
+  n8n at a fixed size and with workers added while its queue grows. Started directly, 3 of 60 jobs failed `busy` with
+  2 workers and 10 with 6. Through a work queue with the limit at the sessions, all 60 were done and no run waited. On
+  the pool, RPA Control gives a free machine to the run that waited longest: started directly, none of 60 jobs failed
+  `busy` with 2 workers and 30 did with 6. Through a work queue with the limit at the machines all 60 were done. With
+  both machines off for the first minute, a queue that follows the pool handed out nothing and spent no attempt and no
+  deferral. Following a pool cost about 8% of the time with bots of 10 seconds. The numbers are on the
   [Capacity](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/capacity.md#n8n-in-queue-mode-with-bots-at-a-fixed-size)
   page, and the Scaling guide has a short table of them. The guide and the operator page now also say that the wait
   for a free browser session has no order, that a run refused `busy` can look like a success in n8n when the node's
