@@ -487,8 +487,10 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
   (`control.tls.mode: pod`), or ended at your ingress (`proxy`).
 - **What clients do.** The replica that does not lead answers `503` with `Retry-After: 1` and the error `not_leader`.
   Every client sends such a request again on a new connection: a run's channel open, a machine's data channel open or
-  resume and its enrollment after 250 ms, within the time the request already has, and the machine's own connection
-  after a short backoff of 0.5 s to 5 s ([Reconnecting](../reference/rpa-control-protocol.md#errors)). That is why the balancer
+  resume and its enrollment, and n8n's HTTP requests (List Machines, the credential test, the audit events) after
+  250 ms, within the time the request already has, and the machine's own connection after a short backoff of 0.5 s to
+  5 s ([Reconnecting](../reference/rpa-control-protocol.md#errors)). About half of the first tries reach that replica,
+  at any time and not only during a takeover, and are sent again within a fraction of a second. That is why the balancer
   must spread new connections over both replicas, round robin or at random and never by least connections, and must
   not keep a client on one replica. There is nothing to set on either side.
 - **How long a failover takes.** By the lease's constants (`LEASE` in `images/control/src/leader.mjs`): the leader

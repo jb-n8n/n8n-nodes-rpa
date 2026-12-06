@@ -733,9 +733,10 @@ vanished). `src/leader.mjs` has the details.
   listener the one that does not lead answers every other request and WebSocket upgrade (machine leg, worker leg, data
   channels, enrollment, the machine list) with `503`, `Retry-After: 1` and the error `not_leader`; a replica that loses
   the lease while it handles a request answers the same, possibly after it read the request, and has spent and kept
-  nothing. Machines and n8n's
-  workers back off and retry, so a load balancer or a Kubernetes Service in front of both replicas brings them to the
-  leader.
+  nothing. Machines and n8n
+  ask again on a new connection (n8n within a fraction of a second, a machine's own connection within seconds), so a
+  load balancer or a Kubernetes Service in front of both replicas brings them to the leader, though about half of the
+  first tries reach the replica that does not lead.
 - **The admin listener on either replica.** The replica that does not lead passes every admin request but `/healthz`
   and `/metrics` on to the leader and returns its answer, so the admin API, the console and the `control` commands work
   on either replica. The leader writes where its admin listener is (its address on the network, as its database

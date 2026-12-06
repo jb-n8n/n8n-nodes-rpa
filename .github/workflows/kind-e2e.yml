@@ -5,9 +5,10 @@
 # Service, an admin call answers, and an HTTPS receiver in the cluster verifies the signed audit events (the job fails
 # unless the enrollment's arrives and verifies); then the chart's queue: section beside it (RPA Queue built from
 # images/control with --target queue, on a second Postgres, behind the NetworkPolicies): its migration Job, one leader of
-# two pods, queue-key, and a pod with n8n's labels that adds, claims and completes an item. One job: the RPA Control and
-# RPA Queue parts add a few minutes each to a short run. Runs on
-# pull requests that touch either image, deploy/ or this file, nightly on main, and on demand. Uses no repository
+# two pods, queue-key, a pod with n8n's labels that adds, claims and completes an item, and n8n's own queue client (the
+# node package's code, compiled) running a few hundred of those against both pods, about half of whose first tries reach
+# the one that does not lead. One job: the RPA Control and RPA Queue parts add a few minutes each to a short run. Runs
+# on pull requests that touch either image, deploy/, n8n's queue client or this file, nightly on main, and on demand. Uses no repository
 # secrets: every key, password and certificate is made at run time and never printed.
 # Actions are pinned by full commit SHA (the same ones as ci.yml); downloaded tools by version and SHA-256 (the
 # linux_amd64 entries of each release's published checksum). kind's node image is pinned by digest in the script.
@@ -25,6 +26,10 @@ on:
       - "!deploy/**/*.md"
       - ".github/workflows/kind-e2e.yml"
       - "packages/engine/package.json"
+      # n8n's queue client, which the test compiles and runs against RPA Queue's two pods.
+      - "packages/n8n-nodes-rpa/nodes/Playwright/config.ts"
+      - "packages/n8n-nodes-rpa/nodes/Playwright/control.ts"
+      - "packages/n8n-nodes-rpa/nodes/Playwright/queue-client.ts"
       - "pnpm-lock.yaml"
   schedule:
     - cron: "23 3 * * *"
@@ -55,7 +60,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The test's client connects with the engine's playwright-core (no browser download: Chromium runs in the image).
+      # The test's client connects with the engine's playwright-core (no browser download: Chromium runs in the image),
+      # and the node package's TypeScript compiles n8n's queue client.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual, X509Certificate } from 'node:crypto';
 import { request } from 'node:https';
 import { checkServerIdentity, type PeerCertificate } from 'node:tls';
 import { inspect } from 'node:util';
+import { loadControlProtocol, notLeaderDelayMs } from '../control.js';
 
 /**
  * The delivery of the node's audit events from this n8n process, by one of two routes the instance policy chooses (one
@@ -19,10 +20,12 @@ import { inspect } from 'node:util';
  * minBackoffMs to maxBackoffMs; on the direct route for retryMs from the moment an event was made, then the event is
  * dropped. Through RPA Control an event waits until it is stored (RPA Control answers, or answers again after a
  * restart, an outage or a 429 for too many events waiting there), but a request RPA Control refuses as malformed or too
- * large (400, 413) is split, down to one event, and that one event is dropped. At most maxWaiting events wait (the
- * oldest are dropped first). Every drop is counted, and the count rides on the next event that is sent (`dropped`), so
- * the receiver sees how many are missing where its `seq` numbers have a gap. Events that wait when the process stops
- * are lost on either route: only audit.required (event.ts) makes an action wait for its event.
+ * large (400, 413) is split, down to one event, and that one event is dropped. A 503 from RPA Control is its replica
+ * that does not lead (not_leader, the only 503 of its protocol): asked again on a new connection by the protocol's rule
+ * for not_leader (control.ts notLeaderDelayMs), soon, and without lengthening the backoff. At most maxWaiting events
+ * wait (the oldest are dropped first). Every drop is counted, and the count rides on the next event that is sent
+ * (`dropped`), so the receiver sees how many are missing where its `seq` numbers have a gap. Events that wait when the
+ * process stops are lost on either route: only audit.required (event.ts) makes an action wait for its event.
  *
  * What this never does: follow a redirect (a 3xx is a failed attempt), wait more than requestTimeoutMs for an answer,
  * read the answer's body, send anything but https://, or put the key, the address's path or an answer into a log, an
@@ -90,9 +93,13 @@ export function verifySignature(key: string, body: Buffer, header: unknown): boo
   return timingSafeEqual(createHmac('sha256', key).update(body).digest(), Buffer.from(m[1], 'hex'));
 }
 
-/** Why a request was not accepted: a status, or a code. Never a message, an answer or the address. */
+/**
+ * Why a request was not accepted: a status (with its Retry-After as sent), or a code. Never a message, an answer or the
+ * address.
+ */
 export interface PostFailure {
   status?: number;
+  retryAfter?: string;
   code?: string;
 }
 
@@ -163,8 +170,9 @@ export function postBatch(target: AuditTarget, body: Buffer, opts: { timeoutMs?:
       // The answer's body is never read: the status is the answer.
       res.on('error', () => undefined);
       res.destroy();
+      const retryAfter = res.headers['retry-after'];
       if (status >= 200 && status < 300) resolve();
-      else fail({ status });
+      else fail({ status, ...(typeof retryAfter === 'string' ? { retryAfter } : {}) });
     });
     req.on('error', (error: NodeJS.ErrnoException) => {
       clearTimeout(timer);
@@ -191,6 +199,8 @@ export interface DirectRouteOptions {
   minBackoffMs?: number;
   maxBackoffMs?: number;
   requestTimeoutMs?: number;
+  /** A number in [0, 1): the random part of a wait after a 503 from RPA Control. Default Math.random. */
+  random?: () => number;
 }
 
 const sameTarget = (a: AuditTarget, b: AuditTarget) => a === b || (a.url === b.url && a.key === b.key && a.via === b.via && a.pins.join() === b.pins.join());
@@ -204,6 +214,8 @@ export class DirectRoute {
   /** Drops not yet reported to the receiver: added to the next event that is sent. */
   private pendingDropped = 0;
   private attempts = 0;
+  /** 503 answers from RPA Control in a row (its replica that does not lead): they do not count in attempts. */
+  private notLeader = 0;
   /** An event that is waited for arrived while a request was in flight: the next attempt is at once. */
   private urgent = false;
   private timer: NodeJS.Timeout | undefined;
@@ -220,6 +232,7 @@ export class DirectRoute {
       minBackoffMs: options.minBackoffMs ?? DIRECT_DELIVERY.minBackoffMs,
       maxBackoffMs: options.maxBackoffMs ?? DIRECT_DELIVERY.maxBackoffMs,
       requestTimeoutMs: options.requestTimeoutMs ?? DIRECT_DELIVERY.requestTimeoutMs,
+      random: options.random ?? Math.random,
       ...(options.ca !== undefined ? { ca: options.ca } : {}),
     };
   }
@@ -333,6 +346,7 @@ export class DirectRoute {
       () => {
         this.sending = undefined;
         this.attempts = 0;
+        this.notLeader = 0;
         this.urgent = false;
         this.stats.delivered += batch.length;
         for (const e of batch) e.settle(true);
@@ -363,8 +377,25 @@ export class DirectRoute {
           this.schedule(0);
           return;
         }
-        this.attempts++;
         this.stats.failures++;
+        if (target.via === 'control' && failure?.status === 503) {
+          // RPA Control's replica that does not lead: with two behind a Service, the next new connection most likely
+          // reaches the leader. postBatch reads no body and closes every connection, so the next try is a new one.
+          const row = this.notLeader++;
+          const urgent = this.urgent;
+          this.urgent = false;
+          void loadControlProtocol()
+            .then((protocol) => {
+              const asked = failure.retryAfter === undefined ? null : protocol.retryAfterSeconds([failure.retryAfter]);
+              return notLeaderDelayMs(protocol, row, { ...(asked === null ? {} : { retryAfterSeconds: asked }), random: this.o.random() });
+            })
+            // Without the protocol module (it did not load): the first wait of the backoff.
+            .catch(() => this.o.minBackoffMs)
+            .then((wait) => this.schedule(urgent ? 0 : wait));
+          return;
+        }
+        this.notLeader = 0;
+        this.attempts++;
         const backoff = Math.min(this.o.maxBackoffMs, this.o.minBackoffMs * 2 ** Math.min(this.attempts - 1, 20));
         this.schedule(this.urgent ? 0 : backoff);
         this.urgent = false;

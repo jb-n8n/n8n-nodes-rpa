@@ -38,7 +38,10 @@
 #    networkPolicy.enabled for the whole release. Its migration Job ends, both pods are ready and exactly one leads,
 #    RPA Control is ready again and the fake machine online. `queue-key` prints a key bound to RPA Queue's address. A pod
 #    with n8n's labels (deploy/test/queue-client.mjs) adds an item, claims it and completes it over TLS with the test CA,
-#    and RPA Queue answers /v1/connect and /v1/machines with 404. When the cluster's CNI enforces NetworkPolicy (a pod
+#    and RPA Queue answers /v1/connect and /v1/machines with 404. Then n8n's own queue client (the node package's
+#    control.ts and queue-client.ts, compiled; deploy/test/queue-standby.mjs) runs a few hundred adds, claims and
+#    completes against the two pods, with no takeover, while about half of its first tries reach the one that does not
+#    lead: none may fail, and an add may not slow down for it. When the cluster's CNI enforces NetworkPolicy (a pod
 #    without n8n's labels cannot reach the browser service), that pod cannot reach RPA Queue either, nor can the RPA
 #    Control pod.
 #
@@ -821,7 +824,8 @@ k create secret generic e2e-queue-key --from-file=key="$WORK/queue-key" >/dev/nu
 say "PASS queue-key printed a client key bound to https://$QUEUE_HOST"
 
 # The client pods, by the RPA Control image's Node: e2e-n8n with n8n's labels, e2e-other without them.
-client_pod() { # client_pod <name> <labels> <mode> <more env entries>
+client_pod() { # client_pod <name> <labels> <mode> <more env entries> [<configmap> <script>]
+  local code="${5:-e2e-queue-code}" script="${6:-queue-client.mjs}"
   cat <<EOF
 apiVersion: v1
 kind: Pod
@@ -836,7 +840,7 @@ spec:
     - name: client
       image: $CONTROL_IMAGE
       imagePullPolicy: Never
-      command: [node, /e2e/queue-client.mjs]
+      command: [node, /e2e/$script]
       env:
         - { name: RPA_E2E_MODE, value: "$3" }
 $4
@@ -846,7 +850,7 @@ $4
         - { name: key, mountPath: /run/key, readOnly: true }
         - { name: ca, mountPath: /run/ca, readOnly: true }
   volumes:
-    - { name: code, configMap: { name: e2e-queue-code } }
+    - { name: code, configMap: { name: $code } }
     - { name: key, secret: { secretName: e2e-queue-key } }
     - { name: ca, configMap: { name: e2e-ca } }
 EOF
@@ -868,6 +872,39 @@ for step in add claim complete 'absent /v1/connect' 'absent /v1/machines'; do
 done
 say "PASS a pod with n8n's labels added, claimed and completed an item over TLS with the test CA ($(since "$T") s)"
 say "PASS RPA Queue answers /v1/connect and /v1/machines as paths that do not exist (404 not_found)"
+
+# n8n's own queue client against the two pods, with no takeover (deploy/test/queue-standby.mjs): the node package's
+# control.ts and queue-client.ts compiled as the package builds them (CommonJS, its TypeScript from pnpm install), with
+# RPA Queue's protocol module beside them as the package ships it. About half of its first tries reach the pod that
+# does not lead; none may fail, and an add may not slow down for it.
+T="$EPOCHREALTIME"
+NODE_PKG="$ROOT/packages/n8n-nodes-rpa"
+[ -x "$NODE_PKG/node_modules/.bin/tsc" ] || fail "no TypeScript in packages/n8n-nodes-rpa: run pnpm install first"
+mkdir -p "$WORK/n8n-client"
+(cd "$NODE_PKG" && ./node_modules/.bin/tsc --noCheck --module nodenext --moduleResolution nodenext --target es2023 \
+  --skipLibCheck --removeComments --rootDir nodes/Playwright --outDir "$WORK/n8n-client" nodes/Playwright/queue-client.ts) \
+  >"$WORK/n8n-client.log" 2>&1 || { cat "$WORK/n8n-client.log" >&2; fail "compiling the node's queue client failed"; }
+client_files=()
+for f in queue-client.js control.js config.js; do
+  [ -s "$WORK/n8n-client/$f" ] || fail "the compiled queue client has no $f"
+  client_files+=("--from-file=$f=$WORK/n8n-client/$f")
+done
+for f in messages.mjs limits.mjs errors.mjs resumable.mjs; do client_files+=("--from-file=$f=$ROOT/images/control/protocol/$f"); done
+k create configmap e2e-n8n-client "${client_files[@]}" --from-file=queue-standby.mjs="$ROOT/deploy/test/queue-standby.mjs" >/dev/null
+client_pod e2e-n8n-standby '{ app: e2e-n8n }' standby "$(printf '%s\n' \
+  "        - { name: RPA_E2E_QUEUE_URL, value: \"https://$QUEUE_HOST\" }" \
+  "        - { name: RPA_E2E_QUEUE, value: e2e }" \
+  "        - { name: RPA_E2E_KEY_FILE, value: /run/key/key }" \
+  "        - { name: RPA_E2E_CA_FILE, value: /run/ca/ca.crt }")" e2e-n8n-client queue-standby.mjs | k apply -f - >/dev/null
+within 420 finished e2e-n8n-standby || fail "n8n's queue client against two replicas did not finish within 420 s"
+k logs pod/e2e-n8n-standby >"$WORK/e2e-n8n-standby.log" 2>&1
+sed 's/^/  /' "$WORK/e2e-n8n-standby.log"
+[ "$(k get pod e2e-n8n-standby -o jsonpath='{.status.phase}')" = Succeeded ] \
+  || fail "n8n's queue client against two replicas failed: $(grep -v '^ok ' "$WORK/e2e-n8n-standby.log" | head -n 3)"
+for step in spread rounds 'add time'; do
+  grep -q "^ok $step" "$WORK/e2e-n8n-standby.log" || fail "n8n's queue client against two replicas did not report ok $step"
+done
+say "PASS n8n's own queue client against two RPA Queue replicas: no add, claim or complete failed while about half of the first tries reached the one that does not lead ($(since "$T") s)"
 
 # Who else reaches RPA Queue. Whether kind's CNI enforces NetworkPolicy depends on its version: a pod without n8n's
 # labels that cannot reach the browser service (whose policy admits n8n's pods only) shows that it does, and that pod

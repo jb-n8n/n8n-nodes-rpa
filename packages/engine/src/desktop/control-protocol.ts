@@ -53,7 +53,7 @@ export const CONTROL_LIMITS = Object.freeze({
   welcomeTimeoutMs: 30_000,
   /** A machine's time to open the data channel after an `open`. */
   openTimeoutMs: 10_000,
-  /** A one-shot request (a machine's data channel open, an enrollment) or a worker's connect answered 503 `not_leader` is sent again this long after, within its time. */
+  /** A one-shot request (a machine's data channel open, an enrollment), a worker's connect or one of n8n's HTTP requests answered 503 `not_leader` is sent again this long after, within its time. */
   notLeaderRetryMs: 250,
   /** A machine leg refused or closed with not_leader waits by the leader backoff for this long from the first of a row. */
   leaderSearchMs: 60_000,
