@@ -56,6 +56,13 @@ run "plans_with_n8n_module_checks_passing" {
     )
     error_message = "The browser's metrics token is in a Secret of its own, written write-only, never the gate token's Secret."
   }
+  assert {
+    condition = (
+      local.prometheus_ca.name == "rpa-ca" &&
+      length(regexall("service_monitor = \\{ enabled = true, labels = local.prometheus_monitor_labels, ca_config_map = local.prometheus_ca \\}", file("${path.module}/main.tf"))) == 2
+    )
+    error_message = "Both ServiceMonitors trust the CA in the ConfigMap rpa-ca that the README has the operator make, and name no TLS Secret."
+  }
 }
 
 run "refuses_a_secret_in_n8n_extra_env" {

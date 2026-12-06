@@ -232,6 +232,9 @@ locals {
   prometheus_server         = "http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090"
   prometheus_peer           = { namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }, pod_selector = { "app.kubernetes.io/name" = "prometheus" } }
   prometheus_monitor_labels = { release = "kube-prometheus-stack" }
+  # The ConfigMap rpa-ca (key ca.crt) that you make from the public certificate of the CA that issued rpa-control-tls and
+  # rpa-queue-tls (README, Apply order, step 5). The monitors scrape over HTTPS and trust it. Never the TLS Secrets.
+  prometheus_ca = { name = "rpa-ca" }
 }
 
 # ── RPA Queue and RPA Control: where their database and the audit collector are ──
@@ -320,7 +323,7 @@ module "browser" {
     service_from                = concat([for c in local.machine_cidrs : { cidr = c }], local.n8n_main_peer)
 
     admin_from      = [local.prometheus_peer]
-    service_monitor = { enabled = true, labels = local.prometheus_monitor_labels }
+    service_monitor = { enabled = true, labels = local.prometheus_monitor_labels, ca_config_map = local.prometheus_ca }
 
     audit = {
       url      = var.audit_url
@@ -349,7 +352,7 @@ module "browser" {
     service_from = local.n8n_main_peer
 
     admin_from      = [local.prometheus_peer]
-    service_monitor = { enabled = true, labels = local.prometheus_monitor_labels }
+    service_monitor = { enabled = true, labels = local.prometheus_monitor_labels, ca_config_map = local.prometheus_ca }
 
     audit = {
       url      = var.audit_url
