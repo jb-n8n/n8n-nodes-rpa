@@ -35,7 +35,7 @@
 // names another), and each credential's and workflow's project with its role. Only what this run's project owns is
 // reused; a credential merely shared into it is not.
 //
-// The RPA Step Signing and the RPA Browser are found by their type, whatever their name (0.1.0's guides had n8n name them
+// The RPA Step Signing and the RPA Browser are found by their type, whatever their name (n8n names one made by hand
 // "RPA Step Signing account"): the project's only one is reused; of several, the one --signing-key names or the person
 // picks at a terminal, never a guess (ownership.mts byType). Other credentials are found by this command's names.
 //
@@ -46,8 +46,7 @@
 // approved again, unless RPA Step Verification still holds the old key pair's public key; before the new key is
 // written, the Run Steps nodes that hold the old one get RPA Step Verification (replace-key.mts). That flag is for a lost
 // key, or a shared key of release 0.2, which no longer signs: a key pair is rotated with the keys commands.
-// n8n's API never returns a secret, so a second run cannot show a password made earlier. One exception is a name: a form still named as up to 0.2.0 (template.mts renamedForm) is found as its own and gets this version's
-// name, and the run says so in one line.
+// n8n's API never returns a secret, so a second run cannot show a password made earlier.
 import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';

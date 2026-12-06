@@ -148,24 +148,17 @@ replaces the old line only when n8n's test reaches the machine.
 
 Install the new version as above, then run `npx n8n-nodes-rpa setup` once with the options you set it up with, but
 `--alerts`, which runs on its own, with only `--url`, `--api-key`, `--no-api-key`, `--allow-http`, `--project-id` and
-`--verbose`. The run without it brings every shipped workflow your project has up to date: the import form, **RPA:
-Coding agent access**, **RPA: Approved steps**, **RPA: Approve by email**, **RPA: One-time sign-in code**, **RPA:
-Operations** and the examples (with `--profile enterprise`, those of both its projects). It finds each one by the
-version stamp the RPA nodes carry, or by its name for a copy from 0.2.0. It keeps each workflow's name, id, settings and
-credentials, and what its **Set once** note has you set. When the update gives a **Run steps** the setting **Steps
-From** → **An Approved Bot**, as in the scheduled bot example and **RPA: One-time sign-in code**, it keeps the workflow
-picked and the bot's name, and takes an **RPA Step Signing** credential off that node, which no longer reads it. It
-says so in a `Note:` line. A bot approved with a key pair needs nothing more. A bot whose approval is not signed with
-a key pair does not run until it is approved again. The update copies no key. Whatever else it could not keep,
-it names in a `Note:` line too. A copy nobody changed is updated without a question. For a
-copy somebody changed in n8n, it names the nodes that differ and asks first. Without a terminal it does not ask and
-keeps that copy as it is. It makes the import form, **RPA: Coding agent access** and **RPA: Approved steps** when the
-project has none (an upgrade from 0.2 gets **RPA: Approved steps** this way, made and published:
-[Templates](templates.md#rpa-approved-steps)), and adds no other workflow.
-
-From 0.1.0, run the setup command of 0.3.0 first (`npx n8n-nodes-rpa@0.3.0 setup`, with the same options), which
-brings 0.1.0's import form up to date, or make a new form with `--new-workflow`. This version no longer updates a form
-0.1.0 made: it stops on it and changes nothing.
+`--verbose`. The run without it looks at every shipped workflow your project has: the import form, **RPA: Coding agent
+access**, **RPA: Approved steps**, **RPA: Approve by email**, **RPA: One-time sign-in code**, **RPA: Operations** and the
+examples (with `--profile enterprise`, those of both its projects). It finds each one by the version stamp the RPA nodes
+carry, or by its name. One of this version is left as it is. **RPA: Coding agent access** gets this version's template
+on every run. Any other workflow of another version, or without a stamp, is not one this version made, so the command
+cannot tell what was changed in it. It names the nodes that differ from this version's template and asks before it
+updates it. Without a terminal it does not ask and keeps that workflow as it is. An update keeps each workflow's name,
+id, settings and credentials, and what its **Set once** note has you set. On a **Run steps** with **Steps From** →
+**An Approved Bot** it keeps the workflow picked and the bot's name. The update copies no key. Whatever it could not
+keep, it names in a `Note:` line. It makes the import form, **RPA: Coding agent access** and **RPA: Approved steps**
+when the project has none ([Templates](templates.md#rpa-approved-steps)), and adds no other workflow.
 
 ## Where the browser runs
 

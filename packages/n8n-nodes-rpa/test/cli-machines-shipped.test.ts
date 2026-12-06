@@ -19,7 +19,7 @@ writeFileSync(KEY_FILE, `${CLIENT_KEY}\n`, { mode: 0o600 });
 
 const workflow = {
   id: 'wf-a', name: 'Orders', active: false, isArchived: false, shared: [{ role: 'workflow:owner', projectId: 'p1' }],
-  nodes: [{ id: 'n1', name: 'Run', type: 'n8n-nodes-rpa.playwright', typeVersion: 1, position: [0, 0], parameters: { operation: 'runSteps' }, credentials: { rpaDesktopRunnerApi: { id: 'c1', name: 'Runner A' } } }],
+  nodes: [{ id: 'n1', name: 'Run', type: 'n8n-nodes-rpa.playwright', typeVersion: 1, position: [0, 0], parameters: { operation: 'runSteps', runsOn: 'desktop' }, credentials: { rpaDesktopRunnerApi: { id: 'c1', name: 'Runner A' } } }],
 };
 const machines = [{ name: 'win-01', pool: 'erp', status: 'active', online: true, busy: false, version: '0.3.0', lastSeen: '2026-12-02T09:30:00.000Z' }];
 

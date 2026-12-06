@@ -126,6 +126,5 @@ Security: [Security](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/re
 [README](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/README.md#limitations). Support is best effort, through
 [GitHub issues](https://github.com/jb-n8n/n8n-nodes-rpa/issues). Report vulnerabilities as
 [SECURITY.md](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/SECURITY.md) describes. Changes:
-[CHANGELOG](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/CHANGELOG.md), and
-[Upgrading from 0.2.0](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/CHANGELOG.md#upgrading-from-020). License:
+[CHANGELOG](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/CHANGELOG.md). License:
 [MIT](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/LICENSE).

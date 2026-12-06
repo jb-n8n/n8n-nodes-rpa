@@ -1,5 +1,5 @@
 // `npx n8n-nodes-rpa setup --queue <url>` with no option of the form (options.mts WITH_QUEUE_ONLY): only the RPA Queue
-// credential, which the work queue nodes of version 2.1 and the RPA Queue Trigger 1.1 read. It makes it in this run's
+// credential, which the work queue nodes and the RPA Queue Trigger read. It makes it in this run's
 // project from --queue and the client key (RPA_QUEUE_KEY or --queue-key-file), or keeps the one the project has as it is,
 // and tests it as the node tests it (control.mts setupControl). It makes no form, no key pair and no workflow, and asks
 // for no approver. The project is the one --project-id names, else n8n's owner's personal project on n8n's command line
