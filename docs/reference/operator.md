@@ -88,8 +88,7 @@ is empty: the workflow the form hands over then runs each desktop bot **Through 
 Runner. `--control-pool <name>` gives the pool your client key was made for: it goes in **Options → Pool Name for the
 Workflow File**, only where that is empty, and the handed-over bots run on a free machine of that pool. Without it,
 **Pool Name** is left for you to fill in on that workflow's **Run steps**. The closing lines say which of these the
-form does ([Templates](templates.md#rpa-import-and-approve-a-bot)). Work queue nodes saved on 0.3.0 keep reaching their
-queues through this credential.
+form does ([Templates](templates.md#rpa-import-and-approve-a-bot)).
 
 **RPA Queue, for work queues: `--queue`.** `setup --queue <url>` makes the **RPA Queue** credential, which the RPA
 Queue Trigger (version 1.1) and the work queue nodes (version 2.1) of new workflows read. The client key comes from
@@ -167,15 +166,6 @@ project has none (an upgrade from 0.2 gets **RPA: Approved steps** this way, mad
 From 0.1.0, run the setup command of 0.3.0 first (`npx n8n-nodes-rpa@0.3.0 setup`, with the same options), which
 brings 0.1.0's import form up to date, or make a new form with `--new-workflow`. This version no longer updates a form
 0.1.0 made: it stops on it and changes nothing.
-
-From 0.3.0, the work queues move to RPA Queue, a service of its own. Install it first:
-[with the compose stack](../install/rpa-queue.md#6-upgrade-from-030), [on Kubernetes](../install/rpa-queue-kubernetes.md)
-or [on Amazon ECS](../install/rpa-queue-ecs.md). Install the new package on every n8n process, the main instance and
-every worker, and run the setup command once as above. With an instance policy, then put RPA Queue's address on it
-([Upgrade from 0.3.0](instance-policy.md#upgrade-from-030)). Then `setup --queue` makes the **RPA Queue** credential
-([above](#the-setup-command)), and `setup --alerts <address>` picks it on **RPA: Operations**
-([From 0.3.0](templates.md#rpa-operations)). The order of every component:
-[Compatibility](compatibility.md#upgrade-from-030).
 
 ## Where the browser runs
 

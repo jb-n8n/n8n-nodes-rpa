@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The work queues under load and under failure (images/control/test/load/queue-load.mjs measures; this starts and ends
 # the stack). The stack is the RPA Control load test's (deploy/test/control-load.sh): docker-compose.yml,
-# docker-compose.queue.yml and deploy/test/control-e2e.compose.yml, profile desktop, with only its `control` service, its
+# docker-compose.queue.yml and deploy/test/control-e2e.compose.yml, profile control, with only its `control` service, its
 # database and the round-robin balancer in front, plus queue-load.compose.yml here, which makes that service the RPA
 # Queue image (the Dockerfile's target queue, RPA_QUEUE_* settings) and the database PostgreSQL 17. It starts one
 # replica; the failover phase adds the second. The secrets, the private CA and the service's certificate are made here
@@ -33,7 +33,7 @@ env_file="$work/env"
 
 # The compose command, as a script the measurement runs too (to add the second replica): paths only, no secret.
 compose_script="$work/compose.sh"
-printf '#!/usr/bin/env bash\nexec docker compose --project-directory %q -p %q --env-file %q --profile desktop -f %q -f %q -f %q -f %q "$@"\n' \
+printf '#!/usr/bin/env bash\nexec docker compose --project-directory %q -p %q --env-file %q --profile control -f %q -f %q -f %q -f %q "$@"\n' \
   "$root" "$project" "$env_file" "$root/docker-compose.yml" "$root/docker-compose.queue.yml" "$e2e/control-e2e.compose.yml" "$here/queue-load.compose.yml" >"$compose_script"
 chmod 700 "$compose_script"
 compose() { "$compose_script" "$@"; }

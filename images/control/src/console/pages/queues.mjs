@@ -14,7 +14,7 @@
 // one statement, the page's queue names crossed with the statuses, each count a lateral subquery capped at
 // COUNT_CAP + 1 rows (a queue with more shows "10,000+"), and the oldest ready item a lateral subquery of one row.
 //
-// In RPA Queue each queue feeds the browser service or one Windows pool (targets.mjs): the list shows what each feeds,
+// Each queue feeds the browser service or one Windows pool (targets.mjs): the list shows what each feeds,
 // and a table of what the queues feed shows for each its limit on runs at once, what may run now (for a Windows pool
 // whose machines RPA Queue follows, the smaller of the limit and what the machines can take, with the machines online,
 // and in words why nothing may run when the pool cannot be followed: pool-read.mjs), and the items in progress and
@@ -22,13 +22,12 @@
 // yet) and changes a limit, through the functions the admin API calls (targets.mjs makeQueue, queues.mjs setLimit,
 // with its audit event queue.feeds.limit naming the person).
 //
-// In RPA Control (role.mjs: no new queues) these pages are there only while it holds a work queue (console.mjs
-// queuesShown; otherwise every path below answers as an unknown console path), and the list says in one line that
-// those queues are deprecated (QUEUES_DEPRECATED). It has no Feeds column, no table of what queues feed, and no form.
+// These pages are RPA Queue's (pages.mjs): RPA Control has no work queues, and every path below answers there as an
+// unknown console path.
 //
-//   GET  /console/queues                       the list (viewer); in RPA Queue what the queues feed, and the forms (admin)
-//   POST /console/queues                       makes a work queue (admin; RPA Queue only)
-//   POST /console/queues/feeds                 changes a limit on runs at once (admin; RPA Queue only)
+//   GET  /console/queues                       the list and what the queues feed (viewer), and the forms (admin)
+//   POST /console/queues                       makes a work queue (admin)
+//   POST /console/queues/feeds                 changes a limit on runs at once (admin)
 //   GET  /console/queues/review?queue=<name>   a queue's items in review (viewer; the Resolve links for an admin)
 //   GET  /console/items/<id>/resolve           the page that says what each choice does (admin)
 //   POST /console/items/<id>/resolve           resolves it (admin; the form's to: new, done or failed)
@@ -37,7 +36,7 @@ import { QUEUE_ITEM_STATUSES, QUEUE_TARGETS } from '../../../protocol/limits.mjs
 import { matchesFormat } from '../../../protocol/messages.mjs';
 import { foldName, foldSql, prefixPattern } from '../../names.mjs';
 import { RESOLVE_TO, isItemId, reviewReason } from '../../queues.mjs';
-import { IMAGE_ROLE, QUEUES_DEPRECATED, ROLES } from '../../role.mjs';
+import { IMAGE_ROLE, ROLES } from '../../role.mjs';
 import { FEEDS_FORMS, FeedsRefusal, listTargets, makeQueue, parseFeeds, parseLimit, POOL_PREFIX } from '../../targets.mjs';
 import { html } from '../html.mjs';
 import { CONSOLE_RIGHTS, hasRole } from '../session.mjs';
@@ -93,7 +92,7 @@ SELECT t.total, r.name, r.target, r.status, r.n, r.oldest
   return { text, values };
 }
 
-/** One page of the queues, by name, and how many match: { total, queues: [{ name, feeds, counts, oldestReady }] } (feeds: null for a queue that feeds nothing). */
+/** One page of the queues, by name, and how many match: { total, queues: [{ name, feeds, counts, oldestReady }] }. */
 export async function pageQueues(db, { prefix = '', limit, offset }) {
   const { text, values } = queuePageQuery({ prefix, limit, offset });
   const { rows } = await db.query(text, values);
@@ -102,7 +101,7 @@ export async function pageQueues(db, { prefix = '', limit, offset }) {
     if (r.name === null) continue;
     let q = byName.get(r.name);
     if (q === undefined) {
-      q = { name: r.name, feeds: r.target ?? null, counts: {}, oldestReady: r.oldest === null ? null : r.oldest.toISOString() };
+      q = { name: r.name, feeds: r.target, counts: {}, oldestReady: r.oldest === null ? null : r.oldest.toISOString() };
       byName.set(r.name, q);
     }
     q.counts[r.status] = r.n;
@@ -172,7 +171,6 @@ function search(prefix) {
 
 /** What a queue feeds, in a cell: its name as stored, and what it is in words. */
 function feedsCell(name) {
-  if (name === null || name === undefined) return html`<span class="muted">nothing</span>`;
   const f = parseFeeds(name);
   const what = f === undefined ? '' : f.kind === 'browser' ? 'the browser service' : html`Windows pool ${f.pool}`;
   return html`<code>${name}</code>${what === '' ? '' : html`<br><span class="muted">${what}</span>`}`;
@@ -234,9 +232,8 @@ ${canSet ? html`<td class="actions"><form class="inline" method="post" action="$
 </table></div>${followed}${note}`;
 }
 
-/** The list page's body. feeds (RPA Queue only): what the queues feed, with session for the forms an admin gets. */
+/** The list page's body. feeds: what the queues feed, with session for the forms an admin gets. */
 export function queuesBody({ queues, total, query, nowMs = Date.now(), feeds, session, product = IMAGE_ROLE.product }) {
-  const showFeeds = feeds !== undefined;
   const rows = queues.map((q) => {
     const cells = STATUS_COLUMNS.map(([status]) => {
       const n = q.counts[status] ?? 0;
@@ -245,19 +242,18 @@ export function queuesBody({ queues, total, query, nowMs = Date.now(), feeds, se
     });
     const oldest = q.oldestReady === null ? html`<span class="muted">none ready</span>` : html`${age(q.oldestReady, nowMs)} ago<br><span class="muted">${time(q.oldestReady)}</span>`;
     return html`<tr>
-<th scope="row">${q.name}</th>${cells.slice(0, 1)}<td>${oldest}</td>${cells.slice(1)}${showFeeds ? html`<td>${feedsCell(q.feeds)}</td>` : ''}
+<th scope="row">${q.name}</th>${cells.slice(0, 1)}<td>${oldest}</td>${cells.slice(1)}<td>${feedsCell(q.feeds)}</td>
 </tr>`;
   });
   const filtered = query.prefix !== '';
   const table = queues.length === 0
     ? empty(filtered, 'There are no work queues yet.', 'No queue matches this search.', total)
     : html`<div class="scroll"><table>
-<caption>Work queues, by name${filtered ? ', matching the search' : ''}: the items in each status (counted up to ${COUNT_CAP.toLocaleString('en-US')}), and how long the oldest ready item has waited since it was added${showFeeds ? ', and what the queue feeds' : ''}. An item's payload is never shown here.</caption>
-<thead><tr><th scope="col">Queue</th><th scope="col">Ready</th><th scope="col">Oldest ready</th>${STATUS_COLUMNS.slice(1).map(([, label]) => html`<th scope="col">${label}</th>`)}${showFeeds ? html`<th scope="col">Feeds</th>` : ''}</tr></thead>
+<caption>Work queues, by name${filtered ? ', matching the search' : ''}: the items in each status (counted up to ${COUNT_CAP.toLocaleString('en-US')}), and how long the oldest ready item has waited since it was added, and what the queue feeds. An item's payload is never shown here.</caption>
+<thead><tr><th scope="col">Queue</th><th scope="col">Ready</th><th scope="col">Oldest ready</th>${STATUS_COLUMNS.slice(1).map(([, label]) => html`<th scope="col">${label}</th>`)}<th scope="col">Feeds</th></tr></thead>
 <tbody>${rows}</tbody>
 </table></div>`;
   const list = html`${search(query.prefix)}${table}${pager({ action: BASE, page: query.page, total, params: { q: query.prefix } })}`;
-  if (!showFeeds) return list;
   const make = hasRole(session.role, CONSOLE_RIGHTS['queues.create']) ? queueForm({ csrf: session.csrf, product }) : '';
   return html`${feedsBody({ feeds, session })}${make}<h2>Queues</h2>${list}`;
 }
@@ -313,70 +309,65 @@ export function resolveBody(item, { csrf, retentionDays }) {
 }
 
 /**
- * Registers the Queues page, a queue's items in review and the resolve action; in RPA Queue also making a queue and
- * changing a limit on runs at once.
+ * Registers the Queues page, a queue's items in review, the resolve action, making a queue and changing a limit on
+ * runs at once.
  * @param {{ route: Function, pool: any, log: any, now: () => number, queues: { resolve: Function, setLimit: Function },
- *   newQueues?: boolean, config?: { role?: { product: string } } }} deps
+ *   config?: { role?: { product: string } } }} deps
  *   queues: the service's work queues (queues.mjs createQueues), whose resolve and setLimit also wake the claims that
- *   wait; newQueues: false in RPA Control (role.mjs), whose list says its queues are deprecated
+ *   wait
  */
-export function queuePages({ route: pageRoute, pool, log, now, queues, newQueues = true, config }) {
+export function queuePages({ route, pool, log, now, queues, config }) {
   const product = (config?.role ?? IMAGE_ROLE).product;
-  // Every page here is there only while the console shows the Queues page (console.mjs queuesShown).
-  const route = (method, path, access, handler) => pageRoute(method, path, access, (req, res, ctx) => (ctx.queuesShown === false ? ctx.notFound() : handler(req, res, ctx)));
-  const deprecated = newQueues ? '' : notice(html`<p>${QUEUES_DEPRECATED}</p>`);
   route('GET', BASE, { role: CONSOLE_RIGHTS.view }, async (req, res, ctx) => {
     const query = listQuery(ctx.query, { states: [] });
     if (query.problem) return ctx.page(400, 'Queues', problem(html`<p>${query.problem}</p><p><a href="${BASE}">Show all queues</a></p>`), { current: BASE });
     const { total, queues: list } = await pageQueues(pool, { prefix: query.prefix, limit: PAGE_SIZE, offset: query.offset });
-    const feeds = newQueues ? (queues.feedsNow ?? ((list) => list))(await listTargets(pool)) : undefined;
-    return ctx.page(200, counted('Queues', total), html`${deprecated}${queuesBody({ queues: list, total, query, nowMs: now(), feeds, session: ctx.session, product })}`, { current: BASE });
+    const feeds = (queues.feedsNow ?? ((list) => list))(await listTargets(pool));
+    return ctx.page(200, counted('Queues', total), html`${queuesBody({ queues: list, total, query, nowMs: now(), feeds, session: ctx.session, product })}`, { current: BASE });
   });
 
-  if (newQueues) {
-    const back = html`<p><a href="${BASE}">Back to queues</a></p>`;
-    const notMade = (ctx, status, message, values) => ctx.page(status, 'The queue was not made', html`${problem(html`<p>${message} Nothing was made.</p>`)}${queueForm({ csrf: ctx.session.csrf, values, product })}${back}`, { current: BASE });
+  const back = html`<p><a href="${BASE}">Back to queues</a></p>`;
+  const notMade = (ctx, status, message, values) => ctx.page(status, 'The queue was not made', html`${problem(html`<p>${message} Nothing was made.</p>`)}${queueForm({ csrf: ctx.session.csrf, values, product })}${back}`, { current: BASE });
 
-    route('POST', BASE, { role: CONSOLE_RIGHTS['queues.create'] }, async (req, res, ctx) => {
-      const f = ctx.form;
-      const values = { name: f.get('name'), feeds: f.get('feeds'), limit: f.get('limit') };
-      const name = values.name ?? '';
-      if (!matchesFormat('name', name)) return notMade(ctx, 400, 'A queue name is 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.', values);
-      const feeds = parseFeeds(values.feeds ?? '');
-      if (feeds === undefined) return notMade(ctx, 400, `Feeds must be ${FEEDS_FORMS}.`, values);
-      const limitText = (values.limit ?? '').trim();
-      const limit = limitText === '' ? undefined : parseLimit(limitText);
-      if (limitText !== '' && limit === undefined) return notMade(ctx, 400, `${LIMIT_FIELD} must be a whole number from 1 to ${QUEUE_TARGETS.maxRunsAtOnce}: the most runs at once.`, values);
-      let made;
-      try {
-        made = await makeQueue(pool, { name, feeds, limit, by: consoleActor(ctx.session), field: LIMIT_FIELD });
-      } catch (err) {
-        if (!(err instanceof FeedsRefusal)) throw err;
-        return notMade(ctx, err.status, err.message, values);
-      }
-      log.info('work queue made', { queue: made.name, feeds: made.feeds, via: 'console' });
-      return ctx.page(201, 'Work queue made', html`${notice(html`<p>Work queue ${made.name} is made. It feeds ${made.feeds}, which takes ${made.limit} runs at once${made.feedsMade ? ', set now' : ''}.</p>`)}<p>A client key reaches it once it names it: make one on <a href="/console/client-keys">Client keys</a>.</p>${back}`, { current: BASE });
-    });
+  route('POST', BASE, { role: CONSOLE_RIGHTS['queues.create'] }, async (req, res, ctx) => {
+    const f = ctx.form;
+    const values = { name: f.get('name'), feeds: f.get('feeds'), limit: f.get('limit') };
+    const name = values.name ?? '';
+    if (!matchesFormat('name', name)) return notMade(ctx, 400, 'A queue name is 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.', values);
+    const feeds = parseFeeds(values.feeds ?? '');
+    if (feeds === undefined) return notMade(ctx, 400, `Feeds must be ${FEEDS_FORMS}.`, values);
+    const limitText = (values.limit ?? '').trim();
+    const limit = limitText === '' ? undefined : parseLimit(limitText);
+    if (limitText !== '' && limit === undefined) return notMade(ctx, 400, `${LIMIT_FIELD} must be a whole number from 1 to ${QUEUE_TARGETS.maxRunsAtOnce}: the most runs at once.`, values);
+    let made;
+    try {
+      made = await makeQueue(pool, { name, feeds, limit, by: consoleActor(ctx.session), field: LIMIT_FIELD });
+    } catch (err) {
+      if (!(err instanceof FeedsRefusal)) throw err;
+      return notMade(ctx, err.status, err.message, values);
+    }
+    log.info('work queue made', { queue: made.name, feeds: made.feeds, via: 'console' });
+    return ctx.page(201, 'Work queue made', html`${notice(html`<p>Work queue ${made.name} is made. It feeds ${made.feeds}, which takes ${made.limit} runs at once${made.feedsMade ? ', set now' : ''}.</p>`)}<p>A client key reaches it once it names it: make one on <a href="/console/client-keys">Client keys</a>.</p>${back}`, { current: BASE });
+  });
 
-    route('POST', FEEDS_PATH, { role: CONSOLE_RIGHTS['feeds.set'] }, async (req, res, ctx) => {
-      const notSet = (status, message) => ctx.page(status, 'The limit was not changed', html`${problem(html`<p>${message} Nothing was changed.</p>`)}${back}`, { current: BASE });
-      const feeds = parseFeeds(ctx.form.get('feeds') ?? '');
-      if (feeds === undefined) return notSet(400, `Feeds must be ${FEEDS_FORMS}.`);
-      const limit = parseLimit((ctx.form.get('limit') ?? '').trim());
-      if (limit === undefined) return notSet(400, `${LIMIT_FIELD} must be a whole number from 1 to ${QUEUE_TARGETS.maxRunsAtOnce}: the most runs at once.`);
-      let set;
-      try {
-        set = await queues.setLimit(pool, feeds, limit, consoleActor(ctx.session));
-      } catch (err) {
-        if (!(err instanceof FeedsRefusal)) throw err;
-        return notSet(err.status, err.message);
-      }
-      const what = !set.changed
-        ? html`${set.feeds} takes ${set.limit} runs at once already: nothing changed.`
-        : html`${set.feeds} takes ${set.limit} runs at once now (it was ${set.from}).${set.limit < set.from ? ' The runs in progress go on: claims hand out nothing more until fewer are in progress.' : ''}`;
-      return ctx.page(200, 'Runs at once', html`${notice(html`<p>${what}</p>`)}${back}`, { current: BASE });
-    });
-  }
+  route('POST', FEEDS_PATH, { role: CONSOLE_RIGHTS['feeds.set'] }, async (req, res, ctx) => {
+    const notSet = (status, message) => ctx.page(status, 'The limit was not changed', html`${problem(html`<p>${message} Nothing was changed.</p>`)}${back}`, { current: BASE });
+    const feeds = parseFeeds(ctx.form.get('feeds') ?? '');
+    if (feeds === undefined) return notSet(400, `Feeds must be ${FEEDS_FORMS}.`);
+    const limit = parseLimit((ctx.form.get('limit') ?? '').trim());
+    if (limit === undefined) return notSet(400, `${LIMIT_FIELD} must be a whole number from 1 to ${QUEUE_TARGETS.maxRunsAtOnce}: the most runs at once.`);
+    let set;
+    try {
+      set = await queues.setLimit(pool, feeds, limit, consoleActor(ctx.session));
+    } catch (err) {
+      if (!(err instanceof FeedsRefusal)) throw err;
+      return notSet(err.status, err.message);
+    }
+    const what = !set.changed
+      ? html`${set.feeds} takes ${set.limit} runs at once already: nothing changed.`
+      : html`${set.feeds} takes ${set.limit} runs at once now (it was ${set.from}).${set.limit < set.from ? ' The runs in progress go on: claims hand out nothing more until fewer are in progress.' : ''}`;
+    return ctx.page(200, 'Runs at once', html`${notice(html`<p>${what}</p>`)}${back}`, { current: BASE });
+  });
 
   const noQueue = (ctx) => ctx.page(404, 'No such queue', problem(html`<p>There is no queue of this name.</p><p><a href="${BASE}">Back to queues</a></p>`), { current: BASE });
 

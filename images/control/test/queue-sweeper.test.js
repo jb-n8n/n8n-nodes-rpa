@@ -1,4 +1,4 @@
-// The queue sweeper's rounds (src/queues.mjs sweep()), without a database: a stand-in for the leader's writes answers
+// The queue sweeper's rounds (src/queues.mjs sweep(), RPA Queue's), without a database: a stand-in for the leader's writes answers
 // each job's statement with the batch size the test plans, and a clock the test moves stands in for the monotonic
 // clock. queues.test.js has the sweeper against a real database.
 import { test } from 'node:test';
@@ -33,7 +33,7 @@ function standIn(plan, { before = () => {}, fail } = {}) {
       if (/^(BEGIN|COMMIT|ROLLBACK)/.test(text)) return { rows: [] };
       if (text.includes('INSERT INTO audit_outbox')) return { rows: [{ source_seq: '1' }] };
       if (jobOf(text) === 'review') {
-        return { rows: Array.from({ length: take('review') }, (_, i) => ({ id: i + 1, queue: 'invoices', reference: null, attempts: 1 })) };
+        return { rows: Array.from({ length: take('review') }, (_, i) => ({ id: i + 1, queue: 'invoices', reference: null, attempts: 1, target: 'browser' })) };
       }
       throw new Error(`a statement the stand-in does not know: ${text.slice(0, 60)}`);
     },
@@ -46,7 +46,7 @@ function standIn(plan, { before = () => {}, fail } = {}) {
       const job = jobOf(text);
       if (job === 'ready') {
         const n = take('ready');
-        return { rows: Array.from({ length: n }, () => ({ queue: 'invoices' })), rowCount: n };
+        return { rows: Array.from({ length: n }, () => ({ queue: 'invoices', target: 'browser' })), rowCount: n };
       }
       if (job === 'deleted') return { rows: [], rowCount: take('deleted') };
       throw new Error(`a statement the stand-in does not know: ${text.slice(0, 60)}`);

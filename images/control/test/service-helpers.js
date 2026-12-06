@@ -3,6 +3,7 @@
 import { connect } from 'node:net';
 import { loadConfig } from '../src/config.mjs';
 import { createLogger } from '../src/log.mjs';
+import { ROLES } from '../src/role.mjs';
 
 /** A log in memory. waitFor(predicate) resolves once the lines satisfy it (checked on every line), or rejects after ms. */
 export function memoryLog() {
@@ -41,6 +42,14 @@ export function testConfig(env = {}, url = `postgres://rpa_control_app:${TEST_PA
   return loadConfig(
     { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url', ...env },
     { readFile: () => url },
+  );
+}
+
+/** The same for RPA Queue: its RPA_QUEUE_ settings, read with its role (the work queues run only there). */
+export function queueConfig(env = {}, url = `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`) {
+  return loadConfig(
+    { RPA_QUEUE_PUBLIC_HOSTS: 'rpa.example.com', RPA_QUEUE_DATABASE_URL_FILE: '/run/secrets/db-url', ...env },
+    { readFile: () => url, role: ROLES.queue },
   );
 }
 

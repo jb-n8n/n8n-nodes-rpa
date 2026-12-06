@@ -1,12 +1,15 @@
-// RPA Queue: the role of the image built with --target queue (role.mjs), the work queues without the machine side.
-// Without a database: the service listener answers every path of the machine side exactly as a path that never existed
-// (byte for byte, plain and upgrade, asking nothing of the database), while in RPA Control those paths are live; the
-// admin API refuses tokens, machines and pools (and a client key for pools or read-only) in one sentence behind the
-// admin key; the console registers no Machines or Enrollment tokens page and links neither; /metrics has rpa_queue_
-// names and leaves the machine series out. With a database (skipped, with a message, when
+// The two roles of the image (role.mjs): RPA Queue (--target queue), the work queues without the machine side, and RPA
+// Control (--target control), the machine side without the work queues, each the mirror image of the other.
+// Without a database: the service listener answers every path of the side a role does not run exactly as a path that
+// never existed (byte for byte, plain and upgrade, reading no body and looking no key up), while in the other role
+// those paths are live; both register the same admin routes, and each refuses the other side's (tokens, machines and
+// pools in RPA Queue; queues, items and what queues feed in RPA Control) in one sentence behind the admin key, as it
+// refuses a client key for the other side; the console registers no page of the other side and links none; /metrics
+// has rpa_queue_ names in RPA Queue and leaves the machine series out. With a database (skipped, with a message, when
 // RPA_CONTROL_TEST_DATABASE_URL is not set; CI's control-db job sets it): the queue path (queue create, add, peek,
-// claim, extend, complete, defer, the review list, resolve) works through a key made in RPA Queue and a key made earlier
-// for pools and queues; the rows of machines and tokens are left alone; the console on a signed-in session.
+// claim, extend, complete, defer, the review list, resolve) works in RPA Queue through a key made there and a key that
+// names a pool as well; the rows of machines and tokens are left alone by RPA Queue, and the rows of queues, items and
+// a key that names a queue by RPA Control; the console of each on a signed-in session.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseQueueClaimAnswer } from '../protocol/messages.mjs';
@@ -14,19 +17,19 @@ import { ADMIN_KEY_ACTOR, ADMIN_MESSAGES, adminMessages, adminRoutes } from '../
 import { createAudit } from '../src/audit.mjs';
 import { CLIENT_KEY_ERRORS, createClientKey } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { NO_MACHINES, ROLES } from '../src/role.mjs';
+import { NO_MACHINES, NO_QUEUES, ROLES } from '../src/role.mjs';
 import { consoleRoutes, CONSOLE_HEADERS } from '../src/console/console.mjs';
 import { csrfToken } from '../src/console/csrf.mjs';
 import { htmlText, renderPage } from '../src/console/html.mjs';
-import { keysBody } from '../src/console/pages/keys.mjs';
+import { keyForm, keyShown, keysBody } from '../src/console/pages/keys.mjs';
 import { consolePages } from '../src/console/pages/pages.mjs';
 import { createSession, SESSION_COOKIE } from '../src/console/session.mjs';
 import { migrate } from '../src/db.mjs';
 import { createListener, httpMessages, proxyList } from '../src/http.mjs';
-import { queueMessages } from '../src/queues.mjs';
+import { createQueues, queueMessages } from '../src/queues.mjs';
 import { issueSecret } from '../src/secrets.mjs';
 import { createControl } from '../src/server.mjs';
-import { dbSkip, withDatabase } from './helpers.js';
+import { dbSkip, makeQueues, withDatabase } from './helpers.js';
 import { get, LOOPBACK, memoryLog, raw, TEST_PASSWORD, upgradeRequest } from './service-helpers.js';
 
 const ADMIN_KEY = issueSecret('adminKey').secret;
@@ -58,13 +61,14 @@ function config(role = ROLES.queue) {
 const queue = () => config(ROLES.queue);
 const control = () => config(ROLES.control);
 
-/** A pool that answers nothing and counts every time it is asked. */
+/** A pool that answers nothing and counts every time it is asked, keeping the text of each query. */
 function countingPool() {
-  const refuse = async () => {
+  const refuse = async (text) => {
     pool.asked++;
+    if (typeof text === 'string') pool.texts.push(text);
     throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' });
   };
-  const pool = { asked: 0, query: refuse, connect: refuse, end: async () => {} };
+  const pool = { asked: 0, texts: [], query: refuse, connect: refuse, end: async () => {} };
   return pool;
 }
 
@@ -180,11 +184,43 @@ test('RPA Control: the paths of the machine side are live, not 404', { timeout: 
   });
 });
 
+/** The paths of the work queues, as RPA Queue serves them. */
+const QUEUE_PATHS = ['/v1/queues/invoices/items', '/v1/queues/invoices/next', '/v1/items/1/complete', '/v1/items/1/extend', '/v1/items/1/defer', '/v1/review'];
+
+test('RPA Control: every path of the work queues is answered byte for byte as a path that never existed, plain and upgrade, with no body read and no key looked up', async () => {
+  await withControl(control(), async ({ service, pool, control: running }) => {
+    assert.equal(running.queues, undefined, 'no work queues');
+    for (const [kind, request] of REQUESTS) {
+      const never = await raw(service, request(NEVER));
+      assert.match(never.data, /^HTTP\/1\.1 404 Not Found\r\n/, `${kind}: an unknown path is 404`);
+      for (const path of QUEUE_PATHS) {
+        const r = await raw(service, request(path));
+        assert.equal(wire(r.data), wire(never.data), `${kind} ${path}: the same answer as ${NEVER}`);
+        assert.equal(r.closedBy, 'server', `${kind} ${path}: closed by the server, the body not waited for`);
+      }
+    }
+    // The machine side may read its own tables in the background; nothing here asked for a client key.
+    assert.deepEqual(pool.texts.filter((t) => /client_keys/.test(t)), [], 'no key lookup');
+  });
+});
+
+test('RPA Control: the paths it has answer as in RPA Queue: /healthz and the audit intake', async () => {
+  await withControl(control(), async ({ service }) => {
+    assert.notEqual((await get(service, '/healthz')).status, 404);
+    const r = await call(service, 'POST', '/v1/audit', { body: {} });
+    assert.deepEqual([r.status, r.json.error], [401, 'unauthorized'], 'there, and asks for a client key');
+  });
+});
+
 // ---- The admin API
 
-/** The routes the admin API registers, as [method, path] (a prefix with an x after it). */
-function registeredRoutes(cfg) {
-  const listener = createListener('admin', { log: memoryLog().log, proxies: proxyList([]) });
+/**
+ * The routes the admin API registers, as [method, path] (a prefix with an x after it): admin.mjs's, and in RPA Queue
+ * those its work queues add (queues.mjs adminRoutes), as server.mjs registers them.
+ */
+async function registeredRoutes(cfg) {
+  const log = memoryLog().log;
+  const listener = createListener('admin', { log, proxies: proxyList([]) });
   const recorded = [];
   const spy = {
     route(method, where, handler) {
@@ -192,12 +228,19 @@ function registeredRoutes(cfg) {
       return listener.route(method, where, handler);
     },
   };
-  adminRoutes(spy, { pool: countingPool(), config: cfg, log: memoryLog().log, registry: undefined, workerLeg: undefined });
+  const api = adminRoutes(spy, { pool: countingPool(), config: cfg, log, registry: undefined, workerLeg: undefined });
+  if (cfg.role.workQueues) {
+    const queues = createQueues({ pool: countingPool(), writes: countingPool(), log, audit: { emit() {} }, lookupClientKey: async () => undefined, sweepMs: 0, role: cfg.role });
+    queues.adminRoutes(spy, { ...api, db: countingPool() });
+    await queues.close();
+  }
   return recorded.sort();
 }
 
-test('RPA Queue: the admin API has the routes of RPA Control, each behind the admin key', () => {
-  assert.deepEqual(registeredRoutes(queue()), registeredRoutes(control()));
+test('RPA Queue and RPA Control: the admin API has the same routes in both, each behind the admin key', async () => {
+  const routes = await registeredRoutes(queue());
+  assert.deepEqual(routes, await registeredRoutes(control()));
+  for (const route of ['GET /v1/admin/tokens', 'GET /v1/admin/queues', 'POST /v1/admin/items/x', 'POST /v1/admin/feeds']) assert.ok(routes.includes(route), route);
 });
 
 const UUID = '00000000-0000-0000-0000-000000000001';
@@ -268,18 +311,124 @@ test('createClientKey: with machines false a key for queues or an audit key is c
   await assert.rejects(createClientKey(noDatabase, { name: 'k', audit: true, pools: ['finance'], by: ADMIN_KEY_ACTOR, machines: false }), (err) => err.code === 'invalid_message' && err.field === 'audit');
 });
 
+test('the roles: RPA Queue runs the work queues and no machine side, RPA Control the machine side and no work queues; each refusal is one sentence', () => {
+  assert.deepEqual([ROLES.queue.machines, ROLES.queue.workQueues, ROLES.control.machines, ROLES.control.workQueues], [false, true, true, false]);
+  assert.equal(NO_QUEUES, 'RPA Control connects Windows machines only, so it has no work queues: those are in RPA Queue.');
+  assert.equal(adminMessages(ROLES.control).queues_off, NO_QUEUES);
+  assert.equal(CLIENT_KEY_ERRORS.queues_off.status, 409);
+  assert.equal(CLIENT_KEY_ERRORS.queues_off.message, 'RPA Control connects Windows machines only, so a client key here names pools, or is an audit key or a read-only key: keys for work queues are in RPA Queue.');
+  for (const text of [NO_QUEUES, NO_MACHINES, CLIENT_KEY_ERRORS.queues_off.message, CLIENT_KEY_ERRORS.machines_off.message]) assert.equal(text.split('. ').length, 1, text);
+});
+
+const QUEUE_SIDE = [
+  ['GET', '/v1/admin/queues', undefined, 'queues.list'],
+  ['POST', '/v1/admin/queues', { name: 'invoices', feeds: 'browser', limit: 4 }, 'queues.create'],
+  ['GET', '/v1/admin/queues/invoices/items?status=review', undefined, 'queues.items'],
+  ['GET', '/v1/admin/items/1', undefined, 'items.read'],
+  ['POST', '/v1/admin/items/1/resolve', { to: 'new' }, 'items.resolve'],
+  ['GET', '/v1/admin/feeds', undefined, 'feeds.list'],
+  ['POST', '/v1/admin/feeds', { feeds: 'browser', limit: 4 }, 'feeds.set'],
+];
+
+test('RPA Control: work queues, their items and what they feed are refused 409 queues_off in one sentence that names RPA Queue, after the key.use event and nothing else', async () => {
+  const pool = auditOnlyPool();
+  await withControl(control(), async ({ admin }) => {
+    for (const [method, path, body, action] of QUEUE_SIDE) {
+      const before = pool.events.length;
+      const r = await call(admin, method, path, { auth: ADMIN_KEY, body });
+      assert.equal(r.status, 409, `${method} ${path}: ${r.text}`);
+      assert.deepEqual(r.json, { error: 'queues_off', message: NO_QUEUES }, `${method} ${path}`);
+      assert.equal(r.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(pool.events.slice(before).map((e) => [e.event, e.action, e.outcome]), [['key.use', action, 'ok']], `${method} ${path}: its key.use event`);
+    }
+    // Without the admin key: 401, as on every admin route, and nothing written.
+    const before = pool.events.length;
+    for (const [method, path, body] of QUEUE_SIDE) assert.equal((await call(admin, method, path, { body })).status, 401, `${method} ${path}`);
+    assert.equal(pool.events.length, before);
+    assert.deepEqual(pool.others, [], 'no other statement: no queue, item or target was read or written');
+  }, pool);
+});
+
+test('RPA Control: a client key that names queues is refused 409 queues_off before anything is written; a request wrong in itself is 400 first', async () => {
+  const pool = auditOnlyPool();
+  await withControl(control(), async ({ admin }) => {
+    for (const body of [
+      { name: 'n8n', queues: ['invoices'] },
+      { name: 'n8n', pools: ['finance'], queues: ['invoices'] },
+      { name: 'n8n', pools: [], queues: ['invoices', 'orders'] },
+    ]) {
+      const r = await call(admin, 'POST', '/v1/admin/client-keys', { auth: ADMIN_KEY, body });
+      assert.equal(r.status, 409, JSON.stringify(body));
+      assert.deepEqual(r.json, { error: 'queues_off', message: CLIENT_KEY_ERRORS.queues_off.message }, JSON.stringify(body));
+    }
+    // A read-only key with queues is wrong in itself: 400, as in RPA Queue, before the role's refusal.
+    const wrong = await call(admin, 'POST', '/v1/admin/client-keys', { auth: ADMIN_KEY, body: { name: 'scaler', pools: ['finance'], queues: ['invoices'], readOnly: true } });
+    assert.deepEqual([wrong.status, wrong.json.error], [400, 'invalid_message']);
+    assert.deepEqual(pool.events.map((e) => e.action), Array(4).fill('client-keys.create'));
+    assert.deepEqual(pool.others, [], 'no transaction: nothing was made');
+    // A key for pools alone goes on to the database (which this pool refuses): it is not the role's refusal.
+    const pools = await call(admin, 'POST', '/v1/admin/client-keys', { auth: ADMIN_KEY, body: { name: 'n8n', pools: ['finance'] } });
+    assert.notEqual(pools.json?.error, 'queues_off');
+    assert.ok(pool.others.length > 0, 'it went on to the database');
+  }, pool);
+});
+
+test('createClientKey: with workQueues false a key with queues is queues_off before the database; the request\'s own rules speak first', async () => {
+  const noDatabase = { connect: () => assert.fail('the database was asked') };
+  for (const request of [{ queues: ['invoices'] }, { pools: ['finance'], queues: ['invoices'] }, { queues: ['q'], expiresAt: '2999-01-01T00:00:00.000Z' }]) {
+    await assert.rejects(
+      createClientKey(noDatabase, { name: 'k', ...request, by: ADMIN_KEY_ACTOR, workQueues: false }),
+      (err) => err.code === 'queues_off' && err.status === 409 && err.message === CLIENT_KEY_ERRORS.queues_off.message,
+      JSON.stringify(request),
+    );
+  }
+  for (const [request, field] of [
+    [{ name: '-bad', queues: ['invoices'] }, 'name'],
+    [{ name: 'k', readOnly: true, pools: ['finance'], queues: ['q'] }, 'queues'],
+    [{ name: 'k', audit: true, queues: ['q'] }, 'audit'],
+    [{ name: 'k', queues: ['q'], expiresAt: '2000-01-01T00:00:00.000Z' }, 'expiresAt'],
+  ]) {
+    await assert.rejects(createClientKey(noDatabase, { ...request, by: ADMIN_KEY_ACTOR, workQueues: false }), (err) => err.code === 'invalid_message' && err.field === field, JSON.stringify(request));
+  }
+});
+
 // ---- The console and /metrics
 
 const adminSession = { name: 'Ada', role: 'admin', csrf: 'c'.repeat(43) };
 const firstPage = { prefix: '', state: undefined, page: 1, offset: 0 };
 
-/** The console paths consolePages registers, with the config given. */
-function consolePaths(cfg) {
+/** The console paths consolePages registers, with the config given (and the service's work queues, when given). */
+function consolePaths(cfg, queues = undefined) {
   const paths = [];
   const route = (method, where) => paths.push(typeof where === 'string' ? where : where.prefix);
-  consolePages({ route, pool: countingPool(), config: cfg, log: memoryLog().log, registry: undefined, workerLeg: undefined, now: Date.now, queues: undefined });
+  consolePages({ route, pool: countingPool(), config: cfg, log: memoryLog().log, registry: undefined, workerLeg: undefined, now: Date.now, queues });
   return paths;
 }
+
+test('RPA Control: the console registers no Queues page, even when handed work queues; RPA Queue registers it', () => {
+  const stand = { resolve() {}, setLimit() {}, feedsNow: (list) => list };
+  const off = consolePaths(control(), stand);
+  assert.deepEqual(off.filter((p) => p.startsWith('/console/queues') || p.startsWith('/console/items')), []);
+  assert.ok(off.includes('/console/client-keys') && off.includes('/console/machines'), 'the others stay');
+  const on = consolePaths(queue(), stand);
+  assert.ok(on.includes('/console/queues') && on.includes('/console/items/'));
+});
+
+test('RPA Control: the navigation has no Queues link, and the Client keys page has no Queues field or column and names no queue on a new key', () => {
+  assert.doesNotMatch(renderPage('Client keys', '', { session: adminSession, queues: false }), /href="\/console\/queues"/);
+  assert.match(renderPage('Client keys', '', { session: adminSession, machines: false }), /href="\/console\/queues"/, 'RPA Queue: the link');
+  const form = htmlText(keyForm({ csrf: adminSession.csrf, machines: true, queues: false }));
+  assert.doesNotMatch(form, /name="queues"/);
+  assert.match(form, /name="pools"[\s\S]*name="readOnly"/);
+  assert.match(form, /It reaches only the pools you name/);
+  const key = { id: '00000000-0000-0000-0000-000000000002', name: 'n8n', pools: ['finance'], queues: [], audit: false, readOnly: false, createdAt: '2026-01-01T00:00:00.000Z', createdBy: 'admin-key', expiresAt: null, revokedAt: null, values: [{ id: '00000000-0000-0000-0000-000000000003', createdAt: '2026-01-01T00:00:00.000Z', expiresAt: null, expired: false }] };
+  const list = htmlText(keysBody({ keys: [key], total: 1, query: firstPage, session: adminSession, connections: () => 0, queues: false }));
+  assert.doesNotMatch(list, /<th scope="col">Queues<\/th>|name="queues"/);
+  assert.match(list, /<th scope="col">Pools<\/th>/);
+  assert.match(htmlText(keysBody({ keys: [key], total: 1, query: firstPage, session: adminSession, connections: () => 0, machines: false })), /<th scope="col">Queues<\/th>/, 'RPA Queue: the column');
+  assert.doesNotMatch(htmlText(keyShown(key, 'rpa_ck_x@rpa.example.com', { queues: false })), /queues/);
+  assert.match(htmlText(keyShown(key, 'rpa_ck_x@rpa.example.com')), /for pools finance and queues/, 'RPA Queue: as before');
+});
 
 test('RPA Queue: the console registers no Machines and no Enrollment tokens page; RPA Control registers both', () => {
   const off = consolePaths(queue());
@@ -325,7 +474,7 @@ test('RPA Queue: what a request renders names the role of the config it was star
   assert.match(adminMessages(q).unauthorized, /unless RPA Queue is configured/);
   for (const texts of [httpMessages(q), queueMessages(q), adminMessages(q)]) {
     for (const [code, text] of Object.entries(texts)) {
-      if (code !== 'machines_off' && code !== 'queues_moved') assert.ok(!text.includes('RPA Control'), `${code}: ${text}`);
+      if (code !== 'machines_off' && code !== 'queues_off') assert.ok(!text.includes('RPA Control'), `${code}: ${text}`);
     }
   }
   assert.match(renderPage('Client keys', '', { product: q.product }), /<title>Client keys - RPA Queue<\/title>[\s\S]*<a class="home" href="\/console">RPA Queue<\/a>/);
@@ -341,7 +490,7 @@ test('RPA Queue: what a request renders names the role of the config it was star
 test('RPA Queue: the queue path works: queue create, add, peek, claim, extend, complete, defer, the review list and resolve, with a key made here and one made earlier for pools and queues', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });
-    // Made by RPA Control 0.3.0, before the split: it names a pool and a queue.
+    // A key that names a pool as well as a queue (RPA Queue makes none: one written straight to the database).
     const earlier = (await createClientKey(pool, { name: 'earlier', pools: ['finance'], queues: ['invoices'], by: ADMIN_KEY_ACTOR })).secret;
     await withControl(queue(), async ({ service, admin }) => {
       const adminCall = (method, path, body) => call(admin, method, path, { auth: ADMIN_KEY, body });
@@ -463,6 +612,81 @@ test('RPA Queue: the console on a signed-in session: no Machines or Enrollment t
       const made = await form({});
       assert.equal(made.status, 201, made.body.slice(0, 300));
       assert.match(made.body, /rpa_ck_[A-Za-z0-9_-]{43}@rpa-queue\.example\.com/);
+    } finally {
+      await ui.close();
+      await audit.close();
+      await listener.drain(0);
+      await listener.closeRemaining(0);
+    }
+  });
+});
+
+test('RPA Control leaves the rows of queues, items and a key that names a queue alone: no queue path reaches them, no admin route reads them, no console page shows them', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    // Written straight to the database: RPA Control makes no queue and no key for one.
+    await makeQueues(pool, ['invoices']);
+    await pool.query("INSERT INTO items (queue, reference, status, attempts) VALUES ('invoices', 'r-1', 'review', 1)");
+    const item = (await pool.query('SELECT id FROM items')).rows[0].id;
+    const key = (await createClientKey(pool, { name: 'by-hand', pools: ['finance'], queues: ['invoices'], by: ADMIN_KEY_ACTOR })).secret;
+    const rows = async () => (await pool.query('SELECT i.status, i.attempts, q.target FROM items i JOIN queues q ON q.name = i.queue')).rows;
+    const before = await rows();
+    await withControl(control(), async ({ service, admin }) => {
+      for (const [method, path] of [['POST', '/v1/queues/invoices/items'], ['POST', '/v1/queues/invoices/next'], ['POST', `/v1/items/${item}/complete`], ['GET', '/v1/review']]) {
+        const r = await call(service, method, path, { auth: key, ...(method === 'POST' ? { body: {} } : {}) });
+        assert.deepEqual([r.status, r.json.error], [404, 'not_found'], `${method} ${path}`);
+      }
+      for (const [method, path, body] of [['GET', '/v1/admin/queues'], ['GET', '/v1/admin/queues/invoices/items?status=review'], ['GET', `/v1/admin/items/${item}`], ['POST', `/v1/admin/items/${item}/resolve`, { to: 'done' }], ['GET', '/v1/admin/feeds']]) {
+        assert.equal((await call(admin, method, path, { auth: ADMIN_KEY, body })).json.error, 'queues_off', `${method} ${path}`);
+      }
+      const metrics = (await get(admin, '/metrics')).body;
+      assert.match(metrics, /^rpa_control_database_up 1$/m, metrics);
+      assert.doesNotMatch(metrics, /queue_items|rpa_queue_|feeds/, 'no series of the work queues');
+    }, pool);
+    assert.deepEqual(await rows(), before, 'nothing changed');
+  });
+});
+
+test('RPA Control: the console on a signed-in session: no Queues page or link, even with a queue in the database; its paths answered as unknown ones; keys for pools only', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    await makeQueues(pool, ['invoices']);
+    const mem = memoryLog();
+    const cfg = control();
+    const listener = createListener('admin', { log: mem.log, proxies: proxyList([]) });
+    const audit = createAudit({ pool, settings: cfg.audit, log: mem.log });
+    const ui = consoleRoutes(listener, { pool, config: cfg, log: mem.log, audit });
+    await new Promise((resolve) => listener.server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${listener.server.address().port}`;
+    try {
+      const session = await createSession(pool, { subject: 'admin-1', name: 'Ada', role: 'admin', issuer: 'https://idp.example.com/realm' });
+      const cookie = { headers: { cookie: `${SESSION_COOKIE}=${session}` } };
+      const home = await get(base, '/console', cookie);
+      assert.equal(home.status, 200, home.body.slice(0, 300));
+      assert.doesNotMatch(home.body, /\/console\/queues/, 'no link, in the page or the navigation');
+      assert.match(home.body, /href="\/console\/machines"/);
+      const unknown = await get(base, '/console/never-a-page', cookie);
+      assert.equal(unknown.status, 404);
+      for (const path of ['/console/queues', '/console/queues/review?queue=invoices', '/console/items/1/resolve']) {
+        const r = await get(base, path, cookie);
+        assert.equal(r.status, 404, path);
+        assert.equal(r.body, unknown.body, `${path}: the page of an unknown path`);
+      }
+      const keys = await get(base, '/console/client-keys', cookie);
+      assert.equal(keys.status, 200);
+      assert.doesNotMatch(keys.body, /name="queues"|<th scope="col">Queues<\/th>/);
+      const form = (fields) => get(base, '/console/client-keys', {
+        method: 'POST',
+        headers: { cookie: `${SESSION_COOKIE}=${session}`, 'content-type': 'application/x-www-form-urlencoded', origin: CONSOLE_URL },
+        body: new URLSearchParams({ csrf: csrfToken(session), once: keys.body.match(/name="once" value="([^"]+)"/)[1], name: 'n8n', pools: 'finance', expires: '', ...fields }).toString(),
+      });
+      const refused = await form({ queues: 'invoices' });
+      assert.equal(refused.status, 409, refused.body.slice(0, 300));
+      assert.match(refused.body, /keys for work queues are in RPA Queue/);
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM client_keys')).rows[0].n, 0, 'nothing made');
+      const made = await form({});
+      assert.equal(made.status, 201, made.body.slice(0, 300));
+      assert.doesNotMatch(made.body, /and queues/);
     } finally {
       await ui.close();
       await audit.close();

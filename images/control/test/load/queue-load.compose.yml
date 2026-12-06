@@ -1,5 +1,5 @@
 # The work queue load test's changes to the RPA Control end-to-end stack (images/control/test/load/queue-load.sh
-# starts it with docker-compose.yml, docker-compose.queue.yml and deploy/test/control-e2e.compose.yml, profile desktop):
+# starts it with docker-compose.yml, docker-compose.queue.yml and deploy/test/control-e2e.compose.yml, profile control):
 # - the service `control` runs the RPA Queue image (the Dockerfile's target queue), the image that holds the work
 #   queues, with its own entrypoint and its RPA_QUEUE_* settings only (it refuses an RPA_CONTROL_* name, so the stack's
 #   environment is replaced, not merged). The service keeps its name, so the balancer, the replicas' container names and

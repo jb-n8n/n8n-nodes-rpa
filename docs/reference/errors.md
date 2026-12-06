@@ -306,7 +306,7 @@ lines. No message holds the client key.
 
 | The message has | What it means | What to do |
 |---|---|---|
-| `is RPA Control, not RPA Queue` | The address is RPA Control's. RPA Control holds the Windows machines, and the queues made on 0.3.0. The client key was not sent. | Give RPA Queue's address with a client key made in RPA Queue (`queue-key`). A workflow saved on 0.3.0 keeps its RPA Control credential. |
+| `is RPA Control, not RPA Queue` | The address is RPA Control's. RPA Control holds the Windows machines and no work queues. The client key was not sent. | Give RPA Queue's address with a client key made in RPA Queue (`queue-key`). A workflow saved on 0.3.0 keeps its RPA Control credential. |
 | `refused the client key (unauthorized)` | RPA Queue did not accept the client key: revoked, expired, or made by another RPA Queue. | Make a new key with `queue-key` and paste it into the credential. |
 | `knows this client key, but it is an audit key or a read-only key` | The key does not name queues. | Make one with `queue-key <queue>` in the RPA Queue container. |
 | `did not answer as RPA Queue` | Something else answers at that address, or it answered with a redirect, which is never followed. | Check the RPA Queue URL. |

@@ -29,10 +29,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   the queue is made, and each of these has a limit on runs at once that every queue feeding it shares. RPA Queue hands
   out an item only while fewer items are in progress across those queues, so work waits in the queue and not on an n8n
   worker. A free place goes to the queue whose next item has been ready longest, among the queues with a workflow
-  waiting for items. A lower limit stops no run. Making a queue takes what it feeds, and the first time also the limit:
-  `control queue create <name> --feeds browser|pool:<name> [--limit <n>]`, `queue-key <queue> --feeds … [--limit <n>]`,
-  the admin API and a form on the console's Queues page. `control feeds list` and `control feeds set <x> --limit <n>`
-  show and change a limit, as does the console. The queues RPA Control still serves feed nothing and work as before.
+  waiting for items. A lower limit stops no run. Making a queue takes what it feeds, and the first time also the
+  limit: `control queue create <name> --feeds browser|pool:<name> [--limit <n>]`, `queue-key <queue> --feeds …
+  [--limit <n>]`, the admin API and a form on the console's Queues page. `control feeds list` and `control feeds set
+  <x> --limit <n>` show and change a limit, as does the console.
 - RPA Queue: the metrics `rpa_queue_feeds_limit`, `rpa_queue_feeds_in_progress` and `rpa_queue_feeds_demand` (items
   ready now plus items in progress), each by `feeds`, for a browser autoscaler or a tool that powers machines on. The
   audit event `queue.feeds.limit` is written for the first limit and for every change.
@@ -73,13 +73,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   may run now against its limit.
 - Docs: the monitoring page lists RPA Queue's metrics and alerts. The scaling guide says where queue backlog waits, how
   the browser limit and the autoscaler's ceiling fit together, and what a tool that powers a Windows pool reads.
-- Docs: the upgrade from 0.3.0 in order, on each RPA Queue install page and in the compatibility reference, with what
-  works while the parts are on different versions, the way back to 0.3.0, an upgrade section for RPA Control on the
-  compose stack, and how a credential reaches a queue that is added later.
 - A new credential, **RPA Queue**, for the work queue service. On a new node the work queue operations, List Review
-  Items and the RPA Queue Trigger take it (node version 2.1, trigger version 1.1). A workflow saved on 0.3.0 keeps its
-  RPA Control credential on these nodes and works unchanged. The RPA Queue address is `https://` only, and its client
-  key goes only to the address stored with it.
+  Items and the RPA Queue Trigger take it (node version 2.1, trigger version 1.1). A node saved on 0.3.0 still shows
+  the RPA Control credential there, and RPA Control has no work queues to answer it: add the node again. The RPA Queue
+  address is `https://` only, and its client key goes only to the address stored with it.
 - Setup: `setup --queue <url>` makes the RPA Queue credential and tests it. The client key comes from the environment
   variable `RPA_QUEUE_KEY` or from `--queue-key-file`, never from a flag, and `--queue-ca-file` gives the CA
   certificate. With no other setup option beside it, the run makes only that credential. A profile written with
@@ -102,12 +99,11 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   plan of an existing `aws-ecs-control` install shows no change. An `ecs-queue` example comes with it.
 - Docs: RPA Queue on Kubernetes (`docs/install/rpa-queue-kubernetes.md`) and on Amazon ECS
   (`docs/install/rpa-queue-ecs.md`): what you need, the values or inputs, the install, a queue key, the credential in
-  n8n, upgrade and removal. The RPA Control page for Kubernetes and ECS no longer has steps for work queues and says
-  how to move queues from RPA Control to RPA Queue.
+  n8n, upgrade and removal. The RPA Control page for Kubernetes and ECS no longer has steps for work queues.
 - The compose stacks start RPA Queue with n8n: the service, its own PostgreSQL, and a step that makes its database
   password and certificate on the first start. It needs no setting in `.env`, publishes no port, and sits on networks
   that only n8n and its workers share with it. One command makes a queue and the RPA Queue credential in n8n
-  (`docs/install/rpa-queue.md`). An upgrade from 0.3.0 is `git pull` and `docker compose up -d --build`.
+  (`docs/install/rpa-queue.md`).
 - RPA Queue's admin key on compose is off unless two lines in `.env` turn it on, with an end time. The key is a file
   in the folder `rpa-queue-secrets`, readable by its owner only, which only RPA Queue mounts.
 - The image `ghcr.io/jb-n8n/rpa-queue` is built, tested, attested and published with each release, as
@@ -116,8 +112,8 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   n8n with the setup command, adds, claims and completes an item, and checks that the browser and the sample site
   cannot reach RPA Queue.
 - Docs: RPA Queue in the compose stack (`docs/install/rpa-queue.md`): making a queue, connecting n8n, the volumes,
-  backup and restore, a new certificate, the upgrade from 0.3.0, the admin key and removal. The RPA Control install
-  page no longer has steps for work queues and says how to move queues to RPA Queue.
+  backup and restore, a new certificate, an upgrade, the admin key and removal. The RPA Control install page no longer
+  has steps for work queues.
 - Run Steps has **Steps From**. With **An Approved Bot**, type the bot's name and pick **RPA: Approved steps**: Run
   Steps fetches the newest approved version itself and checks its approval as before. The bot needs no node before Run
   Steps and no mapped Signature, Approved By, Name or Expected Version. **This Node's Input** is the default and what
@@ -145,9 +141,9 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   token, the leader, the database, the audit backlog. They are plain files for any Prometheus and Grafana, with no
   chart value. The new page `docs/reference/monitoring.md` lists the metrics of both services, says what to do first
   for each alert, and gives the CloudWatch expression for runs waiting on Amazon ECS.
-- RPA Control counts how often each work queue item was deferred (migration 0014) and shows the count wherever it shows
-  attempts. A defer may name `maxDeferrals`: an item that was deferred that often already goes to review with the reason
-  `deferred` and an alert, and keeps its attempt. "Run it again" sets the count back to 0.
+- RPA Queue counts how often each work queue item was deferred (migration 0014) and shows the count wherever it shows
+  attempts. A defer may name `maxDeferrals`: an item that was deferred that often already goes to review with the
+  reason `deferred` and an alert, and keeps its attempt. "Run it again" sets the count back to 0.
 - RPA Control shows each pool's capacity: active machines, machines online and free, runs waiting and the longest
   wait. It is on the console's Machines page, in `GET /v1/admin/pools` and in `control pools`. `/metrics` stays free
   of pool names.
@@ -166,21 +162,19 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   the limit on runs at once you give the queue decides how many items run. Lower Items at Once only to keep one
   workflow below the limit. A workflow built from a pattern earlier keeps the value it has, and the RPA Queue Trigger
   itself is unchanged.
-- Work queues live in RPA Queue, and RPA Control connects the Windows machines. RPA Control keeps serving the queues
-  it has for this release, the last that does: add, claim, complete, extend, defer, review and the client keys made
-  for them work as before, and its console says so on the Queues page. It makes no new queue and no new client key
-  for a queue (`409 queues_moved` on the admin API, and the same sentence from the `control` commands, the console and
-  `entrypoint.sh queue-key`).
+- Work queues live in RPA Queue, and RPA Control connects the Windows machines and has no work queues. Its service
+  listener answers the queue, item and review paths as paths that do not exist. Its admin API, the `control` commands,
+  the console and `entrypoint.sh queue-key` refuse work queues and client keys for them in one sentence (`409
+  queues_off`), as RPA Queue refuses machines. Every work queue feeds something (migration 0018).
 - RPA Queue and RPA Control each need a database of their own. A database records the service that migrated it first,
-  a database from 0.3.0 is RPA Control's, and the other service refuses to migrate it or to start on it (migration
-  0016).
+  and the other service refuses to migrate it or to start on it (migration 0016). Both refuse a database of an earlier
+  release.
 - The queue patterns of `workflow new` (`queue-add-items`, `queue-work-items`, `queue-work-items-browser`) use the RPA
   Queue Trigger 1.1 and the work queue nodes 2.1 with the RPA Queue credential. Run steps of the desktop pattern keeps
   RPA Control for the machines. The desktop pattern asks for a 900-second lock (it was 3,600) and waits at most 30
   seconds for a free machine, so an execution that is lost holds its item for 15 minutes and not an hour. A workflow
   with a second Run Steps extends the lock again before it. Workflows made before keep running as they are.
-- Setup: `--control` connects the Windows machines. Work queue nodes saved on 0.3.0 keep reaching their queues with
-  the RPA Control credential.
+- Setup: `--control` connects the Windows machines.
 - The workflow file Import Steps writes and every `workflow new` pattern run the bot with Run Steps' **Steps From**
   set to **An Approved Bot**. A bot has one node less (no **Get active steps**) and no mapped Signature, Approved By
   or Expected Version. Workflows made before keep running as they are. What changes with it:
@@ -233,7 +227,7 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - A desktop run with no free machine also carries `details.cause` `no_free_machine`. `details.controlError` is unchanged.
 - The RPA Control credential's test names an audit key or a read-only key as what it is and says which key the
   credential needs. Before, it said to test again.
-- Compose: the profile that starts RPA Control and its database is now `control`. `--profile desktop` still works.
+- Compose: the profile that starts RPA Control and its database is now `control`. `--profile desktop` is gone.
 - Console: on the resolve page of an item deferred too often, "Run it again" is no longer styled as a risky action.
 - While a run waits for a browser session the node asks again about every second. Before, it backed off to 5 seconds.
 - `queue-work-items` defers a run refused for lack of capacity for 60 to 120 seconds, and sends the item to review after
@@ -270,12 +264,17 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   Control as in use on List Machines, the work queue operations and List Review Items, as it did on Run Steps through
   RPA Control, and RPA Step Signing on Sign Steps when a Steps From value from Run Steps is left on the node. Nothing a
   saved workflow stores changes.
-- RPA Control: a claim on a work queue (`/v1/queues/<queue>/next`) whose replica stopped leading during the claim's
-  first try was answered with an empty list. It is answered `503 not_leader`, as a claim that waited is, so the
-  client asks the replica that leads at once.
+- RPA Queue: a claim on a work queue (`/v1/queues/<queue>/next`) whose replica stopped leading during the claim's
+  first try was answered with an empty list. It is answered `503 not_leader`, as a claim that waited is, so the client
+  asks the replica that leads at once.
 
 ### Removed
 
+- **Upgrading from 0.3.0 or earlier.** This release is installed new. The work queues an install made in RPA Control
+  on 0.3.0, their items and the client keys for them are not carried over, and RPA Control and RPA Queue refuse a
+  database of an earlier release: start each on an empty database.
+- RPA Control's metric `rpa_control_queue_items` and the dashboard panel that read it. RPA Queue has the queue
+  metrics.
 - The setup command no longer updates an import form made by 0.1.0. It stops on such a form and changes nothing. Run
   the setup command of 0.3.0 first (`npx n8n-nodes-rpa@0.3.0 setup`, with the same options), or make a new form with
   `--new-workflow`.
@@ -292,60 +291,6 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - `deploy/scripts/configure-n8n.mjs`, the second script that set n8n up. The setup command makes the same RPA Browser
   credential. It does not import the example workflows: import the ones you want from the package's `templates/`
   folder.
-
-### Upgrading from 0.3.0
-
-Nothing stored is renamed, and a workflow saved on 0.3.0 runs unchanged: its work queue nodes keep the RPA Control
-credential and the queues RPA Control made. The work queues move to RPA Queue, a service of its own, when you move
-them. RPA Control serves the queues it made on 0.3.0 for this release, the last that does. In this order:
-
-1. **Back up RPA Control's database.** This release migrates it, and RPA Control 0.3.0 starts on the migrated database
-   only with the newer-schema switch (`control.database.allowNewerSchema` in the chart, `allow_newer_schema` in the
-   ECS module). The compose stack has no such switch: there the backup is the way back.
-2. **Upgrade RPA Control and the browser service.** On the compose stack, keep `.env`, update the repository and run
-   `docker compose --profile control up -d --build`. Leave the profile out only when the stack runs no RPA Control:
-   without it, the running RPA Control stays on 0.3.0, and read-only keys and **Send to Review After** do not work
-   there. RPA Control migrates its database when it starts. The 0.3.0 node works with both while you go on.
-3. **Install RPA Queue.** The compose command of step 2 has built and started it, with its own PostgreSQL
-   ([RPA Queue: install](docs/install/rpa-queue.md#6-upgrade-from-030)). With the chart, set `queue.enabled` and give
-   it a database, a TLS Secret and an admin key of its own
-   ([RPA Queue on Kubernetes](docs/install/rpa-queue-kubernetes.md)). On Amazon ECS, add the `aws-ecs-queue` module
-   ([RPA Queue on Amazon ECS](docs/install/rpa-queue-ecs.md)).
-4. **Upgrade the node in n8n**, on the main instance, every worker and every webhook processor
-   ([Upgrade the node](docs/reference/operator.md#upgrade-the-node)).
-5. **Run the setup command once**, with the options you set it up with. It brings every shipped workflow your project
-   has up to date, and asks before it changes one somebody changed in n8n. It gives each shipped **Run steps** the
-   setting **Steps From** → **An Approved Bot** and takes the RPA Step Signing credential off it. A bot approved in
-   0.2 (an HMAC approval) then runs only once the **Legacy HMAC Key** of RPA Step Verification holds its key.
-6. **With an instance policy that sets `services.control`, add RPA Queue's address under `services.queue`.** Not
-   before step 4: the 0.3.0 node does not know the key and refuses the whole policy. Not after step 7: the RPA Queue
-   credential's test fails on an address the policy does not list
-   ([Upgrade from 0.3.0](docs/reference/instance-policy.md#upgrade-from-030)).
-7. **Make your queues and the RPA Queue credential.** Name every queue in one `queue-key` command, with commas: a
-   credential holds one key, and a key reaches only the queues it was made for. `setup --queue <url>` makes the
-   credential and tests it. Then run `setup --alerts <address>` once more, so that **RPA: Operations** mails the items
-   in review in RPA Queue too.
-8. **Move the work.** A node saved on 0.3.0 shows no RPA Queue credential and cannot be switched. Add the node again
-   from the node panel (it is then version 2.1, or 1.1 for the RPA Queue Trigger), pick the RPA Queue credential and
-   delete the old node. Do this first for the nodes that add items. Then let each queue in RPA Control run empty, none
-   in review included, and turn off the workflow that works it
-   ([Moving work queues to RPA Queue](docs/install/rpa-control.md#moving-work-queues-to-rpa-queue)).
-9. **Upgrade the Windows machines** when it suits you. A machine on 0.3.0 keeps running bots through the new RPA
-   Control.
-
-What you may notice without having changed anything:
-
-- A browser run that finds no free session waits up to 300 seconds and then fails with `busy`. On 0.3.0 it failed with
-  `browser_unavailable` after 60 seconds. A workflow that branches on `browser_unavailable` to catch a full browser
-  service must branch on `busy`.
-- RPA Control makes no new work queue and no new client key for one (`409 queues_moved`).
-- A desktop Run Steps node saved with a row check or with **Deliver Unconfirmed Rows**, which was refused, now runs
-  without it.
-- The setup command stops on an import form made by 0.1.0.
-
-What works while the parts are on different versions, and the way back to 0.3.0:
-[Compatibility](docs/reference/compatibility.md#upgrade-from-030) and
-[Go back to 0.3.0](docs/install/rpa-queue.md#go-back-to-030). No CI job runs 0.3.0 and this release together.
 
 ## 0.3.0 (2026-12-05)
 

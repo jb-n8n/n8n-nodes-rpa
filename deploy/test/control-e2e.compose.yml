@@ -1,6 +1,5 @@
 # The RPA Control end-to-end test's additions to the queue-mode stack (deploy/test/control-e2e.sh starts them with
-# docker-compose.yml and docker-compose.queue.yml, profile desktop: the earlier name of the `control` profile, kept here so
-# that this test also proves that name still starts RPA Control). Test-only: never part of a real stack.
+# docker-compose.yml and docker-compose.queue.yml, profile control). Test-only: never part of a real stack.
 # RPA Control's admin key comes from docker-compose.yml's own settings (RPA_CONTROL_ADMIN_KEY_FILE and _EXPIRES, set in
 # the script's env file), so the script runs the admin command line inside the control container that leads.
 # - control: RPA Control serves TLS itself (docker-compose.yml's control profile, with the script's RPA_CONTROL_HOST and
@@ -14,7 +13,7 @@
 #   (machine-1 ten times over, the same enrollment each time).
 # The script sets every RPA_E2E_* value in its env file; none of them is a secret (the secrets are files).
 x-e2e-node: &e2e-node
-  profiles: [desktop]
+  profiles: [control]
   # The base image of the RPA Control image (images/control/Dockerfile), pinned by digest: Node 22, nothing installed.
   image: node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
   # The user that runs the script owns the files these containers read.
@@ -50,7 +49,7 @@ services:
       RPA_CONTROL_SERVICE_MAX_CONNECTIONS: ${RPA_LOAD_SERVICE_MAX_CONNECTIONS:-}
 
   control-lb:
-    profiles: [desktop]
+    profiles: [control]
     # HAProxy 3.2 (LTS), pinned by digest. It runs as its own unprivileged user and writes nothing.
     image: haproxy:3.2-alpine@sha256:6e68cf7542cc9e23f052ce6bf95af9d3373685fe1f766caa58a6620188f34099
     read_only: true

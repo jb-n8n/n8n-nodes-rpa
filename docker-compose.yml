@@ -212,9 +212,9 @@ services:
     <<: *hardened
 
   # The `control` profile adds exactly these two services: RPA Control, the control service (it connects the Windows
-  # machines, and serves the work queues made on 0.3.0 for this release), and its database (docs/install/rpa-control.md):
+  # machines), and its database (docs/install/rpa-control.md):
   #   docker compose --profile control up -d
-  # `desktop`, the profile's earlier name, starts the same two. Without a profile neither starts. The browser service
+  # Without the profile neither starts. The browser service
   # above and RPA Control are separate containers on separate networks: a page that took over the browser cannot reach
   # RPA Control or its database.
   control:
@@ -226,7 +226,7 @@ services:
     # -ControlUrl), it is RPA_CONTROL_PUBLIC_HOSTS below, and the RPA Control credential in n8n names it. RPA Control
     # serves TLS itself on that port with tls_cert.pem and tls_key.pem; n8n reaches the same address on the `control`
     # network (the alias below, the same port inside as outside). There is no plain-HTTP address for machines or n8n.
-    profiles: [control, desktop]
+    profiles: [control]
     build:
       context: images/control
     image: ${COMPOSE_PROJECT_NAME:-n8n-rpa}/rpa-control:local
@@ -328,7 +328,7 @@ services:
 
   control-db:
     # RPA Control's own Postgres 16, in a named volume: not n8n's database, on a network only RPA Control is on.
-    profiles: [control, desktop]
+    profiles: [control]
     image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     restart: unless-stopped
     user: "70:70" # the image's postgres user, so the entrypoint needs no capabilities to switch to it
@@ -398,7 +398,7 @@ networks:
 volumes:
   n8n_data: {}
   sandbox_state: {}
-  control_db_data: {} # RPA Control's database (control profile): machine enrollments and the queues made on 0.3.0, so protect it like n8n_data
+  control_db_data: {} # RPA Control's database (control profile): machine enrollments and client keys, so protect it like n8n_data
   rpa_queue_db_data: {} # RPA Queue's database: the work queues and their items, so protect it like n8n_data
   rpa_queue_tls: {} # RPA Queue's certificate and its private key (rpa-queue-init): read by RPA Queue only
   rpa_queue_database: {} # RPA Queue's database password (rpa-queue-init): read by RPA Queue and rpa-queue-db

@@ -190,7 +190,7 @@ describe('npx n8n-nodes-rpa control', () => {
     for (const [status, error, message, code, expected] of [
       [400, 'limit_needed', 'Nothing feeds pool:hr yet, so limit must come with it: the most runs at once, a whole number from 1 to 10000.', 'LIMIT_NEEDED', 'Nothing feeds pool:hr yet, so --limit <n> must come with it: the most runs at once, a whole number from 1 to 10000.'],
       [409, 'limit_differs', 'pool:hr takes 4 runs at once already: a new queue keeps that, and feeds set changes it.', 'LIMIT_DIFFERS', 'pool:hr takes 4 runs at once already: a new queue keeps that, and feeds set changes it.'],
-      [409, 'queues_moved', 'Work queues live in RPA Queue now: RPA Control makes no new queue and no client key that reaches one, and serves the queues made before for this release only.', 'QUEUES_MOVED', 'Work queues live in RPA Queue now: RPA Control makes no new queue and no client key that reaches one, and serves the queues made before for this release only.'],
+      [409, 'queues_off', 'RPA Control connects Windows machines only, so it has no work queues: those are in RPA Queue.', 'QUEUES_OFF', 'RPA Control refused (queues_off). RPA Control connects Windows machines only, so it has no work queues: those are in RPA Queue.'],
     ] as const) {
       answer = () => ({ status, body: { error, message } });
       const refusedNow = await control('queue', 'create', 'payroll', '--feeds', 'pool:hr', '--json', ...auth());
@@ -304,12 +304,12 @@ describe('npx n8n-nodes-rpa control', () => {
   });
 
   it('feeds list and feeds set: the service\'s refusals in its own sentence; the admin key is never printed', async () => {
-    const queuesMoved = 'Work queues live in RPA Queue now: RPA Control makes no new queue and no client key that reaches one, and serves the queues made before for this release only.';
+    const queuesOff = 'RPA Control connects Windows machines only, so it has no work queues: those are in RPA Queue.';
     const notFound = 'Nothing feeds pool:hr yet: it gets its limit when the first queue that feeds it is made.';
     for (const [args, status, error, message, code, expected] of [
       [['feeds', 'set', 'pool:hr', '--limit', '4'], 404, 'not_found', notFound, 'NOT_FOUND', notFound],
-      [['feeds', 'set', 'browser', '--limit', '4'], 409, 'queues_moved', queuesMoved, 'QUEUES_MOVED', queuesMoved],
-      [['feeds', 'list'], 409, 'queues_moved', queuesMoved, 'QUEUES_MOVED', queuesMoved],
+      [['feeds', 'set', 'browser', '--limit', '4'], 409, 'queues_off', queuesOff, 'QUEUES_OFF', `RPA Control refused (queues_off). ${queuesOff}`],
+      [['feeds', 'list'], 409, 'queues_off', queuesOff, 'QUEUES_OFF', `RPA Control refused (queues_off). ${queuesOff}`],
       [['feeds', 'list'], 401, 'unauthorized', 'The admin API needs a valid admin key.', 'UNAUTHORIZED', 'RPA Control refused (unauthorized). The admin API needs a valid admin key.'],
       [['feeds', 'set', 'browser', '--limit', '4'], 503, 'not_leader', 'No replica leads just now.', 'NOT_LEADER', 'RPA Control refused (not_leader). No replica leads just now.'],
     ] as const) {

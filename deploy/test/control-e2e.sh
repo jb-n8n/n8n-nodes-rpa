@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End to end on Linux: a desktop run started from the RPA node in n8n goes through RPA Control to a machine and comes
 # back, and keeps going when the RPA Control replica that relays it is lost. The queue-mode compose stack
-# (docker-compose.yml, docker-compose.queue.yml, profile desktop) with deploy/test/control-e2e.compose.yml on top: n8n's
+# (docker-compose.yml, docker-compose.queue.yml, profile control) with deploy/test/control-e2e.compose.yml on top: n8n's
 # main process and two workers with the RPA node, RPA Control as two replicas (one leads, by the lease in their shared
 # database) behind a TCP load balancer (deploy/test/control-e2e-haproxy.cfg), its database, and three fake Windows
 # machines (deploy/test/fake-machine.mjs) that speak the resumable data channel. RPA Control serves TLS itself, set up
@@ -62,7 +62,7 @@ env_file="$work/env"
 jar="$work/cookies"
 
 compose() {
-  docker compose --project-directory "$root" -p "$project" --env-file "$env_file" --profile desktop \
+  docker compose --project-directory "$root" -p "$project" --env-file "$env_file" --profile control \
     -f "$root/docker-compose.yml" -f "$root/docker-compose.queue.yml" -f "$here/control-e2e.compose.yml" "$@"
 }
 step() { printf '\n== %s\n' "$*"; }
@@ -207,7 +207,7 @@ chmod 755 "$work/machine"
 chmod 644 "$work/machine/ca.pem"
 echo "made the secrets folder, a private CA and RPA Control's certificate for $rpa_control_host"
 
-step "1. the queue-mode stack with the desktop profile, RPA Control as two replicas behind a load balancer"
+step "1. the queue-mode stack with the control profile, RPA Control as two replicas behind a load balancer"
 started=1
 compose build n8n control
 compose up -d --no-build --wait --wait-timeout 420 --scale control=2 n8n n8n-worker-1 n8n-worker-2 control control-lb \

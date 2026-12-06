@@ -17,7 +17,7 @@ import { createRegistry } from '../src/registry.mjs';
 import { issueSecret, lookupClientKey } from '../src/secrets.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
-import { fakePool, get, LOOPBACK, memoryLog, TEST_PASSWORD, testConfig } from './service-helpers.js';
+import { fakePool, get, LOOPBACK, memoryLog, raw, TEST_PASSWORD, testConfig } from './service-helpers.js';
 
 const POLICY_HASH = 'c'.repeat(64);
 const row = (name, pool, extra = {}) => ({
@@ -112,6 +112,21 @@ test('a missing, malformed, unknown, admin or token key is 401 unauthorized and 
     // Only a well-formed client key reached the lookup (the unknown one).
     assert.equal(lookups(), 1);
   }, { keys: { [known]: { id: 'k1', pools: ['finance'], queues: [] } } });
+});
+
+test('two Authorization headers are 401, the valid key first or second (moved here from the queue routes\' test, which runs in RPA Queue)', async () => {
+  const key = newSecret('clientKey');
+  const other = newSecret('clientKey');
+  await withRoute(async ({ base }) => {
+    const port = new URL(base).port;
+    for (const keys of [[key, other], [other, key], [key, key]]) {
+      // Over a real HTTP/1.1 connection, the headers exactly as written (fetch would join two Authorization headers).
+      const r = await raw(base, `GET ${CONTROL_PATHS.machines} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${keys.map((k) => `Authorization: Bearer ${k}\r\n`).join('')}Connection: close\r\n\r\n`);
+      assert.match(r.data, /^HTTP\/1\.1 401 /, r.data);
+      assert.match(r.data, /"error":"unauthorized"/);
+    }
+    assert.match((await raw(base, `GET ${CONTROL_PATHS.machines} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\nConnection: close\r\n\r\n`)).data, /^HTTP\/1\.1 200 /);
+  }, { keys: { [key]: { id: 'k1', pools: ['finance'], queues: [] }, [other]: { id: 'k2', pools: ['hr'], queues: [] } } });
 });
 
 test('a database failure is internal_error, never a list', async () => {
@@ -436,10 +451,12 @@ test('a read-only key through the admin API: it reads the machines and capacity 
       const connect = await openWebSocket(`${service}/v1/connect?pool=finance&waitMs=0`, { headers: { Authorization: `Bearer ${key}` } }).then(() => assert.fail('upgraded'), (e) => e);
       assert.ok(connect instanceof UpgradeRefusedError);
       assert.deepEqual([connect.status, JSON.parse(connect.body).error, JSON.parse(connect.body).message], [403, 'forbidden', forbidden]);
+      // RPA Control has no work queues: the review list and the queue routes are paths that do not exist (RPA Queue
+      // refuses a read-only key there by name: queues.test.js).
       const review = await read(CONTROL_PATHS.review);
-      assert.deepEqual([review.status, review.json], [403, { error: 'forbidden', message: forbidden }]);
+      assert.deepEqual([review.status, review.json.error], [404, 'not_found']);
       const add = await fetch(`${service}/v1/queues/invoices/items`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ items: [{ payload: {} }] }) });
-      assert.deepEqual([add.status, await add.json()], [403, { error: 'forbidden', message: forbidden }]);
+      assert.deepEqual([add.status, (await add.json()).error], [404, 'not_found']);
       const posted = await fetch(`${service}${CONTROL_PATHS.audit}`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/x-ndjson' }, body: '{}\n' });
       assert.equal(posted.status, 403);
       // The admin API never takes it.

@@ -210,9 +210,9 @@ function refused(command: string, origin: string, r: { status: number; json: any
 
 /**
  * The answer to a queue create, feeds list or feeds set that did not succeed. The service's own sentence is the
- * message: RPA Queue's refusals of what the queue feeds and its limit (limit_differs, not_found), and RPA Control's
- * queues_moved (work queues are RPA Queue's). limit_needed (queue create only) is said with this command's flag.
- * Anything else is answered as every other command's refusal.
+ * message: RPA Queue's refusals of what the queue feeds and its limit (limit_differs, not_found). limit_needed (queue
+ * create only) is said with this command's flag. Anything else (RPA Control's queues_off among them) is answered as
+ * every other command's refusal.
  */
 function feedsRefused(command: string, origin: string, r: { status: number; json: any } | { unreachable: string }, feeds?: string): Outcome {
   const code = 'unreachable' in r ? undefined : r.json?.error;
@@ -224,7 +224,6 @@ function feedsRefused(command: string, origin: string, r: { status: number; json
   if (code === 'not_found' && said !== undefined) {
     return failed(command, 'NOT_FOUND', said, 'npx n8n-nodes-rpa control feeds list shows what the queues feed; a thing gets its limit when the first queue that feeds it is made.');
   }
-  if (code === 'queues_moved' && said !== undefined) return failed(command, 'QUEUES_MOVED', said, "Work queues and their limits are RPA Queue's: give --admin-url its admin listener.");
   return refused(command, origin, r);
 }
 
@@ -477,7 +476,7 @@ async function perform(command: string, origin: string, keys: string[], sub: str
       ].join('\n');
       return { env: { ok: true, command, data: { id: k.id, name: k.name, pools: k.pools, queues: [], readOnly: true, expiresAt: k.expiresAt, clientKey } }, text };
     }
-    // A key with queues and no pools comes from RPA Queue: RPA Control makes no new key for queues (queues_moved).
+    // A key with queues and no pools comes from RPA Queue: RPA Control makes no key for queues (queues_off).
     const where = pools.length === 0
       ? 'It is shown this once (RPA Queue keeps only its hash). Paste it as the Client Key of the RPA Queue credential in n8n, or save it as the file --queue-key-file names for npx n8n-nodes-rpa setup --queue:'
       : 'It is shown this once (RPA Control keeps only its hash). Paste it as the Client Key of the RPA Control credential in n8n, or save it as the key file of npx n8n-nodes-rpa setup --control:';

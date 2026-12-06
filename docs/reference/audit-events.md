@@ -79,8 +79,8 @@ which calls it) or through the console: with the admin key, `actor` is `admin-ke
 `entrypoint.sh queue-key` inside the RPA Queue container has `actor: "container-command"`, with no `user`, and
 `queuesMade` ([`queue-key`](../../images/control/README.md#a-key-for-work-queues-without-the-admin-key-queue-key)). The
 admin API's own `queue create` writes its `key.use`, and `queue.feeds.limit` when the queue is the first that feeds a
-thing. RPA Control makes no new queue and no key that reaches one: it refuses them (`409` `queues_moved`) and writes
-no `client-key.create` for them; with the admin key, the `key.use` of the refused request is written first, as for
+thing. RPA Control has no work queues and makes no key that reaches one: it refuses them (`409` `queues_off`) and
+writes no `client-key.create` for them; with the admin key, the `key.use` of the refused request is written first, as for
 every use of the key.
 
 **Which admin key.** While the admin key is changed, its file holds two keys, one per line
@@ -359,7 +359,7 @@ not happen without its event accepted.
 
 **What sends no event.** Sign Steps' Check Only, List Machines and List Review Items, which only read; the work queue
 operations, since the work queue events (`queue.*`, see [Events](#events)) come from the service that holds the queue
-alone, RPA Queue (or RPA Control, for the queues it made on 0.3.0); an n8n process
+alone, RPA Queue; an n8n process
 whose policy is not valid (it runs nothing) or that has no policy (put the same policy on every process: a process
 without it carries no `policyHash` on its Run Steps items). Changes a workflow editor makes in n8n itself are not events of the RPA node: a
 workflow, a credential (such as an RPA Browser that points at another service), or a row of the `playwright_steps` or

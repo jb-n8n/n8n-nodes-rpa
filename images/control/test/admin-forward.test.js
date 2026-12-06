@@ -370,7 +370,7 @@ test('targets: only an IP address on this replica\'s own admin port, never the l
   try {
     for (const address of [`127.0.0.1:${listener.address().port}`, `127.0.0.1:${b.port}`, '10.255.255.1:1']) {
       db.row = { holder: 'test-host/a', epoch: '1', admin_address: address };
-      assert.deepEqual(notLeader(await call(b.admin, 'GET', '/v1/admin/queues')), [503, '1', 'not_leader'], address);
+      assert.deepEqual(notLeader(await call(b.admin, 'GET', '/v1/admin/client-keys')), [503, '1', 'not_leader'], address);
     }
     assert.equal(reached, 0, 'nothing was sent');
     assert.equal(b.mem.entries().filter((e) => e.msg.startsWith('admin requests cannot be passed on')).length, 1, 'said once a minute');
@@ -388,7 +388,7 @@ test('no leader, the replica itself in the row, no address and a leader that han
   try {
     const refused = async (what) => {
       const t0 = Date.now();
-      assert.deepEqual(notLeader(await call(b.admin, 'GET', '/v1/admin/queues')), [503, '1', 'not_leader'], what);
+      assert.deepEqual(notLeader(await call(b.admin, 'GET', '/v1/admin/client-keys')), [503, '1', 'not_leader'], what);
       return Date.now() - t0;
     };
     db.row = undefined; // no leader, or a row not renewed within the fence (the query leaves it out)
@@ -412,7 +412,7 @@ test('a body over the admin limit is refused 413 by the replica that does not le
   const b = await replica(db, 'b');
   try {
     leads(db, a);
-    const r = await call(b.admin, 'POST', '/v1/admin/queues', { body: { name: 'x'.repeat(70 * 1024) } });
+    const r = await call(b.admin, 'POST', '/v1/admin/client-keys', { body: { name: 'x'.repeat(70 * 1024) } });
     assert.equal(r.status, 413);
     assert.equal(a.requests(), 0);
     assert.equal(a.mem.entries().filter((e) => e.msg === 'request').length, 0);
@@ -487,13 +487,13 @@ test('after a takeover the next request goes to the new leader, also from the re
   const c = await replica(db, 'c');
   try {
     leads(db, a);
-    assert.equal((await call(b.admin, 'GET', '/v1/admin/queues')).status, 200);
+    assert.equal((await call(b.admin, 'GET', '/v1/admin/client-keys')).status, 200);
     assert.deepEqual([a.requests(), c.requests()], [1, 0]);
     a.state.leading = false;
     c.state.leading = true;
     leads(db, c);
-    assert.equal((await call(b.admin, 'GET', '/v1/admin/queues')).status, 200);
-    assert.equal((await call(a.admin, 'GET', '/v1/admin/queues')).status, 200);
+    assert.equal((await call(b.admin, 'GET', '/v1/admin/client-keys')).status, 200);
+    assert.equal((await call(a.admin, 'GET', '/v1/admin/client-keys')).status, 200);
     assert.deepEqual([a.requests(), c.requests()], [2, 2], 'a passed its request on too');
   } finally {
     await closeAll(a, b, c);
@@ -506,11 +506,11 @@ test('the shared key is in no log line and no audit event', async () => {
   const b = await replica(db, 'b', { env: { RPA_CONTROL_TRUSTED_PROXIES: '127.0.0.1' }, forward: { ...ANY_TARGET, timeoutMs: 300 } });
   try {
     leads(db, a);
-    await call(b.admin, 'GET', '/v1/admin/queues', { headers: { 'X-Forwarded-For': CALLER } });
+    await call(b.admin, 'GET', '/v1/admin/client-keys', { headers: { 'X-Forwarded-For': CALLER } });
     await call(b.admin, 'GET', '/v1/admin/tokens', { key: issueSecret('adminKey').secret, headers: { 'X-Forwarded-For': CALLER } });
     await hop(a, Buffer.from('garbage'));
     db.row = { holder: 'test-host/a', epoch: '1', admin_address: '127.0.0.1:1' };
-    await call(b.admin, 'GET', '/v1/admin/queues');
+    await call(b.admin, 'GET', '/v1/admin/client-keys');
     await a.control.audit.flushRefused();
     const keys = envelopeKeys(db.key);
     const all = [a.mem.text(), b.mem.text(), JSON.stringify(db.events)].join('\n');
@@ -621,11 +621,11 @@ test('database: a stale row gives 503 not_leader; after the takeover the replica
     await a.leader.tick();
     await b.leader.tick();
     for (let i = 0; i < 50 && (await keyCount(db)) === 0; i++) await new Promise((r) => setTimeout(r, 20));
-    assert.equal((await call(b.admin, 'GET', '/v1/admin/queues')).status, 200, 'b passes on to a');
+    assert.equal((await call(b.admin, 'GET', '/v1/admin/client-keys')).status, 200, 'b passes on to a');
     // a stops renewing (killed): once the row is older than the fence, b answers 503 at once.
     a.leader.close();
     await db.query("UPDATE leader SET renewed_at = renewed_at - interval '8 seconds'");
-    assert.deepEqual(notLeader(await call(b.admin, 'GET', '/v1/admin/queues')), [503, '1', 'not_leader']);
+    assert.deepEqual(notLeader(await call(b.admin, 'GET', '/v1/admin/client-keys')), [503, '1', 'not_leader']);
     // a's own clock passes its fence; the lease runs out on the database's clock; b takes over, and a passes on to b.
     clock.t += 7_000;
     assert.equal(a.leader.isLeader(), false);
@@ -633,8 +633,8 @@ test('database: a stale row gives 503 not_leader; after the takeover the replica
     await b.leader.tick();
     assert.equal(b.leader.isLeader(), true);
     assert.deepEqual(await leaderRow(db), { epoch: 2, holder: 'test-host/b', admin_address: b.admin.slice('http://'.length) });
-    assert.equal((await call(a.admin, 'GET', '/v1/admin/queues')).status, 200);
-    assert.ok(b.mem.entries().some((e) => e.msg === 'request' && e.path === '/v1/admin/queues' && e.status === 200), 'b answered it');
+    assert.equal((await call(a.admin, 'GET', '/v1/admin/client-keys')).status, 200);
+    assert.ok(b.mem.entries().some((e) => e.msg === 'request' && e.path === '/v1/admin/client-keys' && e.status === 200), 'b answered it');
   });
 });
 

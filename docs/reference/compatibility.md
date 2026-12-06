@@ -108,6 +108,9 @@ machines and a row here come with it.
 
 RPA Control is new in 0.3.0: the 0.3 node and Windows package connect to it, and no older version does.
 
+A database of an earlier release is not upgraded: RPA Control and RPA Queue refuse it at start and in the migration
+step, and start on an empty database.
+
 | What | Tested in CI | Not tested |
 | --- | --- | --- |
 | PostgreSQL | 16, 17 and 18: the job `control-db` of `.github/workflows/ci.yml` runs RPA Control's database tests on each, directly and through PgBouncer in transaction mode. 16 and 17 are required checks; 18 is not yet | 13 to 15. The schema needs PostgreSQL 13 or later and no extension (`images/control/migrations/0001_init.sql`) |
@@ -124,36 +127,6 @@ connection uses it only where the other end has it too: n8n on Node.js 22.20 or 
 Windows only on the builds that have the groups and with them turned on, PostgreSQL 18 or later built with OpenSSL 3.5
 or later. The table in [Key exchange, connection by connection](security.md#key-exchange-connection-by-connection) says
 which connection uses what, and how to check it.
-
-## Upgrade from 0.3.0
-
-This release moves the work queues to RPA Queue, a service of its own. Upgrade in this order:
-
-1. Back up RPA Control's database. RPA Control 0.3.0 starts on a migrated database only with the newer-schema switch,
-   which the chart and the ECS module have and the compose stack does not.
-2. RPA Control and the browser service. RPA Control migrates its database when it starts. The browser image keeps
-   Playwright 1.63.0, so the 0.3.0 node still works with it.
-3. RPA Queue, which is new: [compose](../install/rpa-queue.md), [Kubernetes](../install/rpa-queue-kubernetes.md),
-   [Amazon ECS](../install/rpa-queue-ecs.md).
-4. The n8n package, on every main instance, worker and webhook processor.
-5. The setup command, once, with the options you set it up with ([Upgrade the node](operator.md#upgrade-the-node)).
-6. The instance policy: the RPA Queue address on `services.queue`
-   ([Upgrade from 0.3.0](instance-policy.md#upgrade-from-030)). Not before step 4.
-7. `setup --queue`, then `setup --alerts <address>`, and the move of the work queues
-   ([Moving work queues to RPA Queue](../install/rpa-control.md#moving-work-queues-to-rpa-queue)).
-8. The Windows machines, one by one, when it suits you.
-
-What works in between. No CI job runs these pairs: `docker/test/n8n-compat.sh` tests the current version only.
-
-| Pair | What works | Tested together |
-| --- | --- | --- |
-| The 0.3.0 node and the new RPA Control | Everything the 0.3.0 node does: runs through RPA Control, List Machines, and the work queues RPA Control made on 0.3.0. The protocol is still `rpa-control/1`, and this release only adds to it: an optional field of a defer, a count in an item's answer, and a path for read-only keys | No |
-| The new node and RPA Control 0.3.0 | Everything but **Send to Review After (Deferrals)** on a Defer Queue Item node: RPA Control 0.3.0 ignores the field and defers the item, and the node then fails that item with a message that says RPA Control is older than the node | No |
-| 0.3.0 Windows machines and the new RPA Control | Runs, as before: the machine's side of the protocol did not change | No |
-| The 0.3.0 node and RPA Queue | Nothing: the 0.3.0 package has no RPA Queue credential | No |
-
-Read-only keys, and RPA Queue following a pool's machines with one, need the new RPA Control. Going back:
-[Go back to 0.3.0](../install/rpa-queue.md#go-back-to-030).
 
 ## Node.js
 
