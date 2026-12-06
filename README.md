@@ -203,7 +203,7 @@ browser, see [Where the browser runs](docs/install/README.md#where-the-browser-r
 | [RPA Queue on Kubernetes](docs/install/rpa-queue-kubernetes.md) | Install the work queues with the Helm chart, beside the browser service |
 | [RPA Queue on Amazon ECS](docs/install/rpa-queue-ecs.md) | Install the work queues with the ECS module, next to an n8n on ECS |
 | [The RPA Control console](docs/install/rpa-control-console.md) | The admin console, single sign-on and roles |
-| [Scaling](docs/guides/scaling.md) | What scales and what waits, the browser service on demand, and Windows pools that follow demand |
+| [Scaling](docs/guides/scaling.md) | What scales and what waits, what to do when n8n scales and the browser service or the Windows machines do not, the browser service on demand, and Windows pools that follow demand |
 | [n8n operator reference](docs/reference/operator.md) | Install and upgrade the node, the setup command, queue mode and n8n settings |
 | [Backup and restore](docs/reference/backup-and-restore.md) | What each store holds, and how to back it up and restore it |
 | [Capacity](docs/reference/capacity.md) | Measured load numbers for sizing RPA Control, work queues and the browser service |
