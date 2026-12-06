@@ -25,7 +25,10 @@ listener's Service) and `rpa-browser-queue-migrate` (the migration Job).
   owns.
 - **A certificate for RPA Queue's name in the cluster**, `rpa-browser-queue.rpa.svc.cluster.local`, from a certificate
   authority you run, for example a cert-manager CA issuer. n8n checks the certificate against that name. Keep the CA's
-  certificate for the credential in n8n (step 6).
+  certificate for the credential in n8n (step 6). For a trial, the commands of
+  [the compose page](rpa-control.md#2-the-secret-files-and-env) make a CA and a certificate: use RPA Queue's name in
+  place of `rpa.example.com`, in the `-subj` and the `subjectAltName` lines. Such a certificate has an end (365 days
+  there), and renewing it is yours to do.
 - **The image** `ghcr.io/jb-n8n/rpa-queue`, released with `rpa-browser` under the same version and tag.
 
 ## 2. The database and the secrets
@@ -58,8 +61,16 @@ listener's Service) and `rpa-browser-queue-migrate` (the migration Job).
 
 5. Remove the folder: `rm -f owner.pw app.pw app.url owner.url && cd && rmdir ~/rpa-queue-secrets`.
 
-When your database's certificate comes from a CA of its own, add `&sslrootcert=/etc/rpa-queue/database-ca/ca.crt` to
-both URLs. Then put that CA in a ConfigMap and name it in `queue.database.caConfigMap`.
+When your database's certificate comes from a CA of its own (Amazon RDS and Cloud SQL do: with `verify-full` and
+Node.js's public authorities alone, the connection fails), add `&sslrootcert=/etc/rpa-queue/database-ca/ca.crt` to both
+URLs. The chart mounts the file there from a ConfigMap that you make from the provider's CA bundle and name in
+`queue.database.caConfigMap` (its `key` is `ca.crt`):
+
+```sh
+kubectl -n rpa create configmap rpa-queue-database-ca --from-file=ca.crt=<your provider's CA bundle>.pem
+```
+
+With the Terraform module, it is `database_ca = { config_map_name = "rpa-queue-database-ca" }` in the `queue` input.
 
 The chart never creates a Secret and never takes a secret as a value. It mounts each one into the pod as a file.
 

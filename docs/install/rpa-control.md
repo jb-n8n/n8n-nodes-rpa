@@ -19,7 +19,7 @@ of `rpa.example.com`.
 
 ## 1. What you need
 
-- **Docker with Compose**, and `openssl`, on the Docker host.
+- **Docker with Compose**, and `openssl` 3, on the Docker host. The trial CA below uses `-addext`: check `openssl version`.
 - **A DNS name for the Docker host**, such as `rpa.example.com`. The Windows machines must find the Docker host by that
   name, and reach it on TCP port 443: open that port in the host's firewall (or cloud security group). n8n reaches
   the same name inside Docker and needs no DNS record.
@@ -62,6 +62,11 @@ openssl req -newkey rsa:2048 -nodes -subj "/CN=rpa.example.com" -keyout control-
 printf 'subjectAltName=DNS:rpa.example.com\nextendedKeyUsage=serverAuth\n' > ~/rpa-trial-ca/rpa.ext
 openssl x509 -req -in ~/rpa-trial-ca/rpa.csr -CA ~/rpa-trial-ca/ca.pem -CAkey ~/rpa-trial-ca/ca.key -CAcreateserial -days 365 -extfile ~/rpa-trial-ca/rpa.ext -out control-secrets/tls_cert.pem
 ```
+
+The trial CA and the certificate last 365 days (`-days 365`), and nothing renews them: that is yours to do. A
+certificate that the same CA issues needs no change on the machines. A new CA has to be given to every machine that
+pinned the old one ([Pinning RPA Control's CA](windows-proxy.md#3-pinning-rpa-controls-ca), which needs a CA that is
+valid now) and to the credential's **CA Certificate**.
 
 The files are read by two users in the containers (RPA Control's and the database's):
 
@@ -133,7 +138,8 @@ A token lets one machine join a pool. Pick a pool name, here `erp`:
 docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool erp
 ```
 
-It prints the token (`rpa_et_…`) once. It works for one machine, for 24 hours (`--uses` and `--hours` change that).
+It prints one sentence (the pool, the uses and the end of its validity), and the token (`rpa_et_…`) alone on the last
+line, once: `… | tail -n 1` keeps the token only. It works for one machine, for 24 hours (`--uses` and `--hours` change that).
 
 To approve each new machine yourself, turn approval on before the machines enroll: add
 `RPA_CONTROL_APPROVE_NEW_MACHINES=1` to `.env` and run `docker compose --profile control up -d`. A machine that enrolls

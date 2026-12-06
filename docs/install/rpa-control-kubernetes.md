@@ -260,6 +260,18 @@ control:
 
   `aws-load-balancer-type: external` hands the Service to the controller, so it must be installed. Set the annotations
   before the Service is created: the controller does not accept a change of type on an existing Service.
+  Without the `aws-load-balancer-subnets` annotation (subnet IDs or names, one per Availability Zone), the controller
+  finds the subnets by their tags: `kubernetes.io/role/internal-elb` for an internal load balancer and
+  `kubernetes.io/role/elb` for an internet-facing one
+  ([the controller's subnet discovery](https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/deploy/subnet_discovery/)).
+  **Health checks and the NetworkPolicy.** The service listener (port 8080) admits n8n's pods and the ranges in
+  `control.networkPolicy.service.from`, and nothing else. A network load balancer's health checks come from its own
+  private addresses, one per load balancer subnet
+  ([AWS: target security groups](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/target-group-register-targets.html#target-security-groups)),
+  and with `ip` targets they reach the pod's port 8080. Put the load balancer's subnets in
+  `control.networkPolicy.service.from`, next to the machines' ranges (in the module: `service_from`). When
+  `service.from` is empty, the chart copies `loadBalancerSourceRanges` into it (TLS in the pod, a `LoadBalancer` Service,
+  `externalTrafficPolicy: Local`), so set it yourself with both.
 - n8n connects to the one address too. Inside the cluster the address must resolve to RPA Control's Service
   (`rpa-browser-control.rpa.svc.cluster.local`), not to the load balancer. A load balancer that keeps the client's
   address delivers a connection from a pod on the same node as RPA Control's pod to that node again with the pod's own
@@ -277,7 +289,9 @@ control:
   file://coredns.json`, where the file is `{"corefile": "<the Corefile, with newlines as \n>"}`, or the same value in
   the `configuration_values` of an `aws_eks_addon` resource.
 - RPA Control reads the certificate at start: after you renew the Secret, run
-  `kubectl -n rpa rollout restart deploy/rpa-browser-control`.
+  `kubectl -n rpa rollout restart deploy/rpa-browser-control`. Renewing is yours to do: the chart and the module never
+  renew a certificate. The trial CA of [the compose page](rpa-control.md#2-the-secret-files-and-env) lasts 365 days. Note when
+  yours ends, and renew before it does.
 - `control.tls.postQuantum` is one value, default `prefer`: a client that offers the hybrid post-quantum group
   `X25519MLKEM768` gets it, and any other client gets a classical group. With `require` RPA Control accepts TLS 1.3
   with a hybrid ML-KEM group only, so a machine or n8n that cannot do the hybrid exchange cannot connect. Which Windows
