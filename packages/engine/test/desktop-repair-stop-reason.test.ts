@@ -13,8 +13,8 @@ import { fakeModel, type FakeTurn } from './fake-model.js';
 import { ERP_PASSWORD, ERP_POLICY, FakeRunner, type ErpChange, type FakePolicy } from './fake-runner.js';
 import { EXPECTED, VARS } from './fixtures/erp-steps.js';
 import { namelessCommandRefusal, noWriteControlRefusal } from './runner-text.js';
+import { TEST_KEY, TEST_VERIFY } from './helpers.js';
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const OWNER = 'owner@example.com';
 let runner: FakeRunner | undefined;
 afterEach(async () => {
@@ -33,10 +33,10 @@ async function repairWith(o: Opts = {}) {
   if (!o.enter) script.steps[3] = structuredClone(SIGN_IN_CLICK) as never;
   if (o.steps !== undefined) script.steps = script.steps.slice(0, o.steps);
   const p = desktopProposal(script);
-  const signed = signDesktopSteps({ proposal: p, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: o.writeSteps ?? [16].filter((n) => n <= script.steps.length) });
+  const signed = signDesktopSteps({ proposal: p, key: TEST_KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: o.writeSteps ?? [16].filter((n) => n <= script.steps.length) });
   if (!signed.ok) throw new Error(signed.reasons.join('; '));
   const input: DesktopTaskInput = {
-    script: JSON.parse(JSON.stringify(signed.row.steps)) as unknown, trust: { required: true, signature: signed.row.signature, approvedBy: OWNER, key: KEY },
+    script: JSON.parse(JSON.stringify(signed.row.steps)) as unknown, trust: { required: true, signature: signed.row.signature, approvedBy: OWNER, verify: TEST_VERIFY },
     runner: runner.endpoint, vars: VARS, secretVars: o.secretVars ?? ['password'], defaultStepTimeoutMs: 400, budgetMs: 120_000,
     repair: { model: fakeModel(o.turns ?? V2_TURNS), goal: 'Export the line items of a company as a CSV file' },
   };

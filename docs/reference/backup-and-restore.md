@@ -39,7 +39,7 @@ queue item's payload and result as the workflows sent them: protect it as you pr
 ### What it holds for RPA
 
 - **Credentials**, encrypted with `N8N_ENCRYPTION_KEY`: RPA Step Signing (the private key that approves), RPA Step
-  Verification (public keys, **Revoked Versions**, the **Legacy HMAC Key**), RPA Control (the client key), RPA Site
+  Verification (public keys and **Revoked Versions**), RPA Control (the client key), RPA Site
   Login, RPA Secret Variables, RPA Browser, RPA Desktop Runner and RPA Redis.
 - **Data Tables**: `playwright_steps`, where a bot's `active` row is the version that runs and a `pending` row waits
   for its approver ([Data Tables](templates.md#data-tables)); `playwright_runs`, the run log; `rpa_typed_codes`, when you
@@ -81,7 +81,7 @@ approved again, and nothing is copied from the old n8n beyond what you restored:
    RPA Site Login of each group of bots.
 3. Open its **Re-sign approvals** page ([Templates](templates.md#re-sign-approvals)). It lists the active rows made on
    another instance with that same key pair whose approval verifies for their steps, name and version, unexpired and
-   not in **Revoked Versions**, apart from any 0.2 rows. Read the list, and choose **Re-sign these approvals**. Each is signed
+   not in **Revoked Versions**. Read the list, and choose **Re-sign these approvals**. Each is signed
    again for this instance and the page's Site Login: the same steps, approver and AI choices, an expiry no later than
    before, and the instance it came from. Its row keeps everything but `signature`. A row whose steps that Site Login
    does not allow is refused and named on the last page; re-sign it from the copy of the workflow that has its Site
@@ -107,7 +107,7 @@ What changed after the backup is gone from n8n, and what was undone comes back:
 3. **Approval mails sent after the backup** belong to executions the restored n8n does not have, and their `pending`
    rows are gone: send those versions for approval again.
 4. **Revoked Versions** on RPA Step Verification is as it was at the backup: a version you revoked after it runs again.
-   Enter it again. The same holds for a **Legacy HMAC Key** you removed after the backup: remove it again.
+   Enter it again.
 5. **Credentials you changed after the backup** hold their old values: a new RPA Control client key, a new browser
    token, a new signing key. Enter the current ones again.
 6. **Login breakers** that opened after the backup are closed in the restored static data, so a login a site refused may
@@ -140,7 +140,7 @@ restored file counts from the next run, without a restart.
 - a key you took out with `keys revoke` or `keys retire` after that copy is trusted again, and the bots it approved run
   again;
 - a key you added with `keys trust` after it is not trusted, and its bots refuse with `script_untrusted` (reason `key_untrusted`);
-- the allowed services, `desktop.direct`, `acceptHmacUntil`, `maxApprovalDays` and the `audit` settings are the old ones.
+- the allowed services, `desktop.direct`, `maxApprovalDays` and the `audit` settings are the old ones.
 
 Run every `keys revoke`, `keys retire` and `keys trust` you ran after that copy again, and compare the file with the one
 you meant to have. With the policy's `audit` key, each of those commands sent an event (`key.revoke`, `key.retire`,

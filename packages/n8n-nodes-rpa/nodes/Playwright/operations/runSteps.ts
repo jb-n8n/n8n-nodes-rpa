@@ -161,7 +161,7 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
   if (p.steps.kind === 'empty' && !engine.effectiveAi({ node: { repair: true, pictures: false }, policy: aiPolicy }).repair) return configError(engine.AI_OFF_FIRST_RUN, id.name);
   if (p.steps.kind === 'empty' && !modelConnected) return configError(NO_MODEL, id.name);
 
-  approvalHints(ctx, engine, p, keys);
+  approvalHints(ctx, p);
   const trust = trustInput(p, keys, siteLoginId);
   // Whether AI repair may run at all (the strictest of the node, the approval and the instance policy): when it may not,
   // its preconditions do not apply, and the engine runs the steps without it and says why on a drift.
@@ -215,7 +215,7 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
   // The audit event of the start, after every check of the item and before the engine: under audit.required runs, a
   // start the receiver did not accept is a refusal and nothing runs.
   if (trail) {
-    const secrets = [siteLogin?.secrets.password, siteLogin?.secrets.totpSecret, keys.key, ...p.secretVars.map((n) => p.vars[n])];
+    const secrets = [siteLogin?.secrets.password, siteLogin?.secrets.totpSecret, ...p.secretVars.map((n) => p.vars[n])];
     const bot = { ...id, ...(p.steps.kind === 'steps' ? fingerprintOf(engine, p.steps.raw, trust) : {}) };
     const refused = await trail.start({ bot, surface: 'browser', secrets });
     if (refused) return configError(refused, id.name);

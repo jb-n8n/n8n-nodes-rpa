@@ -43,9 +43,9 @@ function engine(): Engine {
   });
 }
 /** Import Steps' slots that are only passed on: their data is never read, so it is not even valid here. */
-const PASS_ON = { rpaStepVerifyApi: { legacySecretKey: 'never-read' }, rpaDesktopRunnerApi: { connectionLine: 'never-read' } };
-/** RPA Step Signing on Import Steps, as forms made before key pairs have it: never passed on, never read. */
-const OLD_SIGNING = { playwrightScriptSigningApi: { secretKey: 'never-read' } };
+const PASS_ON = { rpaStepVerifyApi: { keys: 'never-read' }, rpaDesktopRunnerApi: { connectionLine: 'never-read' } };
+/** RPA Step Signing on Import Steps, as the import form's node has it: never passed on, never read (its data is not valid either). */
+const OLD_SIGNING = { playwrightScriptSigningApi: { keyId: 'never-read', privateKey: 'never-read' } };
 async function importFile(data: Buffer | string, fileName: string, options: IDataObject = {}, passOn: IDataObject = {}) {
   const params = {
     operation: 'importSteps', source: 'auto', inputFrom: 'binary', binaryPropertyName: 'data', stepsName: 'bot', startUrl: '', aiRepair: false, goal: '', idPattern: 'N26-\\d{4}',

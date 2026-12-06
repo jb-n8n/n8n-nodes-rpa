@@ -14,7 +14,7 @@ import { installInterrupts } from '../src/steps/interrupts.js';
 import { newRunState, type StepContext } from '../src/steps/run.js';
 import type { PortalPolicy, PortalSecrets, RunState, Step } from '../src/types.js';
 import { clickNamed, done, fakeModel, refByName, type FakeTurn } from './fake-model.js';
-import { LOCAL, signedLaneInput } from './helpers.js';
+import { LOCAL, signedLaneInput, TEST_VERIFY } from './helpers.js';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
 let session: Session;
@@ -314,9 +314,9 @@ describe('the agent signs in on a two-page site', () => {
 });
 
 const noTurn: FakeTurn = () => null;
-/** A first run (no steps yet): the trust envelope is signed over a placeholder, as the node does before any steps exist. */
+/** A first run (no steps yet): the trust envelope requires a signature but carries none, as there is nothing to approve yet. */
 const firstRun = (rest: Omit<TaskInput, 'script' | 'trust'>): TaskInput =>
-  ({ ...signedLaneInput({ name: 'placeholder', version: 1, startUrl: start(), steps: [{ intent: 'Open', goto: start() }] }, rest), script: undefined });
+  ({ script: undefined, trust: { required: true, verify: TEST_VERIFY }, ...rest });
 const first = (secrets: PortalSecrets, turns: FakeTurn[]): Promise<TaskResult> => runTask(firstRun({
   policy: policy(), secrets, output: { idPattern: '19\\d{8}' }, endpoint: LOCAL, defaultStepTimeoutMs: 3000,
   repair: { model: fakeModel(turns), goal: 'Read the September line items.', name: 'sap-sso2' },

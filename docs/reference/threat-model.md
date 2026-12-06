@@ -49,8 +49,9 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
   showed. A key-pair approval names the n8n instance, the bot, its version and the RPA Site Login it is for (desktop
   steps: the app); Run Steps
   refuses with `script_untrusted` an approval for another instance (reason `bind_mismatch`), an edited row, a key the instance
-  policy does not trust, and a version below the one **Revoked Versions** names.
-- **Not defended:** a 0.2 shared key while it is kept, an agent connected through n8n's MCP as the owner, and Data
+  policy does not trust, a version below the one **Revoked Versions** names, and a signature that is not a key-pair
+  approval.
+- **Not defended:** an agent connected through n8n's MCP as the owner, and Data
   Table write access ([Accepted risks](security.md#accepted-risks)). The approval link is a bearer link.
 
 ### n8n and the browser service
@@ -193,15 +194,14 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 | **A secret reaching a log, an audit event or the model** | The engine masks every secret of a run in outputs, errors, logs and traces; screenshots paint over masked values; RPA Control's logs and events redact the shapes of its own secrets; no audit event holds a secret | [Browser runs](security.md#browser-runs), [Desktop runs](security.md#desktop-runs), [Event format](audit-events.md#event-format); `packages/engine/test/secrets.test.ts`, `packages/engine/test/desktop-repair-pictures.test.ts`, `images/control/test/log.test.js`, `images/control/test/secret-scan.test.js` |
 | **A replica impersonating the leader** | The lease row and its `epoch`, checked in the same transaction as every leader's write; requests passed between replicas are encrypted and authenticated, and refused when seen before, for another term or off in time; a takeover is the event `control.failover` | [Two replicas](../../images/control/README.md#two-replicas); `images/control/test/leader.test.js`, `images/control/test/admin-forward.test.js` |
 | **Traffic recorded today, decrypted later with a quantum computer** | TLS 1.3 with a hybrid ML-KEM key exchange wherever both ends have it: RPA Control and n8n on Node.js 22.20 or later offer `X25519MLKEM768` first; `RPA_CONTROL_TLS_POST_QUANTUM=require` (the Helm chart's `control.tls.postQuantum: require`) makes RPA Control's service listener refuse every connection without one; the RPA Control credential test names the key exchange. Signatures (approvals, machine identity, certificates) are not post-quantum | [Post-quantum cryptography](security.md#post-quantum-cryptography); `images/control/test/tls.test.js`, `packages/n8n-nodes-rpa/test/credentials.test.ts`, `deploy/helm/rpa-browser/tests/assert.mjs`, `deploy/test/kind-e2e.sh` |
-| **An editor avoiding the audit trail** | The node's audit settings live only in the instance policy: no parameter, credential, expression, **Continue On Fail** or error branch turns an event off; `audit.required` makes an approval or a run wait for the receiver; RPA Control writes `bot.run` for every data channel whatever the node is set to. Changes an editor makes in n8n itself (a workflow, a credential, a Data Table row) are not events of the RPA node; what they lead to is recorded. **Require Signed Steps** is a setting of the node, so whoever may edit the workflow can turn it off; no event records the setting. A run's `bot.run` names a `keyFingerprint` only when a key-pair approval verified, so a run whose events name none did not run on one: it ran unsigned or on a 0.2 approval, or was refused | [Events of the RPA node](audit-events.md#events-of-the-rpa-node), [Audit events](instance-policy.md#audit-events); `packages/n8n-nodes-rpa/test/audit.test.ts`, `images/control/test/audit.test.js` |
+| **An editor avoiding the audit trail** | The node's audit settings live only in the instance policy: no parameter, credential, expression, **Continue On Fail** or error branch turns an event off; `audit.required` makes an approval or a run wait for the receiver; RPA Control writes `bot.run` for every data channel whatever the node is set to. Changes an editor makes in n8n itself (a workflow, a credential, a Data Table row) are not events of the RPA node; what they lead to is recorded. **Require Signed Steps** is a setting of the node, so whoever may edit the workflow can turn it off; no event records the setting. A run's `bot.run` names a `keyFingerprint` only when a key-pair approval verified, so a run whose events name none did not run on one: it ran unsigned, or was refused | [Events of the RPA node](audit-events.md#events-of-the-rpa-node), [Audit events](instance-policy.md#audit-events); `packages/n8n-nodes-rpa/test/audit.test.ts`, `images/control/test/audit.test.js` |
 
 ## Accepted risks
 
 The risks the project accepts are written where they apply. This page does not restate them. The findings of an
 earlier review and the risks it left are in [Earlier review](#earlier-review).
 
-- [Accepted risks](security.md#accepted-risks) in the security reference: a 0.2 shared key while it is kept; an agent
-  connected as the owner can sign; the test-run and MCP refusals are tripwires, not walls; GET side effects; DNS
+- [Accepted risks](security.md#accepted-risks) in the security reference: an agent connected as the owner can sign; the test-run and MCP refusals are tripwires, not walls; GET side effects; DNS
   lookups; Data Table write access; secrets drawn inside images or canvas; evidence, change lists and step intents as the run reported
   them; retries; a compromised RPA Control; a proxy that inspects TLS where no CA is pinned; a run that waits holding
   a worker slot; the break-glass admin key; an audit receiver down for more than seven days.

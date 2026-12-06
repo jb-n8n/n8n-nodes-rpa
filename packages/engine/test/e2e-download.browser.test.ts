@@ -6,7 +6,7 @@ import { runTask, type TaskInput, type TaskResult } from '../src/lane/task.js';
 import { signSteps, type SignedStepsRow } from '../src/proposal/proposal.js';
 import type { Script } from '../src/types.js';
 import { clickNamed, done, fakeModel, refByName, type FakeTurn } from './fake-model.js';
-import { APPROVER, ERP_CHECK, erpScript, LOCAL, SAP_VARS, sapPolicy, SECRETS, signedLaneInput, TEST_KEY } from './helpers.js';
+import { APPROVER, ERP_CHECK, erpScript, LOCAL, SAP_VARS, sapPolicy, SECRETS, signedLaneInput, TEST_KEY, TEST_VERIFY } from './helpers.js';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
 beforeAll(async () => { portal = await startPortal(); });
@@ -28,7 +28,7 @@ function signed(steps: Script, over: Partial<TaskInput> & { model?: ChatModel } 
 }
 /** A signed row as the steps table holds it, ready for the script lane. */
 const laneInput = (row: SignedStepsRow, vars: Record<string, string> = SAP_VARS): ScriptLaneInput => ({
-  script: row.steps, trust: { required: true, signature: row.signature, approvedBy: row.approvedBy, key: TEST_KEY },
+  script: row.steps, trust: { required: true, signature: row.signature, approvedBy: row.approvedBy, verify: TEST_VERIFY },
   policy: sapPolicy(portal), secrets: SECRETS, endpoint: LOCAL, defaultStepTimeoutMs: 3000, vars,
 });
 const approve = (r: TaskResult): SignedStepsRow => {

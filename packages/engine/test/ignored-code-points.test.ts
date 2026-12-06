@@ -2,7 +2,7 @@ import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ASCII_MAPPINGS, ASCII_MAPPINGS_UNICODE_VERSION } from '../src/ascii-mappings.js';
 import { IGNORED_CODE_POINT_RANGES, IGNORED_CODE_POINTS_UNICODE_VERSION } from '../src/ignored-code-points.js';
-import { canonicalize, verifyScript } from '../src/sign.js';
+import { canonicalize } from '../src/sign.js';
 import { hostView, portableForm, portableHash, StatementError, statementFor, verifySignedSteps, withoutIgnoredCodePoints } from '../src/sign3.js';
 
 const inTable = (cp: number) => IGNORED_CODE_POINT_RANGES.some(([a, b]) => cp >= a && cp <= b);
@@ -354,25 +354,22 @@ describe('stored signatures verify unchanged', () => {
   ];
   const portable = { name: 'orders-export', version: 3, startUrl: `${X}/login`, steps: base };
   const bound = { ...portable, steps: [...base, { intent: 'Admin', goto: '//erp-te\u00adst.example.com/admin' }] };
-  // Signed by the engine before the table existed: pw-steps/3 envelopes with the RFC 8032 test key, and pw-steps/2 MACs.
-  const STORED: Array<[string, unknown, string, string, string]> = [
+  // Signed by the engine before the table existed: pw-steps/3 envelopes with the RFC 8032 test key.
+  const STORED: Array<[string, unknown, string, string]> = [
     [
       'a portable document', portable, '1b24868630ea0d88079894073d6774098eb6b95343f114947806f9715c8da23e',
       'pw3.rfc8032-test1.eyJhaSI6eyJwaWN0dXJlcyI6ZmFsc2UsInJlcGFpciI6dHJ1ZX0sImF0IjoxODAwMDAwMDAwLCJiaW5kIjp7Imluc3RhbmNlIjoiaW5zdC10ZXN0Iiwic2l0ZUxvZ2luIjoiY3JlZC03Iiwic3RhcnQiOiJlcnAtdGVzdC5leGFtcGxlLmNvbSJ9LCJieSI6ImFwcHJvdmVyQGV4YW1wbGUuY29tIiwiZCI6InB3LXN0ZXBzLzMiLCJleHAiOjE4MzE1MzYwMDAsImhhc2giOiJlOGMwZjdkZWI5MjY1MDM1N2QwZTIzZDQwYWZiNTA0OTdiNWJjZTJhNWQwZjE0MWFiMzdiOWY0N2E1ZjJiNGYyIiwia2lkIjoicmZjODAzMi10ZXN0MSIsIm5hbWUiOiJvcmRlcnMtZXhwb3J0IiwicG9ydGFibGVIYXNoIjoiMWIyNDg2ODYzMGVhMGQ4ODA3OTg5NDA3M2Q2Nzc0MDk4ZWI2Yjk1MzQzZjExNDk0NzgwNmY5NzE1YzhkYTIzZSIsInZlcnNpb24iOjN9.t6vmigwFokbTbIlLaUVsc3Ua0c6hlRBMurBaK5ythGZ4wWoBsTbqLwuP1OhtVdycpB6JZelNDazSnJDKECYcCQ',
-      '75f4aea8368fa47df5f6947bb41cf6916203109cfecadd5d2494cd73b8d48281',
     ],
     [
       'a bound document', bound, 'b68154bf7633cb582ec4fcfe05ef43c7034a9bbf315ff050580d04c6e6ca3af8',
       'pw3.rfc8032-test1.eyJhaSI6eyJwaWN0dXJlcyI6ZmFsc2UsInJlcGFpciI6dHJ1ZX0sImF0IjoxODAwMDAwMDAwLCJiaW5kIjp7Imluc3RhbmNlIjoiaW5zdC10ZXN0Iiwic2l0ZUxvZ2luIjoiY3JlZC03Iiwic3RhcnQiOiJlcnAtdGVzdC5leGFtcGxlLmNvbSJ9LCJieSI6ImFwcHJvdmVyQGV4YW1wbGUuY29tIiwiZCI6InB3LXN0ZXBzLzMiLCJleHAiOjE4MzE1MzYwMDAsImhhc2giOiIxNzE4NTZiNDAzYWRkMGEwMzRlNGNkNjgzNmY4ZjY2MzA5MTliNWQ0MjFhOWYzNTk5YjM4ODI1OTZkMWIyYTMxIiwia2lkIjoicmZjODAzMi10ZXN0MSIsIm5hbWUiOiJvcmRlcnMtZXhwb3J0IiwicG9ydGFibGVIYXNoIjoiYjY4MTU0YmY3NjMzY2I1ODJlYzRmY2ZlMDVlZjQzYzcwMzRhOWJiZjMxNWZmMDUwNTgwZDA0YzZlNmNhM2FmOCIsInZlcnNpb24iOjN9.Jwo4H6TZDa-I_YIP4VEOpagCeDpby7oHPphj4DhQPJ4y09uHpo0vg-p7CU8mtz0hHKDLfMR6s4FLaaOstob3Ag',
-      '8f292a95babe69f7133619ba243a4ef92049d5dd582b7620be6d5439f06e0703',
     ],
   ];
-  it.each(STORED)('%s: its pw-steps/3 envelope and its pw-steps/2 MAC verify, with the same portableHash', (_name, d, hash, envelope, mac) => {
+  it.each(STORED)('%s: its pw-steps/3 envelope verifies, with the same portableHash', (_name, d, hash, envelope) => {
     expect(portableHash(d)).toBe(hash);
     const check = verifySignedSteps(d, envelope, {
       keys: [createPublicKey(key)], trusted: ['06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9'], siteLogin: 'cred-7', instance: 'inst-test', now: new Date(1_800_000_100_000),
     });
     expect(check.ok).toBe(true);
-    expect(verifyScript(d, 'k-123', { approvedBy: 'jay@example.com', siteLoginId: 'cred-7', signature: mac })).toBe(true);
   });
 });

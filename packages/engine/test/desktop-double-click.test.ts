@@ -8,10 +8,10 @@ import { chromeEvents } from '../src/import/chrome.js';
 import { importSource } from '../src/import/index.js';
 import type { ImportReport, ImportResult } from '../src/import/types.js';
 import { declareWrites, describeDesktopStep, desktopSafetyFlags, desktopWriteCandidates } from '../src/proposal/desktop.js';
-import { signScript } from '../src/sign.js';
 import { parseDesktopScript, parseScript, ScriptShapeError } from '../src/steps/parse.js';
 import type { DesktopLocator, DesktopScript } from '../src/types.js';
 import { DEMO_PASSWORD, DEMO_USER, FakeRunner } from './fake-runner.js';
+import { signedTrust } from './helpers.js';
 
 const uia = (automationId: string, controlType = 'Edit', name?: string): DesktopLocator => ({ uia: { path: [{ controlType, automationId, ...(name ? { name } : {}) }] } });
 const doc = (steps: unknown[]) => ({ surface: 'desktop', name: 'erp-orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps });
@@ -62,7 +62,6 @@ describe('the doubleClick desktop step', () => {
   });
 });
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const WHO = 'ops@example.com';
 const SIGN_IN = [
   { intent: 'Type the user name', fill: { field: uia('txtUser'), value: '{{var.user}}' } },
@@ -76,7 +75,7 @@ afterEach(async () => {
 });
 async function run(d: unknown): Promise<DesktopTaskResult> {
   runner ??= await FakeRunner.start();
-  const trust = { required: true, signature: signScript(d, KEY, { approvedBy: WHO }).signature, approvedBy: WHO, key: KEY };
+  const trust = signedTrust(d, {}, { approvedBy: WHO });
   return runDesktopTask({ script: d, trust, runner: runner.endpoint, vars: { user: DEMO_USER, password: DEMO_PASSWORD }, defaultStepTimeoutMs: 2000 });
 }
 

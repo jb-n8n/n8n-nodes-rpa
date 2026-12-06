@@ -12,10 +12,9 @@ import { runTask } from '../src/lane/task.js';
 import { changePasswordFormMissing } from '../src/messages.js';
 import { describeStep } from '../src/proposal/describe.js';
 import { totp } from '../src/secrets/totp.js';
-import { signScript, verifyScript } from '../src/sign.js';
 import { parseScript } from '../src/steps/parse.js';
 import type { ChangePasswordSpec, Locator, PortalPolicy, PortalSecrets, Script, SignInSpec, Step } from '../src/types.js';
-import { LOCAL, signedLaneInput } from './helpers.js';
+import { LOCAL, signedLaneInput, testSignature, verifiesWithTestKey } from './helpers.js';
 
 const OLD_PW = 'Old-Pass-2025';
 const NEW_PW = 'Fresh-Pass-4471';
@@ -192,19 +191,17 @@ describe('signIn.changePassword.via and signInAgain: the step format', () => {
       + 'set it from variable newPassword, then sign in again with it after role "link" name "Continue" if shown)');
   });
 
-  it('via and signInAgain enter the pw-steps/2 signature only when a step uses them: a changePassword without them keeps its 0.2.0 MAC', () => {
-    // A document with changePassword and neither via nor signInAgain: its MAC is pinned, so a bot signed by 0.2.0 verifies.
+  it('via and signInAgain enter the signed document only when a step uses them', () => {
+    // A document with changePassword and neither via nor signInAgain holds neither key, so its approval covers neither.
     const { via: _via, signInAgain: _again, ...plain } = CHANGE;
     const existing = { ...doc({}), steps: [{ intent: 'Sign in', signIn: { ...(signIn() as { signIn: SignInSpec }).signIn, changePassword: plain } }] };
     expect(JSON.stringify(existing)).not.toMatch(/via"|signInAgain/);
     const binding = { approvedBy: 'approver@example.com', siteLoginId: 'login-1' };
-    const pinned = 'b0cadd8ac75bdfd1a5c77778801bc38ae5201db404ac032f540c4bc28a4673b7';
-    const { signature } = signScript(existing, 'k', binding);
-    expect(signature).toBe(pinned);
-    expect(verifyScript(existing, 'k', { ...binding, signature: pinned })).toBe(true);
-    // Adding via (or signInAgain) to a signed document breaks its signature.
-    expect(verifyScript(doc({ signInAgain: undefined }), 'k', { ...binding, signature })).toBe(false);
-    expect(verifyScript(doc({ via: undefined }), 'k', { ...binding, signature })).toBe(false);
+    const signature = testSignature(existing, binding);
+    expect(verifiesWithTestKey(existing, signature, binding)).toBe(true);
+    // Adding via (or signInAgain) to an approved document breaks its approval.
+    expect(verifiesWithTestKey(doc({ signInAgain: undefined }), signature, binding)).toBe(false);
+    expect(verifiesWithTestKey(doc({ via: undefined }), signature, binding)).toBe(false);
   });
 });
 

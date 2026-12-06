@@ -15,9 +15,11 @@ import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { fakeEngine } from './fake-engine.js';
 import { harness, type HarnessOptions } from './harness.js';
+import { STEP_INSTANCE, STEP_PUBLIC_KEY, STEP_SIGNING_DATA, STEP_VERIFY_DATA } from './step-keys.js';
 
 // Golden strings are written out here on purpose (tests assert them verbatim, not through the constants).
-const KEY = 'desktop-import-signing-key-0123456789';
+/** When the tests' Sign Steps approves, unless a test runs the record it signs (an approval lasts 30 days). */
+const SIGNED_AT = new Date('2026-10-29T12:00:00.000Z');
 const DIR = fileURLToPath(new URL('../../engine/test/fixtures/import/uipath-erp-desktop/', import.meta.url));
 
 function sampleZip(): Buffer {
@@ -43,9 +45,9 @@ async function importSample(credentials: HarnessOptions['credentials'] = {}) {
   const [data, repaired] = await executeImportSteps(harness({ params: importParams, items: [fileItem(sampleZip())], credentials, continueOnFail: true }), noBrowser());
   return { data, repaired };
 }
-async function sign(item: IDataObject, over: Record<string, unknown> = {}, credentials: HarnessOptions['credentials'] = {}) {
+async function sign(item: IDataObject, over: Record<string, unknown> = {}, credentials: HarnessOptions['credentials'] = {}, at: Date = SIGNED_AT) {
   const params = { operation: 'signSteps', approved: true, approverId: APPROVER, approverAllowlist: APPROVER, writeSteps: '', ...over };
-  const out = await executeSignSteps(harness({ params, items: [{ json: item }], credentials: { playwrightScriptSigningApi: { secretKey: KEY }, ...credentials }, continueOnFail: true }), engine, () => new Date('2026-10-29T12:00:00.000Z'));
+  const out = await executeSignSteps(harness({ params, items: [{ json: item }], credentials: { playwrightScriptSigningApi: STEP_SIGNING_DATA, ...credentials }, continueOnFail: true }), engine, () => at);
   return out[0][0].json;
 }
 
@@ -96,7 +98,7 @@ describe('Import Steps with a UiPath desktop project', () => {
   });
 
   it('Runs On does not change what is imported; a slot it hides is not passed on to the workflow file', async () => {
-    const credentials = { rpaDesktopRunnerApi: { connectionLine: 'x' }, rpaStepVerifyApi: {}, playwrightScriptSigningApi: { secretKey: KEY } };
+    const credentials = { rpaDesktopRunnerApi: { connectionLine: 'x' }, rpaStepVerifyApi: {}, playwrightScriptSigningApi: STEP_SIGNING_DATA };
     const workflowOf = (item: INodeExecutionData) => JSON.parse(Buffer.from(item.binary!.workflow.data, 'base64').toString('utf8')) as { nodes: { type: string; parameters: IDataObject; credentials?: IDataObject }[] };
     const runOf = async (runsOn?: string) => {
       const [data, repaired] = await executeImportSteps(harness({ params: { ...importParams, ...(runsOn ? { runsOn } : {}) }, items: [fileItem(sampleZip())], credentials, continueOnFail: true }), noBrowser());
@@ -158,8 +160,10 @@ describe('Import Steps with a UiPath desktop project', () => {
 describe('approving imported desktop steps: Sign Steps with Write Steps', () => {
   it('signs the reviewed steps with exactly the declared writes; the record verifies in Run Steps and the run returns the CSV', async () => {
     const { repaired } = await importSample();
-    const record = await sign(repaired[0].json, { writeSteps: '16' });
-    expect(record).toMatchObject({ name: 'erp-1', version: 1, status: 'active', approvedBy: APPROVER, approvedAt: '2026-10-29T12:00:00.000Z' });
+    // Approved now: the run below checks the approval at the time it runs.
+    const at = new Date();
+    const record = await sign(repaired[0].json, { writeSteps: '16' }, {}, at);
+    expect(record).toMatchObject({ name: 'erp-1', version: 1, status: 'active', approvedBy: APPROVER, approvedAt: at.toISOString() });
     const steps = JSON.parse(String(record.steps)) as { steps: { write?: boolean }[] };
     expect(steps.steps.flatMap((s, i) => (s.write ? [i + 1] : []))).toEqual([16]);
     // The template saves the record over the pending row of the reviewed hash: the signed hash differs (the write flag).
@@ -171,7 +175,7 @@ describe('approving imported desktop steps: Sign Steps with Write Steps', () => 
       operation: 'runSteps', steps: record.steps, startUrl: '', requireSignedSteps: true, signature: record.signature, approvedBy: record.approvedBy, aiRepair: false, goal: '',
       options: { name: 'erp-1', expectedVersion: 1, saveTrace: 'never', variables, timeout: 3000 },
     };
-    const [data] = await executeRunSteps(harness({ params, credentials: { rpaDesktopRunnerApi: { ...runner.endpoint }, playwrightScriptSigningApi: { secretKey: KEY } }, continueOnFail: true }), fakeEngine(() => { throw new Error('no browser'); }));
+    const [data] = await executeRunSteps(harness({ params, credentials: { rpaDesktopRunnerApi: { ...runner.endpoint }, rpaStepVerifyApi: STEP_VERIFY_DATA }, continueOnFail: true }), fakeEngine(() => { throw new Error('no browser'); }));
     const json = data[0].json;
     expect(json.error).toBeUndefined();
     expect(json).toMatchObject({ name: 'erp-1', version: 1, values: { out_ResultCount: '12 line items', out_FirstDocument: '1000-0001' } });
@@ -233,7 +237,8 @@ describe('approving imported desktop steps: Sign Steps with Write Steps', () => 
     const { repaired } = await importSample();
     const record = await sign(repaired[0].json, {}, { playwrightSiteLoginApi: { loginUrl: 'https://login.example.com/', username: 'someone', password: 'Long-password-1' } });
     expect(record.status).toBe('active');
-    expect(engine.checkDesktopTrust(JSON.parse(String(record.steps)), { required: true, signature: String(record.signature), approvedBy: APPROVER, key: KEY })).toEqual({ ok: true, signed: true });
+    const verify = { keys: [STEP_PUBLIC_KEY], trusted: 'any-candidate' as const, instance: STEP_INSTANCE };
+    expect(engine.checkDesktopTrust(JSON.parse(String(record.steps)), { required: true, signature: String(record.signature), approvedBy: APPROVER, verify }, SIGNED_AT)).toEqual({ ok: true, signed: true });
   });
 });
 

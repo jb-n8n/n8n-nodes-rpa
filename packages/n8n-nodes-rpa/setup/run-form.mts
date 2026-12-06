@@ -11,7 +11,7 @@ import { clean, type Client } from './n8n-api.mjs';
 import { waitForTakeUp } from './n8n-cli.mjs';
 import { BROWSER, checkApprover, CONTROL, FORM, type Inputs, RUNNER, SIGNING, VERIFY } from './options.mjs';
 import { keyOwnerEmail, ownerEntryProject, ownerProject, record, type Ref, setProject, shared, useFound } from './ownership.mjs';
-import { askLegacyKey, planLines, planReplace, type ReplacePlan } from './replace-key.mjs';
+import { planLines, planReplace, type ReplacePlan } from './replace-key.mjs';
 import type { BotCreds } from './run-bot-credentials.mjs';
 import type { Creds } from './run-credentials.mjs';
 import type { Finds, Update } from './run-found.mjs';
@@ -148,23 +148,16 @@ export async function decideForm(ctx: RunContext, finds: Finds, confirmReplace: 
 
   // An existing signing key is replaced only with --replace-signing-key and the typed word, asked before anything is
   // changed. Nothing else decides it: a key may sign bots this command cannot see. Only this project's key is replaced.
-  // For a key this project has: whether it is an HMAC (0.2) key, and the Run Steps nodes that hold it, which get RPA Step
-  // Verification before the new key is written (replace-key.mts); after REPLACE, an HMAC key itself for the Legacy HMAC
-  // Key of the RPA Step Verification this run makes.
+  // For a key this project has: the Run Steps nodes that hold it, which get RPA Step Verification before the new key is
+  // written (replace-key.mts).
   const keyToReplace = options.replaceSigningKey ? found.get(SIGNING.name)?.mine : undefined;
-  const verifyThere = found.get(VERIFY.name)?.mine;
   let replacePlan: ReplacePlan | undefined;
-  let legacyKey: string | undefined;
   if (options.replaceSigningKey && list.items.some((c) => c?.type === SIGNING.type)) {
     replacePlan = await confirmReplace(async () => {
       if (!keyToReplace) return { lines: [] };
-      const p = await planReplace(client, { id: String(keyToReplace.id), name: String(keyToReplace.name) }, workflows.items, { cli: Boolean(inputs.cli), verifyMade: !verifyThere && !verifyNotPicked });
-      return { lines: planLines(p, verifyThere ? { id: String(verifyThere.id), name: String(verifyThere.name) } : undefined), plan: p };
+      const p = planReplace({ id: String(keyToReplace.id), name: String(keyToReplace.name) }, workflows.items, { cli: Boolean(inputs.cli) });
+      return { lines: planLines(p), plan: p };
     });
-    if (replacePlan?.asksKey) {
-      const siteLogins = list.items.filter((c) => c?.type === CREDENTIALS.siteLogin).map((c) => String(c.id));
-      legacyKey = await askLegacyKey(client, siteLogins);
-    }
   }
 
   // A workflow to make: made first without credentials when the project is not known yet, so that its project is.
@@ -205,7 +198,7 @@ export async function decideForm(ctx: RunContext, finds: Finds, confirmReplace: 
     }
   }
   reportOthers();
-  return { renameTo, sayRenamed, approver, replacePlan, legacyKey, made, nodes, pathTaken, workflowName };
+  return { renameTo, sayRenamed, approver, replacePlan, made, nodes, pathTaken, workflowName };
 }
 
 export type Decided = Exclude<Awaited<ReturnType<typeof decideForm>>, number>;

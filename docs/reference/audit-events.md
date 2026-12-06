@@ -289,7 +289,7 @@ since the node sends the event before its output exists. To turn them on:
 | `policyHash` | The [policy hash](instance-policy.md#the-policy-hash) the node ran under. |
 | `outcome` | `ok`, `refused` or `failed`. |
 | `code` | Why, when the outcome is not `ok`: a code of [the errors reference](errors.md), or `config_error` (a configuration error), `sign_refused` (Sign Steps refused the item), `audit_not_accepted` (see `required` below). |
-| `bot` | `name`, and when known `version`, `hash` (the steps' hash) and `keyFingerprint` (the key pair that signed an approval, or whose approval a run verified; an HMAC approval has none). |
+| `bot` | `name`, and when known `version`, `hash` (the steps' hash) and `keyFingerprint` (the key pair that signed an approval, or whose approval a run verified). |
 | `dropped` | Only on the first event sent after events were dropped: how many. |
 | `clientKey` | Only through RPA Control: `id` and `name` of the audit key that posted the event. |
 
@@ -297,7 +297,6 @@ since the node sends the event before its output exists. To turn them on:
 |---|---|---|
 | `bot.approve` | Sign Steps signed an approval (`outcome: "ok"`), or refused to sign (`refused`). | `bot`; on a refusal `code` |
 | `bot.reject` | Sign Steps recorded a rejection (`ok`), or refused to (`refused`). | `bot`; on a refusal `code` |
-| `bot.sign` | Sign Steps re-signed a 0.2 (HMAC) approval with the key pair, one per version (`ok`; RPA: Approve by email's Re-sign approvals page), or refused to (`refused`). No new decision: the version keeps its approver. | `bot` (`keyFingerprint`: the new key), `resignedBy` (who confirmed), `approvedBy` (the 0.2 approver it carries over), `migratedFrom` (`pw-steps/2`); on a refusal `code` |
 | `bot.rebind` | Sign Steps re-signed for this n8n an approval made on another n8n instance with the same key pair, one per version (`ok`; the same page), or refused to (`refused`). No new decision: the version keeps its approver. | `bot` (`keyFingerprint`: the key that signed now), `resignedBy` (who confirmed), `approvedBy` (the approver it carries over), `rebound` (`fromInstance`, `toInstance`, `keyFingerprint` of the key that verified the source approval); on a refusal `code` |
 | `bot.import` | Import Steps imported steps (`ok`), or could not (`failed`, or `refused` for a configuration error); one per input item. | `bot` (the name given to the import), `drafts` (step lists found), `forApproval` (items sent on for approval); `tryOnly: true` for the agent entry's Try Only |
 | `bot.run` | Run Steps started a run (`phase: "start"`, just before the browser or the desktop runner is reached) and the run ended (`phase: "end"`). | `phase`, `surface` (`browser` or `desktop`), `bot`; at the end `outcome` (`refused` for `script_untrusted`, `policy_violation`, `locked_out` and `busy`), `code`, `submitted` (whether a write left), `durationMs`, through RPA Control `machine`, `channel` and, for a failed run, `controlError` (RPA Control's own code), and for a failed desktop run that returned [failure evidence](errors.md#failure-evidence-of-a-desktop-run) `evidence` (`picture` or `text`: which it returned, never the evidence itself); with One Session for All Items `session` on both phases |
@@ -331,7 +330,7 @@ happen: the item is refused with a message that names the receiver's host and wh
 
 | `required` | What waits for its event | When it is not accepted |
 |---|---|---|
-| `approvals` | Sign Steps: each approval, each rejection, and each re-signing (`bot.approve`, `bot.reject`, `bot.sign`, `bot.rebind`). | The decision or the new signature is not output, so no workflow stores it. |
+| `approvals` | Sign Steps: each approval, each rejection, and each re-signing (`bot.approve`, `bot.reject`, `bot.rebind`). | The decision or the new signature is not output, so no workflow stores it. |
 | `runs` | Run Steps: the start of each run and its end (`bot.run`). Screenshot, Get Page, PDF, Extract, Fill Form and Download: the start of each item (`operation.run`). | The run or the item does not start. The end of a run is waited for but never fails it: the run has happened. |
 | `all` | Both rows above. | As above. |
 

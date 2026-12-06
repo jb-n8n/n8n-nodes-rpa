@@ -144,10 +144,8 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 Credentials: **RPA Browser** for browser steps, **RPA Desktop Runner** for desktop steps (**RPA Control** instead when
 **Desktop Connection** is **Through RPA Control**), **RPA Site Login** (optional,
 with it every allowed site comes from the credential), **RPA Step Verification** (when Require Signed Steps is on or a
-Signature is set: its public keys check key-pair approvals, and its Legacy HMAC Key checks HMAC ones), **RPA Step
-Signing** (its slot is hidden with **An Approved Bot**, which never reads it; otherwise only for HMAC approvals when
-the verify credential has no Legacy HMAC Key, with a hint to move the key there; never read for a key-pair approval,
-and when a run did not use it, a hint says to take it off the node, after moving any HMAC (0.2) key that older rows still need to the Legacy HMAC Key), **RPA Secret Variables** (optional: its Variables, and May Be Typed Into to limit the apps and
+Signature is set: its public keys check approvals), **RPA Step Signing** (never read by Run Steps, and its slot is
+hidden with **An Approved Bot**: when one is attached, a run of signed steps shows a hint to take it off the node), **RPA Secret Variables** (optional: its Variables, and May Be Typed Into to limit the apps and
 sites its values go to, see [Security](security.md#secret-variables)), and
 **RPA Redis** (optional, needed in queue mode with a Site Login). In version 2 its slot shows once **Share Login
 Breaker Across Workers (RPA Redis)** is on.
@@ -173,9 +171,8 @@ version and a valid approval. Signed steps are always required, and unsigned wri
 - An answer that is not one row of this bot, or a workflow that cannot be run, is a configuration error that says
   what is wrong, and nothing runs ([Errors](errors.md#messages)).
 - The node has no **RPA Step Signing** slot in this mode, and never reads one, also when a stored node still holds
-  one: the workflow that runs a bot holds no key that approves steps. A key-pair approval is checked with RPA Step
-  Verification, an HMAC (0.2) one only with its Legacy HMAC Key. Without that key, an HMAC row is a configuration
-  error that says to put the Signing Key of the 0.2 approvals there, or to approve the bot again with a key pair.
+  one: the workflow that runs a bot holds no key that approves steps. The approval is checked with RPA Step
+  Verification.
 
 Desktop steps, **Through RPA Control** and **One Session for All Items** work the same way: every item runs the one
 approved version the workflow answered. What Run Steps outputs does not change.
@@ -294,39 +291,39 @@ No browser opens. Template **RPA: Import and approve a bot** and template **RPA:
 - **Approver Allowlist**: the addresses that may approve. Type it, not as an expression.
 - **Check Only**: signs and records nothing. It gives the name of the RPA Site Login on the node and whether an approved
   version's signature fits the node's key and Site Login, as a run checks it (for a key-pair approval also this n8n
-  instance and the instance policy's trusted keys). `signatureFits` is null when the node's key is of the other kind.
+  instance and the instance policy's trusted keys). `signatureFits` is null when the node has no key to check with,
+  and `false` for a signature that is not a key-pair approval.
   Only when it fits, `approvedVersion.stepTexts` gives each of that version's steps in the step list's words (400
   characters at most each), which **RPA: Approve by email** shows as what a changed step was.
   Template **RPA: Import and approve a bot** runs it before its review page.
-- **The kind of approval** follows the RPA Step Signing credential: with Key Type **Ed25519** a key-pair approval
+- **The approval** is signed with the key pair of the RPA Step Signing credential: a key-pair approval
   (`pw-steps/3`, a value that starts with `pw3.`), bound to this n8n instance and valid for the instance policy's
-  `maxApprovalDays` (3,660 days without one); an HMAC (0.2) credential still makes an HMAC approval
-  ([Security](security.md#signing-and-approval)). Either goes in the record's `signature`.
+  `maxApprovalDays` (3,660 days without one) ([Security](security.md#signing-and-approval)). It goes in the record's
+  `signature`. A credential that still holds a shared key of release 0.2 signs nothing: it is a configuration error
+  that says to make a key pair with `npx n8n-nodes-rpa setup --replace-signing-key`.
 - **AI Repair** (on by default) and **Pictures** (off by default): the approver's choices on the review page, signed
-  into a key-pair approval as its `ai`. An answer that is not a yes or a no counts as no. An HMAC approval carries none.
+  into the approval as its `ai`. An answer that is not a yes or a no counts as no.
 - **Re-Sign an Approval** (off by default; type it, not as an expression): the input item is an `active` row of the
-  steps table, re-signed with the node's key pair, steps unchanged. It needs RPA Step Signing with Key Type Ed25519.
-  - A row with an HMAC approval (0.2) is re-signed only if it verifies as a run checks it, with the node's RPA Step
-    Verification (its Legacy HMAC Key, Revoked Versions and `acceptHmacUntil`) and RPA Site Login. It gets a key-pair
-    approval of the same steps, name, version and approver, marked `migratedFrom: "pw-steps/2"`. Its `ai` is always AI
-    Repair allowed and Pictures not, whatever **AI Repair** and **Pictures** say: a 0.2 approval bound neither, and
-    only a fresh approval grants pictures. The output is `{ id, name, version, signature, approvedBy, migratedFrom, resignedBy }`.
-  - A row with a key-pair approval made on another n8n instance is re-signed only if that approval was made with the
-    node's own key pair (the public key of its RPA Step Signing), verifies with that key in the node's RPA Step
-    Verification for these steps, name and version, is not expired and not in Revoked Versions, and the steps pass the
-    node's RPA Site Login. An approval of any other key, even one this instance trusts, is refused: re-signing changes
-    the instance binding only, never the key. The new approval is bound to this instance and that Site
-    Login, with the same approver and `ai`, an expiry no later than the source's (nor than today plus
-    `maxApprovalDays`), and `rebound` naming the source's key, approver, time, Site Login and instance. A key-pair row
-    made on this instance is refused: one for another Site Login here is not re-bound. The output is
-    `{ id, name, version, signature, approvedBy, reboundFrom, resignedBy }`, `reboundFrom` being the source instance.
+  steps table, re-signed with the node's key pair, steps unchanged. It needs RPA Step Signing and RPA Step
+  Verification. It takes only a row whose key-pair approval was made on another n8n instance.
+  - Such a row is re-signed only if that approval was made with the node's own key pair (the public key of its RPA
+    Step Signing), verifies with that key in the node's RPA Step Verification for these steps, name and version, is
+    not expired and not in Revoked Versions, and the steps pass the node's RPA Site Login. An approval of any other
+    key, even one this instance trusts, is refused: re-signing changes the instance binding only, never the key. The
+    new approval is bound to this instance and that Site Login, with the same approver and `ai`, an expiry no later
+    than the source's (nor than today plus `maxApprovalDays`), and `rebound` naming the source's key, approver, time,
+    Site Login and instance. The output is `{ id, name, version, signature, approvedBy, reboundFrom, resignedBy }`,
+    `reboundFrom` being the source instance.
+  - A key-pair row made on this instance is refused: one for another Site Login here is not re-bound.
+  - A row whose approval is not signed with a key pair is refused with the `not_key_pair` message: approve its steps
+    again.
 
   **Approved** is the confirmation, and whoever confirms must be on the **Approver Allowlist**. Only `signature` goes
   back into the row. `resignedBy`, who confirmed, is shown on the template's last page and is not stored in the row.
-  The audit event is `bot.sign` for a 0.2 row and `bot.rebind` for one from another instance. Template **RPA: Approve
+  The audit event is `bot.rebind`. Template **RPA: Approve
   by email**'s **Re-sign approvals** page uses it. With **Check Only**, `approvedVersion.otherInstance` is `true` for
-  a key-pair row made on another instance that Re-Sign an Approval would take: it needs the node's RPA Step Signing
-  (Key Type Ed25519), of which only the public key fingerprint is used.
+  a key-pair row made on another instance that Re-Sign an Approval would take: it needs the node's RPA Step Signing,
+  of which only the public key fingerprint is used.
 - **Approver**: where the approver comes from. **Approved By** (the default), or **Who Signed In to n8n on the Approval
   Form**: the n8n user who submitted the form page named in **Approval Form Page** (`Review and approve`), as n8n's
   form reports it. That form must use n8n User Auth. Nobody signed in there is refused, even with one address on the

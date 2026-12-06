@@ -6,7 +6,7 @@ import { NodeHelpers, type INodeParameters } from 'n8n-workflow';
 import { RpaStepVerifyApi } from '../credentials/RpaStepVerifyApi.credentials.js';
 import { ConfigError } from '../nodes/Playwright/config.js';
 import { scriptSigningResult, stepVerifyResult } from '../nodes/Playwright/credential-tests.js';
-import { instanceKeyPems, isVersionRevoked, plainBotName, stepSigningConfig, stepVerifyConfig } from '../nodes/Playwright/step-credentials.js';
+import { instanceKeyPems, isVersionRevoked, plainBotName, SIGNING_SHARED_KEY, stepSigningConfig, stepVerifyConfig } from '../nodes/Playwright/step-credentials.js';
 
 // PEM text is built at run time, so that no file holds a key block: the secret scan reads every literal.
 const DASHES = '-'.repeat(5);
@@ -27,6 +27,7 @@ const pair = () => {
 const A = pair();
 const B = pair();
 const C = pair();
+/** A shared signing key as release 0.2 stored it in RPA Step Signing (and 0.3 as the Legacy HMAC Key). */
 const HMAC = 'hmac-signing-key-0123456789abcdef';
 
 const row = (keyId: string, publicKey: string, use?: string) => ({ keyId, publicKey, ...(use ? { use } : {}) });
@@ -42,9 +43,9 @@ const message = (read: () => unknown) => {
 };
 
 describe('RPA Step Signing', () => {
-  it('Key Type Ed25519: the Key ID and the private key, which signs a statement the public key verifies', () => {
-    const signing = stepSigningConfig({ keyType: 'ed25519', keyId: 'approvals-2026', privateKey: A.privatePem.replace(/\n/g, '') }, engine);
-    if (signing.keyType !== 'ed25519') throw new Error('not ed25519');
+  it('the Key ID and the private key, which signs a statement the public key verifies', () => {
+    const signing = stepSigningConfig({ keyId: 'approvals-2026', privateKey: A.privatePem.replace(/\n/g, '') }, engine);
+    expect(Object.keys(signing).sort()).toEqual(['key', 'kid']);
     expect(signing.kid).toBe('approvals-2026');
     expect(signing.key.fingerprint).toBe(A.fingerprint);
     const doc = { name: 'orders-export', version: 2, startUrl: 'https://erp-test.example.com/', steps: [{ intent: 'Open', goto: 'https://erp-test.example.com/orders' }] };
@@ -55,21 +56,30 @@ describe('RPA Step Signing', () => {
     expect(engine.verifySignedSteps(doc, envelope, { keys: instanceKeyPems(verify), trusted: [A.fingerprint], siteLogin: '', instance: 'inst-1' })).toMatchObject({ ok: true });
   });
 
-  it('Key Type HMAC (0.2), or none (a credential saved before Key Type): the Signing Key, read as before', () => {
-    expect(stepSigningConfig({ secretKey: HMAC }, engine)).toEqual({ keyType: 'hmac', secretKey: HMAC });
-    expect(stepSigningConfig({ keyType: 'hmac', secretKey: HMAC }, engine)).toEqual({ keyType: 'hmac', secretKey: HMAC });
-    expect(message(() => stepSigningConfig({ secretKey: 'short' }, engine))).toBe(
-      'The Step Signing key must be at least 32 characters (let your password manager generate a password of 32 or more characters)',
-    );
+  it('a credential saved by release 0.3 with Key Type Ed25519 stored still signs', () => {
+    expect(stepSigningConfig({ keyType: 'ed25519', keyId: 'approvals-2026', privateKey: A.privatePem }, engine).key.fingerprint).toBe(A.fingerprint);
   });
 
-  it('refuses a Key Type that is not on the list, a bad Key ID and every private key text that is not the one accepted form', () => {
-    for (const keyType of ['={{ "ed25519" }}', 'rsa', 7]) {
-      expect(message(() => stepSigningConfig({ keyType, keyId: 'k', privateKey: A.privatePem }, engine)), String(keyType)).toBe(
-        'Key Type in the RPA Step Signing credential must be Ed25519 or HMAC (0.2), chosen from the list, not set with an expression.',
-      );
+  it('a credential that holds a shared signing key (HMAC, from release 0.2) never signs: it is refused, saying to make a key pair', () => {
+    expect(SIGNING_SHARED_KEY).toBe(
+      'The RPA Step Signing credential holds a shared signing key (HMAC, from release 0.2), which no longer signs approvals. Make a key pair with the setup command (npx n8n-nodes-rpa setup --replace-signing-key) and use that credential.',
+    );
+    // As 0.3 stored it (Key Type HMAC), as 0.2 stored it (no Key Type: n8n stores no value equal to the default), and a
+    // Key Type that is not Ed25519, even beside a private key.
+    for (const data of [
+      { keyType: 'hmac', secretKey: HMAC }, { secretKey: HMAC }, { keyType: 'hmac', keyId: 'k', privateKey: A.privatePem }, { keyType: 'rsa', keyId: 'k', privateKey: A.privatePem },
+      { keyType: '={{ "ed25519" }}', keyId: 'k', privateKey: A.privatePem }, { keyType: 7, keyId: 'k', privateKey: A.privatePem },
+    ]) {
+      expect(message(() => stepSigningConfig(data, engine)), JSON.stringify(data.keyType)).toBe(SIGNING_SHARED_KEY);
     }
-    const ed = (over: object) => () => stepSigningConfig({ keyType: 'ed25519', keyId: 'approvals-2026', privateKey: A.privatePem, ...over }, engine);
+    // The stored key is not in the message, nor in the credential test.
+    const tested = scriptSigningResult({ secretKey: HMAC }, engine);
+    expect(tested).toEqual({ status: 'Error', message: SIGNING_SHARED_KEY });
+    expect(JSON.stringify(tested)).not.toContain(HMAC);
+  });
+
+  it('refuses a bad Key ID and every private key text that is not the one accepted form', () => {
+    const ed = (over: object) => () => stepSigningConfig({ keyId: 'approvals-2026', privateKey: A.privatePem, ...over }, engine);
     expect(message(ed({ keyId: '' }))).toBe('Key ID in the RPA Step Signing credential must be 1 to 64 letters, digits, "-" or "_".');
     expect(message(ed({ keyId: 'my key' }))).toBe('Key ID in the RPA Step Signing credential must be 1 to 64 letters, digits, "-" or "_".');
     expect(message(ed({ keyId: '={{ $json.kid }}' }))).toBe('Key ID in the RPA Step Signing credential must be typed in, not set with an expression.');
@@ -85,7 +95,7 @@ describe('RPA Step Signing', () => {
   });
 
   it('its test shows the public key and the fingerprint to copy, and nothing of the private key', () => {
-    const r = scriptSigningResult({ keyType: 'ed25519', keyId: 'approvals-2026', privateKey: A.privatePem }, engine);
+    const r = scriptSigningResult({ keyId: 'approvals-2026', privateKey: A.privatePem }, engine);
     expect(r).toEqual({
       status: 'OK',
       message: `Ed25519 private key accepted. In RPA Step Verification, add Key ID approvals-2026 with this public key: ${A.publicPem.replace(/\n/g, '')} Its fingerprint, for the instance policy: ${A.fingerprint}`,
@@ -111,7 +121,7 @@ describe('a private key never shows', () => {
   ];
 
   it('in the signing credential test, its configuration and its errors', () => {
-    const accepted = { keyType: 'ed25519', keyId: 'approvals-2026', privateKey: A.privatePem };
+    const accepted = { keyId: 'approvals-2026', privateKey: A.privatePem };
     const shown = [JSON.stringify(scriptSigningResult(accepted, engine)), JSON.stringify(stepSigningConfig(accepted, engine)), inspect(stepSigningConfig(accepted, engine), { depth: 10 })];
     expect(leaks(shown.join('\n'))).toEqual([]);
     const der = A.privatePem.replace(/-----[A-Z ]+-----|\s/g, '');
@@ -160,8 +170,7 @@ describe('RPA Step Verification', () => {
     expect(v.instanceKeys).toEqual([{ kid: 'approvals-2026', pem: A.publicPem, fingerprint: A.fingerprint }, { kid: 'plain', pem: C.publicPem, fingerprint: C.fingerprint }]);
     expect(v.ignoredKeys).toEqual([{ kid: 'old-site', pem: B.publicPem, fingerprint: B.fingerprint }]);
     expect(instanceKeyPems(v)).toEqual([A.publicPem, C.publicPem]);
-    expect(Object.keys(v).sort()).toEqual(['ignoredKeys', 'instanceKeys', 'legacyHmacKey', 'revokedBelow']);
-    expect(v.legacyHmacKey).toBe('');
+    expect(Object.keys(v).sort()).toEqual(['ignoredKeys', 'instanceKeys', 'revokedBelow']);
     // Any other value is not This Instance either; with no key of this instance the credential holds no key.
     expect(stepVerifyConfig(verifyData(row('a', A.publicPem), row('b', B.publicPem, 'everywhere')), engine).ignoredKeys.map((k) => k.kid)).toEqual(['b']);
     expect(message(() => stepVerifyConfig(verifyData(row('old-site', B.publicPem, 'rebind')), engine))).toBe(
@@ -170,12 +179,12 @@ describe('RPA Step Verification', () => {
   });
 
   it('its public keys cannot sign: each key row holds a Key ID, a public key and a fingerprint only, and the signing function refuses all of it', () => {
-    const v = stepVerifyConfig({ ...verifyData(row('approvals-2026', A.publicPem), row('old-site', B.publicPem, 'rebind')), legacySecretKey: HMAC }, engine);
+    const v = stepVerifyConfig(verifyData(row('approvals-2026', A.publicPem), row('old-site', B.publicPem, 'rebind')), engine);
     for (const k of [...v.instanceKeys, ...v.ignoredKeys]) expect(Object.keys(k).sort()).toEqual(['fingerprint', 'kid', 'pem']);
     const doc = { name: 'orders-export', version: 2, startUrl: 'https://erp-test.example.com/', steps: [{ intent: 'Open', goto: 'https://erp-test.example.com/orders' }] };
     const at = Math.floor(Date.now() / 1000);
     const statement = engine.statementFor(doc, { kid: 'approvals-2026', instance: '', by: 'ops@example.com', at, exp: at + 3600, ai: { repair: false, pictures: false } });
-    for (const candidate of [v.instanceKeys[0], v.instanceKeys[0].pem, v.ignoredKeys[0], v, v.legacyHmacKey]) {
+    for (const candidate of [v.instanceKeys[0], v.instanceKeys[0].pem, v.ignoredKeys[0], v]) {
       expect(() => engine.signStepStatement(statement, candidate as never)).toThrow('Only a private key read from the signing credential can sign steps.');
     }
   });
@@ -191,11 +200,8 @@ describe('RPA Step Verification', () => {
       [verifyData(row('a', A.publicPem), row('', ''), row('b', A.publicPem.replace(/\n/g, ''))), `Public Key 3 ${IN} is the same key as public key 1: list each key once.`],
       [verifyData(row('a', A.publicPem), row('b', A.publicPem, 'rebind')), `Public Key 2 ${IN} is the same key as public key 1: list each key once.`],
       [verifyData(row('a', A.publicPem), row('a', B.publicPem, 'rebind')), `Key ID 2 ${IN} is the Key ID of public key 1 as well: give each key its own.`],
-      [withKey({ legacySecretKey: 'short' }), `Legacy HMAC Key ${IN} must be at least 32 characters: the Signing Key of the HMAC (0.2) RPA Step Signing credential.`],
     ];
     for (const [data, expected] of cases) expect(message(() => stepVerifyConfig(data, engine)), expected).toBe(expected);
-    // Only a Legacy HMAC Key: HMAC (0.2) approvals keep verifying.
-    expect(stepVerifyConfig({ legacySecretKey: HMAC }, engine)).toEqual({ instanceKeys: [], ignoredKeys: [], revokedBelow: new Map(), legacyHmacKey: HMAC });
   });
 
   it('counts the key rows before it reads any: more than verification takes is refused for the count', () => {
@@ -209,14 +215,14 @@ describe('RPA Step Verification', () => {
     expect(stepVerifyConfig(verifyData(...most, row('', ''), row('', '  ')), engine).instanceKeys).toHaveLength(engine.MAX_CANDIDATE_KEYS);
   });
 
-  it('Legacy HMAC Key: typed in, at least 32 characters, not only white space', () => {
-    expect(stepVerifyConfig(withKey({ legacySecretKey: HMAC }), engine).legacyHmacKey).toBe(HMAC);
-    const blank = `Legacy HMAC Key ${IN} is only white space: paste the Signing Key of the HMAC (0.2) RPA Step Signing credential, or leave it empty.`;
-    expect(message(() => stepVerifyConfig(withKey({ legacySecretKey: ' '.repeat(32) }), engine))).toBe(blank);
-    expect(message(() => stepVerifyConfig(withKey({ legacySecretKey: '\n'.repeat(32) }), engine))).toBe(blank);
-    expect(message(() => stepVerifyConfig({ legacySecretKey: '\t'.repeat(40) }, engine))).toBe(blank);
-    expect(message(() => stepVerifyConfig(withKey({ legacySecretKey: '={{ $json.key }}' }), engine))).toBe(`Legacy HMAC Key ${IN} must be typed in, not set with an expression.`);
-    expect(message(() => stepVerifyConfig(withKey({ legacySecretKey: 7 }), engine))).toBe(`Legacy HMAC Key ${IN} must be typed in, not set with an expression.`);
+  it('a Legacy HMAC Key that a credential saved by release 0.3 still holds is never read: it checks nothing and holds no key', () => {
+    // With a public key, the stored shared key changes nothing; without one, the credential holds no key.
+    expect(stepVerifyConfig(withKey({ legacySecretKey: HMAC }), engine)).toEqual(stepVerifyConfig(withKey({}), engine));
+    for (const legacySecretKey of [HMAC, 'short', '={{ $json.key }}', 7]) expect(() => stepVerifyConfig(withKey({ legacySecretKey }), engine)).not.toThrow();
+    expect(message(() => stepVerifyConfig({ legacySecretKey: HMAC }, engine))).toBe(
+      'The RPA Step Verification credential holds no key: add the public key of your RPA Step Signing credential under Public Keys.',
+    );
+    expect(JSON.stringify(stepVerifyResult(withKey({ legacySecretKey: HMAC }), engine))).not.toContain(HMAC);
   });
 
   it('Revoked Versions: one "<bot name>: below <version>" per line; versions below it are revoked', () => {
@@ -281,7 +287,7 @@ describe('RPA Step Verification', () => {
 
   it('a saved credential keeps every field through n8n-workflow\'s parameter functions for save and read', () => {
     const props = new RpaStepVerifyApi().properties;
-    const data: INodeParameters = { keys: { values: [row('approvals-2026', A.publicPem, 'instance')] }, revokedVersions: 'orders-export: below 7', legacySecretKey: HMAC };
+    const data: INodeParameters = { keys: { values: [row('approvals-2026', A.publicPem, 'instance')] }, revokedVersions: 'orders-export: below 7' };
     const saved = NodeHelpers.getNodeParameters(props, data, false, false, null, null) ?? {};
     const read = NodeHelpers.getNodeParameters(props, saved, true, false, null, null) ?? {};
     expect(stepVerifyConfig(read, engine)).toEqual(stepVerifyConfig(data, engine));
@@ -295,20 +301,14 @@ describe('RPA Step Verification', () => {
     expect(stepVerifyConfig(plain, engine).instanceKeys.map((k) => k.kid)).toEqual(['a']);
   });
 
-  it('its test lists each key with its use and fingerprint, every revoked bot with its version, and whether a Legacy HMAC Key is set', () => {
+  it('its test lists each key with its use and fingerprint, and every revoked bot with its version', () => {
     const two = verifyData(row('approvals-2026', A.publicPem), row('old-site', B.publicPem, 'rebind'));
     const keys = `Public keys: approvals-2026 (this instance) ${A.fingerprint}; old-site (not trusted: its Use is not This Instance; set it to This Instance or remove it) ${B.fingerprint}.`;
     expect(stepVerifyResult({ ...two, revokedVersions: 'orders-export: below 7\nMonthly report: below 3' }, engine)).toEqual({
       status: 'OK',
-      message: `Valid. ${keys} Revoked versions: orders-export: below 7; Monthly report: below 3. No Legacy HMAC Key.`,
+      message: `Valid. ${keys} Revoked versions: orders-export: below 7; Monthly report: below 3.`,
     });
-    expect(stepVerifyResult({ ...two, legacySecretKey: HMAC }, engine)).toEqual({
-      status: 'OK',
-      message: `Valid. ${keys} Revoked versions: none. A Legacy HMAC Key is set: it can also approve steps in the 0.2 format, so empty it once no 0.2 approval remains.`,
-    });
-    expect(stepVerifyResult({ legacySecretKey: HMAC }, engine).message).toBe(
-      'Valid. Public keys: none. Revoked versions: none. A Legacy HMAC Key is set: it can also approve steps in the 0.2 format, so empty it once no 0.2 approval remains.',
-    );
+    expect(stepVerifyResult(two, engine)).toEqual({ status: 'OK', message: `Valid. ${keys} Revoked versions: none.` });
     // A name outside printable ASCII shows escaped, so a look-alike letter is visible.
     expect(stepVerifyResult({ ...two, revokedVersions: '\u043erders-export: below 7\ncaf\u00e9: below 2' }, engine).message).toContain(
       'Revoked versions: \\u{43e}rders-export: below 7; caf\\u{e9}: below 2.',
@@ -316,6 +316,5 @@ describe('RPA Step Verification', () => {
     expect(stepVerifyResult({}, engine)).toEqual({
       status: 'Error', message: 'The RPA Step Verification credential holds no key: add the public key of your RPA Step Signing credential under Public Keys.',
     });
-    expect(JSON.stringify(stepVerifyResult({ legacySecretKey: HMAC }, engine))).not.toContain(HMAC);
   });
 });

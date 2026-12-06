@@ -8,7 +8,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import {
-  acceptHmacUntilFor, aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkQueueAddress, queueAddressNotListed, checkDirectRunner, checkFillForm, desktopEvidenceOn, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
+  aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkQueueAddress, queueAddressNotListed, checkDirectRunner, checkFillForm, desktopEvidenceOn, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
   policyHashOf, PolicyInvalidError, readInstancePolicy, requirePolicy, signingRequiredFor, trustedKeysFor, type PolicyState,
 } from '../nodes/Playwright/policy.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
@@ -271,12 +271,9 @@ describe('instance policy: the schema', () => {
     expect(reasonOf(await read('{"version":"1"}'))).toContain('"version" must be the number 1');
   });
 
-  it("acceptHmacUntil: a day (YYYY-MM-DD) no later than the node's own last day for HMAC approvals", async () => {
-    expect(policyOf(await read(json({ version: 1, acceptHmacUntil: engine.ACCEPT_HMAC_UNTIL }))).acceptHmacUntil).toBe('2027-06-30');
-    expect(policyOf(await read(json({ version: 1, acceptHmacUntil: '2026-12-31' }))).acceptHmacUntil).toBe('2026-12-31');
-    const problem = 'acceptHmacUntil must be a day written as YYYY-MM-DD, no later than 2027-06-30: a policy can only end HMAC (pw-steps/2) approvals earlier';
-    for (const day of ['2027-07-01', '2030-01-01', '2026-02-30', '2026-1-01', '31.12.2026', '2026-12-31T00:00:00Z', 20261231, null, '']) {
-      expect(reasonOf(await read(json({ version: 1, acceptHmacUntil: day }))), String(day)).toContain(problem);
+  it('acceptHmacUntil is an unknown key like any other: shared-key approvals have no last day to set, since none runs', async () => {
+    for (const day of ['2027-06-30', '2026-12-31']) {
+      expect(reasonOf(await read(json({ version: 1, acceptHmacUntil: day }))), day).toContain('unknown key "acceptHmacUntil" at the top level');
     }
   });
 
@@ -455,13 +452,10 @@ describe('instance policy: the rules', () => {
   const invalid: PolicyState = { state: 'invalid', reason: 'The instance policy in RPA_POLICY is not valid: it is empty. Nothing runs until it is fixed.', source: { kind: 'inline' } };
   const unset: PolicyState = { state: 'unset' };
 
-  it("acceptHmacUntil and maxApprovalDays: the policy's when set, else none (the node's defaults apply)", async () => {
-    expect(acceptHmacUntilFor(unset)).toBeUndefined();
+  it("maxApprovalDays: the policy's when set, else none (the node's default applies)", async () => {
     expect(approvalDaysFor(unset)).toBeUndefined();
-    expect(acceptHmacUntilFor(await valid({}))).toBeUndefined();
     expect(approvalDaysFor(await valid({}))).toBeUndefined();
-    const s = await valid({ acceptHmacUntil: '2027-01-31', maxApprovalDays: 90 });
-    expect(acceptHmacUntilFor(s)).toBe('2027-01-31');
+    const s = await valid({ maxApprovalDays: 90 });
     expect(approvalDaysFor(s)).toBe(90);
   });
 
@@ -519,7 +513,7 @@ describe('instance policy: the rules', () => {
     for (const check of [
       () => checkFillForm(invalid), () => signingRequiredFor(invalid),
       () => checkSigningRequired(invalid, { requireSignedSteps: true, allowUnsignedWrites: false }),
-      () => trustedKeysFor(invalid), () => acceptHmacUntilFor(invalid), () => approvalDaysFor(invalid), () => aiPolicyFor(invalid), () => requirePolicy(invalid, 'This Site Login'), () => checkDirectRunner(invalid), () => desktopEvidenceOn(invalid),
+      () => trustedKeysFor(invalid), () => approvalDaysFor(invalid), () => aiPolicyFor(invalid), () => requirePolicy(invalid, 'This Site Login'), () => checkDirectRunner(invalid), () => desktopEvidenceOn(invalid),
       () => checkBrowserEndpoint(invalid, { mode: 'playwright', wsUrl: 'ws://browser:3000/' }), () => checkControlAddress(invalid, { url: 'https://c' }),
       () => checkQueueAddress(invalid, { url: 'https://q' }),
     ]) {

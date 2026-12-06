@@ -9,8 +9,8 @@ import { proposalDigest } from '../src/proposal/proposal.js';
 import type { UiaCond, WindowSel } from '../src/types.js';
 import { ERP_EXE, ERP_PASSWORD, ERP_POLICY, ERP_USER, erpCsv, erpLineItems, FakeRunner, type FakeRunnerOptions } from './fake-runner.js';
 import { EXPECTED, VARS } from './fixtures/erp-steps.js';
+import { TEST_KEY, TEST_VERIFY } from './helpers.js';
 
-const KEY = 'desktop-v2-signing-key-0123456789';
 const OWNER = 'owner@example.com';
 const RUN = 'run-v2';
 const MAIN = { title: 'ERP Demo - Line items' };
@@ -71,11 +71,11 @@ async function search(button = 'btnFind'): Promise<void> {
 describe('ERP Demo v2 in the fake runner', () => {
   it('v1 steps fail on v2 at Click Search', async () => {
     const p = desktopProposal(EXPECTED);
-    const signed = signDesktopSteps({ proposal: p, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16] });
+    const signed = signDesktopSteps({ proposal: p, key: TEST_KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16] });
     if (!signed.ok) throw new Error(signed.reasons.join('; '));
     runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
     const r = await runDesktopTask({
-      script: JSON.parse(JSON.stringify(signed.row.steps)) as unknown, trust: { required: true, signature: signed.row.signature, approvedBy: OWNER, key: KEY },
+      script: JSON.parse(JSON.stringify(signed.row.steps)) as unknown, trust: { required: true, signature: signed.row.signature, approvedBy: OWNER, verify: TEST_VERIFY },
       runner: runner.endpoint, vars: VARS, defaultStepTimeoutMs: 300,
     });
     if (r.ok) throw new Error('the v1 steps ran on v2');

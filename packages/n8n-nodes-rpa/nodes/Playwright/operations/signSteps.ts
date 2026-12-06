@@ -10,7 +10,7 @@ import {
 } from '../format.js';
 import { configErrorItem } from '../output.js';
 import { executionPolicy } from '../policy-gate.js';
-import { acceptHmacUntilFor, approvalDaysFor } from '../policy.js';
+import { approvalDaysFor } from '../policy.js';
 import { rejectedRecord, signedRecord, type StepsRecord } from '../rows.js';
 import { STEP_VERIFY_CREDENTIAL, stepSigningConfig } from '../step-credentials.js';
 import { asBoolean, asString, checkMaxItems, credentialId, errorMessage, isObject, literalRaw, SITE_LOGIN_NO_ID, siteLoginData, splitList } from './common.js';
@@ -75,13 +75,10 @@ export const DESKTOP_REPAIR_BASE_NOT_NUMBER = 'the base version of repaired desk
 export const CHOICES_DESKTOP = 'Optional Groups and Allowed Requests apply to browser steps only: clear them for desktop steps.';
 export const PARTLY_EVIDENCE_INVALID =
   'the evidence says the test run stopped after it blocked a request, but it is not shaped as an import makes it (a first version, no rows or files, the step it stopped at, and a blocked request at or before it)';
-export const RESIGN_NEEDS_KEY_PAIR = 'Re-Sign an Approval needs an RPA Step Signing credential with Key Type Ed25519: an HMAC key cannot re-sign';
 export const RESIGN_NEEDS_VERIFY =
-  'Re-Sign an Approval needs an RPA Step Verification credential: its Legacy HMAC Key checks a 0.2 approval, its public keys an approval made on another n8n instance, and only a row that verifies with it is re-signed';
+  'Re-Sign an Approval needs an RPA Step Verification credential: its public keys check an approval made on another n8n instance, and only a row that verifies with it is re-signed';
 export const RESIGN_NOT_CONFIRMED = 'the re-signing was not confirmed (Approved is off): nothing was re-signed';
 export const RESIGN_NOT_ACTIVE = 'the row is not active: only an active row is re-signed';
-export const RESIGN_DOES_NOT_VERIFY =
-  "the row's 0.2 approval does not verify with this node's RPA Step Verification (its Legacy HMAC Key, Revoked Versions and acceptHmacUntil) and RPA Site Login, as a run checks it: it is not re-signed";
 export const RESIGN_NOT_ELSEWHERE =
   "the row's key-pair approval is not one made on another n8n instance that verifies with this node's RPA Step Verification (its public keys this instance trusts, Revoked Versions) for these steps, unexpired: it is not re-signed";
 /**
@@ -90,12 +87,6 @@ export const RESIGN_NOT_ELSEWHERE =
  */
 export const resignOtherKey = (fingerprint: string): string =>
   `the row's approval was made with another key pair (fingerprint ${fingerprint.slice(0, 16)}...) than this node's RPA Step Signing: only an approval of the same key pair is re-signed; approve the steps again here`;
-const HMAC_SIGNATURE = /^[0-9a-f]{64}$/;
-/**
- * The AI choices of a re-signed 0.2 approval, whatever this node's AI Repair and Pictures say: a 0.2 approval bound
- * neither, and runs repaired with AI, so repair stays allowed; pictures are new, and only a fresh approval grants them.
- */
-export const RESIGNED_AI: Readonly<{ repair: boolean; pictures: boolean }> = Object.freeze({ repair: true, pictures: false });
 /** Site Login secrets shorter than this are not looked for in records (the engine's MIN_SECRET_LEN_FOR_LITERAL_CHECK). */
 const MIN_SECRET_LEN = 4;
 
@@ -145,7 +136,7 @@ export function signingPolicy(engine: Pick<Engine, 'effectivePolicy'>, script: S
 }
 
 type SignOutcome =
-  /** keyFingerprint: of the key pair that signed (none for an HMAC key or a rejection's record). */
+  /** keyFingerprint: of the key pair that signed (none for a rejection's record). */
   | { kind: 'record'; record: StepsRecord; keyFingerprint?: string }
   | { kind: 'error'; item: INodeExecutionData; error: NodeOperationError };
 
@@ -176,14 +167,12 @@ function formSubmitter(ctx: NodeContext, page: string, i: number): string {
 }
 
 /**
- * How this node signs, from its RPA Step Signing credential (stepSigningConfig): an HMAC (0.2) credential signs
- * pw-steps/2 with its Signing Key; an Ed25519 one signs pw-steps/3, bound to this n8n instance, lasting the instance
- * policy's maxApprovalDays (MAX_APPROVAL_DAYS without one), with the approver's AI Repair and Pictures from the review
- * page (an answer that is not a yes or a no is a no).
+ * How this node signs, from its RPA Step Signing credential (stepSigningConfig): pw-steps/3 with its key pair, bound to
+ * this n8n instance, lasting the instance policy's maxApprovalDays (MAX_APPROVAL_DAYS without one), with the approver's
+ * AI Repair and Pictures from the review page (an answer that is not a yes or a no is a no).
  */
 async function approvalSigner(ctx: NodeContext, engine: Engine, i: number): Promise<StepSigner> {
   const signing = stepSigningConfig(await ctx.getCredentials(CREDENTIALS.signing, i), engine);
-  if (signing.keyType === 'hmac') return signing.secretKey;
   const days = approvalDaysFor(await executionPolicy(ctx)) ?? engine.MAX_APPROVAL_DAYS;
   const ai = {
     repair: asBoolean(ctx.getNodeParameter('aiRepairAllowed', i, true), false),
@@ -239,8 +228,8 @@ function approverProblem(approverId: string, signInPage: string | undefined, all
 }
 
 /**
- * A row re-signed with the key pair: what the steps table's row gets (its signature), and what the page shows. A 0.2
- * approval has migratedFrom; one made on another n8n instance has reboundFrom, that instance's id.
+ * A row re-signed with the key pair: what the steps table's row gets (its signature), and what the page shows.
+ * reboundFrom is the id of the n8n instance the approval was made on.
  */
 export interface ResignedRow {
   id: unknown;
@@ -248,29 +237,26 @@ export interface ResignedRow {
   version: number;
   signature: string;
   approvedBy: string;
-  migratedFrom?: 'pw-steps/2';
-  reboundFrom?: string;
+  reboundFrom: string;
   resignedBy: string;
 }
 
+/** A row Re-Sign an Approval re-signed, with what its audit event names. */
+type Resigned = { kind: 'resigned'; row: ResignedRow; hash: string; keyFingerprint: string; rebound: { from: string; to: string; keyFingerprint: string } };
+
 /**
- * Re-Sign an Approval: an active row whose approval verifies, but not for this n8n as it is, gets a key-pair approval
- * (pw-steps/3) of the same steps, name, version and approver. The steps are the row's own, parsed once and never
+ * Re-Sign an Approval: an active row whose key-pair approval was made on another n8n instance (a restore to a new
+ * database, steps brought over from an n8n with the same key pair) gets a key-pair approval (pw-steps/3) of the same
+ * steps, name, version and approver for this instance (rebindOne). The steps are the row's own, parsed once and never
  * rewritten: only the signature changes. Approved is the confirmation; who confirms must be on the Approver Allowlist,
- * as to approve, and is the output's resignedBy (not in the statement or the row). Two kinds:
- * - an HMAC (pw-steps/2) approval that verifies exactly as a run checks it with this node's RPA Step Verification and
- *   Site Login (checkOne): signed with migratedFrom and the AI choices RESIGNED_AI (never this node's);
- * - a key-pair approval made on another n8n instance (a restore to a new database, steps brought over from an n8n with
- *   the same key pair) that verifies with this node's RPA Step Verification as a run here would, but for its instance
- *   (engine approvalFromElsewhere): signed for this instance and this node's Site Login, with `rebound` (the source
- *   approval), its approver and AI choices, and an expiry no later than its own. Its steps must pass this node's Site
- *   Login as an approval's do (signingPolicy). Nothing re-binds an approval of this instance to another Site Login.
+ * as to approve, and is the output's resignedBy (not in the statement or the row). A signature that is not a key-pair
+ * one is refused with the engine's NOT_KEY_PAIR_APPROVAL: it is approved again, never re-signed.
  */
 async function resignOne(
   ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date,
-): Promise<{ kind: 'resigned'; row: ResignedRow; hash: string; keyFingerprint: string; rebound?: { from: string; to: string; keyFingerprint: string } } | Extract<SignOutcome, { kind: 'error' }>> {
+): Promise<Resigned | Extract<SignOutcome, { kind: 'error' }>> {
   const paired: IPairedItemData[] = [{ item: i }];
-  let key: Exclude<StepSigner, string>;
+  let key: StepSigner;
   let approverId: string;
   let signInPage: string | undefined;
   let allowlist: string[];
@@ -280,10 +266,8 @@ async function resignOne(
     ({ approverId, signInPage, allowlist } = readApprover(ctx, i));
     approved = asBoolean(ctx.getNodeParameter('approved', i, false), false);
     if (credentialId(ctx, STEP_VERIFY_CREDENTIAL) === undefined) throw new ConfigError(RESIGN_NEEDS_VERIFY);
-    const signer = await approvalSigner(ctx, engine, i);
-    if (typeof signer === 'string') throw new ConfigError(RESIGN_NEEDS_KEY_PAIR);
-    // Never this node's AI Repair and Pictures: a re-signed approval grants nothing the one it carries over did not.
-    key = { ...signer, ai: { ...RESIGNED_AI } };
+    // Its AI Repair and Pictures are never used: rebindOne signs with the source approval's.
+    key = await approvalSigner(ctx, engine, i);
   } catch (error) {
     const message = errorMessage(error);
     return { kind: 'error', item: configErrorItem(message, null, paired), error: configNodeError(ctx.getNode(), message, i) };
@@ -296,26 +280,8 @@ async function resignOne(
   if (!approved) return refuse(RESIGN_NOT_CONFIRMED);
   if (json.status !== 'active') return refuse(RESIGN_NOT_ACTIVE);
   const signature = typeof json.signature === 'string' ? json.signature.trim() : '';
-  if (engine.isKeyPairSignature(signature)) return rebindOne(ctx, engine, i, json, at, { key, approverId, refuse });
-  if (!HMAC_SIGNATURE.test(signature)) return refuse(RESIGN_DOES_NOT_VERIFY);
-  // The same check as Check Only, with this node's RPA Step Verification: never the HMAC key of RPA Step Signing.
-  const check = await checkOne(ctx, engine, i, json, at);
-  if (check.approvedVersion?.signatureFits !== true || name === null || version === null) return refuse(RESIGN_DOES_NOT_VERIFY);
-  const steps = parseOnce(json.steps);
-  const siteLoginId = engine.isDesktopDocument(steps) ? undefined : credentialId(ctx, CREDENTIALS.siteLogin) || undefined;
-  const approvedBy = asString(json.approvedBy).trim();
-  let signed: { signature: string };
-  let hash: string;
-  try {
-    signed = engine.signApproval(steps, key, { approvedBy, ...(siteLoginId ? { siteLoginId } : {}), at, migratedFrom: engine.MAC_DOMAIN });
-    hash = engine.scriptHash(steps);
-  } catch (error) {
-    return refuse(errorMessage(error));
-  }
-  return {
-    kind: 'resigned', row: { id: json.id, name, version, signature: signed.signature, approvedBy, migratedFrom: engine.MAC_DOMAIN, resignedBy: approverId },
-    hash, keyFingerprint: key.key.fingerprint,
-  };
+  if (!engine.isKeyPairSignature(signature)) return refuse(engine.NOT_KEY_PAIR_APPROVAL);
+  return rebindOne(ctx, engine, i, json, at, { key, approverId, refuse });
 }
 
 /**
@@ -326,8 +292,8 @@ async function resignOne(
  */
 async function rebindOne(
   ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date,
-  o: { key: Exclude<StepSigner, string>; approverId: string; refuse: (reason: string) => Extract<SignOutcome, { kind: 'error' }> },
-): Promise<{ kind: 'resigned'; row: ResignedRow; hash: string; keyFingerprint: string; rebound: { from: string; to: string; keyFingerprint: string } } | Extract<SignOutcome, { kind: 'error' }>> {
+  o: { key: StepSigner; approverId: string; refuse: (reason: string) => Extract<SignOutcome, { kind: 'error' }> },
+): Promise<Resigned | Extract<SignOutcome, { kind: 'error' }>> {
   const { refuse } = o;
   const signature = String(json.signature).trim();
   const steps = parseOnce(json.steps);
@@ -336,7 +302,7 @@ async function rebindOne(
   let source: ReturnType<Engine['approvalFromElsewhere']>;
   let siteLogin: SiteLogin | undefined;
   try {
-    const { keyFromSigning: _k, key: _h, ...keys } = await approvalKeysFor(ctx, engine, i, signature, steps);
+    const keys = await approvalKeysFor(ctx, engine, i, signature, steps);
     source = engine.approvalFromElsewhere(steps, { required: true, signature, ...keys, expect: siteLoginId ? { siteLoginId } : {} }, at);
     if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await siteLoginData(ctx, i), { loginOptional: true });
   } catch (error) {
@@ -376,21 +342,20 @@ async function rebindOne(
 }
 
 /**
- * The audit event of one re-signed version, before its row is output: bot.sign for a 0.2 approval (with migratedFrom),
- * bot.rebind for one made on another instance (with rebound: that instance, this one and the fingerprint of the key
- * that verified the source approval). Both carry who confirmed (resignedBy), the approver it carries over, the
- * version's hash and the fingerprint of the key pair that signed it. Under audit.required approvals (or all) it is
+ * The audit event of one re-signed version, before its row is output: bot.rebind, with rebound (the instance the
+ * approval was made on, this one and the fingerprint of the key that verified the source approval), who confirmed
+ * (resignedBy), the approver it carries over, the version's hash and the fingerprint of the key pair that signed it. Under audit.required approvals (or all) it is
  * waited for, exactly as an approval's: when it is not accepted the item is a refusal that says what to check, so the
  * page stores no signature, and a second event says so (`about` the first). Undefined when the row may be output.
  */
 async function auditResigned(
-  ctx: NodeContext, i: number, re: { row: ResignedRow; hash: string; keyFingerprint: string; rebound?: { from: string; to: string; keyFingerprint: string } },
+  ctx: NodeContext, i: number, re: Resigned,
 ): Promise<Extract<SignOutcome, { kind: 'error' }> | undefined> {
   const { row } = re;
-  const event = re.rebound ? 'bot.rebind' : 'bot.sign';
+  const event = 'bot.rebind';
   const fields = {
     resignedBy: row.resignedBy, approvedBy: row.approvedBy,
-    ...(re.rebound ? { rebound: { fromInstance: re.rebound.from, toInstance: re.rebound.to, keyFingerprint: re.rebound.keyFingerprint } } : { migratedFrom: row.migratedFrom }),
+    rebound: { fromInstance: re.rebound.from, toInstance: re.rebound.to, keyFingerprint: re.rebound.keyFingerprint },
     bot: { name: row.name, version: row.version, hash: re.hash, keyFingerprint: re.keyFingerprint },
   };
   const wait = await requiresAudit(ctx, 'approvals');
@@ -433,17 +398,16 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
 
   const secrets = siteLogin?.secrets;
   const siteSecrets = [secrets?.username, secrets?.password, secrets?.totpSecret];
-  // An HMAC key is a text that could appear in a message; a key pair's private key is held where nothing can read it.
-  const hmacKey = typeof key === 'string' ? key : undefined;
-  const masker = engine.createMasker([hmacKey, ...siteSecrets]);
+  // The key pair's private key is held where nothing can read it, so no message can show it.
+  const masker = engine.createMasker(siteSecrets);
   // The record check ignores Site Login secrets shorter than 4 characters, as the engine's literal-secret check does:
   // a username such as "jo" would otherwise block every approval whose steps contain those letters.
-  const recordMasker = engine.createMasker([hmacKey, ...siteSecrets.filter((s) => typeof s === 'string' && s.length >= MIN_SECRET_LEN)]);
+  const recordMasker = engine.createMasker(siteSecrets.filter((s) => typeof s === 'string' && s.length >= MIN_SECRET_LEN));
   const p = parseRepairedSteps(json);
   const shownName = p.name === null ? null : masker.mask(p.name);
   const refuse = (reasons: string[]): SignOutcome => refusal(ctx, i, reasons.map((r) => masker.mask(r)), shownName, p.version);
   // A record goes into the Data Table as is (masking would break the signature), so one carrying a secret is refused.
-  const signedWith = typeof key === 'string' ? {} : { keyFingerprint: key.key.fingerprint };
+  const signedWith = { keyFingerprint: key.key.fingerprint };
   const record = (r: StepsRecord): SignOutcome =>
     recordMasker.containsSecret(JSON.stringify({ name: r.name, steps: r.steps })) ? refuse([RECORD_HOLDS_SECRET]) : { kind: 'record', record: r, ...(r.status === 'active' ? signedWith : {}) };
 
@@ -635,8 +599,8 @@ export interface SigningCheck {
    * The approved version the item carries (an active row of the steps table: steps, signature, approvedBy), or null
    * when it carries no signature. `signatureFits` is what the run's own check (engine verifyApproval) says with this
    * node's keys (its RPA Step Verification, else its RPA Step Signing) and, for browser steps, its Site Login: null when
-   * this node has no key to check with (no credential, or none of the right kind: an HMAC key cannot check a key-pair
-   * approval, nor a public key an HMAC one).
+   * this node has no key to check with (no credential, or one that cannot be read). A signature that is not a key-pair
+   * one never fits.
    */
   approvedVersion: {
     version: number | null; desktop: boolean; signatureFits: boolean | null;
@@ -662,14 +626,13 @@ function credentialName(ctx: NodeContext, type: string): string | null {
 }
 
 /**
- * The fingerprint of the public key of this node's RPA Step Signing when it is an Ed25519 key pair; undefined without
- * one (no credential, an HMAC key, a credential that cannot be read). Only the fingerprint leaves this function.
+ * The fingerprint of the public key of this node's RPA Step Signing; undefined without one (no credential, or one that
+ * cannot be read or is refused). Only the fingerprint leaves this function.
  */
 async function ownKeyFingerprint(ctx: NodeContext, engine: Engine, i: number): Promise<string | undefined> {
   if (credentialId(ctx, CREDENTIALS.signing) === undefined) return undefined;
   try {
-    const signing = stepSigningConfig(await ctx.getCredentials(CREDENTIALS.signing, i), engine);
-    return signing.keyType === 'ed25519' ? signing.key.fingerprint : undefined;
+    return stepSigningConfig(await ctx.getCredentials(CREDENTIALS.signing, i), engine).key.fingerprint;
   } catch {
     return undefined;
   }
@@ -682,7 +645,7 @@ async function ownKeyFingerprint(ctx: NodeContext, engine: Engine, i: number): P
  * as Run Steps reads them), else of its RPA Step Signing (checkKeys). A browser signature binds the Site Login's id, a desktop signature
  * binds none (signDesktop), and the row's name and version must be those its steps were signed with, as a run checks
  * them. The Site Login's data is never read. Never an error: a missing key gives null. otherInstance needs this
- * node's RPA Step Signing (Key Type Ed25519), whose public key fingerprint the source approval must have
+ * node's RPA Step Signing, whose public key fingerprint the source approval must have
  * (ownKeyFingerprint): without one, no row is offered for re-signing. A row whose signature fits also gets its steps'
  * words (stepTexts), built here from the steps this check verified.
  */
@@ -692,16 +655,14 @@ async function checkOne(ctx: NodeContext, engine: Engine, i: number, json: IData
   if (typeof signature !== 'string' || signature.trim() === '') return { checkOnly: true, siteLogin, approvedVersion: null };
   const steps = parseOnce(json.steps);
   const desktop = engine.isDesktopDocument(steps);
-  let keys: Pick<TrustInput, 'key' | 'verify' | 'revokedBelow' | 'acceptHmacUntil'> | undefined;
+  let keys: Pick<TrustInput, 'verify' | 'revokedBelow'> | undefined;
   try {
     if (credentialId(ctx, STEP_VERIFY_CREDENTIAL) !== undefined) {
-      // With the verify credential, exactly the keys a run checks this row with (its public keys, Legacy HMAC Key and
-      // Revoked Versions); the private key is not read. An HMAC key that would come from RPA Step Signing is not one:
-      // the workflows that run steps do not hold it, so a row only it verifies does not fit.
-      const { keyFromSigning, key, ...run } = await approvalKeysFor(ctx, engine, i, signature, steps);
-      keys = keyFromSigning || key === undefined ? run : { ...run, key };
+      // With the verify credential, exactly the keys a run checks this row with (its public keys and Revoked
+      // Versions); the private key is not read.
+      keys = await approvalKeysFor(ctx, engine, i, signature, steps);
     } else {
-      keys = credentialId(ctx, CREDENTIALS.signing) === undefined ? undefined : await checkKeys(ctx, engine, i, signature);
+      keys = credentialId(ctx, CREDENTIALS.signing) === undefined ? undefined : await checkKeys(ctx, engine, i);
     }
   } catch {
     keys = undefined;
@@ -727,31 +688,23 @@ async function checkOne(ctx: NodeContext, engine: Engine, i: number, json: IData
 }
 
 /**
- * What Check Only checks a signature with, from this node's RPA Step Signing credential, as a run would (verifyApproval
- * routes on the `pw3.` prefix): a key-pair approval with the credential's public key, the instance policy's trusted
- * keys and this instance; an HMAC approval with its Signing Key until acceptHmacUntil. undefined when the credential is
- * of the other kind: it cannot check this signature.
+ * What Check Only checks a signature with, from this node's RPA Step Signing credential, as a run would: the
+ * credential's public key, the instance policy's trusted keys and this instance. The private key is only read for its
+ * public key. A signature that is not a key-pair one fails verifyApproval with these keys.
  */
-async function checkKeys(ctx: NodeContext, engine: Engine, i: number, signature: string): Promise<Pick<TrustInput, 'key' | 'verify' | 'acceptHmacUntil'> | undefined> {
+async function checkKeys(ctx: NodeContext, engine: Engine, i: number): Promise<Pick<TrustInput, 'verify'>> {
   const signing = stepSigningConfig(await ctx.getCredentials(CREDENTIALS.signing, i), engine);
-  const policy = await executionPolicy(ctx);
-  if (engine.isKeyPairSignature(signature)) {
-    if (signing.keyType !== 'ed25519') return undefined;
-    return { verify: { keys: [signing.key.publicKeyPem], trusted: trustedSet(policy), instance: ctx.getInstanceId() } };
-  }
-  if (signing.keyType !== 'hmac') return undefined;
-  const until = acceptHmacUntilFor(policy);
-  return { key: signing.secretKey, ...(until !== undefined ? { acceptHmacUntil: until } : {}) };
+  return { verify: { keys: [signing.key.publicKeyPem], trusted: trustedSet(await executionPolicy(ctx)), instance: ctx.getInstanceId() } };
 }
 
 /**
  * The audit event of one Sign Steps decision (audit/event.ts): bot.approve for a signed record, bot.reject for a
- * rejection, and the one the node was asked for (Approved) with outcome refused when it refused (bot.sign when it was
- * asked to re-sign a 0.2 approval, bot.rebind one made on another n8n: auditResigned sends the event of a re-signed row). With audit.required
+ * rejection, and the one the node was asked for (Approved) with outcome refused when it refused (bot.rebind when it was
+ * asked to re-sign an approval: auditResigned sends the event of a re-signed row). With audit.required
  * approvals (or all), a record waits for its event to be accepted; when it is not, the outcome becomes a refusal that
  * says what to check, and a second event says the decision was not stored (`about` the first).
  */
-async function auditDecision(ctx: NodeContext, i: number, r: SignOutcome, resigning: false | 'bot.sign' | 'bot.rebind' = false): Promise<SignOutcome> {
+async function auditDecision(ctx: NodeContext, i: number, r: SignOutcome, resigning: false | 'bot.rebind' = false): Promise<SignOutcome> {
   if (r.kind === 'error') {
     let approved = true;
     try {
@@ -760,8 +713,7 @@ async function auditDecision(ctx: NodeContext, i: number, r: SignOutcome, resign
       approved = true;
     }
     const c = r.error.context as IDataObject;
-    // A re-signing that was refused is bot.sign (a 0.2 row) or bot.rebind (a key-pair row) whatever Approved says: it
-    // made no decision.
+    // A re-signing that was refused is bot.rebind whatever Approved says: it made no decision.
     await emitAudit(ctx, resigning || (approved ? 'bot.approve' : 'bot.reject'), {
       actor: workflowActor(ctx), outcome: 'refused', code: c.configError === true ? 'config_error' : 'sign_refused',
       bot: { name: typeof c.name === 'string' ? c.name : null, version: typeof c.version === 'number' ? c.version : null },
@@ -789,8 +741,8 @@ export async function executeSignSteps(ctx: NodeContext, engine: Engine, now: ()
   const out: INodeExecutionData[] = [];
   for (let i = 0; i < items.length; i++) {
     let r: SignOutcome;
-    /** The audit event of a re-signing: bot.rebind for a key-pair row (one made on another instance), else bot.sign. */
-    let resigning: false | 'bot.sign' | 'bot.rebind' = false;
+    /** The audit event of a re-signing (bot.rebind), when the item asks for one. */
+    let resigning: false | 'bot.rebind' = false;
     /** The item's audit events were sent already (a re-signing whose event was not accepted). */
     let audited = false;
     try {
@@ -799,7 +751,7 @@ export async function executeSignSteps(ctx: NodeContext, engine: Engine, now: ()
         continue;
       }
       if (asBoolean(ctx.getNodeParameter('resignHmac', i, false), false)) {
-        resigning = engine.isKeyPairSignature(String(items[i].json.signature ?? '').trim()) ? 'bot.rebind' : 'bot.sign';
+        resigning = 'bot.rebind';
         const re = await resignOne(ctx, engine, i, items[i].json, now());
         if (re.kind === 'resigned') {
           // Its audit event before its row is output, as an approval's below.

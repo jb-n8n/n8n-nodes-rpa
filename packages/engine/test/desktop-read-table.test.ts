@@ -5,13 +5,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { checkDesktopTrust, runDesktopTask, type DesktopTaskInput, type DesktopTaskResult } from '../src/desktop/task.js';
 import { describeDesktopStep, desktopSafetyFlags, desktopStepChanges, looksLikeWrite } from '../src/proposal/desktop.js';
-import { signScript, verifyScript } from '../src/sign.js';
 import { parseDesktopScript } from '../src/steps/parse.js';
 import type { DesktopLocator } from '../src/types.js';
 import { DEMO_PASSWORD, DEMO_USER, ERP_PASSWORD, ERP_POLICY, ERP_USER, erpLineItems, FakeRunner, type FakeRunnerOptions } from './fake-runner.js';
 import { gridText } from './runner-text.js';
+import { signedTrust, testSignature, verifiesWithTestKey } from './helpers.js';
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const WHO = 'ops@example.com';
 const uia = (automationId: string, controlType = 'Edit'): DesktopLocator => ({ uia: { path: [{ controlType, automationId }] } });
 const doc = (steps: unknown[]) => ({ surface: 'desktop', name: 'erp-orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps });
@@ -37,7 +36,7 @@ afterEach(async () => {
   runner = undefined;
 });
 
-const signed = (d: unknown) => ({ required: true, signature: signScript(d, KEY, { approvedBy: WHO }).signature, approvedBy: WHO, key: KEY });
+const signed = (d: unknown) => signedTrust(d, {}, { approvedBy: WHO });
 async function run(d: unknown, opts: FakeRunnerOptions = {}, more: Partial<DesktopTaskInput> = {}): Promise<DesktopTaskResult> {
   runner ??= await FakeRunner.start(opts);
   return runDesktopTask({ script: d, trust: signed(d), runner: runner.endpoint, vars: VARS, secretVars: ['password'], defaultStepTimeoutMs: 1000, ...more });
@@ -59,10 +58,10 @@ describe('readTable: the step format', () => {
   it('parses, signs and verifies; maxRows is part of what is signed', () => {
     const d = doc([...SIGN_IN, READ_ORDERS({ maxRows: 2000 })]);
     expect(parseDesktopScript(d).steps[3]).toEqual(READ_ORDERS({ maxRows: 2000 }));
-    const { signature } = signScript(d, KEY, { approvedBy: WHO });
-    expect(verifyScript(d, KEY, { approvedBy: WHO, signature })).toBe(true);
+    const signature = testSignature(d, { approvedBy: WHO });
+    expect(verifiesWithTestKey(d, signature, { approvedBy: WHO })).toBe(true);
     expect(checkDesktopTrust(d, signed(d))).toEqual({ ok: true, signed: true });
-    expect(verifyScript(doc([...SIGN_IN, READ_ORDERS({ maxRows: 10_000 })]), KEY, { approvedBy: WHO, signature })).toBe(false);
+    expect(verifiesWithTestKey(doc([...SIGN_IN, READ_ORDERS({ maxRows: 10_000 })]), signature, { approvedBy: WHO })).toBe(false);
   });
 
   it('the reviewer sees the table read and its maximum; it is no write and raises no flag', () => {

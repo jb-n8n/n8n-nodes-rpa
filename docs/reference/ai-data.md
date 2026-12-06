@@ -78,7 +78,7 @@ repair goes on with the text view.
 | The RPA Site Login's password and TOTP Secret | The model cannot type them: its `sign_in` and `enter_code` tools make the engine type them. Password fields show only `value=(hidden)`. The run's masker replaces both with `[secret]` in all text, in common encodings and in any letter case. |
 | One-time codes | Each code, from the TOTP Secret (with the codes before and after it) or from the One-Time Code Workflow, joins the masker before it is typed, as a whole number. |
 | Values of RPA Secret Variables | They join the masker when the run starts, used by a step or not. In the run variables they show as `[secret]`. A desktop screenshot covers every control that shows one. The model cannot type one: a value with a secret in it is refused. |
-| Keys and tokens of the run | The HMAC key that checks 0.2 approvals (it can also sign them), the RPA Browser token, the RPA Desktop Runner token and the RPA Control client key are in the masker. The desktop runner never gets the HMAC key. The private key of a key pair is used only by Sign Steps, which calls no model. |
+| Keys and tokens of the run | The RPA Browser token, the RPA Desktop Runner token and the RPA Control client key are in the masker. A run checks its approval with public keys, which are not secret. The private key of a key pair is used only by Sign Steps, which calls no model. |
 | Other n8n credentials | No other credential's values go into a request. The model's own API key stays in n8n's model node. |
 | Browser screenshots | Browser repair has no picture: the engine always asks for the text view only. |
 | File contents | Only the facts in the table above. |
@@ -104,7 +104,7 @@ repair goes on with the text view.
 |---|---|---|
 | **AI Repair** and the **Model** input | The workflow's editor, on the node. Off by default in Run Steps, on in Import Steps | Off, or no model connected: no call. |
 | **Show the Model Screenshots** | The workflow's editor, Run Steps options, desktop steps only. Off by default | Off: no screenshot. |
-| **AI Repair** and **Pictures** of the approval | The approver, on the review page. Signed with the steps in a key-pair approval | No repair, or no screenshot, for that version. An HMAC (0.2) approval allows AI Repair and never Pictures, and so does the same approval re-signed with a key pair. Unsigned steps carry no AI choice and limit nothing. |
+| **AI Repair** and **Pictures** of the approval | The approver, on the review page. Signed with the steps in a key-pair approval | No repair, or no screenshot, for that version. Unsigned steps carry no AI choice and limit nothing. |
 | `ai` in the [instance policy](instance-policy.md#the-keys) | Whoever keeps the policy file | `"off"`, `"text"` or `"on"`; left out, `"on"`. |
 
 **The strictest wins.** A repair runs only when all three allow it, and a screenshot goes only when all three allow

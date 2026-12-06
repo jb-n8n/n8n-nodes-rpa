@@ -15,7 +15,7 @@ import { needsApprovalAsWritten } from '../src/proposal/not-replayed.js';
 import { signSteps, type SignedStepsRow } from '../src/proposal/proposal.js';
 import type { PortalPolicy, PortalSecrets, Script } from '../src/types.js';
 import { clickNamed, done, fakeModel, refByName, type FakeTurn } from './fake-model.js';
-import { APPROVER, ERP_CHECK, LOCAL, policyFor, SAP_VARS, sapPolicy, SECRETS, TEST_KEY } from './helpers.js';
+import { APPROVER, ERP_CHECK, LOCAL, policyFor, SAP_VARS, sapPolicy, SECRETS, TEST_KEY, TEST_VERIFY } from './helpers.js';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
 beforeAll(async () => { portal = await startPortal(); });
@@ -70,7 +70,7 @@ const approve = (r: AdoptResult): SignedStepsRow => {
   return signed.row;
 };
 const runSigned = (row: SignedStepsRow) => runScriptLane({
-  script: row.steps, trust: { required: true, signature: row.signature, approvedBy: row.approvedBy, key: TEST_KEY },
+  script: row.steps, trust: { required: true, signature: row.signature, approvedBy: row.approvedBy, verify: TEST_VERIFY },
   policy: sapPolicy(portal), secrets: SECRETS, endpoint: LOCAL, defaultStepTimeoutMs: 3000, vars: SAP_VARS,
 });
 /** Every Buffer under a `trace` key (the run's or the proof's scrubbed trace zip), unzipped: one text per entry. */
@@ -164,7 +164,7 @@ describe('adopting imported steps against the sandbox portal', () => {
     expect(row).toMatchObject({ name: 'sap-export-1', version: 1, status: 'active' });
     // The follow-up run: signed steps, AI Repair connected to a model that must never be called.
     const run = await runTask({
-      script: row.steps, trust: { required: true, signature: row.signature, approvedBy: row.approvedBy, key: TEST_KEY },
+      script: row.steps, trust: { required: true, signature: row.signature, approvedBy: row.approvedBy, verify: TEST_VERIFY },
       policy: sapPolicy(portal), secrets: SECRETS, endpoint: LOCAL, defaultStepTimeoutMs: 3000, vars: SAP_VARS, saveTrace: 'always',
       repair: { model: noModel, goal: 'Download the line-item report' },
     });
@@ -218,7 +218,7 @@ describe('adopting imported steps against the sandbox portal', () => {
     const signed = signSteps({ proposal: r.proposal, key: TEST_KEY, approverId: APPROVER, policy, secrets: SECRETS, reviewedDigest: r.digest });
     if (!signed.ok) throw new Error(signed.reasons.join('; '));
     const lane = await runScriptLane({
-      script: signed.row.steps, trust: { required: true, signature: signed.row.signature, approvedBy: APPROVER, key: TEST_KEY },
+      script: signed.row.steps, trust: { required: true, signature: signed.row.signature, approvedBy: APPROVER, verify: TEST_VERIFY },
       policy, secrets: SECRETS, endpoint: LOCAL, defaultStepTimeoutMs: 3000, output: { idPattern: 'N26-\\d{4}' },
     });
     if (!lane.ok) throw new Error(json(lane).slice(0, 1500));
@@ -317,7 +317,7 @@ describe('adopting an imported identity-first sign-in (sso2)', () => {
     if (!signed.ok) throw new Error(signed.reasons.join('; '));
     expect(signed.row).toMatchObject({ name: 'sap-sso2-export', version: 1, status: 'active' });
     const run = await runTask({
-      script: signed.row.steps, trust: { required: true, signature: signed.row.signature, approvedBy: signed.row.approvedBy, key: TEST_KEY },
+      script: signed.row.steps, trust: { required: true, signature: signed.row.signature, approvedBy: signed.row.approvedBy, verify: TEST_VERIFY },
       policy: policy(), secrets: SSO2, endpoint: LOCAL, defaultStepTimeoutMs: 5000, saveTrace: 'always',
       repair: { model: noModel, goal: 'Download the line-item spreadsheet' },
     });
@@ -353,7 +353,7 @@ describe('adopting an imported identity-first sign-in (sso2)', () => {
     if (!signed.ok) throw new Error(signed.reasons.join('; '));
     expect(signed.row).toMatchObject({ name: 'sap-sso2-1', version, status: 'active' });
     const run = await runTask({
-      script: signed.row.steps, trust: { required: true, signature: signed.row.signature, approvedBy: signed.row.approvedBy, key: TEST_KEY },
+      script: signed.row.steps, trust: { required: true, signature: signed.row.signature, approvedBy: signed.row.approvedBy, verify: TEST_VERIFY },
       policy: policy(), secrets: SSO2, endpoint: LOCAL, defaultStepTimeoutMs: 5000, vars: SSO2_VARS, saveTrace: 'always',
       repair: { model: noModel, goal: 'Download the line-item spreadsheet' },
     });

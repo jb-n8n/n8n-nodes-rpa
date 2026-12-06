@@ -1,16 +1,14 @@
 import type { StepSigningKey } from 'n8n-rpa-engine';
-import { ConfigError, MIN_SIGNING_KEY_LENGTH, signingKey, type CredentialData } from './config.js';
+import { ConfigError, type CredentialData } from './config.js';
 import type { Engine } from './engine.js';
 
 /**
  * The two credentials of pw-steps/3 approvals, read for the operations:
- * - RPA Step Signing (playwrightScriptSigningApi) signs: Key Type Ed25519 (a Key ID and a PKCS#8 private key) or
- *   HMAC (0.2) (the shared Signing Key, read by config.ts signingKey as before). Only Sign Steps holds it.
- * - RPA Step Verification (rpaStepVerifyApi) checks: Ed25519 public keys with their use, Revoked Versions, and the
- *   Legacy HMAC Key for pw-steps/2 approvals. Its public keys cannot sign: they are StepPublicKey values, and the
- *   engine's signStepStatement signs only with a StepSigningKey, which only the signing credential's Private Key gives.
- *   The Legacy HMAC Key is the exception the credential states: a key that checks an HMAC can also make one, so whoever
- *   can use a verify credential with it filled can approve pw-steps/2 steps. No operation signs with it.
+ * - RPA Step Signing (playwrightScriptSigningApi) signs: an Ed25519 key pair, a Key ID and a PKCS#8 private key. Only
+ *   Sign Steps holds it.
+ * - RPA Step Verification (rpaStepVerifyApi) checks: Ed25519 public keys with their use, and Revoked Versions. Its
+ *   public keys cannot sign: they are StepPublicKey values, and the engine's signStepStatement signs only with a
+ *   StepSigningKey, which only the signing credential's Private Key gives.
  *
  * The key texts are parsed by the engine (parseStepPublicKey, parseStepPrivateKey: one accepted form each); a refusal
  * names the field and the reason and holds nothing of the text. The engine loads on first use, so the readers take it.
@@ -25,8 +23,15 @@ export type StepKeyEngine = Pick<Engine, 'parseKeyId' | 'parseStepPrivateKey' | 
 const IN_SIGNING = 'in the RPA Step Signing credential';
 const IN_VERIFY = 'in the RPA Step Verification credential';
 
-/** The signing credential: a pw-steps/3 key pair, or the pw-steps/2 shared key of a credential made before key pairs. */
-export type StepSigning = { keyType: 'hmac'; secretKey: string } | { keyType: 'ed25519'; kid: string; key: StepSigningKey };
+/** The signing credential: a pw-steps/3 key pair. */
+export interface StepSigning { kid: string; key: StepSigningKey }
+
+/**
+ * A signing credential saved with the shared key of release 0.2 (Key Type HMAC): it never signs. Its stored key is not
+ * read, and is not in the message.
+ */
+export const SIGNING_SHARED_KEY =
+  'The RPA Step Signing credential holds a shared signing key (HMAC, from release 0.2), which no longer signs approvals. Make a key pair with the setup command (npx n8n-nodes-rpa setup --replace-signing-key) and use that credential.';
 
 /** A public key of the verify credential. `pem` is what verifySignedSteps and verifyStatement take in `keys`. */
 export interface StepVerifyKey {
@@ -46,8 +51,6 @@ export interface StepVerify {
   ignoredKeys: readonly StepVerifyKey[];
   /** Revoked Versions: a bot name's plainBotName → the lowest version that may run (versions below it are revoked). */
   revokedBelow: ReadonlyMap<string, number>;
-  /** The Legacy HMAC Key for pw-steps/2 approvals, '' when there is none. No operation signs with it, though it could make pw-steps/2 MACs. */
-  legacyHmacKey: string;
 }
 
 /** A field that is literal only: an expression is refused, as in the node's other literal-only fields. */
@@ -71,16 +74,18 @@ function parsed<T>(engine: StepKeyEngine, read: () => T): T {
 }
 
 /**
- * RPA Step Signing → its key. A credential without Key Type (saved before it existed) is HMAC (0.2), read by signingKey
- * unchanged. Ed25519 needs a Key ID and a Private Key.
+ * RPA Step Signing → its key pair: a Key ID and a Private Key. A credential saved with the shared key of release 0.2
+ * is refused (SIGNING_SHARED_KEY): its stored Key Type is anything but Ed25519 (0.3 stored "hmac", or nothing, which
+ * was that field's default), or it holds a Signing Key and no Private Key. Releases from 0.4 store no Key Type.
  */
 export function stepSigningConfig(data: CredentialData, engine: StepKeyEngine): StepSigning {
-  const keyType = data.keyType ?? 'hmac';
-  if (keyType === 'hmac') return { keyType: 'hmac', secretKey: signingKey(data) };
-  if (keyType !== 'ed25519') throw new ConfigError(`Key Type ${IN_SIGNING} must be Ed25519 or HMAC (0.2), chosen from the list, not set with an expression.`);
+  const keyType = data.keyType;
+  if ((keyType !== undefined && keyType !== 'ed25519') || (keyType === undefined && filled(data.secretKey) && !filled(data.privateKey))) {
+    throw new ConfigError(SIGNING_SHARED_KEY);
+  }
   const kid = parsed(engine, () => engine.parseKeyId(literal(data.keyId, `Key ID ${IN_SIGNING}`), `Key ID ${IN_SIGNING}`));
   const key = parsed(engine, () => engine.parseStepPrivateKey(data.privateKey, `Private Key ${IN_SIGNING}`));
-  return { keyType: 'ed25519', kid, key };
+  return { kid, key };
 }
 
 const REVOKED_LINE = /^(.*?)[ \t]*:[ \t]*below[ \t]+([0-9]+)$/;
@@ -144,9 +149,9 @@ const filled = (v: unknown) => v !== undefined && v !== null && (typeof v !== 's
 
 /**
  * RPA Step Verification → its This Instance keys (a row without a Use is one), the rows of any other Use apart (never
- * trusted), Revoked Versions and the Legacy HMAC Key. Refuses a credential that holds no key of this instance and no
- * Legacy HMAC Key, more key rows than verification takes (counted before any key is read), a key or Key ID listed
- * twice, and any field that is not as described.
+ * trusted), and Revoked Versions. Refuses a credential that holds no key of this instance, more key rows than
+ * verification takes (counted before any key is read), a key or Key ID listed twice, and any field that is not as
+ * described. A Legacy HMAC Key that a 0.3 credential may still hold is never read.
  */
 export function stepVerifyConfig(data: CredentialData, engine: StepKeyEngine): StepVerify {
   const raw = (data.keys as { values?: unknown } | undefined)?.values;
@@ -174,18 +179,10 @@ export function stepVerifyConfig(data: CredentialData, engine: StepKeyEngine): S
     // Any Use but This Instance (such as one a development build offered) trusts the key for nothing.
     (use === 'instance' ? instanceKeys : ignoredKeys).push({ kid, pem: key.pem, fingerprint: key.fingerprint });
   });
-  const legacyLabel = `Legacy HMAC Key ${IN_VERIFY}`;
-  const legacyHmacKey = literal(data.legacySecretKey, legacyLabel);
-  if (legacyHmacKey && !legacyHmacKey.trim()) {
-    throw new ConfigError(`${legacyLabel} is only white space: paste the Signing Key of the HMAC (0.2) RPA Step Signing credential, or leave it empty.`);
-  }
-  if (legacyHmacKey && legacyHmacKey.length < MIN_SIGNING_KEY_LENGTH) {
-    throw new ConfigError(`${legacyLabel} must be at least ${MIN_SIGNING_KEY_LENGTH} characters: the Signing Key of the HMAC (0.2) RPA Step Signing credential.`);
-  }
-  if (instanceKeys.length === 0 && !legacyHmacKey) {
+  if (instanceKeys.length === 0) {
     throw new ConfigError(`The RPA Step Verification credential holds no key: add the public key of your RPA Step Signing credential under Public Keys.`);
   }
-  return { instanceKeys, ignoredKeys, revokedBelow: revokedVersions(data.revokedVersions, engine), legacyHmacKey };
+  return { instanceKeys, ignoredKeys, revokedBelow: revokedVersions(data.revokedVersions, engine) };
 }
 
 /** The public keys that verify runs on this instance, as verifySignedSteps and verifyStatement take them in `keys`. */

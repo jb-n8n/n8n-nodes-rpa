@@ -8,7 +8,8 @@ import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { SIGN_IN_BUDGET_CODE } from '../nodes/Playwright/operations/importSteps.js';
 import { approvedStepsCall } from '../nodes/Playwright/rows.js';
 import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
-import { APPROVER, SIGNING_KEY } from './fixtures.js';
+import { APPROVER } from './fixtures.js';
+import { STEP_SIGNING_DATA, stepSignature } from './step-keys.js';
 import { byName, evaluate, load, NODE_TYPE, targets, type Template } from './template-harness.js';
 
 const t: Template = load('coding-agent-access.json');
@@ -326,7 +327,7 @@ describe('status and steps: the active row, its signature checked with Check Onl
   const steps = { name: 'orders', version: 2, startUrl: `${SITE.url}/acme/login`, steps: [{ intent: 'Open', goto: `${SITE.url}/acme/home` }] };
   const signed = (doc = steps) => ({
     ...row(2, 'active'), steps: JSON.stringify(doc), approvedBy: APPROVER,
-    signature: engine.signScript(doc, SIGNING_KEY, { approvedBy: APPROVER, siteLoginId: SITE_LOGIN_ID }).signature,
+    signature: stepSignature(doc, { approvedBy: APPROVER, siteLoginId: SITE_LOGIN_ID }),
   });
   /** The status path as n8n runs it: Approved rows → Active row → Check the active version (the real Sign Steps, Check Only) → the result. */
   async function path(action: 'status' | 'steps', rows: IDataObject[]) {
@@ -335,7 +336,7 @@ describe('status and steps: the active row, its signature checked with Check Onl
     const node = byName(t, 'Check the active version');
     const ctx = nodeContext({
       params: node.parameters, items: [{ json: active }],
-      credentials: { playwrightScriptSigningApi: { secretKey: SIGNING_KEY }, playwrightSiteLoginApi: siteLoginData(SITE) },
+      credentials: { playwrightScriptSigningApi: STEP_SIGNING_DATA, playwrightSiteLoginApi: siteLoginData(SITE) },
     });
     const [[checked]] = await executeSignSteps(ctx, engine);
     return envelope(action === 'steps' ? 'Steps result' : 'Status result', checked.json, { ...ran, 'Active row': [active] });

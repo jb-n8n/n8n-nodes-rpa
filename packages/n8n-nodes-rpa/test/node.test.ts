@@ -14,6 +14,7 @@ import { loadEngine } from '../nodes/Playwright/engine.js';
 import { STEP_VERIFY_CREDENTIAL } from '../nodes/Playwright/step-credentials.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { harness } from './harness.js';
+import { STEP_SIGNING_DATA, STEP_VERIFY_DATA } from './step-keys.js';
 
 // Compile-time check (tsconfig.test.json): n8n's execute context satisfies the narrow context the operations use.
 const asContext = (f: IExecuteFunctions): NodeContext => f;
@@ -76,10 +77,10 @@ describe('RPA node', () => {
     const siteLogin = { loginUrl: 'https://example.com/login', username: 'u', password: 'p' };
     expect(await node.methods.credentialTest.siteLoginTest.call(testContext, { id: 'c1', name: 'Site', type: 'playwrightSiteLoginApi', data: siteLogin }))
       .toEqual(siteLoginTestResult(siteLogin));
-    const signing = { secretKey: 'k'.repeat(32) };
+    const signing = STEP_SIGNING_DATA;
     expect(await node.methods.credentialTest.scriptSigningTest.call(testContext, { id: 'c2', name: 'Key', type: 'playwrightScriptSigningApi', data: signing }))
       .toEqual(scriptSigningResult(signing, await loadEngine()));
-    const verify = { legacySecretKey: 'k'.repeat(32) };
+    const verify = STEP_VERIFY_DATA;
     expect(await node.methods.credentialTest.stepVerifyTest.call(testContext, { id: 'c4', name: 'Verify', type: STEP_VERIFY_CREDENTIAL, data: verify }))
       .toEqual(stepVerifyResult(verify, await loadEngine()));
   });
@@ -125,7 +126,7 @@ describe('RPA node', () => {
     const params = { operation: 'signSteps', approved: true, approverId: 'ops@example.com', approverAllowlist: 'ops@example.com' };
     const ctx = harness({
       params, rawParameters: params, items: [{ json: { name: 'feed', version: 2 } }],
-      credentials: { playwrightScriptSigningApi: { secretKey: 'k'.repeat(32) } }, continueOnFail: true,
+      credentials: { playwrightScriptSigningApi: STEP_SIGNING_DATA }, continueOnFail: true,
     });
     const out = await exec(ctx);
     expect(out).toHaveLength(1);

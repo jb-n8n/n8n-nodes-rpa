@@ -368,23 +368,23 @@ const sameSet = (a: string[], b: string[]): boolean => {
  * name, version and digest match what was reviewed; it is a first version (no base) without a proof, or an AI repair:
  * a higher version of its base with a well-formed proof (desktopProofProblem); the safety flags are exactly
  * desktopSafetyFlags of the steps and the change list is exactly desktopStepChanges of the steps (one entry per step,
- * in order: an unkeyed digest alone could hide a step); the evidence is empty apart from a repair's proof. Then Write Steps are added (declareWrites) and the result is signed (signApproval: `pw-steps/2` with an HMAC key, `pw-steps/3` with a key pair), bound to the app
+ * in order: an unkeyed digest alone could hide a step); the evidence is empty apart from a repair's proof. Then Write Steps are added (declareWrites) and the result is signed with a key pair (signApproval, `pw-steps/3`), bound to the app
  * (sign.ts desktopBinding) and the approver. No Site Login is bound: desktop runs refuse one. Never throws.
  */
 export function signDesktopSteps(input: {
   proposal: DesktopProposal;
-  /** The HMAC key (pw-steps/2) or the key pair (pw-steps/3) the row is signed with. */
+  /** The key pair (pw-steps/3) the row is signed with. */
   key: StepSigner;
   approverId: string;
   reviewedDigest: string;
   /** Step numbers (1-based) the owner declares writes, from Sign Steps' Write Steps. */
   writeSteps: number[];
-  /** Values that must never be in an error reason (the signing key, Site Login secrets). */
+  /** Values that must never be in an error reason (Site Login secrets). */
   secrets?: (string | undefined)[];
   now?: Date;
 }): { ok: true; row: SignedDesktopRow } | { ok: false; reasons: string[] } {
   const { proposal } = input;
-  const masker = createMasker([typeof input.key === 'string' ? input.key : undefined, ...(input.secrets ?? [])]);
+  const masker = createMasker([...(input.secrets ?? [])]);
   const fail = (reasons: string[]) => ({ ok: false as const, reasons: reasons.map((r) => masker.mask(r)) });
   if (typeof input.reviewedDigest !== 'string' || !input.reviewedDigest.trim()) return fail([NO_REVIEW_DIGEST]);
   let script: DesktopScript;
@@ -443,7 +443,6 @@ export function signDesktopSteps(input: {
   // The import never marks a write: a reviewed document that carries one did not come from it.
   if (script.steps.some((st) => Object.hasOwn(st, 'write'))) reasons.push(DESKTOP_WRITES_PRESET);
   if (!input.approverId.trim()) reasons.push('approver id is empty');
-  if (typeof input.key === 'string' && !input.key.trim()) reasons.push('signing key is empty');
   const at = input.now ?? new Date();
   if (Number.isNaN(at.getTime())) reasons.push('approval time is invalid');
   const declared = declareWrites(script, input.writeSteps);

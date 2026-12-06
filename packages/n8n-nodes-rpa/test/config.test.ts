@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { readPathMatches, readPathTooBroad, readPostLabel } from 'n8n-rpa-engine';
 import { MIN_MASKED_TYPED } from '../../engine/src/desktop/surface.js';
 import {
-  browserConfig, ConfigError, CREDENTIALS, DEFAULT_ENDPOINT_URL, desktopRunnerConfig, MIN_SECRET_VARIABLE_LENGTH, normalizeHost, parseAllowedSubmits, parseHosts, parseLoginPages, parseReadPosts, signingKey,
+  browserConfig, ConfigError, CREDENTIALS, DEFAULT_ENDPOINT_URL, desktopRunnerConfig, MIN_SECRET_VARIABLE_LENGTH, normalizeHost, parseAllowedSubmits, parseHosts, parseLoginPages, parseReadPosts,
   siteLoginConfig, readPathMatchesLocal as nodeMatches, readPathTooBroadLocal as nodeTooBroad, readPostLabelLocal as nodeLabel,
 } from '../nodes/Playwright/config.js';
 
@@ -64,14 +64,6 @@ describe('lists', () => {
       { host: 'app.example.com', path: '/x', method: 'PUT' },
     ]);
     expect(() => parseAllowedSubmits('FETCH app.example.com/x')).toThrow(/method FETCH is not allowed/);
-  });
-});
-
-describe('signingKey', () => {
-  it('requires a signing key of at least 32 characters', () => {
-    expect(signingKey({ secretKey: 'k'.repeat(32) })).toBe('k'.repeat(32));
-    expect(() => signingKey({ secretKey: 'short' })).toThrow(/at least 32 characters/);
-    expect(() => signingKey({})).toThrow(/at least 32 characters/);
   });
 });
 
