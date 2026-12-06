@@ -133,6 +133,21 @@ credential. With neither list, any address is allowed.
 as before. An installation with RPA Queue and no RPA Control that wants no RPA Control reached sets `"control": []`,
 an empty list, which allows none.
 
+### Upgrade from 0.3.0
+
+The order matters:
+
+1. Install the new package on every n8n process first: the main instance, every worker and every webhook processor.
+   The 0.3.0 node does not know `services.queue`. On a process that still runs it, a policy with that key is not valid
+   (`unknown key "queue"`), and no RPA operation runs there.
+2. Then put the RPA Queue address on a list, before `setup --queue` or a credential made by hand. Add `services.queue`
+   with it. With `services.control` set and no `services.queue`, the address must be in `services.control` instead:
+   otherwise the RPA Queue credential's test fails with
+   `instance policy: the RPA Queue credential's address … is not one this n8n instance allows`. With neither list,
+   nothing is to be done.
+
+To go back to 0.3.0, take `services.queue` out of the policy before any process runs the 0.3.0 package again.
+
 ### What `signing.required` still runs
 
 These run without an approval under `signing.required`. In every one of them a websocket is closed as soon as the page

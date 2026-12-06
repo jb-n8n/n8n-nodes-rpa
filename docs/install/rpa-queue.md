@@ -1,6 +1,6 @@
 # RPA Queue: install
 
-**For:** whoever runs the compose stack of this repository. **What:** RPA Queue in that stack: how to make a queue, connect n8n to it, back it up, renew its certificate, upgrade from 0.3.0, turn its admin key on, let it follow a Windows pool's machines and remove it.
+**For:** whoever runs the compose stack of this repository. **What:** RPA Queue in that stack: how to make a queue, connect n8n to it, back it up, renew its certificate, upgrade from 0.3.0 and go back, turn its admin key on, let it follow a Windows pool's machines and remove it.
 
 RPA Queue is the work queue service. Workflows add items to a queue in it, and the **RPA Queue Trigger** starts a
 workflow for each item, for browser bots and desktop bots alike.
@@ -69,6 +69,31 @@ queue nodes of your workflows ([Many items and long work](../guides/long-work.md
 In the queue-mode stack (`docker-compose.queue.yml`), give the same command that stack's `-p` and `-f` flags. n8n's
 workers have the certificate there too.
 
+Name every queue you need now in that one command, with commas: `queue-key invoices,orders --feeds browser --limit 4`.
+A credential holds one key, and a key reaches the queues it was made for and no other.
+
+### A queue added later
+
+The command of this section, run again, makes a new key, and the setup command keeps the RPA Queue credential your
+project has. That key goes nowhere, and the credential's key does not reach the new queue. Make one key for every queue
+the credential must reach, the old ones and the new one, and paste it into the credential:
+
+```sh
+docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices,orders --feeds browser
+```
+
+- `queue-key` makes `orders` and keeps `invoices`. A queue that is there must feed what `--feeds` names, and the limit
+  is set already, so `--limit` stays out.
+- It prints the new key once. In n8n, open the RPA Queue credential, paste the whole line into **Client Key** and save:
+  n8n tests it.
+- The old key keeps working until you revoke it with the admin key (section 7: `control key list`, then
+  `control key revoke <id>`).
+
+Queues that feed different things cannot be named in one command with `--feeds`. Make the new queue first, on its own:
+`queue-key orders --feeds pool:finance > /dev/null`, with `--limit <n>` when no queue feeds that pool yet. Then name
+every queue without `--feeds`, which keeps each as it is: `queue-key invoices,orders`. Revoke the key of the first
+command with the admin key too.
+
 ## 3. The volumes
 
 `rpa-queue-init` writes three named volumes. The database has a fourth.
@@ -128,20 +153,71 @@ field of the RPA Queue credential in n8n. Until you do, n8n refuses RPA Queue's 
 
 ## 6. Upgrade from 0.3.0
 
+If this stack runs RPA Control (the `control` profile), back up its database first. The upgrade migrates it, and
+RPA Control 0.3.0 does not start on the migrated database. In this stack the backup is the way back
+([Go back to 0.3.0](#go-back-to-030)).
+
+```sh
+docker compose exec -T control-db pg_dump -U rpa_control -d rpa_control --format=custom > rpa_control.dump
+```
+
+Then get the new release and make the stack again. With RPA Control, name its profile, so that RPA Control is built
+again too:
+
 ```sh
 git pull
-docker compose up -d --build
+docker compose --profile control up -d --build
 ```
+
+Without RPA Control, leave out `--profile control`. With it, never leave it out: `up` without the profile leaves the
+running RPA Control on 0.3.0. Then `control key create --read-only` (section 8) is an unknown option, and **Send to
+Review After** fails on RPA Control's queues.
 
 Compose builds the RPA Queue image and makes its volumes and networks. `rpa-queue-init` runs, then the database and
 RPA Queue start. Nothing is typed by hand.
 
-n8n is made again once, because it now has the certificate of RPA Queue's authority and joins RPA Queue's network. The
-browser service, the sample site and Mailpit are made again only when the new release changed them. RPA Control, with
-the `control` profile, is not touched. The queues it holds keep working for this release.
+n8n is made again with the new package, and it now has the certificate of RPA Queue's authority and joins RPA Queue's
+network. The browser service, the sample site and Mailpit are made again only when the new release changed them.
+RPA Control is made again with the new release, and applies the new schema to its database when it starts
+(`migrate-and-serve`). The queues it holds keep working for this release. In the queue-mode stack, give the command
+that stack's `-p` and `-f` flags: n8n's workers get the new package too.
 
-Then make your queues in RPA Queue (section 2), and move the work from RPA Control's queues:
-[Moving work queues to RPA Queue](rpa-control.md#moving-work-queues-to-rpa-queue).
+Then, in this order:
+
+1. Run the setup command once, with the options you set this n8n up with
+   ([Upgrade the node](../reference/operator.md#upgrade-the-node)).
+2. If n8n has an instance policy with `services.control`, add `services.queue` with `https://rpa-queue`
+   ([Upgrade from 0.3.0](../reference/instance-policy.md#upgrade-from-030)).
+3. Make your queues in RPA Queue and the RPA Queue credential (section 2).
+4. Run `setup --alerts <address>` once more, so that **RPA: Operations** reads RPA Queue's items in review too
+   ([From 0.3.0](../reference/templates.md#rpa-operations)).
+5. Move the work from RPA Control's queues:
+   [Moving work queues to RPA Queue](rpa-control.md#moving-work-queues-to-rpa-queue).
+6. Upgrade the Windows machines when it suits you ([Compatibility](../reference/compatibility.md#upgrade-from-030)).
+
+### Go back to 0.3.0
+
+Read it all before you start. There is no RPA Queue before this release, and this stack has no setting that lets
+RPA Control 0.3.0 run on the migrated database.
+
+1. Take `services.queue` out of the instance policy, if you added it. The 0.3.0 node does not know that key: with it,
+   the policy is not valid there, and no RPA operation runs.
+2. Turn following a pool's machines off, if you turned it on (section 8). RPA Control 0.3.0 does not know read-only
+   keys: such a key reaches nothing there.
+3. Turn off the workflows that use the RPA Queue credential. The 0.3.0 package has no RPA Queue credential, no version
+   2.1 of the RPA node and no version 1.1 of the RPA Queue Trigger, and every node added since the upgrade has one of
+   those versions. Those nodes are not made for 0.3.0: a workflow that must run there needs nodes added on 0.3.0. The
+   items in RPA Queue stay in RPA Queue, in its volume, until you upgrade again. RPA Control's queues do not get them.
+4. Go back to the files of 0.3.0: `git checkout v0.3.0`.
+5. With RPA Control, restore the backup you took before the upgrade, as
+   [Backup and restore](../reference/backup-and-restore.md#restore) says (steps 2 and 3), then start the stack:
+   `docker compose --profile control up -d --build`. What RPA Control recorded since the backup is lost: machines
+   enrolled since must enroll again, keys made since are gone, and items added to its queues since are lost
+   ([What a restore to an earlier point does](../reference/backup-and-restore.md#what-a-restore-to-an-earlier-point-does)).
+6. Without RPA Control: `docker compose up -d --build`.
+
+The 0.3.0 files have no RPA Queue, so Compose names its containers as orphans and leaves them and their volumes as they
+are.
 
 ## 7. The admin key
 

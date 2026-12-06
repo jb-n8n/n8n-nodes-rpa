@@ -477,9 +477,13 @@ async function perform(command: string, origin: string, keys: string[], sub: str
       ].join('\n');
       return { env: { ok: true, command, data: { id: k.id, name: k.name, pools: k.pools, queues: [], readOnly: true, expiresAt: k.expiresAt, clientKey } }, text };
     }
+    // A key with queues and no pools comes from RPA Queue: RPA Control makes no new key for queues (queues_moved).
+    const where = pools.length === 0
+      ? 'It is shown this once (RPA Queue keeps only its hash). Paste it as the Client Key of the RPA Queue credential in n8n, or save it as the file --queue-key-file names for npx n8n-nodes-rpa setup --queue:'
+      : 'It is shown this once (RPA Control keeps only its hash). Paste it as the Client Key of the RPA Control credential in n8n, or save it as the key file of npx n8n-nodes-rpa setup --control:';
     const text = [
       `Client key "${printable(String(k.name))}" for pools ${pools.join(', ') || 'none'} and queues ${queues.join(', ') || 'none'}${k.expiresAt ? `, valid until ${printable(String(k.expiresAt))}` : ''}.`,
-      'It is shown this once (RPA Control keeps only its hash). Paste it as the Client Key of the RPA Control credential in n8n, or save it as the key file of npx n8n-nodes-rpa setup --control:',
+      where,
       '',
       clientKey,
     ].join('\n');
