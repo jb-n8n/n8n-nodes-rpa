@@ -8,6 +8,9 @@ and not a bound. Two runs of the same test on the same kind of host differ: the 
 percent, and the short phases, the slowest percentiles and the times after a failure by half or more (50 claimers
 for 40 s took 468 items a second in one run and 682 in another). Read them as orders of size.
 
+[n8n in queue mode with bots at a fixed size](#n8n-in-queue-mode-with-bots-at-a-fixed-size) is a burst of bot jobs on a
+real n8n with workers, started directly and through a work queue.
+
 How the browser service and pools of Windows machines grow with demand, and what to watch, is in
 [Scaling](../guides/scaling.md).
 
@@ -400,3 +403,81 @@ Run the workflow `browser-load` from the Actions tab; it also runs once a week a
 `images/browser/test/load/browser-load.sh` runs it on a host with Docker, Node.js 22 and OpenSSL, after
 `pnpm install`. `RPA_BLOAD_STEP_S` sets how long each number of sessions works (30 s), `RPA_BLOAD_IMAGE` a prebuilt
 image to measure. It prints the table and writes it with a JSON file of every number.
+
+## n8n in queue mode with bots at a fixed size
+
+What a burst of bot jobs did on n8n in queue mode when the browser service stayed at a fixed size: started directly,
+with n8n at a fixed size and with n8n adding workers, and through a work queue of RPA Queue. Measurements on one
+runner, not promises. What to do about them is in
+[When n8n scales and the browser service or the machines do not](../guides/scaling.md#when-n8n-scales-and-the-browser-service-or-the-machines-do-not).
+
+### The scaling test
+
+The workflow `scaling-load` (`.github/workflows/scaling-load.yml`, which runs `docker/test/load/scaling-load.sh`) on
+commit `3b858a32` ([run 47598423350](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47598423350)).
+
+- **Hardware.** One GitHub-hosted `ubuntu-latest` runner (4 CPUs, 16 GB of memory). Everything ran on it.
+- **The stack.** The queue-mode compose stack as a person runs it (`docker-compose.yml` with
+  `docker-compose.queue.yml`): n8n 2.45.3 with its main process and two workers, Redis, PostgreSQL, the browser
+  service, RPA Queue and the sample site. The package was built from the checkout. Each worker ran 5 executions at once.
+- **The bots.** The browser service took 4 sessions in all and never more. The bot was approved and signed, and ran on
+  the sample site for about 10 seconds (9.8 s alone, in Run Steps). **Wait for a Free Browser Session** was 60
+  seconds, to keep the test short. The default is 300.
+- **The burst.** 60 webhook calls at once, each one job. Started directly, a call starts a workflow that runs the bot.
+  Through the work queue, a call starts a workflow that adds one item, and the pattern `queue-work-items-browser` works
+  the queue.
+- **n8n adding workers.** n8n itself adds no workers. A scaler in the test stood in for an autoscaler: when executions
+  waited in n8n's queue at two reads in a row it started one more worker, at most one every 15 seconds, up to 6.
+- **What it checks.** Every job has an outcome, the browser service never held more than 4 sessions, RPA Queue never
+  had more items in progress than its limit, and the count of jobs done fits what 4 sessions can run in the time. A
+  broken invariant fails the run. A job that failed `busy` is a result, not a failure of the test.
+
+### The scaling numbers
+
+| Scenario | n8n workers | Jobs done | Jobs failed `busy` | n8n's queue, most waiting | Last execution waiting in n8n | n8n executions active, most | Refusals at the full browser service | Items in progress, most | Deferrals | First call to last outcome | Wait for a worker slot, median / longest | Run Steps of the bots that ran, median / longest |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A. Directly, n8n at a fixed size | 2 | 57 | 3 | 50 | 121 s | 10 | 750 | – | – | 148 s | 56.9 / 120.9 s | 19.0 / 57.5 s |
+| B. Directly, n8n adds workers | 2 to 6 | 50 | 10 | 50 | 73 s | 30 | 1864 | – | – | 129 s | 32.7 / 72.2 s | 38.1 / 70.0 s |
+| C. Work queue, limit 4, n8n at a fixed size | 2 | 60 | 0 | 32 | 3 s | 10 | 0 | 4 | 0 | 150 s | 0 / 2.1 s | 9.6 / 10.4 s |
+| D. Work queue, limit 4, n8n adds workers | 2 to 3 | 60 | 0 | 38 | 3 s | 10 | 0 | 4 | 0 | 151 s | 0 / 1.9 s | 9.5 / 10.9 s |
+| E. Work queue, limit 10 (above the 4 sessions) | 2 | 60 | 0 | 50 | 3 s | 10 | 777 | 10 | 1 | 182 s | 0 / 2.3 s | 18.4 / 69.6 s |
+
+The browser service held at most 4 sessions in every scenario, and 3.1 to 3.8 on average. Run Steps is
+the wait for a free session plus the bot. n8n's queue figures are its own Prometheus metrics
+(`n8n_scaling_mode_queue_jobs_waiting` and `_active`), and through the work queue they include the 60 short executions
+that add the items.
+
+### What the scaling numbers mean for sizing
+
+- **Started directly, the burst waits inside n8n.** 50 executions waited in n8n's queue, for up to 121 seconds, and
+  every running execution held a worker slot while it waited for a session.
+- **More workers start more runs for the same sessions.** With 2 workers, 10 runs were in flight for 4 sessions and
+  3 of 60 jobs failed `busy`. With 6 workers, 30 were in flight and 10 failed `busy`. The work of a job that
+  failed `busy` is kept nowhere.
+- **The wait for a session has no order.** A waiting run asks again about once a second, and a freed session goes to
+  the run that asks next. A run can wait its whole wait while later runs get through.
+- **With a work queue and the limit at the sessions, nothing waits in n8n.** At most 4 items were in progress, the
+  browser service refused nothing, and each run took the bot's own time. All 60 jobs were done in 150 seconds, which
+  is what 4 sessions need for them.
+- **The executions that add the items are a short spike in n8n's queue.** Up to 38 waited, and the last was gone after
+  3 seconds. With scaling on, that added one more worker. An autoscaler with a longer look at the queue would add none.
+- **A limit above the sessions moves the waiting back to the browser service.** With the limit 10, 10 items were in
+  progress for 4 sessions and runs waited up to 60 seconds for a session. 1 of them was refused `busy`:
+  the item was deferred and done later, so no work was lost, and the burst took 182 seconds in place of 150.
+- **Run to run.** In three runs of this test, 1 to 3 of the 60 jobs failed `busy` with 2 workers and 10 to 12 with 6.
+  Through the work queue with the limit 4, none failed and none was deferred in any of them. With the limit 10, 0 to 3
+  items were deferred, and the burst took 153 to 229 seconds.
+
+### What the scaling test does not cover
+
+A pool of Windows machines behind RPA Control. n8n's own autoscaler, or one of Kubernetes: the test's scaler is a
+stand-in. The default wait of 300 seconds, with which fewer runs fail `busy` and each holds its worker slot for longer.
+More than one n8n version, bots of other lengths, and work that keeps arriving in place of one burst. The browser
+service adding replicas ([Browser service](#browser-service) and [Scaling](../guides/scaling.md#the-browser-service)).
+
+### Run the scaling test
+
+Run the workflow `scaling-load` from the Actions tab. It also runs on a push to a branch `load/scaling**`.
+`docker/test/load/scaling-load.sh` runs it on a host with Docker, Node.js 22, curl and OpenSSL. `SCALE_JOBS` sets the
+size of the burst and `SCALE_SCENARIOS` which scenarios run. It prints the table and writes it with a JSON file of
+every sample.
