@@ -214,7 +214,7 @@ complete and an extend keep the count. A person's **Run it again** (a resolve to
 gets its whole number of deferrals again.
 
 **Defer Queue Item** has **Send to Review After (Deferrals)**: when the item was deferred that often already, RPA
-Control does not defer it again. It puts the item in `review` with its own reason, `deferred`, and gives the attempt
+Queue does not defer it again. It puts the item in `review` with its own reason, `deferred`, and gives the attempt
 back, because nothing ran. The node's output then has `status` `review`. RPA Queue sets no limit of its own: the
 workflow names it, and 0 (as the field comes) means never.
 

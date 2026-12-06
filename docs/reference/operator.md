@@ -93,8 +93,9 @@ queues through this credential.
 
 **RPA Queue, for work queues: `--queue`.** `setup --queue <url>` makes the **RPA Queue** credential, which the RPA
 Queue Trigger (version 1.1) and the work queue nodes (version 2.1) of new workflows read. The client key comes from
-`queue-key` in the RPA Queue container, and reaches the command in the environment variable `RPA_QUEUE_KEY` or in a
-file for `--queue-key-file <file>`, never in a flag. Give it in one of the two: both, or neither, is refused with one
+`queue-key` in the RPA Queue container, or on Amazon ECS from `control key create --queues` through RPA Queue's admin
+listener ([RPA Queue on Amazon ECS](../install/rpa-queue-ecs.md#5-make-a-queue-key)). It reaches the command in the
+environment variable `RPA_QUEUE_KEY` or in a file for `--queue-key-file <file>`, never in a flag. Give it in one of the two: both, or neither, is refused with one
 sentence before anything is sent. `--queue-ca-file <file>` adds the certificate of the authority that made RPA Queue's
 certificate, when n8n does not trust it already. The credential stores the key with that address (`rpa_ck_…@host`) and
 sends it nowhere else. Then the command tests it and says

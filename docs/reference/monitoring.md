@@ -144,7 +144,7 @@ minutes ([What RPA: Operations covers instead](#what-rpa-operations-covers-inste
 
 ### The alert rules
 
-Load only the group of each service you run, and delete the other group from your copy. Each group has an alert that
+The file has three groups, one for each service: `rpa-browser`, `rpa-control` and `rpa-queue`. Load only the groups of the services you run, and delete the others from your copy. Each group has an alert that
 fires when its service reports no metrics at all: [RPABrowserNoCapacity](#rpabrowsernocapacity),
 [RPAControlNotOneLeader](#rpacontrolnotoneleader) and [RPAQueueNotOneLeader](#rpaqueuenotoneleader).
 

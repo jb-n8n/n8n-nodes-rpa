@@ -488,8 +488,8 @@ RPA Queue is the image without the machine side, for example for browser bots wi
   `revoke` (and their `/v1/admin/tokens`, `/v1/admin/machines` and `/v1/admin/pools` routes) with `409`
   `machines_off` and the sentence `RPA Queue holds the work queues only, so it has no enrollment tokens, machines or
   pools: those are in RPA Control.` `key create --pools` and `key create --read-only` are refused with `409`
-  `machines_off` too. `key create --queues`, `key create --audit`, `queue create`, `item resolve`, `audit` and the
-  other `key` commands work. A key's open connections are always 0.
+  `machines_off` too. `key create --queues`, `key create --audit`, `queue create`, `feeds list`, `feeds set`,
+  `item resolve`, `audit` and the other `key` commands work. A key's open connections are always 0.
 - **The console** has no Machines and no Enrollment tokens page, and its Client keys form makes keys for queues, or
   audit keys, only.
 - **`/metrics`** leaves the machine side's series out ([Metrics](#metrics)).

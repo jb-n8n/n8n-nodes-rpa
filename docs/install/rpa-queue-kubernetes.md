@@ -84,8 +84,9 @@ queue:
             cidr: 10.0.20.0/24
 ```
 
-- `queue.networkPolicy.database.to` is where the database is. Besides it, RPA Queue may connect only to DNS, and to
-  the audit collector and the console's identity provider when you turn those on.
+- `queue.networkPolicy.database.to` is where the database is. Besides it, RPA Queue may connect only to DNS, to the
+  audit collector and the console's identity provider when you turn those on, and to RPA Control when it follows a
+  pool's machines ([below](#follow-the-machines-of-a-windows-pool)).
 - The service listener admits the pods of `n8n.podSelector`. The RPA Queue Trigger runs on n8n's main instance. When
   `n8n.podSelector` names the workers only, list the main instance in `queue.networkPolicy.service.from`, by its labels:
 
