@@ -13,8 +13,14 @@
 # environment, secrets included.
 #
 # One or two tasks (desired_count). With two, one leads (a lease row in the database) and the other answers the service
-# listener with 503 not_leader until it takes over; the machines and n8n retry and reach the leader. Both answer
-# /healthz, so both stay healthy targets.
+# listener with 503 not_leader until it takes over; the machines and n8n retry and reach the leader. Both pass the
+# container's health check, so both stay healthy.
+#
+# Health. /healthz answers only a request with the health token that the process writes to /tmp at start, so the load
+# balancer cannot ask it. The container's health check runs the image's health command, which reads the token and asks
+# /healthz on the service listener: 200 while the process runs and has its database. ECS replaces a task whose check
+# fails. The target group checks only that the task answers (network.tf). A task leaves the target group before it is
+# stopped: ECS deregisters it, waits the deregistration delay, then sends SIGTERM.
 #
 # The migration is a one-off task of its own (migrate.tf), with the owner role's secret and an execution role that
 # reads only that. The service's task never names the owner role: it runs as the runtime role, and RPA Control refuses
@@ -56,10 +62,11 @@ locals {
     put tls_cert.pem "$${RPA_ECS_TLS_CERT:-}"
     put tls_key.pem "$${RPA_ECS_TLS_KEY:-}"
     put admin_key "$${RPA_ECS_ADMIN_KEY:-}"
+    put metrics_token "$${RPA_ECS_METRICS_TOKEN:-}"
     put audit_hmac_key "$${RPA_ECS_AUDIT_HMAC_KEY:-}"
     put audit_authorization "$${RPA_ECS_AUDIT_AUTHORIZATION:-}"
     put audit_ca.pem "$${RPA_ECS_AUDIT_CA:-}"
-    ${local.entry_follow_put}unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY RPA_ECS_AUDIT_HMAC_KEY RPA_ECS_AUDIT_AUTHORIZATION RPA_ECS_AUDIT_CA${local.entry_follow_unset}
+    ${local.entry_follow_put}unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY RPA_ECS_METRICS_TOKEN RPA_ECS_AUDIT_HMAC_KEY RPA_ECS_AUDIT_AUTHORIZATION RPA_ECS_AUDIT_CA${local.entry_follow_unset}
     exec /opt/${local.container_name}/entrypoint.sh "$@"
   EOT
 
@@ -132,6 +139,10 @@ locals {
         { name = "${local.settings}ADMIN_KEY_FILE", value = "${local.secrets_dir}/admin_key" },
         { name = "${local.settings}ADMIN_KEY_EXPIRES", value = var.admin_key_expires },
       ],
+      # The token /metrics asks for. Without it /metrics refuses every request.
+      var.metrics_token_secret_arn == null ? [] : [
+        { name = "${local.settings}METRICS_TOKEN_FILE", value = "${local.secrets_dir}/metrics_token" },
+      ],
       # Audit delivery: the address, the HMAC key and the collector's Authorization value files from their secrets, the
       # collector's CA (not a secret) a file too.
       var.audit_url == null ? [] : [
@@ -163,11 +174,23 @@ locals {
         { name = "RPA_ECS_TLS_KEY", valueFrom = var.tls_key_secret_arn },
       ] : [],
       var.admin_key_secret_arn == null ? [] : [{ name = "RPA_ECS_ADMIN_KEY", valueFrom = var.admin_key_secret_arn }],
+      var.metrics_token_secret_arn == null ? [] : [{ name = "RPA_ECS_METRICS_TOKEN", valueFrom = var.metrics_token_secret_arn }],
       var.audit_url == null ? [] : [{ name = "RPA_ECS_AUDIT_HMAC_KEY", valueFrom = var.audit_hmac_key_secret_arn }],
       var.audit_authorization_secret_arn == null ? [] : [{ name = "RPA_ECS_AUDIT_AUTHORIZATION", valueFrom = var.audit_authorization_secret_arn }],
       local.follow == null ? [] : [{ name = "RPA_ECS_CONTROL_KEY", valueFrom = local.follow.key_secret_arn }],
     )
     mountPoints = [{ sourceVolume = "tmp", containerPath = "/tmp", readOnly = false }]
+    # The image's health command (it reads the health token under /tmp and sends it). Unhealthy after six failed checks
+    # 10 s apart, one minute, as the chart's liveness probe: /healthz also fails while the database is away, and RPA
+    # Control recovers by itself within a second of its return, so a database failover shorter than a minute replaces
+    # no task. 5 s: the command's own limit is 4 s, plus Node's start.
+    healthCheck = {
+      command     = ["CMD", "node", "/opt/${local.container_name}/healthcheck.mjs"]
+      interval    = 10
+      timeout     = 5
+      retries     = 6
+      startPeriod = 60
+    }
     # RPA Control stops within 20 s of SIGTERM (images/control/README.md, Signals).
     stopTimeout      = 30
     logConfiguration = { logDriver = "awslogs", options = local.log_options }

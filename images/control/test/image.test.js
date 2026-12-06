@@ -207,9 +207,16 @@ for (const t of TARGETS) {
     assert.ok(check.Interval > 0 && check.Timeout > 0 && check.Retries > 0);
     const health = shell(`cat ${t.home}/healthcheck.mjs`);
     assert.match(health.stdout, /\/healthz/);
-    // Nothing listens in this container: the check fails (exit 1), it does not hang.
+    // No service has started in this container, so there is no health token file: exit 1 at once, one line on stderr
+    // that names the setting, no stack trace.
     const down = shell(`node ${t.home}/healthcheck.mjs`);
     assert.equal(down.status, 1);
+    assert.equal(down.stderr, `healthcheck.mjs: no health token yet (the service writes it at start): the file ${t.prefix}HEALTH_TOKEN_FILE names cannot be read (ENOENT)`);
+    // A token in the role's default file, and nothing listening: exit 1, it does not hang.
+    const dir = `/tmp/${t.target === 'queue' ? 'rpa-queue' : 'rpa-control'}`;
+    const token = `rpa_ht_${'Mz'.repeat(21)}M`;
+    const idle = shell(`mkdir -m 700 ${dir} && printf '%s\\n' ${token} > ${dir}/health-token && node ${t.home}/healthcheck.mjs`);
+    assert.deepEqual([idle.status, idle.stderr], [1, '']);
   });
 
   test(`${name}: Node 22.20 or later with OpenSSL 3.5 or later, and the service finds the hybrid post-quantum key exchange in it`, { skip, timeout: TIMEOUT }, (tc) => {

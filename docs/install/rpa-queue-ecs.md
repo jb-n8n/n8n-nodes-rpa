@@ -91,6 +91,12 @@ module "rpa_queue" {
 - `desired_count = 2` keeps RPA Queue up while a task is replaced: one task leads and the other takes over.
 - `audit_url`, `audit_hmac_key_secret_arn` and `audit_cidrs` deliver RPA Queue's audit events to your SIEM, as for RPA
   Control.
+- `metrics_token_secret_arn` names a secret of its own that holds the token `/metrics` asks for (`rpa_mt_` and 32
+  random bytes in base64url) and nothing else. Give your scraper's role read access to that secret only. Without it
+  `/metrics` refuses every request
+  ([Monitoring](../reference/monitoring.md#amazon-ecs)).
+- The container runs the image's health command, and ECS replaces a task whose check fails for a minute. The load
+  balancer checks with a TCP connection.
 - With RPA Control in the same configuration, add `rpa_control = module.rpa_control.for_rpa_queue`. The plan then
   refuses RPA Control's name, database, certificate and admin key
   ([Beside RPA Control](../../deploy/terraform/modules/aws-ecs-queue/README.md#beside-rpa-control)).

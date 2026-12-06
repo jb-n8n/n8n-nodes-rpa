@@ -88,8 +88,9 @@ describe('RPA node', () => {
     const r = await node.methods.credentialTest.rpaControlTest.call(testContext, { id: 'c4', name: 'RPA Control', type: RPA_CONTROL_CREDENTIAL, data: refused });
     expect(r).toEqual(await rpaControlTestResult(refused, await loadControlProtocol()));
     expect(r.status).toBe('Error');
-    // A stand-in that answers as RPA Control does: /healthz 200, the worker leg 400 invalid_message.
-    const control = createHttpServer((_req, res) => res.writeHead(200).end('ok'));
+    // A stand-in that answers as RPA Control does: the worker leg 400 invalid_message. Any other request fails the test.
+    const stray: string[] = [];
+    const control = createHttpServer((req, res) => (stray.push(req.url ?? ''), res.writeHead(401).end('{"error":"unauthorized","message":"x"}')));
     control.on('upgrade', (_req, socket: Socket) => {
       const body = JSON.stringify({ error: 'invalid_message', message: 'machine or pool is missing' });
       socket.end(`HTTP/1.1 400 X\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
@@ -101,6 +102,7 @@ describe('RPA node', () => {
       const passed = await node.methods.credentialTest.rpaControlTest.call(testContext, { id: 'c4', name: 'RPA Control', type: RPA_CONTROL_CREDENTIAL, data });
       expect(passed).toEqual({ status: 'OK', message: `Connected to RPA Control at http://127.0.0.1:${port}: it accepted the client key.` });
       expect(passed).toEqual(await rpaControlTestResult(data, await loadControlProtocol()));
+      expect(stray).toEqual([]);
     } finally {
       control.closeAllConnections();
       await new Promise<void>((resolve) => control.close(() => resolve()));

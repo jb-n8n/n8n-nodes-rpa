@@ -4,6 +4,9 @@
 // a replica gets nothing readable and its answer is refused; the caller's address reaches the leader's handlers only
 // through the envelope; a hop is never passed on again; no leader, a target not allowed and a leader that hangs give
 // 503 not_leader within the time limit; the shared key, envelopes and header values are in no log line or audit event.
+// Before it passes anything on, the replica that does not lead checks it itself: an admin request without a valid admin
+// key gets the leader's 401 there, and a console request that is not a sign-in route and has no session cookie of the
+// console's form gets the leader's redirect to sign-in or 401 there; /healthz and /metrics stay local, with their tokens.
 //
 // The tests without a database run two or three controls on one stand-in database (the leader row and the key are
 // what the test sets). They all listen on 127.0.0.1, so they pass acceptTarget (the one test seam) to allow the
@@ -28,7 +31,7 @@ import { createLeader } from '../src/leader.mjs';
 import { issueSecret } from '../src/secrets.mjs';
 import { createControl, createPool } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
-import { LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
+import { get, getMetrics, LOOPBACK, memoryLog, METRICS_TOKEN_PATH, TEST_METRICS_TOKEN, TEST_PASSWORD, withToken } from './service-helpers.js';
 
 const ADMIN_KEY = issueSecret('adminKey').secret;
 const CALLER = '203.0.113.7';
@@ -37,13 +40,17 @@ const ANY_TARGET = { acceptTarget: () => true };
 /** Settings with an admin key, read for role (RPA Control unless given); env adds to them, with the role's prefix. */
 function adminConfig(env = {}, role = ROLES.control) {
   const P = role.settingsPrefix;
-  const files = { '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`, '/run/secrets/admin-key': ADMIN_KEY };
+  const files = {
+    '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`, '/run/secrets/admin-key': ADMIN_KEY,
+    [METRICS_TOKEN_PATH]: TEST_METRICS_TOKEN, '/run/secrets/oidc-secret': 'console-client-secret',
+  };
   return loadConfig(
     {
       [`${P}PUBLIC_HOSTS`]: 'rpa.example.com',
       [`${P}DATABASE_URL_FILE`]: '/run/secrets/db-url',
       [`${P}ADMIN_KEY_FILE`]: '/run/secrets/admin-key',
       [`${P}ADMIN_KEY_EXPIRES`]: '2999-01-01T00:00:00Z',
+      [`${P}METRICS_TOKEN_FILE`]: METRICS_TOKEN_PATH,
       ...env,
     },
     { readFile: (path) => files[path], role },
@@ -178,9 +185,12 @@ test('an admin request to the replica that does not lead is answered by the lead
     assert.equal(made.status, 201, made.text);
     assert.deepEqual(db.queues, ['payroll'], 'the body reached the leader');
     assert.equal(a.requests(), 2, 'the leader ran both');
-    // /healthz and /metrics stay local.
-    assert.equal((await call(b.admin, 'GET', '/healthz', { key: null })).status, 200);
-    assert.match((await call(b.admin, 'GET', '/metrics', { key: null })).text, /^rpa_queue_leader 0$/m);
+    // /healthz and /metrics stay local, each with its own token; without it, 401 here.
+    assert.equal((await get(b.admin, '/healthz', withToken(b.control.healthToken))).status, 200);
+    assert.match((await getMetrics(b.admin)).body, /^rpa_queue_leader 0$/m);
+    assert.equal((await call(b.admin, 'GET', '/healthz', { key: null })).status, 401);
+    assert.equal((await call(b.admin, 'GET', '/metrics')).status, 401, 'the admin key does not open /metrics');
+    assert.equal((await get(b.admin, '/healthz', withToken(a.control.healthToken))).status, 401, 'nor the other replica\'s health token');
     assert.equal(a.requests(), 2);
     // The service listener does not pass anything on.
     const svc = await call(b.control.address('service'), 'POST', '/v1/queues/invoices/items', { body: { items: [] }, headers: { Authorization: 'Bearer rpa_ck_x' } });
@@ -238,7 +248,10 @@ test('on the wire between the replicas there is no credential, path, body or ans
   }
 });
 
-test('a wrong admin key is refused through the hop exactly as directly, and the caller\'s address reaches the leader only through the envelope', async () => {
+/** How many hops the leader `r` was asked to run. */
+const hops = (r) => r.mem.entries().filter((e) => e.msg === 'request' && e.path === HOP_PATH).length;
+
+test('a wrong admin key is refused by the replica that does not lead exactly as by the leader, before anything is passed on, and each counts its caller\'s address', async () => {
   const db = sharedDatabase();
   const a = await replica(db, 'a', { leading: true });
   const b = await replica(db, 'b', { env: { RPA_CONTROL_TRUSTED_PROXIES: '127.0.0.1' } });
@@ -250,8 +263,13 @@ test('a wrong admin key is refused through the hop exactly as directly, and the 
     assert.equal(through.status, 401);
     assert.equal(through.text, direct.text);
     assert.equal(through.headers.get('www-authenticate'), direct.headers.get('www-authenticate'));
-    assert.equal((await call(b.admin, 'GET', '/v1/admin/tokens', { key: null, headers: { 'X-Forwarded-For': CALLER } })).status, 401, 'no key: 401 through the hop too');
-    assert.deepEqual((await refusedAddresses(a, db)).sort(), [CALLER, '127.0.0.1'].sort(), 'the direct caller and the caller behind the replica');
+    assert.equal((await call(b.admin, 'POST', '/v1/admin/client-keys', { key: null, body: { name: 'x' }, headers: { 'X-Forwarded-For': CALLER } })).status, 401, 'no key: 401 on that replica too');
+    for (const key of [`rpa_ck_${'Mz'.repeat(21)}M`, TEST_METRICS_TOKEN, b.control.healthToken]) {
+      assert.equal((await call(b.admin, 'GET', '/v1/admin/tokens', { key, headers: { 'X-Forwarded-For': CALLER } })).status, 401, 'no other credential opens the admin API');
+    }
+    assert.equal(hops(a), 0, 'nothing was passed on');
+    assert.deepEqual(await refusedAddresses(a, db), ['127.0.0.1'], 'the leader counted its direct caller');
+    assert.deepEqual(await refusedAddresses(b, db), [CALLER], 'the other replica counted the caller behind its trusted proxy');
     // From outside, no header sets the address: the old forwarding headers and any other are ignored.
     await call(a.admin, 'GET', '/v1/admin/tokens', { key: wrong, headers: { 'X-RPA-Forwarded-For': '198.51.100.9', 'X-Forwarded-For': '198.51.100.9' } });
     assert.deepEqual(await refusedAddresses(a, db), ['127.0.0.1']);
@@ -403,6 +421,43 @@ test('no leader, the replica itself in the row, no address and a leader that han
   } finally {
     await closeAll(b);
     hung.close();
+  }
+});
+
+test('the console on the replica that does not lead: only the sign-in routes and a session cookie of the console\'s form are passed on; anything else gets the leader\'s redirect or 401 there', async () => {
+  const db = sharedDatabase();
+  const oidc = {
+    RPA_CONTROL_OIDC_ISSUER: 'https://idp.example.com', RPA_CONTROL_OIDC_CLIENT_ID: 'rpa-console', RPA_CONTROL_OIDC_CLIENT_SECRET_FILE: '/run/secrets/oidc-secret',
+    RPA_CONTROL_CONSOLE_URL: 'https://console.example.com',
+  };
+  const a = await replica(db, 'a', { leading: true, env: oidc });
+  const b = await replica(db, 'b', { env: oidc });
+  try {
+    leads(db, a);
+    const noRedirect = { redirect: 'manual' };
+    // Answered on b without a hop, as the leader answers them.
+    for (const [path, init] of [['/console', {}], ['/console/machines', {}], ['/console/no-such-page', {}], ['/console', { headers: { cookie: '__Host-rpa_console=not-a-session' } }]]) {
+      const here = await get(b.admin, path, { ...noRedirect, ...init });
+      const there = await get(a.admin, path, { ...noRedirect, ...init });
+      assert.equal(here.status, 303, path);
+      assert.equal(here.headers.get('location'), there.headers.get('location'), path);
+      assert.match(here.headers.get('location'), /^\/console\/login\?return=/);
+      assert.equal(here.headers.get('set-cookie'), there.headers.get('set-cookie'));
+      assert.equal(here.body, '');
+    }
+    const logout = await get(b.admin, '/console/logout', { method: 'POST' });
+    assert.equal(logout.status, 401);
+    assert.equal(logout.body, (await get(a.admin, '/console/logout', { method: 'POST' })).body);
+    assert.equal(hops(a), 0, 'nothing of it was passed on');
+    // Passed on: a sign-in route, and a request with a session cookie of the console's form (the leader finds no such
+    // session here and sends it to sign-in).
+    assert.equal((await get(b.admin, '/console/signed-out')).status, 200);
+    assert.equal((await get(b.admin, '/console/callback?code=x&state=y')).status, 400, 'the leader refused the callback: no sign-in cookie');
+    const session = await get(b.admin, '/console', { ...noRedirect, headers: { cookie: `__Host-rpa_console=${issueSecret('sessionCookie').secret}` } });
+    assert.equal(session.status, 303);
+    assert.equal(hops(a), 3, 'the three were passed on');
+  } finally {
+    await closeAll(a, b);
   }
 });
 
@@ -604,9 +659,9 @@ test('database: the leader writes its admin address with the lease and makes the
     assert.equal(cancelled.status, 200, cancelled.text);
     assert.deepEqual((await db.query('SELECT status, failure_kind FROM items WHERE id = $1', [item])).rows, [{ status: 'failed', failure_kind: 'cancelled' }]);
     assert.ok(a.mem.entries().some((e) => e.msg === 'queue item cancelled' && e.item === String(item)), 'the leader cancelled it');
-    // The caller's address reaches the leader's count of refused requests.
+    // A wrong key is refused by the replica that does not lead itself, and its count holds the caller's address.
     assert.equal((await call(b.admin, 'GET', '/v1/admin/tokens', { key: issueSecret('adminKey').secret, headers: { 'X-Forwarded-For': CALLER } })).status, 401);
-    await a.control.audit.flushRefused();
+    await b.control.audit.flushRefused();
     const refused = (await db.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'key.use' AND event->>'outcome' = 'refused'")).rows.map((r) => r.event);
     assert.deepEqual(refused.at(-1).addresses, [CALLER]);
     // The key is in no log line and no event.

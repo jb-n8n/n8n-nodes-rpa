@@ -2,7 +2,7 @@
 
 **For:** the platform operator who installs the chart. **What:** the chart's install command, its values and what to check on the first install.
 
-The RPA browser service for n8n workers. Each pod runs the `rpa-browser` image: Playwright's run-server behind the token gate. A pod serves at most `sessionsPerReplica` browser sessions, reports metrics on port 9464, and drains on scale-in. The chart works with Helm 3 and Helm 4 (`apiVersion: v2`).
+The RPA browser service for n8n workers. Each pod runs the `rpa-browser` image: Playwright's run-server behind the token gate. A pod serves at most `sessionsPerReplica` browser sessions, reports metrics on port 9464 when it has a metrics token, and drains on scale-in. The chart works with Helm 3 and Helm 4 (`apiVersion: v2`).
 
 The token goes from `openssl` to the Secret through a pipe, so it is in no command line and no shell history. The key of the Secret is `token` (the chart's `token.key`):
 
@@ -28,7 +28,7 @@ Use the RPA Browser credential in Browser Server mode, with endpoint `ws://<rele
 
 ## Drain and eviction
 
-On SIGTERM the gate refuses new sessions and `/healthz` turns 503. The pod exits once its sessions end, or once `drainSeconds` has passed. `terminationGracePeriodSeconds` is `drainSeconds + 30` (630 s by default).
+On SIGTERM the gate refuses new sessions and its readiness probe fails, so the pod leaves the Service. The probe runs the image's health command, which asks `/healthz` with the health token the gate writes to `/tmp` at start. The liveness probe stays a TCP check, so a draining pod is not restarted. The pod exits once its sessions end, or once `drainSeconds` has passed. `terminationGracePeriodSeconds` is `drainSeconds + 30` (630 s by default).
 
 Anything that stops pods has to allow that long:
 
@@ -70,6 +70,24 @@ With `keda`, the service scales on sessions in use plus runs waiting. A run that
 - `ignoreNullValues: "false"`: if there are no samples, or every pod is draining (capacity 0), the result is empty. KEDA reports an error and keeps the current replica count. It never scales in on missing data.
 - `metrics.podMonitor.enabled` writes both labels. If you scrape port 9464 another way, your scrape config must write the same two labels.
 - While `networkPolicy.enabled`, `metrics.from` must name your Prometheus pods, or the chart refuses to render: the policy would block the scrape.
+- KEDA reads the metrics, so `keda` needs a metrics token. See [Metrics](#metrics).
+
+## Metrics
+
+The gate opens its metrics port (9464) only with a metrics token. Every scrape sends it as a Bearer token. Without it there are no metrics, so `metrics.podMonitor.enabled` and the `keda` mode refuse to render without `metrics.token.existingSecret`.
+
+Put the token in a Secret of its own. The monitoring stack reads this Secret, so it holds the metrics token and nothing else. The chart refuses the gate token's Secret here. The token is `rpa_mt_` and at least 43 base64url characters:
+
+```sh
+printf 'rpa_mt_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" \
+  | kubectl -n rpa-browser create secret generic rpa-browser-metrics --from-file=metrics-token=/dev/stdin
+helm upgrade rpa-browser deploy/helm/rpa-browser -n rpa-browser --reuse-values \
+  --set metrics.token.existingSecret=rpa-browser-metrics
+```
+
+- The pod reads the key `metrics-token` (`metrics.token.key`) as a file. The PodMonitor points its `authorization` at the same Secret and key.
+- Give your Prometheus read access to this Secret only. It never needs the gate token's Secret.
+- Each peer in `metrics.from` names pods or namespaces by their labels. An empty selector would admit every pod, so the chart refuses it.
 
 ## Egress
 
@@ -106,17 +124,22 @@ It adds:
 - a Deployment of the `rpa-control` image with one replica, or two of which one leads (`control.replicas: 2`, behind
   `networkPolicy.enabled`; more are refused, as one replica serves at a time): with two, a rolling update one pod at a
   time, a soft anti-affinity over nodes, and readiness on `/healthz` on both pods; non-root, with a read-only root
-  filesystem and probes on `/healthz`
+  filesystem. Readiness and liveness run the image's health command in the container. `/healthz` answers only a
+  request with the health token that the process writes under `/tmp` at start, and the command sends it.
 - the Service `<release>-control` for the machines' HTTPS address (443 with TLS in the pod, `control.tls.mode: pod`; 80
   behind your ingress, `proxy`), an optional Ingress, and the Service `<release>-control-admin` for the admin listener
 - with TLS in the pod, `control.tls.postQuantum` (default `prefer`): `require` makes RPA Control accept only TLS 1.3
-  with a hybrid post-quantum key exchange, so a machine or n8n that cannot do it cannot connect, and the probes run the
-  image's own health check on the admin listener, plain HTTP on the pod's loopback, in place of the kubelet's HTTPS
-  request ([TLS in the pod](../../../docs/install/rpa-control-kubernetes.md#tls-in-the-pod))
+  with a hybrid post-quantum key exchange, so a machine or n8n that cannot do it cannot connect, and the health command
+  then asks the admin listener, plain HTTP on the pod's loopback, in place of the service listener
+  ([TLS in the pod](../../../docs/install/rpa-control-kubernetes.md#tls-in-the-pod))
 - one NetworkPolicy per listener: the service listener from n8n and `control.networkPolicy.service.from`, the admin
   listener from the named pods and namespaces of `control.networkPolicy.admin.from` only; and one between RPA Control's
   own pods, on the admin port only, for the admin hop of two replicas
 - a migration Job (a Helm hook, with the database owner's URL), a PodDisruptionBudget and an optional ServiceMonitor
+- with `control.metricsToken.existingSecret`, the metrics token mounted as a file. `/metrics` answers only a request
+  with that token, and the ServiceMonitor sends it from the same Secret. The chart refuses a ServiceMonitor without it.
+  The monitoring stack reads that Secret, so it should hold the token and nothing else (`rpa-control-metrics`, which
+  `deploy/scripts/rpa-secrets.sh` makes). The chart cannot check this.
 - with `control.audit.url`, delivery of its audit events to your SIEM over HTTPS, signed with the key of
   `control.audit.hmacKeySecret` (and, for a collector that wants a token, the `Authorization` value of
   `control.audit.authorizationSecret`), and egress to `control.networkPolicy.audit.to` on the address's port
@@ -139,7 +162,8 @@ RPA Control's, without the keys only the machines need. It adds:
 - one NetworkPolicy per listener: the service listener admits n8n's pods (and the n8n pods of
   `queue.networkPolicy.service.from`) and nothing else. Egress is DNS, its database, the audit collector and, with
   the console, the console's identity provider. RPA Control too, with `queue.control.url` (below).
-- a migration Job, a PodDisruptionBudget and an optional ServiceMonitor
+- a migration Job, a PodDisruptionBudget and an optional ServiceMonitor, with the metrics token of
+  `queue.metricsToken.existingSecret` as for RPA Control (a Secret of its own, `rpa-queue-metrics`)
 - with `queue.control.url` only: RPA Queue follows the machines of the Windows pools its queues feed. It reads them
   from RPA Control with a read-only client key from an existing Secret (`queue.control.keySecret`). One more
   NetworkPolicy lets RPA Queue's pods reach RPA Control and nothing else: RPA Control's pods of the same release, or

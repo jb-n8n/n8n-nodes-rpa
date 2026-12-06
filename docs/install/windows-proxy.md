@@ -108,7 +108,9 @@ RPA Control's certificate must chain to the CA pinned for this machine (SHA-256 
 
 `supervisor.log` says the same when the RPA Supervisor connects, and again when the route changes (a PAC file's answer
 or the WinHTTP settings). Before its first step, the installer asks RPA Control's `/healthz` by the same route and rule
-(`RpaSupervisor.exe check`), so a proxy or a pin that would fail the enrollment stops it before anything changes.
+(`RpaSupervisor.exe check`), so a proxy or a pin that would fail the enrollment stops it before anything changes. It
+sends no credential, and RPA Control refuses the call (401 `unauthorized`): that refusal is the answer it waits for.
+Any other answer, a 200 too, comes from something else at that address.
 
 `Get-Rpa.ps1` downloads the package through `-Proxy` too, by the same rules for the user name and password. The
 attestation check runs `gh`, which takes its proxy from `HTTPS_PROXY`.
@@ -131,6 +133,7 @@ install or `rpa enroll`, which changed nothing, by running it again with the set
 | `RPA Control's certificate was refused (...): the Windows trust store does not accept its chain.` | No CA is pinned, and Windows does not trust the CA of the certificate it got. A proxy inspects TLS: put RPA Control's host on its bypass list. Or RPA Control's certificate comes from your own CA: give `-ControlCa` and that CA. |
 | `RPA Control could not be reached at <url> (...). This machine's DNS does not know <host>: ...` | The name in `-ControlUrl` is wrong, or not in this machine's DNS. Check it, or add it to DNS or to the machine's hosts file. |
 | `RPA Control could not be reached at <url> (...). Nothing took the connection at <host> port <port>: ...` or `Check that RPA Control runs at <host> port <port> and that no firewall drops that port.` | RPA Control does not run at that address and port, or a firewall blocks it. When the connection went directly because the WinHTTP settings or a PAC file say so, the message says that too. |
+| `RPA Control could not be reached at <url> (RPA Control did not answer at this address: something else answered /healthz ...` | Another server answers at that host and port, such as a web server or a load balancer's own page. Check the host and port in `-ControlUrl`, and that RPA Control has started. |
 | `RPA Control could not be reached at <url> (...). The connection went through the proxy ...: check that this proxy lets this machine reach <host> port <port>.` | The connection went through the proxy it names, set for this machine or the machine's WinHTTP proxy: check that it lets this machine reach RPA Control. |
 | `The PAC file ... set for this machine could not be used for ...` or `... names no proxy this machine can use for ...` | Check that this machine can fetch the file (the WinHTTP error is named), or give `-Proxy` the proxy's address. |
 | `... could not be reached (...). Check its address and that this machine can reach it.` | The proxy's address or port is wrong, or the network does not let the machine reach it. |
@@ -152,8 +155,8 @@ now: without `-Proxy` or `-ProxyFile` the machine goes by its WinHTTP settings o
 one, give `-ControlCa` with the CA to pin (the same file keeps the pin, another file replaces it); without it,
 `rpa set-route` refuses before it reads anything, and nothing changes. It never stops pinning: for that, release the
 name (`control release <name>`) and enroll the machine again without `-ControlCa`. The command says each change. It
-first asks RPA Control's `/healthz` by the new route. When that fails, nothing is written, and the machine keeps its
-route and its connection. Otherwise it writes `connection.json` and restarts the RPA Supervisor, which connects by the
+first asks RPA Control's `/healthz` by the new route, without a credential, as the installer does. When that fails,
+nothing is written, and the machine keeps its route and its connection. Otherwise it writes `connection.json` and restarts the RPA Supervisor, which connects by the
 new route. The machine keeps its key, its name and its machine id.
 
 ```powershell

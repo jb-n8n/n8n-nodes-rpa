@@ -52,17 +52,6 @@ variable "n8n_security_group_ids" {
   }
 }
 
-variable "metrics_cidrs" {
-  description = "CIDRs that may scrape the gate's Prometheus metrics on 9464 (optional; ECS scaling uses the EMF metrics in CloudWatch, not this port). Empty: nothing may."
-  type        = list(string)
-  default     = []
-
-  validation {
-    condition     = alltrue([for c in var.metrics_cidrs : can(cidrhost(c, 0))])
-    error_message = "metrics_cidrs must be CIDRs, for example 10.0.0.0/24."
-  }
-}
-
 variable "allowed_egress_cidrs" {
   description = "CIDRs the browser may reach on 80 and 443: the customer's portals, or 0.0.0.0/0. Security groups have no exceptions, so 0.0.0.0/0 includes the VPC's own services on 80/443. Empty: no site."
   type        = list(string)

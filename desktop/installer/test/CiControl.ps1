@@ -23,6 +23,24 @@ function New-Secret([string]$prefix = '') {
 }
 function Write-SecretFile([string]$path, [string]$text) { [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false)) }
 
+# Whether -Url answers as RPA Control does to a call without a credential: 401 with its error body, code unauthorized,
+# the certificate checked against the trust store. No credential is sent. Through HttpClient, which does not throw on a
+# 401 (Invoke-WebRequest does, in Windows PowerShell and in PowerShell 7), so it works the same in both. Any failure to
+# connect is $false.
+function Test-CiControlRefusal([string]$Url) {
+  Add-Type -AssemblyName System.Net.Http
+  $client = New-Object Net.Http.HttpClient
+  try {
+    $client.Timeout = [TimeSpan]::FromSeconds(5)
+    $response = $client.GetAsync($Url).GetAwaiter().GetResult()
+    try {
+      if ([int]$response.StatusCode -ne 401) { return $false }
+      $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+      return ((ConvertFrom-Json $body).error -eq 'unauthorized')
+    } finally { $response.Dispose() }
+  } catch { return $false } finally { $client.Dispose() }
+}
+
 # What Start-CiControl fills in: the processes, the test CA's thumbprint, RPA Control's https address, the admin
 # listener's address and the headers with the admin key.
 function New-CiControl([string]$Public = '127.0.0.1:8443') {
@@ -108,13 +126,14 @@ ALTER DEFAULT PRIVILEGES FOR ROLE rpa_control_owner GRANT SELECT, INSERT, UPDATE
   [void]$Control.Processes.Add((Start-Process -FilePath node -ArgumentList (Join-Path $Workspace 'deploy\test\tls-front.mjs'), '--listen', $public, '--to', '127.0.0.1:8080', '--cert', "$Work\control-cert.pem", '--key', "$Work\control-key.pem" `
         -WindowStyle Hidden -PassThru -RedirectStandardOutput "$Out\tls-front.log" -RedirectStandardError "$Out\tls-front-stderr.log"))
 
-  # Up when its health answers through the TLS front, the certificate checked against the trust store.
+  # Up when it answers through the TLS front, the certificate checked against the trust store: /healthz without its
+  # health token is refused with 401 and RPA Control's error body (Test-CiControlRefusal).
   $up = $false
   for ($i = 0; $i -lt 60 -and -not $up; $i++) {
     Start-Sleep -Milliseconds 500
-    try { $up = (Invoke-WebRequest -Uri "$controlUrl/healthz" -UseBasicParsing -TimeoutSec 5).StatusCode -eq 200 } catch { $up = $false }
+    $up = Test-CiControlRefusal "$controlUrl/healthz"
   }
-  Assert $up "RPA Control answers /healthz on $controlUrl, its certificate trusted through the test CA"
+  Assert $up "RPA Control answers on $controlUrl (/healthz without a credential: 401 unauthorized), its certificate trusted through the test CA"
   $Control.Headers = @{ Authorization = "Bearer $adminKey" }
 }
 

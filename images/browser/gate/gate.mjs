@@ -6,6 +6,10 @@
 // A gate created with default launch options (the browser host's { headless: false }; the gate's own main block sets
 // none) replays the client's launch options over those defaults, in one header it writes itself.
 //
+// Every answer needs a credential, and each credential opens one thing: the token opens sessions, the health token
+// opens GET /healthz, the metrics token opens GET /metrics. Without the right one a caller gets a refusal (401, or 404
+// for a path the gate does not serve) that says nothing of the gate's state.
+//
 // As a scalable browser service, each replica takes at most maxSessions sessions at a time and answers the rest
 // 503 + "X-RPA-Browser: busy" (the engine waits and retries); GET /healthz reports whether this replica should get new
 // sessions; Prometheus metrics (session counts and refusals only, never a header, path or token) are on their own port;
@@ -13,11 +17,21 @@
 // or the drain time passes. On Amazon ECS it can also keep its task protected from scale-in while sessions are open and
 // print CloudWatch EMF metrics (ecs.mjs; both off by default).
 //
+// Health: at start the main block makes a random health token (rpa_ht_ and 32 random bytes in base64url) and writes it
+// to BROWSER_GATE_HEALTH_TOKEN_FILE (default /tmp/rpa-browser/health-token: /tmp is writable wherever the image runs),
+// in a folder for this user only (0700), as a file for this user only (0600), under a temporary name first, then
+// renamed. The file is removed at a clean stop. Nobody sets or stores this token; healthcheck.mjs, the image's health
+// command, reads the file and sends it. GET and HEAD /healthz without it get 401 in every state.
+//
+// Metrics: off unless BROWSER_GATE_METRICS_TOKEN_FILE names a file of one or two lines (two for a rotation without a
+// gap), each rpa_mt_ and at least 43 base64url characters. Only their SHA-256 hashes are kept. Without it the metrics
+// port is not opened, whatever BROWSER_GATE_METRICS_PORT says. With it GET and HEAD /metrics need one of the tokens.
+//
 // Where no container network or load balancer stands in front of it, the gate can serve TLS itself from a key and a
 // certificate file, read its token from a file instead of the environment, and listen on one address only
 // (BROWSER_GATE_TLS_KEY_FILE and BROWSER_GATE_TLS_CERT_FILE, BROWSER_GATE_TOKEN_FILE, BROWSER_GATE_HOST; all unset by
-// default). The metrics port stays plain HTTP and needs no token: with TLS on it listens on 127.0.0.1, with TLS off
-// on the address BROWSER_GATE_HOST names, unless BROWSER_GATE_METRICS_HOST names another.
+// default). The metrics port stays plain HTTP: with TLS on it listens on 127.0.0.1, with TLS off on the address
+// BROWSER_GATE_HOST names, unless BROWSER_GATE_METRICS_HOST names another.
 //
 // With BROWSER_GATE_REQUIRE_POLICY=1 the gate also refuses (403) an authorised upgrade that carries no policy hash
 // (X-RPA-Policy-Hash, 64 lowercase hex digits): the RPA node sends the SHA-256 of the instance policy it runs under, so
@@ -26,9 +40,10 @@
 import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import { connect } from 'node:net';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createSecureContext } from 'node:tls';
-import { readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SERVICE_NAME_RULE, protectionMinutes, startEmf, taskProtection, validAgentUri, validServiceName } from './ecs.mjs';
 
@@ -52,14 +67,47 @@ const allowedOption = ([k, v]) => Object.hasOwn(LAUNCH_OPTION_CHECKS, k) && LAUN
 const UPSTREAM_PATH = new RegExp(`^/[A-Za-z0-9_-]{${MIN_UPSTREAM_PATH_SECRET},}$`);
 const UPSTREAM_PATH_RULE = `BROWSER_UPSTREAM_PATH must be "/" followed by at least ${MIN_UPSTREAM_PATH_SECRET} letters, digits, "-" or "_"`;
 
+/** The credential of an "Authorization: Bearer <credential>" header, or undefined. */
+function bearerOf(header) {
+  if (typeof header !== 'string') return undefined;
+  return /^Bearer (\S+)$/.exec(header.trim())?.[1];
+}
+
 /** Timing-safe check of an Authorization header against the token (length checked first, as timingSafeEqual needs). */
 function authorized(header, token) {
-  if (typeof header !== 'string') return false;
-  const m = /^Bearer (\S+)$/.exec(header.trim());
-  if (!m) return false;
-  const given = Buffer.from(m[1], 'utf8');
+  const credential = bearerOf(header);
+  if (credential === undefined) return false;
+  const given = Buffer.from(credential, 'utf8');
   const expected = Buffer.from(token, 'utf8');
   return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+/** The health token's form: rpa_ht_ and 32 random bytes in base64url (43 characters). */
+const HEALTH_TOKEN = /^rpa_ht_[A-Za-z0-9_-]{43}$/;
+/** A metrics token's form: rpa_mt_ and at least 43 base64url characters. */
+const METRICS_TOKEN = /^rpa_mt_[A-Za-z0-9_-]{43,}$/;
+/** Where the main block writes the health token unless BROWSER_GATE_HEALTH_TOKEN_FILE names another file. */
+export const DEFAULT_HEALTH_TOKEN_FILE = '/tmp/rpa-browser/health-token';
+export const METRICS_TOKEN_RULE = 'must hold one or two lines, each rpa_mt_ followed by at least 43 base64url characters';
+
+/** A new health token: rpa_ht_ and 32 random bytes in base64url. */
+export function newHealthToken() {
+  return `rpa_ht_${randomBytes(32).toString('base64url')}`;
+}
+
+/** The tokens of a metrics token file's text: one or two lines, each a metrics token. Throws METRICS_TOKEN_RULE, never the text. */
+export function parseMetricsTokens(text) {
+  const lines = String(text).replace(/^﻿/, '').trim().split(/\r?\n/).map((line) => line.trim());
+  if (lines.length > 2 || !lines.every((line) => METRICS_TOKEN.test(line))) throw new Error(`the metrics token file ${METRICS_TOKEN_RULE}`);
+  return lines;
+}
+
+const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest();
+
+/** 401 to a plain request without the credential of its route: the same short text in every state of the gate. */
+function unauthorizedAnswer(res) {
+  res.writeHead(401, { 'content-type': 'text/plain', 'cache-control': 'no-store', 'www-authenticate': 'Bearer' });
+  res.end('unauthorized\n');
 }
 
 /** A launch-options value is acceptable when absent or empty, or a JSON object whose keys and values pass the allowlist. */
@@ -173,19 +221,23 @@ export const UPSTREAM_CONNECT_TIMEOUT_MS = 10_000;
 /** TCP keepalive on session sockets, so a peer that vanished without a FIN (a dead NAT entry, a lost host) is noticed. */
 const KEEPALIVE_MS = 30_000;
 /**
- * With TLS only. How long a connection may take to finish the TLS handshake before it is closed (Node's default is 120 s),
- * and how many connections the session port holds at once; further ones are dropped. Both limit what a client that
- * connects and sends nothing can hold open.
+ * With TLS. How long a connection may take to finish the TLS handshake before it is closed (Node's default is 120 s).
  */
 export const TLS_HANDSHAKE_TIMEOUT_MS = 10_000;
-export const TLS_MAX_CONNECTIONS = 256;
 /**
- * With TLS only. A connection that the gate has not accepted as a session this long after its TLS handshake is closed,
- * whatever it has sent or been answered: nothing, half a request, /healthz requests, refused upgrades. The clock is not
- * restarted by a request. Once an upgrade is accepted the connection is a session and has no such limit.
+ * How many connections the session port holds at once, sessions included; further ones are dropped. With the request
+ * deadline it limits what clients that have not authenticated can hold open. Both apply with and without TLS: a gate
+ * behind a container network or a load balancer is still reached by everything on that network.
+ */
+export const MAX_CONNECTIONS = 256;
+/**
+ * A connection that the gate has not accepted as a session this long after it opened (after its TLS handshake, with
+ * TLS) is closed, whatever it has sent or been answered: nothing, half a request, /healthz requests, refused upgrades.
+ * The clock is not restarted by a request. Once an upgrade is accepted the connection is a session and has no such
+ * limit, however long it lasts. A load balancer's TCP check or a probe opens a connection and closes it at once.
  * What this does not do: a peer can connect again at once, and the gate has no limit per address and no rate limit.
  */
-export const TLS_REQUEST_DEADLINE_MS = 10_000;
+export const REQUEST_DEADLINE_MS = 10_000;
 const sessionsOpen = (n) => `${n} ${n === 1 ? 'session' : 'sessions'} open`;
 
 /** The Prometheus text exposition (format 0.0.4) of the gate's counts. Only numbers and fixed names: nothing a client sent. */
@@ -213,17 +265,23 @@ function metricsText(s) {
 /**
  * The gate. Returns its http.Server (listen on it as before) with these added:
  * - server: the same server, so `const { server, metricsServer, stats, drain } = createGate(...)` reads naturally;
- * - metricsServer: an http.Server for GET /metrics when metricsPort is set and not 0 (the caller listens on it);
+ * - metricsServer: an http.Server for GET /metrics when metricsTokens is given and metricsPort is set and not 0 (the
+ *   caller listens on it); undefined otherwise;
  * - stats(): { active, capacity, draining, sessionsTotal, refused: { capacity, draining, unauthorized, forbidden, bad_request } };
  * - drain(timeoutMs): refuse new sessions and fail /healthz from now on; resolves 'idle' when no session is open, or
  *   'timeout' when timeoutMs passes first (the open sessions are left alone; the caller exits);
  * - onSessions(cb): cb(active) on every change of the open-session count.
- * GET and HEAD /healthz answer the same status (HEAD without a body). upstreamConnectTimeoutMs is for tests.
+ * healthToken (rpa_ht_ and 43 base64url characters; default a new random one that nothing outside this process knows,
+ * as on the browser host, where nothing asks /healthz): GET and HEAD /healthz need "Authorization: Bearer <healthToken>"
+ * and answer the same status (HEAD without a body); without it 401 `unauthorized`, whatever the state.
+ * metricsTokens (optional, one or two metrics tokens, rpa_mt_ and at least 43 base64url characters): only their SHA-256
+ * hashes are kept, and GET and HEAD /metrics need one of them; without them there is no metrics server.
+ * Every connection that the gate has not accepted as a session is closed REQUEST_DEADLINE_MS after it opened (open
+ * sessions are left alone), and the session port holds at most MAX_CONNECTIONS connections, with or without TLS.
  * With tls ({ key, cert }, both PEM) the session server is an https.Server: clients connect with wss, and a plain-text
  * request to its port gets no HTTP answer. It closes a connection that has not finished the TLS handshake after
- * TLS_HANDSHAKE_TIMEOUT_MS, one that it has not accepted as a session TLS_REQUEST_DEADLINE_MS after the handshake (open
- * sessions are left alone), and holds at most TLS_MAX_CONNECTIONS connections. The metrics server stays plain HTTP.
- * tlsHandshakeTimeoutMs and tlsRequestDeadlineMs are for tests.
+ * TLS_HANDSHAKE_TIMEOUT_MS, and the request deadline counts from the end of the handshake. The metrics server stays
+ * plain HTTP. upstreamConnectTimeoutMs, tlsHandshakeTimeoutMs and tlsRequestDeadlineMs (the request deadline, with or without TLS) are for tests.
  * requirePolicy (default false): refuse an authorised upgrade that carries no policy hash (X-RPA-Policy-Hash) with 403
  * and the body `rpa-browser policy_invalid`, counted as forbidden. Checked after the token and the request checks, so a
  * caller without the token learns nothing about it. Off, the header is not looked at.
@@ -234,9 +292,10 @@ function metricsText(s) {
  * launchReplay). Absent or {}, requests are replayed as they came.
  */
 export function createGate({
-  token, upstreamHost = '127.0.0.1', upstreamPort, upstreamPath, maxSessions = 4, metricsPort,
-  upstreamConnectTimeoutMs = UPSTREAM_CONNECT_TIMEOUT_MS, tls, tlsHandshakeTimeoutMs = TLS_HANDSHAKE_TIMEOUT_MS,
-  tlsRequestDeadlineMs = TLS_REQUEST_DEADLINE_MS, defaultLaunchOptions, requirePolicy = false,
+  token, upstreamHost = '127.0.0.1', upstreamPort, upstreamPath, maxSessions = 4, metricsPort, metricsTokens,
+  healthToken = newHealthToken(), upstreamConnectTimeoutMs = UPSTREAM_CONNECT_TIMEOUT_MS, tls,
+  tlsHandshakeTimeoutMs = TLS_HANDSHAKE_TIMEOUT_MS, tlsRequestDeadlineMs = REQUEST_DEADLINE_MS, defaultLaunchOptions,
+  requirePolicy = false,
 }) {
   if (typeof token !== 'string' || token.length < MIN_TOKEN_LENGTH) {
     throw new Error(`BROWSER_GATE_TOKEN must be at least ${MIN_TOKEN_LENGTH} characters`);
@@ -249,6 +308,22 @@ export function createGate({
   }
   const defaults = launchDefaults(defaultLaunchOptions);
   if (typeof requirePolicy !== 'boolean') throw new Error('requirePolicy must be true or false');
+  if (typeof healthToken !== 'string' || !HEALTH_TOKEN.test(healthToken)) throw new Error('healthToken must be rpa_ht_ followed by 43 base64url characters');
+  const tokensGiven = metricsTokens !== undefined && metricsTokens !== null;
+  if (tokensGiven && (!Array.isArray(metricsTokens) || metricsTokens.length < 1 || metricsTokens.length > 2
+    || !metricsTokens.every((t) => typeof t === 'string' && METRICS_TOKEN.test(t)))) {
+    throw new Error('metricsTokens must be one or two metrics tokens, each rpa_mt_ followed by at least 43 base64url characters');
+  }
+  const metricsHashes = tokensGiven ? metricsTokens.map(sha256) : [];
+  /** Whether an Authorization header carries one of the metrics tokens: its hash against every kept hash, in constant time. */
+  const metricsAuthorized = (header) => {
+    const credential = bearerOf(header);
+    if (credential === undefined) return false;
+    const given = sha256(credential);
+    let match = false;
+    for (const hash of metricsHashes) match = timingSafeEqual(given, hash) || match;
+    return match;
+  };
 
   let active = 0;
   let sessionsTotal = 0;
@@ -280,6 +355,8 @@ export function createGate({
   const onRequest = (req, res) => {
     const path = (req.url ?? '').split('?')[0];
     if (path === '/healthz' && (req.method === 'GET' || req.method === 'HEAD')) {
+      // The health token first: without it the answer is the same in every state.
+      if (!authorized(req.headers.authorization, healthToken)) return unauthorizedAnswer(res);
       const answer = (status, text) => {
         res.writeHead(status, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
         res.end(`${text}\n`);
@@ -294,27 +371,28 @@ export function createGate({
   const server = tls
     ? createTlsServer({ key: tls.key, cert: tls.cert, handshakeTimeout: tlsHandshakeTimeoutMs }, onRequest)
     : createServer(onRequest);
-  // With TLS, each connection has one timer from the end of its handshake, kept here until the gate accepts an upgrade
-  // on it (below) or it closes. It does not depend on the HTTP state: Node's own header, request and keep-alive
-  // timeouts stay at their defaults and do not cover a connection that sends whole requests and never reads the
-  // answers, or one that sends a request now and then.
+  // Each connection has one timer from the moment it opened (with TLS, from the end of its handshake), kept here until
+  // the gate accepts an upgrade on it (below) or it closes. It does not depend on the HTTP state: Node's own header,
+  // request and keep-alive timeouts stay at their defaults and do not cover a connection that sends whole requests and
+  // never reads the answers, or one that sends a request now and then. The socket the upgrade handler gets is the one
+  // timed here: the TLS socket with TLS, the TCP socket without.
   const requestDeadlines = new WeakMap();
-  if (tls) {
-    server.maxConnections = TLS_MAX_CONNECTIONS;
-    server.on('secureConnection', (socket) => {
-      const timer = setTimeout(() => socket.destroy(), tlsRequestDeadlineMs);
-      timer.unref();
-      requestDeadlines.set(socket, timer);
-      socket.once('close', () => clearTimeout(timer));
-    });
-  }
+  const startDeadline = (socket) => {
+    const timer = setTimeout(() => socket.destroy(), tlsRequestDeadlineMs);
+    timer.unref();
+    requestDeadlines.set(socket, timer);
+    socket.once('close', () => clearTimeout(timer));
+  };
+  server.maxConnections = MAX_CONNECTIONS;
+  server.on(tls ? 'secureConnection' : 'connection', startDeadline);
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => socket.destroy());
     const refuseFor = (reason, status) => { refused[reason] += 1; refuse(socket, status); };
+    // The token before any other answer: a caller without it learns nothing else about the gate.
+    if (!authorized(req.headers.authorization, token)) return refuseFor('unauthorized', '401 Unauthorized');
     // Only WebSocket upgrades exist on the run-server; h2c, TLS and other upgrades never reach it.
     const upgradeTo = typeof req.headers.upgrade === 'string' ? req.headers.upgrade.trim().toLowerCase() : '';
     if (upgradeTo !== 'websocket') return refuseFor('bad_request', '400 Bad Request');
-    if (!authorized(req.headers.authorization, token)) return refuseFor('unauthorized', '401 Unauthorized');
     const url = URL.canParse(req.url, 'http://gate') ? new URL(req.url, 'http://gate') : undefined;
     if (!url || !requestAllowed(req, url)) return refuseFor('forbidden', '403 Forbidden');
     if (requirePolicy && !policyHashPresent(req)) { refused.forbidden += 1; return policyRequired(socket); }
@@ -323,7 +401,7 @@ export function createGate({
     if (active >= maxSessions) { refused.capacity += 1; return unavailable(socket, 'busy'); }
     const replay = defaults ? launchReplay(req, url, defaults) : undefined;
 
-    // Accepted: from here the connection is a session, so the TLS request deadline no longer applies (no timer without TLS).
+    // Accepted: from here the connection is a session, so the request deadline no longer applies.
     clearTimeout(requestDeadlines.get(socket));
     // The session holds its slot until both the client socket and the upstream socket have closed, and frees it once.
     active += 1;
@@ -374,9 +452,10 @@ export function createGate({
   });
 
   let metricsServer;
-  if (metricsPort !== undefined && metricsPort !== null && metricsPort !== 0) {
+  if (metricsHashes.length > 0 && metricsPort !== undefined && metricsPort !== null && metricsPort !== 0) {
     metricsServer = createServer((req, res) => {
       if ((req.url ?? '').split('?')[0] === '/metrics' && (req.method === 'GET' || req.method === 'HEAD')) {
+        if (!metricsAuthorized(req.headers.authorization)) return unauthorizedAnswer(res);
         res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8', 'cache-control': 'no-store' });
         res.end(metricsText(stats()));
         return;
@@ -405,6 +484,41 @@ export function createGate({
   };
 
   return Object.assign(server, { server, metricsServer, stats, drain, onSessions });
+}
+
+/** Removes a file if it is there; a failure is not reported (this only cleans up). */
+function removeQuietly(path) {
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // Nothing more can be done about it here.
+  }
+}
+
+/**
+ * Writes the health token for the health command: the folder is created for this user only (0700) when it is missing
+ * and must be a folder of this user's that nobody else may use (not a link); the file is written for this user only
+ * (0600) under a temporary name and renamed over any file an earlier start left. Exits 1 with the setting's name and
+ * an error code, never the token, when it cannot.
+ */
+function writeHealthToken(file, healthToken) {
+  const folder = dirname(file);
+  const temporary = `${file}.${randomBytes(8).toString('hex')}.tmp`;
+  try {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const found = lstatSync(folder);
+    const ownOnly = process.platform === 'win32' || ((found.mode & 0o077) === 0 && found.uid === process.getuid());
+    if (!found.isDirectory() || !ownOnly) {
+      console.error("browser-gate: BROWSER_GATE_HEALTH_TOKEN_FILE must be in a folder of this user's that only this user may use (mode 700), not a link");
+      process.exit(1);
+    }
+    writeFileSync(temporary, `${healthToken}\n`, { mode: 0o600, flag: 'wx' });
+    renameSync(temporary, file);
+  } catch (err) {
+    removeQuietly(temporary);
+    console.error(`browser-gate: cannot write BROWSER_GATE_HEALTH_TOKEN_FILE: ${err.code ?? 'error'}`);
+    process.exit(1);
+  }
 }
 
 // The loader resolves symlinks in the entry path; argv[1] keeps them, so compare real paths. A path that cannot be
@@ -480,6 +594,23 @@ if (isMain) {
   const maxSessions = intEnv('BROWSER_GATE_MAX_SESSIONS', 4, 1, MAX_SESSIONS_LIMIT, MAX_SESSIONS_RULE);
   const drainSeconds = intEnv('BROWSER_GATE_DRAIN_SECONDS', 600, 1, 86_400, 'must be a whole number of seconds from 1 to 86400');
   const metricsPort = intEnv('BROWSER_GATE_METRICS_PORT', 9464, 0, 65_535, 'must be a port from 1 to 65535, or 0 to turn metrics off');
+  // Metrics only with a metrics token file: without one the metrics port is not opened, whatever its setting says.
+  let metricsTokens;
+  if ((process.env.BROWSER_GATE_METRICS_TOKEN_FILE ?? '') !== '') {
+    try {
+      metricsTokens = parseMetricsTokens(fileEnv('BROWSER_GATE_METRICS_TOKEN_FILE'));
+    } catch {
+      console.error(`browser-gate: BROWSER_GATE_METRICS_TOKEN_FILE ${METRICS_TOKEN_RULE}`);
+      process.exit(1);
+    }
+  } else if ((process.env.BROWSER_GATE_METRICS_PORT ?? '').trim() !== '' && metricsPort !== 0) {
+    console.log('browser-gate: BROWSER_GATE_METRICS_PORT is set but BROWSER_GATE_METRICS_TOKEN_FILE is not; metrics are off');
+  }
+  const healthFile = (process.env.BROWSER_GATE_HEALTH_TOKEN_FILE ?? '').trim() || DEFAULT_HEALTH_TOKEN_FILE;
+  if (!isAbsolute(healthFile)) {
+    console.error('browser-gate: BROWSER_GATE_HEALTH_TOKEN_FILE must be an absolute path');
+    process.exit(1);
+  }
   /** An on/off env value: unset, empty or "off" is off, "on" is on; anything else exits 1. */
   const flagEnv = (name) => {
     const raw = (process.env[name] ?? '').trim();
@@ -506,7 +637,12 @@ if (isMain) {
   }
   const port = Number(process.env.BROWSER_GATE_PORT ?? '3000');
   const upstreamPort = Number(process.env.BROWSER_UPSTREAM_PORT ?? '3001');
-  const gate = createGate({ token, upstreamPort, upstreamPath, maxSessions, metricsPort, tls, requirePolicy });
+  // The health token lives as long as this process: written for the health command before the gate listens, removed
+  // on every exit that runs code (a clean stop, a second signal, a failed listen).
+  const healthToken = newHealthToken();
+  writeHealthToken(healthFile, healthToken);
+  process.on('exit', () => removeQuietly(healthFile));
+  const gate = createGate({ token, upstreamPort, upstreamPath, maxSessions, metricsPort, metricsTokens, healthToken, tls, requirePolicy });
   const listenFailed = (what) => (err) => {
     console.error(`browser-gate: cannot listen for ${what}: ${err.code ?? err.message}`);
     process.exit(1);
@@ -515,7 +651,7 @@ if (isMain) {
   // No host: Node listens on :: dual-stack (IPv4 and IPv6), or on 0.0.0.0 where IPv6 is off. BROWSER_GATE_HOST names the
   // one address the session port listens on instead.
   const host = (process.env.BROWSER_GATE_HOST ?? '').trim();
-  // The metrics port is plain HTTP and needs no token, so it has an address of its own: BROWSER_GATE_METRICS_HOST.
+  // The metrics port is plain HTTP, so it has an address of its own: BROWSER_GATE_METRICS_HOST.
   // Unset with TLS on (no container network in front of the gate), it is 127.0.0.1 whatever BROWSER_GATE_HOST says;
   // unset with TLS off, it follows BROWSER_GATE_HOST, and with that unset too it listens without a host as it always has.
   const metricsHost = (process.env.BROWSER_GATE_METRICS_HOST ?? '').trim() || (tls ? '127.0.0.1' : host);

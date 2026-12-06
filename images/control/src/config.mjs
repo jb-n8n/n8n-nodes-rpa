@@ -70,6 +70,10 @@ const CONTROL_SETTINGS = Object.freeze({
   RPA_CONTROL_ADMIN_KEY_FILE:
     'a file holding the break-glass admin key (rpa_ak_...) for the admin API, or two keys on two lines while the key is changed; without it the admin key is off',
   RPA_CONTROL_ADMIN_KEY_EXPIRES: 'when the admin key stops working, an RFC 3339 time such as 2027-01-31T00:00:00Z; required with RPA_CONTROL_ADMIN_KEY_FILE',
+  RPA_CONTROL_HEALTH_TOKEN_FILE:
+    "where the service writes the health token at every start, an absolute path (default /tmp/rpa-control/health-token): the image's health command reads it and sends it to /healthz, which answers nothing without it. The folder is made 0700 and the file 0600, for the service's user alone",
+  RPA_CONTROL_METRICS_TOKEN_FILE:
+    'a file holding the token a scraper sends to /metrics (rpa_mt_ and at least 43 base64url characters), or two tokens on two lines while the token is changed; without it every call to /metrics is refused',
   RPA_CONTROL_AUDIT_URL:
     'the https:// address audit events are delivered to (JSON lines, signed with X-RPA-Signature); without it events are stored and not delivered',
   RPA_CONTROL_AUDIT_URL_FILE: 'a file holding that address, for one with a secret in its path or query; or RPA_CONTROL_AUDIT_URL',
@@ -98,6 +102,8 @@ const QUEUE_TEXTS = Object.freeze({
     'connections the service listener holds at most, 64 to 65536 (default 8192); the last 64 (an eighth when that is less) are kept for short requests such as /healthz',
   TLS_CERT_FILE:
     "a file holding the service listener's certificate chain in PEM, the server's own certificate first; with RPA_QUEUE_TLS_KEY_FILE the service listener serves HTTPS itself (TLS 1.2 or later)",
+  HEALTH_TOKEN_FILE:
+    "where the service writes the health token at every start, an absolute path (default /tmp/rpa-queue/health-token): the image's health command reads it and sends it to /healthz, which answers nothing without it. The folder is made 0700 and the file 0600, for the service's user alone",
 });
 /**
  * RPA Queue's settings of its own, by the part of the name after the prefix: where it reads the machines of the Windows
@@ -414,28 +420,78 @@ function rfc3339(text) {
 
 /** The admin keys a file may hold at once: the one in use and, while it is changed, the next one. */
 export const MAX_ADMIN_KEYS = 2;
+/** The metrics tokens a file may hold at once, for the same reason. */
+export const MAX_METRICS_TOKENS = 2;
 
 /**
- * The admin keys of ADMIN_KEY_FILE: one per line, one or two (blank lines and spaces at either end of a
- * line are ignored). Two let the key be changed with two replicas, one restart after the other, without a moment where
- * one replica refuses what the other accepts: add the new key as a second line and restart each replica, then remove
- * the old line and restart each again. Errors never hold a value or a path.
+ * The lines of a file of one or two keys or tokens (blank lines and spaces at either end of a line are ignored), each
+ * checked by valid(line). Two let the value be changed with two replicas, one restart after the other, without a
+ * moment where one replica refuses what the other accepts: add the new value as a second line and restart each replica,
+ * then remove the old line and restart each again. Errors name the setting and never hold a value or a path.
+ * @param {{ max: number, rule: string, what: string, valid: (line: string) => boolean }} form what: "admin key"
  */
-function adminKeyLines(env, readFile, P) {
-  const name = `${P}ADMIN_KEY_FILE`;
+function keyLines(env, readFile, name, { max, rule, what, valid }) {
   const lines = settingFile(env, name, readFile).split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '');
-  const rule = `${name} must hold an admin key (rpa_ak_ and 32 random bytes in base64url, 43 characters), or two of them on two lines while the key is changed`;
-  if (lines.length > MAX_ADMIN_KEYS) throw new ConfigError(rule);
+  if (lines.length > max) throw new ConfigError(rule);
   for (const line of lines) {
     // A file saved as UTF-16 (Windows PowerShell 5.1's > and Out-File) holds NUL bytes; a control character is a mistake.
-    if (/[\u0000-\u001f\u007f]/.test(line)) throw new ConfigError(`${name} must hold UTF-8 text, one admin key per line`);
-    try {
-      parseSecret('adminKey', line);
-    } catch {
-      throw new ConfigError(rule);
-    }
+    if (/[\u0000-\u001f\u007f]/.test(line)) throw new ConfigError(`${name} must hold UTF-8 text, one ${what} per line`);
+    if (!valid(line)) throw new ConfigError(rule);
   }
   return lines;
+}
+
+/** The admin keys of ADMIN_KEY_FILE: one or two, one per line (keyLines). */
+function adminKeyLines(env, readFile, P) {
+  const name = `${P}ADMIN_KEY_FILE`;
+  return keyLines(env, readFile, name, {
+    max: MAX_ADMIN_KEYS,
+    rule: `${name} must hold an admin key (rpa_ak_ and 32 random bytes in base64url, 43 characters), or two of them on two lines while the key is changed`,
+    what: 'admin key',
+    valid: (line) => {
+      try {
+        parseSecret('adminKey', line);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
+}
+
+/** A metrics token: rpa_mt_ and at least 43 base64url characters (32 random bytes or more). */
+export const METRICS_TOKEN = /^rpa_mt_[A-Za-z0-9_-]{43,}$/;
+
+/**
+ * The metrics token of METRICS_TOKEN_FILE: off (undefined, and every call to /metrics is refused) unless the setting
+ * is set; then one or two tokens, one per line (keyLines). No expiry. Only their hashes are kept, as a property JSON,
+ * logs and util.inspect do not show.
+ */
+function metricsToken(env, readFile, P) {
+  const name = `${P}METRICS_TOKEN_FILE`;
+  if (value(env, name) === '') return undefined;
+  const tokens = keyLines(env, readFile, name, {
+    max: MAX_METRICS_TOKENS,
+    rule: `${name} must hold a metrics token (rpa_mt_ and at least 43 base64url characters), or two of them on two lines while the token is changed`,
+    what: 'metrics token',
+    valid: (line) => METRICS_TOKEN.test(line),
+  });
+  const settings = { tokens: tokens.length };
+  Object.defineProperty(settings, 'hashes', { value: Object.freeze(tokens.map((t) => secretHash(t))), enumerable: false });
+  Object.defineProperty(settings, inspect.custom, { value: () => `{ tokens: ${settings.tokens}, hashes: [hidden] }` });
+  return Object.freeze(settings);
+}
+
+/**
+ * Where the service writes its health token (HEALTH_TOKEN_FILE): an absolute path, the role's own under /tmp unless set
+ * (role.mjs healthTokenFile). The health command reads the same setting with the same default.
+ */
+function healthTokenFile(env, role) {
+  const name = `${role.settingsPrefix}HEALTH_TOKEN_FILE`;
+  const path = value(env, name);
+  if (path === '') return role.healthTokenFile;
+  if (!isAbsolute(path) || path.endsWith('/') || /[\u0000-\u001f\u007f]/.test(path)) throw new ConfigError(`${name} must be an absolute path to a file`);
+  return path;
 }
 
 /**
@@ -974,6 +1030,8 @@ export function loadConfig(env = process.env, { readFile = readSecretFile, postQ
       ? { requirePolicy: flag(env, `${P}REQUIRE_POLICY`), approveNewMachines: flag(env, `${P}APPROVE_NEW_MACHINES`) }
       : { poolRead: poolReadSettings(env, readFile, P) }),
     adminKey: adminKey(env, readFile, P),
+    healthTokenFile: healthTokenFile(env, role),
+    metricsToken: metricsToken(env, readFile, P),
     audit: audit(env, readFile, role),
     tls: tls(env, readFile, hosts, warnings, { postQuantum, postQuantumReady: ready, role }),
     console: consoleSettings(env, readFile, P),

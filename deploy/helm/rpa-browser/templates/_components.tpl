@@ -304,6 +304,11 @@ spec:
             - name: {{ $k.prefix }}ADMIN_KEY_EXPIRES
               value: {{ $c.adminKey.expires | quote }}
             {{- end }}
+            {{- if $c.metricsToken.existingSecret }}
+            # The token /metrics asks for (Authorization: Bearer). Without it /metrics refuses every request.
+            - name: {{ $k.prefix }}METRICS_TOKEN_FILE
+              value: {{ $k.secrets }}/metrics/metrics-token
+            {{- end }}
             {{- if $c.audit.url }}
             # Audit delivery: signed with the key of {{ $k.key }}.audit.hmacKeySecret, over HTTPS only.
             - name: {{ $k.prefix }}AUDIT_URL
@@ -354,52 +359,36 @@ spec:
               value: {{ $k.etc }}/console-ca/ca.crt
             {{- end }}
             {{- end }}
+          # The image's health command, in the container: /healthz refuses every request without the health token
+          # that the process writes under /tmp at start, so the kubelet cannot ask it itself. The command reads the
           {{- if $postQuantum }}
-          # The kubelet's HTTPS request may offer no hybrid group, and the service listener would refuse it. So the
-          # image's health check asks the same /healthz (the same handler) on the admin listener, plain HTTP on the
-          # container's loopback: an exec, as a kubelet request cannot reach a listener on the loopback only. It does
-          # not exercise the TLS listener, whose certificate and key are read once at start (a failed read ends the
-          # process). 5 s: the check's own limit is 4 s, plus Node's start. Periods and thresholds as with prefer:
-          # /healthz is 200 on both replicas, also on the one that does not lead, so a rolling update completes;
-          # liveness waits a minute.
-          readinessProbe:
-            exec:
-              command: ["node", "{{ $k.home }}/healthcheck.mjs", "--admin-listener"]
-            periodSeconds: 5
-            timeoutSeconds: 5
-            failureThreshold: 2
-          livenessProbe:
-            exec:
-              command: ["node", "{{ $k.home }}/healthcheck.mjs", "--admin-listener"]
-            initialDelaySeconds: 10
-            periodSeconds: 10
-            timeoutSeconds: 5
-            failureThreshold: 6
+          # token and asks the same /healthz (the same handler) on the admin listener, plain HTTP on the container's
+          # loopback ({{ $k.key }}.tls.postQuantum require: its HTTPS request may offer no hybrid group). That does not
+          # exercise the TLS listener, whose certificate and key are read once at start (a failed read ends the process).
           {{- else }}
-          # /healthz is 200 while the process runs and has its database, 503 otherwise and while it stops. The kubelet
-          # does not check the certificate over HTTPS. Liveness waits a minute: a database outage alone is better
-          # served by readiness than by restarts. Readiness is /healthz on both replicas, also on the one that does not
-          # lead, on purpose: a readiness true only on the leader would leave the other never ready, and a rolling
-          # update (which waits for each new pod to be ready) would never complete. The follower stays an endpoint of
-          # the Service and answers 503 not_leader; clients retry.
+          # token and asks the service listener{{ if $tlsPod }} over HTTPS, pinned to the configured certificate{{ end }}.
+          {{- end }}
+          # /healthz is 200 while the process runs and has its database, 503 otherwise and while it stops. A pod that
+          # loses its database leaves the Service's endpoints after two failed checks, one that stops leaves them at
+          # once (Kubernetes takes a terminating pod out). 5 s: the command's own limit is 4 s, plus Node's start.
+          # Liveness waits a minute: a database outage alone is better served by readiness than by restarts.
+          # Readiness is /healthz on both replicas, also on the one that does not lead, on purpose: a readiness true
+          # only on the leader would leave the other never ready, and a rolling update (which waits for each new pod to
+          # be ready) would never complete. The follower stays an endpoint of the Service and answers 503 not_leader;
+          # clients retry.
           readinessProbe:
-            httpGet:
-              path: /healthz
-              port: service
-              scheme: {{ ternary "HTTPS" "HTTP" $tlsPod }}
+            exec:
+              command: ["node", "{{ $k.home }}/healthcheck.mjs"{{ if $postQuantum }}, "--admin-listener"{{ end }}]
             periodSeconds: 5
-            timeoutSeconds: 3
+            timeoutSeconds: 5
             failureThreshold: 2
           livenessProbe:
-            httpGet:
-              path: /healthz
-              port: service
-              scheme: {{ ternary "HTTPS" "HTTP" $tlsPod }}
+            exec:
+              command: ["node", "{{ $k.home }}/healthcheck.mjs"{{ if $postQuantum }}, "--admin-listener"{{ end }}]
             initialDelaySeconds: 10
             periodSeconds: 10
-            timeoutSeconds: 3
+            timeoutSeconds: 5
             failureThreshold: 6
-          {{- end }}
           {{- with $c.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -418,6 +407,11 @@ spec:
             {{- if $c.adminKey.existingSecret }}
             - name: admin-key
               mountPath: {{ $k.secrets }}/admin
+              readOnly: true
+            {{- end }}
+            {{- if $c.metricsToken.existingSecret }}
+            - name: metrics-token
+              mountPath: {{ $k.secrets }}/metrics
               readOnly: true
             {{- end }}
             {{- if $c.console.issuer }}
@@ -492,6 +486,15 @@ spec:
             items:
               - key: {{ $c.adminKey.key }}
                 path: admin-key
+        {{- end }}
+        {{- if $c.metricsToken.existingSecret }}
+        - name: metrics-token
+          secret:
+            secretName: {{ $c.metricsToken.existingSecret }}
+            defaultMode: 288 # 0440
+            items:
+              - key: {{ $c.metricsToken.key }}
+                path: metrics-token
         {{- end }}
         {{- if $c.console.issuer }}
         - name: console-client-secret
@@ -759,8 +762,10 @@ spec:
 {{- define "rpa-browser.componentServiceMonitor" -}}
 {{- $k := include "rpa-browser.component" . | fromJson }}
 {{- $c := index .root.Values $k.key }}
-# Scrapes /metrics on the admin listener (no authentication there: the admin NetworkPolicy admits only
-# {{ $k.key }}.networkPolicy.admin.from). The labels carry counts and fixed names, and queue and pool names, never a secret.
+# Scrapes /metrics on the admin listener with the metrics token of {{ $k.key }}.metricsToken, which Prometheus reads from
+# that Secret and sends as Authorization: Bearer (the token is in no manifest). The admin NetworkPolicy admits only
+# {{ $k.key }}.networkPolicy.admin.from besides. The labels carry counts and fixed names, and queue and pool names, never a
+# secret.
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
@@ -785,6 +790,11 @@ spec:
       path: /metrics
       scheme: http
       interval: {{ $c.serviceMonitor.interval }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ $c.metricsToken.existingSecret }}
+          key: {{ $c.metricsToken.key }}
 {{- end -}}
 
 {{/*
@@ -1081,6 +1091,9 @@ behind the NetworkPolicy (so the checks of the earlier values speak first).
 {{- end -}}
 {{- if empty $c.networkPolicy.admin.from -}}
 {{- fail (printf "%s.serviceMonitor.enabled needs %s.networkPolicy.admin.from (your Prometheus pods): otherwise the admin NetworkPolicy blocks the scrape" $key $key) -}}
+{{- end -}}
+{{- if empty $c.metricsToken.existingSecret -}}
+{{- fail (printf "%s.serviceMonitor.enabled needs %s.metricsToken.existingSecret: an existing Secret whose key %s holds the metrics token (rpa_mt_ and 32 random bytes in base64url; deploy/scripts/rpa-secrets.sh makes it), which %s asks for on /metrics and Prometheus sends; without it /metrics refuses every scrape" $key $key $c.metricsToken.key $k.product) -}}
 {{- end -}}
 {{- end -}}
 {{- if $c.console.issuer -}}

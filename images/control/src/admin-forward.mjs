@@ -3,6 +3,12 @@
 // console behind one admin address, and a `control` command run in either replica's container, work with two replicas.
 // The service listener does not do this: its clients retry 503 not_leader.
 //
+// Before it passes a request on, the replica that does not lead checks it itself (the `gate` server.mjs gives): an
+// admin API request needs the admin key, checked against the same key file as the leader checks it, with the same 401;
+// a console request is passed on only when it is one of the three sign-in routes or carries a session cookie of the
+// console's form, and otherwise gets the same redirect to sign-in or 401 the leader would give. So a caller without a
+// credential never makes this replica read the database or reach the leader.
+//
 // Where the leader is: the leader writes its admin listener's address into the leader row with the lease (leader.mjs,
 // migration 0006), and a replica that does not lead reads it, with the holder and the epoch, for each request. No
 // leader, a row not renewed within the fence (LEASE.fenceMs), no address (the leader's admin listener is on its
@@ -243,14 +249,15 @@ function exchange(options, body, { timeoutMs, maxBytes, request }) {
  * @param {{ pool: { query: Function }, writes: { query: Function }, log: any,
  *   leader: { holder: string | null, readonly epoch: number | null }, maxBodyBytes: number, now?: () => number,
  *   timeoutMs?: number, times?: typeof LEASE, request?: typeof httpRequest, acceptTarget?: (target: { host: string, port: number }, ownPort: number) => boolean,
- *   role?: typeof IMAGE_ROLE }} options role: the service's (config.role), whose name its messages give (the image's unless given);
+ *   role?: typeof IMAGE_ROLE, gate?: (req: any, res: any, ctx: any) => boolean }} options role: the service's (config.role), whose name its messages give (the image's unless given);
+ *   gate: the check of a request before it is passed on (server.mjs): true when it has answered the request itself;
  *   pool: reads (the leader row, the key); writes: the leader's checked writes (leader.fenced), for making the key;
  *   leader: this replica's name and the epoch it leads under; maxBodyBytes: the admin API's body limit; now: the wall
  *   clock of the envelopes (tests move it); acceptTarget: targetAllowed (tests on one host allow the loopback)
  */
 export function createAdminForwarding({
   pool, writes, log, leader, maxBodyBytes, now = Date.now, timeoutMs = FORWARD.timeoutMs, times = LEASE, request = httpRequest, acceptTarget = targetAllowed,
-  role = IMAGE_ROLE,
+  role = IMAGE_ROLE, gate,
 }) {
   const texts = httpMessages(role);
   /** The keys, once read (the shared key never changes). */
@@ -428,7 +435,8 @@ export function createAdminForwarding({
 
   /**
    * A request the listener hands over (http.mjs): an inner request (the leader runs it with the caller's address from
-   * its envelope), or any request while this replica does not lead (passed on; HOP_PATH: 503 not_leader).
+   * its envelope), or any request while this replica does not lead (HOP_PATH: 503 not_leader; then the gate, which may
+   * answer it here; else passed on).
    * @param {{ leading: () => boolean, run: () => void, notLeader: () => void }} steps
    */
   async function handle(req, res, ctx, { leading, run, notLeader: refuse }) {
@@ -440,6 +448,7 @@ export function createAdminForwarding({
     }
     if (leading()) return run();
     if (ctx.path === HOP_PATH) return refuse();
+    if (gate?.(req, res, ctx)) return undefined;
     const body = await readBody(req, maxBodyBytes);
     if (body === undefined) {
       res.shouldKeepAlive = false;

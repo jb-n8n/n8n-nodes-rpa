@@ -41,7 +41,6 @@ async function fakeControl(keys: Record<string, Machine[]>, override?: (n: numbe
     const send = (status: number, body: unknown, headers: Record<string, string> = {}) => res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(typeof body === 'string' ? body : JSON.stringify(body));
     const forced = override?.(seen.length);
     if (forced) return send(forced.status, forced.body, forced.headers);
-    if (req.url === '/healthz') return send(200, { status: 'ok' });
     if (req.url !== '/v1/machines') return send(404, { error: 'not_found', message: 'There is nothing at this path on this listener.' });
     const key = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
     const list = keys[key];

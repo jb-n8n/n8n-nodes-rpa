@@ -24,6 +24,8 @@ queue:
   serviceMonitor:
     enabled: true
     labels: { release: kube-prometheus-stack }   # the labels your Prometheus's serviceMonitorSelector selects
+  metricsToken:
+    existingSecret: rpa-queue-metrics   # key metrics-token, which deploy/scripts/rpa-secrets.sh makes
   networkPolicy:
     admin:
       from:   # your Prometheus pods: NetworkPolicy peers by namespace and pod labels
@@ -32,7 +34,11 @@ queue:
 ```
 
 The chart refuses `queue.serviceMonitor.enabled` without `networkPolicy.enabled` and `queue.networkPolicy.admin.from`:
-without them the admin listener stays on the pod's loopback, or its NetworkPolicy blocks the scrape. Prometheus scrapes
+without them the admin listener stays on the pod's loopback, or its NetworkPolicy blocks the scrape. It also refuses it
+without `queue.metricsToken.existingSecret`. The chart mounts that token as a file for RPA Queue, and the ServiceMonitor
+sends it from the same Secret as `Authorization: Bearer`, so the token is in no manifest. The metrics tokens have
+Secrets of their own, `rpa-control-metrics` and `rpa-queue-metrics`, which hold nothing else. Give the monitoring stack
+read access to these two Secrets only. Prometheus scrapes
 every 30 seconds (`queue.serviceMonitor.interval`). RPA Control's ServiceMonitor works the same way, with `control.` in
 place of `queue.`.
 
@@ -43,6 +49,7 @@ inputs. `network_policy_enabled` is on by default, and `queue` and `control` eac
   queue = {
     # ... as before
     service_monitor = { enabled = true, labels = { release = "kube-prometheus-stack" } }
+    metrics_token   = { secret_name = "rpa-queue-metrics" }
     admin_from = [{
       namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }
       pod_selector       = { "app.kubernetes.io/name" = "prometheus" }
@@ -67,11 +74,19 @@ add each pool's machines online and free and its longest wait.
 
 ### Browser service
 
-`GET /metrics` on port 9464 of each replica (`BROWSER_GATE_METRICS_PORT`, `0` turns it off), plain HTTP without a
-token. Whoever reaches the port may read it. With TLS on, the gate serves it on `127.0.0.1` only; otherwise on the
-address `BROWSER_GATE_HOST` names, unless `BROWSER_GATE_METRICS_HOST` names another. The chart's NetworkPolicy admits
-only `metrics.from` to 9464 and its Service never carries the port. The ECS module admits only `metrics_cidrs`, empty by
-default.
+`GET /metrics` on port 9464 of each replica (`BROWSER_GATE_METRICS_PORT`), plain HTTP, with
+`Authorization: Bearer <metrics token>`. Any other call gets `401`. The gate opens the port only when
+`BROWSER_GATE_METRICS_TOKEN_FILE` names a file with the metrics token: one or two lines, each `rpa_mt_` and at least 43
+base64url characters. Two lines let you change the token without a gap. Without the file there is no metrics port.
+With TLS on, the gate serves it on `127.0.0.1` only; otherwise on the address `BROWSER_GATE_HOST` names, unless
+`BROWSER_GATE_METRICS_HOST` names another. The chart's NetworkPolicy admits only `metrics.from` to 9464 and its Service
+never carries the port. On ECS the port stays closed: the gate reports through EMF lines in its log stream.
+
+In the chart, `metrics.token.existingSecret` names the Secret with the metrics token (key `metrics-token`, or
+`metrics.token.key`). The pods read it as a file, and the PodMonitor sends it on every scrape. Keep the browser's
+metrics token in a Secret of its own, for example `rpa-browser-metrics`, never in the gate token's Secret. Your
+monitoring stack reads the Secret a monitor names, so give it read access to that Secret only. The chart refuses the
+gate token's Secret here, and refuses `metrics.podMonitor.enabled` or KEDA without a metrics token Secret.
 
 | Metric | What it counts |
 |---|---|
@@ -83,8 +98,11 @@ default.
 
 ### RPA Control
 
-`GET /metrics` on the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, `127.0.0.1:8081` by default), plain HTTP without
-authentication. Whoever reaches the admin listener may read it, so it stays on the loopback until you open it. The
+`GET /metrics` on the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, `127.0.0.1:8081` by default), plain HTTP with
+`Authorization: Bearer <metrics token>`. The token is a file you make, named by `RPA_CONTROL_METRICS_TOKEN_FILE`: one
+line of `rpa_mt_` and 32 random bytes in base64url, or two lines while you change it. Without the setting `/metrics`
+answers `401` to every request. The token opens `/metrics` and nothing else. The admin listener stays on the loopback
+until you open it. The
 chart opens it on the pod's address behind a NetworkPolicy that admits only `control.networkPolicy.admin.from`. The
 ECS module opens it only to the security groups in `admin_security_group_ids`. Never admit n8n: n8n runs user code.
 
@@ -113,8 +131,9 @@ RPA Control has no work queues, so it reports no work queue items: those are RPA
 ### RPA Queue
 
 RPA Queue, the image that holds the work queues, serves `GET /metrics` on its admin listener
-(`RPA_QUEUE_ADMIN_LISTEN`, `127.0.0.1:8081` by default) as RPA Control does, with the same rules: plain HTTP without
-authentication, on the loopback until you open it, and never to n8n. The chart opens it behind a NetworkPolicy that
+(`RPA_QUEUE_ADMIN_LISTEN`, `127.0.0.1:8081` by default) as RPA Control does, with the same rules: plain HTTP with a
+metrics token (`RPA_QUEUE_METRICS_TOKEN_FILE`, else `401` to every request), on the loopback until you open it, and
+never to n8n. The chart opens it behind a NetworkPolicy that
 admits only `queue.networkPolicy.admin.from`. The ECS module `aws-ecs-queue` opens it only to the security groups in
 `admin_security_group_ids`.
 
@@ -262,7 +281,7 @@ For 2 minutes every replica was draining, or no replica reported metrics. Runs g
 their wait ends. With two browser services in one Prometheus, the "no metrics" part fires only when neither reports.
 
 First check that the pods or tasks run and are ready, and that no rollout is stuck. If they run, check that Prometheus
-reaches their port 9464 (`metrics.from` in the chart, `metrics_cidrs` on ECS): the dashboard's **Replicas serving and
+reaches their port 9464 (`metrics.from` in the chart) with the metrics token (`metrics.token`): the dashboard's **Replicas serving and
 draining** is empty then too.
 
 ### RPABrowserTokenRefused
@@ -460,6 +479,20 @@ aws cloudwatch put-metric-alarm --alarm-name rpa-browser-runs-waiting \
   --treat-missing-data notBreaching --alarm-actions <SNS topic ARN>
 ```
 
-RPA Control on ECS serves the same `/metrics`. A Prometheus in a security group that `admin_security_group_ids` admits
-can scrape it and load the group `rpa-control`. RPA Queue on ECS (the module `aws-ecs-queue`) does the same with its
-own `admin_security_group_ids` and the group `rpa-queue`.
+RPA Control on ECS serves the same `/metrics`. Give the module `metrics_token_secret_arn`, a Secrets Manager secret
+of its own that holds the metrics token alone. Only the scraper's role may read it. The task reads it as a file. A Prometheus in a security group that
+`admin_security_group_ids` admits can then scrape it with the same token in a file of its own, and load the group
+`rpa-control`:
+
+```yaml
+scrape_configs:
+  - job_name: rpa-control
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/rpa-control-metrics-token   # the token, one line
+    static_configs:
+      - targets: ["<task address>:8081"]
+```
+
+RPA Queue on ECS (the module `aws-ecs-queue`) does the same with its own `metrics_token_secret_arn`,
+`admin_security_group_ids` and the group `rpa-queue`.

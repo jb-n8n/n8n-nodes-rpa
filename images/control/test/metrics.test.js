@@ -15,7 +15,8 @@ import { ROLES } from '../src/role.mjs';
 import { createControl, createPool } from '../src/server.mjs';
 import { dbSkip, makeQueues, withDatabase } from './helpers.js';
 import { startPgStub } from './pg-stub.js';
-import { get, LOOPBACK, memoryLog, testConfig } from './service-helpers.js';
+import { get, getMetrics, LOOPBACK, memoryLog, METRICS_TOKEN_PATH, TEST_METRICS_TOKEN, testConfig, testFiles, withToken } from './service-helpers.js';
+import { loadConfig } from '../src/config.mjs';
 
 /**
  * A stand-in pool whose clients answer the statistics transaction by the table each query reads. Records the
@@ -273,7 +274,7 @@ test('GET /metrics: Prometheus text type, no-store; a render that throws is 500 
   const control = createControl({ config: testConfig(), pool: fakePool(), log });
   await control.listen(LOOPBACK);
   try {
-    const r = await get(control.address('admin'), '/metrics');
+    const r = await getMetrics(control.address('admin'));
     assert.equal(r.status, 200);
     assert.equal(r.headers.get('content-type'), 'text/plain; version=0.0.4; charset=utf-8');
     assert.equal(r.headers.get('cache-control'), 'no-store');
@@ -291,7 +292,7 @@ test('GET /metrics: Prometheus text type, no-store; a render that throws is 500 
       this.body = body;
     },
   };
-  await metricsRoute({ render: async () => { throw new Error('secret detail'); } })({}, res);
+  await metricsRoute({ render: async () => { throw new Error('secret detail'); } }, () => true)({}, res);
   assert.equal(res.status, 500);
   assert.deepEqual(JSON.parse(res.body), { error: 'internal_error', message: 'RPA Control could not answer this request.' });
 });
@@ -310,7 +311,7 @@ test('GET /metrics of the service: with no audit address the pending and lag gau
     assert.equal(control.config.audit.endpoint === undefined, env !== audited);
     await control.listen(LOOPBACK);
     try {
-      const r = await get(control.address('admin'), '/metrics');
+      const r = await getMetrics(control.address('admin'));
       assert.equal(r.status, 200);
       const s = parse(r.body);
       assert.equal(value(s, 'rpa_control_database_up'), 1);
@@ -346,7 +347,7 @@ test('GET /metrics of the service: rpa_control_service_connections is the servic
       assert.ok(performance.now() < end, 'the listener counts the two connections');
       await new Promise((r) => setTimeout(r, 5));
     }
-    const r = await get(control.address('admin'), '/metrics');
+    const r = await getMetrics(control.address('admin'));
     assert.equal(r.status, 200);
     const shown = value(parse(r.body), 'rpa_control_service_connections');
     assert.ok(shown >= 2, `at least the two held connections: ${shown}`);
@@ -622,4 +623,75 @@ test('the oldest ready item of each queue is read through items_ready_idx, one r
     assert.equal(by.later, 0, 'deferred items cannot be handed out yet');
     assert.equal(by.empty, 0);
   });
+});
+
+// ---- The metrics token
+
+const OTHER_TOKEN = `rpa_mt_${'Ii'.repeat(21)}I`;
+
+test('/metrics takes a token of METRICS_TOKEN_FILE alone: without one, with a wrong one, the health token or the admin key, it is 401 unauthorized with WWW-Authenticate: Bearer, before anything is read', async () => {
+  const { log } = memoryLog();
+  const pool = fakePool();
+  const adminKey = `rpa_ak_${'Mz'.repeat(21)}M`;
+  const files = (path) => ({ [METRICS_TOKEN_PATH]: TEST_METRICS_TOKEN, '/run/secrets/admin-key': adminKey })[path] ?? 'postgres://u@127.0.0.1:1/d';
+  const config = loadConfig({
+    RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url', RPA_CONTROL_METRICS_TOKEN_FILE: METRICS_TOKEN_PATH,
+    RPA_CONTROL_ADMIN_KEY_FILE: '/run/secrets/admin-key', RPA_CONTROL_ADMIN_KEY_EXPIRES: '2999-01-01T00:00:00Z',
+  }, { readFile: files });
+  const control = createControl({ config, pool, log, deliverAudit: false });
+  await control.listen(LOOPBACK);
+  const base = control.address('admin');
+  try {
+    const refusals = [];
+    for (const init of [{}, withToken(OTHER_TOKEN), withToken(control.healthToken), withToken(adminKey), { headers: { authorization: TEST_METRICS_TOKEN } }]) {
+      for (const method of ['GET', 'HEAD']) {
+        const r = await get(base, '/metrics', { ...init, method });
+        assert.equal(r.status, 401, `${method} ${JSON.stringify(init)}`);
+        assert.equal(r.headers.get('www-authenticate'), 'Bearer');
+        if (method === 'GET') refusals.push(r.body);
+      }
+    }
+    assert.equal(new Set(refusals).size, 1, 'one answer for every wrong credential');
+    const body = JSON.parse(refusals[0]);
+    assert.deepEqual(Object.keys(body).sort(), ['error', 'message']);
+    assert.equal(body.error, 'unauthorized');
+    assert.match(body.message, /^RPA Control answers \/metrics only with a metrics token/);
+    assert.equal(pool.connects, 0, 'nothing read for a refused scrape');
+    assert.equal((await getMetrics(base)).status, 200, 'the token opens /metrics');
+    assert.equal((await get(base, '/healthz', withToken(TEST_METRICS_TOKEN))).status, 401, 'the metrics token does not open /healthz');
+    assert.equal((await get(base, '/v1/admin/tokens', withToken(TEST_METRICS_TOKEN))).status, 401, 'nor the admin API');
+  } finally {
+    await control.close(100);
+  }
+});
+
+test('/metrics without METRICS_TOKEN_FILE: every call is 401, whatever it sends', async () => {
+  const { log } = memoryLog();
+  const control = createControl({ config: testConfig({ RPA_CONTROL_METRICS_TOKEN_FILE: '' }), pool: fakePool(), log, deliverAudit: false });
+  assert.equal(control.config.metricsToken, undefined);
+  await control.listen(LOOPBACK);
+  try {
+    for (const token of [TEST_METRICS_TOKEN, OTHER_TOKEN, control.healthToken]) {
+      const r = await getMetrics(control.address('admin'), {}, token);
+      assert.equal(r.status, 401);
+      assert.equal(JSON.parse(r.body).error, 'unauthorized');
+    }
+  } finally {
+    await control.close(100);
+  }
+});
+
+test('METRICS_TOKEN_FILE with two lines: both tokens open /metrics while the token is changed', async () => {
+  const { log } = memoryLog();
+  const files = (path) => (path === METRICS_TOKEN_PATH ? `${TEST_METRICS_TOKEN}\n${OTHER_TOKEN}\n` : testFiles('postgres://u@127.0.0.1:1/d')(path));
+  const config = loadConfig({ RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url', RPA_CONTROL_METRICS_TOKEN_FILE: METRICS_TOKEN_PATH }, { readFile: files });
+  assert.equal(config.metricsToken.tokens, 2);
+  const control = createControl({ config, pool: fakePool(), log, deliverAudit: false });
+  await control.listen(LOOPBACK);
+  try {
+    for (const token of [TEST_METRICS_TOKEN, OTHER_TOKEN]) assert.equal((await getMetrics(control.address('admin'), {}, token)).status, 200);
+    assert.equal((await getMetrics(control.address('admin'), {}, `rpa_mt_${'ERE'.repeat(15)}`)).status, 401);
+  } finally {
+    await control.close(100);
+  }
 });

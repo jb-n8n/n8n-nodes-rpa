@@ -1,5 +1,6 @@
 # The rpa-browser image: the Playwright image (its browsers), playwright 1.63.0's run-server installed here from
-# server/package-lock.json, the token gate (gate/gate.mjs and its ECS module gate/ecs.mjs, no dependencies) and the
+# server/package-lock.json and started through the browser host's launcher (host/run-server.mjs), the token gate
+# (gate/gate.mjs and its ECS module gate/ecs.mjs, no dependencies), its health command (gate/healthcheck.mjs) and the
 # supervisor (entrypoint.sh) under tini.
 # npm ci checks every package against the lockfile's integrity hashes, so the container downloads nothing at start.
 # Build context: this directory (images/browser). Compose, ECS and Kubernetes all run this same image.
@@ -24,6 +25,12 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean -
 RUN mkdir -p /opt/rpa-browser/gate
 COPY --chmod=0644 gate/gate.mjs /opt/rpa-browser/gate/gate.mjs
 COPY --chmod=0644 gate/ecs.mjs /opt/rpa-browser/gate/ecs.mjs
+COPY --chmod=0644 gate/healthcheck.mjs /opt/rpa-browser/gate/healthcheck.mjs
+# The launcher the browser host uses, beside the run-server's node_modules (it loads ../node_modules/playwright and
+# limits module loading to /opt/rpa-browser/server): it answers 404 to every plain request, so the run-server never
+# tells its path to anything in the container, and it takes the path and the port from its environment, not its command line.
+RUN mkdir -p /opt/rpa-browser/server/host
+COPY --chmod=0644 host/run-server.mjs /opt/rpa-browser/server/host/run-server.mjs
 COPY --chmod=0755 entrypoint.sh /opt/rpa-browser/entrypoint.sh
 
 # The gate's port (WebSocket) and the run-server's loopback port. BROWSER_GATE_TOKEN has no default: the gate refuses to
@@ -41,4 +48,9 @@ VOLUME ["/tmp"]
 
 USER pwuser
 WORKDIR /home/pwuser
+# The health command sends the health token the gate wrote at start (/tmp/rpa-browser/health-token) to /healthz on the
+# loopback and exits 0 only on 200: 1 while the gate starts, drains or cannot reach the run-server. Compose and plain
+# docker use this. Kubernetes ignores it (the chart's readiness probe runs the same command) and so does ECS (the
+# module's container health check runs it).
+HEALTHCHECK --interval=10s --timeout=5s --start-period=60s --retries=3 CMD ["node", "/opt/rpa-browser/gate/healthcheck.mjs"]
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/rpa-browser/entrypoint.sh"]

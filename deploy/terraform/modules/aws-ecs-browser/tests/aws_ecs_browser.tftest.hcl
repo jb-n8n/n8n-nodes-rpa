@@ -79,10 +79,6 @@ variables {
 run "ingress_on_3000_only_from_the_n8n_security_groups" {
   command = plan
 
-  variables {
-    metrics_cidrs = ["10.20.30.0/24"]
-  }
-
   # n8n reaches the tasks through the internal NLB. With IP targets and client IP preservation off, the tasks see the
   # NLB's own addresses, so: n8n SGs -> NLB SG on 3000, NLB SG -> task SG on 3000 (traffic and health checks).
   assert {
@@ -114,13 +110,6 @@ run "ingress_on_3000_only_from_the_n8n_security_groups" {
     error_message = "The NLB may only send to the tasks on 3000."
   }
   assert {
-    condition = (
-      toset([for r in aws_vpc_security_group_ingress_rule.task_metrics : r.cidr_ipv4]) == toset(["10.20.30.0/24"]) &&
-      alltrue([for r in aws_vpc_security_group_ingress_rule.task_metrics : r.from_port == 9464 && r.to_port == 9464 && r.security_group_id == "sg-0bbbbbbbbbbbbbbbb"])
-    )
-    error_message = "9464 is open only to metrics_cidrs."
-  }
-  assert {
     condition     = aws_lb.this.internal == true && aws_lb.this.load_balancer_type == "network" && toset(aws_lb.this.security_groups) == toset(["sg-0aaaaaaaaaaaaaaaa"])
     error_message = "The NLB is internal and carries its own security group."
   }
@@ -133,18 +122,9 @@ run "ingress_on_3000_only_from_the_n8n_security_groups" {
     error_message = "Tasks get no public IP and only the module's security group."
   }
   assert {
-    # A structural guard: the only ingress rules the module can create are these three resources.
-    condition     = toset([for m in regexall("resource \"aws_vpc_security_group_ingress_rule\" \"([a-z0-9_]+)\"", file("${path.module}/network.tf")) : m[0]]) == toset(["lb_from_n8n", "task_from_lb", "task_metrics"])
-    error_message = "network.tf may declare only the three ingress rule resources."
-  }
-}
-
-run "no_metrics_cidrs_means_no_metrics_ingress" {
-  command = plan
-
-  assert {
-    condition     = length(aws_vpc_security_group_ingress_rule.task_metrics) == 0
-    error_message = "Without metrics_cidrs nothing reaches 9464."
+    # A structural guard: the only ingress rules the module can create are these two resources (no metrics port on ECS).
+    condition     = toset([for m in regexall("resource \"aws_vpc_security_group_ingress_rule\" \"([a-z0-9_]+)\"", file("${path.module}/network.tf")) : m[0]]) == toset(["lb_from_n8n", "task_from_lb"])
+    error_message = "network.tf may declare only the two ingress rule resources."
   }
 }
 
@@ -225,14 +205,22 @@ run "deregistration_delay_covers_the_run_time_and_live_connections_are_kept" {
   }
   assert {
     condition     = aws_lb_target_group.this.target_health_state[0].enable_unhealthy_connection_termination == false
-    error_message = "A draining task answers /healthz with 503; its open sessions must survive that."
+    error_message = "A target that fails its check keeps its open sessions."
   }
   assert {
-    condition = (
-      aws_lb_target_group.this.health_check[0].protocol == "HTTP" && aws_lb_target_group.this.health_check[0].path == "/healthz" &&
-      aws_lb_target_group.this.health_check[0].port == "traffic-port" && aws_lb_target_group.this.health_check[0].matcher == "200"
-    )
-    error_message = "Health check: HTTP GET /healthz on 3000, healthy only on 200."
+    # The mocked provider fills the check's path and matcher, which the module leaves unset for TCP, with random text.
+    condition     = aws_lb_target_group.this.health_check[0].protocol == "TCP" && aws_lb_target_group.this.health_check[0].port == "traffic-port"
+    error_message = "Health check: TCP on 3000, no HTTP request (/healthz needs the health token)."
+  }
+  assert {
+    condition = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].healthCheck == {
+      command     = ["CMD", "node", "/opt/rpa-browser/gate/healthcheck.mjs"]
+      interval    = 10
+      timeout     = 5
+      retries     = 3
+      startPeriod = 60
+    }
+    error_message = "The container's health check runs the image's health command."
   }
   assert {
     condition     = aws_lb_listener.this.port == 3000 && aws_lb_listener.this.protocol == "TCP" && aws_lb_listener.this.tcp_idle_timeout_seconds == 660
@@ -650,8 +638,12 @@ run "the_task_is_hardened" {
     error_message = "fontconfig and other caches go to /tmp, as in the Helm chart."
   }
   assert {
-    condition     = [for p in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].portMappings : p.containerPort] == [3000, 9464]
-    error_message = "The container exposes the gate (3000) and metrics (9464)."
+    condition     = [for p in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].portMappings : p.containerPort] == [3000]
+    error_message = "The container exposes the gate (3000) only: no metrics port on ECS."
+  }
+  assert {
+    condition     = !anytrue([for e in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment : startswith(e.name, "BROWSER_GATE_METRICS")])
+    error_message = "No metrics settings on ECS: the gate opens no metrics port (it reports through EMF)."
   }
   assert {
     condition = (

@@ -56,6 +56,10 @@ locals {
       key            = try(var.control.admin_key.key, "admin-key")
       expires        = try(var.control.admin_key.expires, "")
     }
+    metricsToken = {
+      existingSecret = try(var.control.metrics_token.secret_name, "")
+      key            = try(var.control.metrics_token.key, "metrics-token")
+    }
     approveNewMachines = var.control.approve_new_machines
     requirePolicy      = var.control.require_policy
     service = {
@@ -178,6 +182,10 @@ locals {
       key            = try(var.queue.admin_key.key, "admin-key")
       expires        = try(var.queue.admin_key.expires, "")
     }
+    metricsToken = {
+      existingSecret = try(var.queue.metrics_token.secret_name, "")
+      key            = try(var.queue.metrics_token.key, "metrics-token")
+    }
     networkPolicy = merge({
       service = { from = [
         for p in var.queue.service_from : merge(
@@ -274,6 +282,10 @@ locals {
         namespaceSelector = var.n8n_namespace_selector
       }
       metrics = {
+        token = {
+          existingSecret = var.metrics_token_secret_name
+          key            = var.metrics_token_secret_key
+        }
         from = [
           for peer in var.metrics_from : merge(
             peer.pod_selector == null ? {} : { podSelector = { matchLabels = peer.pod_selector } },

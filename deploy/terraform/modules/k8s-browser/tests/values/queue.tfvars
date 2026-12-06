@@ -22,6 +22,7 @@ queue = {
   database_ca     = { config_map_name = "rpa-queue-db-ca" }
   migrate_url     = { secret_name = "rpa-queue-db-owner" }
   admin_key       = { secret_name = "rpa-queue-admin-key", expires = "2027-01-31T00:00:00Z" }
+  metrics_token   = { secret_name = "rpa-queue-metrics" }
   service_from    = [{ pod_selector = { "app.kubernetes.io/component" = "main" } }]
   admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" } }]
   database_to     = [{ cidr = "10.20.1.0/24" }]

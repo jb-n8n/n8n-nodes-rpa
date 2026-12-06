@@ -46,6 +46,7 @@ module "queue" {
   admin_key_secret_arn     = var.admin_key_secret_arn
   admin_key_expires        = var.admin_key_expires
   admin_security_group_ids = var.admin_security_group_ids
+  metrics_token_secret_arn = var.metrics_token_secret_arn
 
   audit_url                      = var.audit_url
   audit_hmac_key_secret_arn      = var.audit_hmac_key_secret_arn

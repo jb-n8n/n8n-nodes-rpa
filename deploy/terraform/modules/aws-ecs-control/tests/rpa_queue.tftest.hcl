@@ -122,10 +122,11 @@ run "rpa_control_with_a_given_database_renders_as_before" {
       put tls_cert.pem "$${RPA_ECS_TLS_CERT:-}"
       put tls_key.pem "$${RPA_ECS_TLS_KEY:-}"
       put admin_key "$${RPA_ECS_ADMIN_KEY:-}"
+      put metrics_token "$${RPA_ECS_METRICS_TOKEN:-}"
       put audit_hmac_key "$${RPA_ECS_AUDIT_HMAC_KEY:-}"
       put audit_authorization "$${RPA_ECS_AUDIT_AUTHORIZATION:-}"
       put audit_ca.pem "$${RPA_ECS_AUDIT_CA:-}"
-      unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY RPA_ECS_AUDIT_HMAC_KEY RPA_ECS_AUDIT_AUTHORIZATION RPA_ECS_AUDIT_CA
+      unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY RPA_ECS_METRICS_TOKEN RPA_ECS_AUDIT_HMAC_KEY RPA_ECS_AUDIT_AUTHORIZATION RPA_ECS_AUDIT_CA
       exec /opt/rpa-control/entrypoint.sh "$@"
     EOT
     error_message = "RPA Control's entry shell is as before, to the byte."
@@ -472,6 +473,38 @@ run "rpa_queue_without_following_has_nothing_of_it" {
       !strcontains(aws_ecs_task_definition.this.container_definitions, "control_key")
     )
     error_message = "Without the input there is no egress rule to RPA Control, no setting, no secret and no line of the entry script for it."
+  }
+}
+
+run "rpa_queue_checks_health_with_its_own_command_and_reads_its_metrics_token_from_a_file" {
+  command = plan
+
+  variables {
+    internal_rpa_queue_module  = "../aws-ecs-queue"
+    name                       = "rpa-queue"
+    image                      = "ghcr.io/example/rpa-queue:0.4.0"
+    public_hosts               = ["rpa-queue.internal.example.com"]
+    load_balancer              = { type = "network", internal = true, allowed_cidrs = [] }
+    n8n_security_group_ids     = ["sg-0111111111111111a", "sg-0222222222222222b"]
+    tls_certificate_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-tls-cert-AbCdEf"
+    tls_key_secret_arn         = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-tls-key-AbCdEf"
+    database_url_secret_arn    = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-db-url-AbCdEf"
+    metrics_token_secret_arn   = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-metrics-AbCdEf"
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].healthCheck.command == ["CMD", "node", "/opt/rpa-queue/healthcheck.mjs"] &&
+      aws_lb_target_group.this.health_check[0].protocol == "TCP"
+    )
+    error_message = "RPA Queue's container check runs its own health command, and its network load balancer checks TCP."
+  }
+  assert {
+    condition = (
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_QUEUE_METRICS_TOKEN_FILE", value = "/tmp/rpa-secrets/metrics_token" }) &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets, { name = "RPA_ECS_METRICS_TOKEN", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-metrics-AbCdEf" })
+    )
+    error_message = "RPA Queue's metrics token is a file from its secret, under RPA Queue's setting."
   }
 }
 

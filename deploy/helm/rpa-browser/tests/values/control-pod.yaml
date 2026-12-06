@@ -1,6 +1,7 @@
 # RPA Control beside the browser service, as two replicas (one leads), with TLS in the pod: the certificate from an existing kubernetes.io/tls Secret,
 # a LoadBalancer Service on 443 for the machines, the admin key on, the migration Job with the owner role's URL, the
-# database's CA from a ConfigMap, a ServiceMonitor scraping the admin listener (Prometheus admitted by the admin policy),
+# database's CA from a ConfigMap, a ServiceMonitor scraping the admin listener with the metrics token of a Secret
+# of its own (Prometheus admitted by the admin policy),
 # audit delivery to a collector on its own port (its key and Authorization value from a Secret, its private CA from a
 # ConfigMap), and the console with single sign-on (Entra ID; the client secret from an existing Secret, egress to the
 # provider).
@@ -42,6 +43,8 @@ control:
   adminKey:
     existingSecret: rpa-control-admin-key
     expires: "2027-01-31T00:00:00Z"
+  metricsToken:
+    existingSecret: rpa-control-metrics
   audit:
     url: https://siem.example.com:8443/rpa-audit
     hmacKeySecret:

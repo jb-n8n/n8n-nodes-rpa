@@ -1,5 +1,6 @@
-# KEDA on session utilisation (the default mode once a Prometheus address is set), the PodMonitor that feeds it, n8n in
-# another namespace, and all of the internet on 80/443 minus the metadata address and the cluster's private ranges.
+# KEDA on session utilisation (the default mode once a Prometheus address is set), the PodMonitor that feeds it (the
+# metrics token from a Secret of its own), n8n in another namespace, and all of the internet on 80/443 minus the
+# metadata address and the cluster's private ranges.
 image:
   repository: ghcr.io/example/rpa-browser
   tag: "1.63.0"
@@ -20,6 +21,8 @@ n8n:
   namespaceSelector:
     kubernetes.io/metadata.name: n8n
 metrics:
+  token:
+    existingSecret: rpa-browser-metrics
   from:
     - namespaceSelector:
         matchLabels:

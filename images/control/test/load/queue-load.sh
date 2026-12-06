@@ -52,7 +52,7 @@ finish() {
     docker logs --tail 40 "$project-control-db-1" >&2 2>&1
   fi
   if [ "${RPA_QLOAD_KEEP:-}" != 1 ] && [ "$started" = 1 ]; then compose down -v --remove-orphans >/dev/null 2>&1; fi
-  rm -f "$env_file" "$work/secrets/database_password" "$work/secrets/admin_key" "$work/secrets/tls_key.pem" "$work/ca/rpa-ca-key.pem"
+  rm -f "$env_file" "$work/secrets/database_password" "$work/secrets/admin_key" "$work/secrets/metrics_token" "$work/secrets/tls_key.pem" "$work/ca/rpa-ca-key.pem"
   exit "$status"
 }
 trap finish EXIT
@@ -68,10 +68,12 @@ unset encryption_key
 secrets="$work/secrets"
 openssl rand -hex 32 | tr -d '\n' >"$secrets/database_password"
 printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$secrets/admin_key"
+printf 'rpa_mt_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$secrets/metrics_token"
 chmod 755 "$work" "$secrets"
-chmod 644 "$secrets/database_password" "$secrets/admin_key"
+chmod 644 "$secrets/database_password" "$secrets/admin_key" "$secrets/metrics_token"
 mask "$(cat "$secrets/database_password")"
 mask "$(cat "$secrets/admin_key")"
+mask "$(head -n 1 "$secrets/metrics_token")"
 ca="$work/ca"
 openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=RPA trial CA" -addext basicConstraints=critical,CA:TRUE -keyout "$ca/rpa-ca-key.pem" -out "$ca/rpa-ca.pem" 2>/dev/null
 openssl req -newkey rsa:2048 -nodes -subj "/CN=$rpa_control_host" -keyout "$secrets/tls_key.pem" -out "$ca/rpa.csr" 2>/dev/null
