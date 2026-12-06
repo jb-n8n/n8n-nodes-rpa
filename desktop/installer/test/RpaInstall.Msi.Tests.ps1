@@ -433,6 +433,30 @@ Describe 'Rpa.wxs' {
     @(Select-Wix "//w:Property[@Id='ARPNOMODIFY']")[0].Value | Should -BeExactly '1'
   }
 
+  # ENROLLMENT_TOKEN_FILE is a path from whoever started the install: an immediate, impersonated action reads it as that
+  # account, never as SYSTEM, and sets the hidden ENROLLMENT_TOKEN before the action data is built from it.
+  It 'reads ENROLLMENT_TOKEN_FILE as the account that started the install, before the action data, on an install or an upgrade only' {
+    $property = @(Select-Wix "//w:Property[@Id='ENROLLMENT_TOKEN_FILE']")
+    $property.Count | Should -Be 1
+    $property[0].Secure | Should -BeExactly 'yes'
+    $property[0].HasAttribute('Hidden') | Should -BeFalse
+    $property[0].HasAttribute('Value') | Should -BeFalse
+    # It does not reach the installer: the token it names does, as ENROLLMENT_TOKEN.
+    $script:Properties | Should -Not -Contain 'ENROLLMENT_TOKEN_FILE'
+    $action = @(Select-Wix "//w:CustomAction[@Id='RpaTokenFile']")
+    $action.Count | Should -Be 1
+    $action[0].BinaryRef | Should -BeExactly 'RpaMsiActions'
+    $action[0].DllEntry | Should -BeExactly 'ReadEnrollmentTokenFile'
+    $action[0].Return | Should -BeExactly 'check'
+    # Immediate and impersonated, the defaults.
+    $action[0].HasAttribute('Execute') | Should -BeFalse
+    $action[0].HasAttribute('Impersonate') | Should -BeFalse
+    $scheduled = @(Select-Wix "//w:Custom[@Action='RpaTokenFile']")
+    $scheduled.Count | Should -Be 1
+    $scheduled[0].Before | Should -BeExactly 'RpaInstallPublicData'
+    $scheduled[0].Condition | Should -BeExactly 'NOT Installed AND ENROLLMENT_TOKEN_FILE'
+  }
+
   It 'is per machine, upgrades on one fixed upgrade code, and carries the real version in its name' {
     $script:Package.Scope | Should -BeExactly 'perMachine'
     $script:Package.UpgradeCode | Should -BeExactly '5A0A1DC9-5EC5-4D19-88D1-2286361522A2'
@@ -460,6 +484,21 @@ Describe 'The MSI''s custom action' {
     $arguments = [regex]::Matches($script:Action, 'Arguments = (.+);') | ForEach-Object { $_.Groups[1].Value }
     @($arguments).Count | Should -Be 1
     $arguments | Should -Not -Match '(?i)data|input|token|password'
+  }
+
+  It 'reads ENROLLMENT_TOKEN_FILE with the limits and texts of -EnrollmentTokenFile, and sets only the hidden ENROLLMENT_TOKEN' {
+    $plan = Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir 'RpaInstall.Plan.ps1')
+    $plan -match '\$file\.Length -gt (\d+)\)' | Should -BeTrue
+    $limit = $Matches[1]
+    $script:Action -match 'const int TokenFileLimit = (\d+);' | Should -BeTrue
+    $Matches[1] | Should -BeExactly $limit
+    foreach ($text in 'There is no such file.', 'The file is longer than an enrollment token: put only the token in it.', 'The file is empty: put the enrollment token RPA Control made in it.', 'The file holds more than one line: put only the enrollment token in it.', 'Put the file in a folder on this machine that only administrators can change, and run this again.') {
+      $plan.Contains($text) | Should -BeTrue -Because $text
+      $script:Action.Contains($text) | Should -BeTrue -Because $text
+    }
+    # The one property any action sets, which MsiHiddenProperties keeps out of every log.
+    (@([regex]::Matches($script:Action, 'session\["([A-Z_]+)"\] = ') | ForEach-Object { $_.Groups[1].Value }) -join ', ') | Should -BeExactly 'ENROLLMENT_TOKEN'
+    $script:Hidden | Should -Contain 'ENROLLMENT_TOKEN'
   }
 
   It 'masks the hidden properties in what the script prints, in the order the installer reads them' {

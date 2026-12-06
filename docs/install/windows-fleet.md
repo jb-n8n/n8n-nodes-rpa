@@ -52,19 +52,37 @@ unknown publisher: started by hand, User Account Control says **Publisher: Unkno
 can get a SmartScreen warning first. Pushed with `msiexec /qn` as SYSTEM (Intune, Configuration Manager) it shows
 nothing, and neither tool needs a signed MSI.
 
+The enrollment token (section 4) goes in a file on the machine, the token and nothing else. Make a new folder for it
+on a local drive that only administrators and SYSTEM can open:
+
 ```
-msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\Windows\Temp\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN=<token>
+mkdir C:\rpa-setup
+icacls C:\rpa-setup /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+```
+
+Write the token to `C:\rpa-setup\enrollment-token.txt`, then run:
+
+```
+msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\Windows\Temp\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN_FILE=C:\rpa-setup\enrollment-token.txt
 ```
 
 `/qn` installs with no window, `/l*v` writes a full log. Exit code **0** is done, **3010** is done with a restart
 pending, anything else failed: the log says why, in the lines that start with `RPA:` (the installer's own output).
+
+The MSI reads the token from the file once, as the account that runs `msiexec`, and keeps it out of every log and
+every command line. It refuses a file another user could change or replace, since the token picks the pool the
+machine enrolls in. The MSI does not delete the file: remove it after the install.
+
+The other way is the token itself, `ENROLLMENT_TOKEN=<token>` in place of `ENROLLMENT_TOKEN_FILE=…`. The MSI's log
+hides it, but the `msiexec` command line shows it while the install runs (section 4). Give one of the two, not both.
 
 The properties:
 
 | Property | Value |
 |---|---|
 | `CONTROL_URL` | RPA Control's `https://` address. Needed for a first install. |
-| `ENROLLMENT_TOKEN` | The enrollment token (`rpa_et_…`, section 4). Needed for a first install. Hidden: no MSI log shows it. |
+| `ENROLLMENT_TOKEN_FILE` | The full path of a file that holds the enrollment token (`rpa_et_…`, section 4) and nothing else: one line, at most 4 KiB, on a local drive in a folder only administrators can change. Needed for a first install, or `ENROLLMENT_TOKEN`. The MSI does not delete the file. An upgrade does not need it. |
+| `ENROLLMENT_TOKEN` | The enrollment token itself, the other way to give it. Hidden: no MSI log shows it, but the command line does (section 4). |
 | `MACHINENAME` | The name the machine enrolls under. Default: the computer's name. |
 | `BOTUSER` | The bot user. Default `rpa-runner`, which the install creates. A domain user, `DOMAIN\name` with the domain's short name, must exist in your directory: the install never creates or changes one ([windows-domain.md](windows-domain.md)). Without `BOTUSER`, an upgrade keeps the user of the install; an upgrade that names another `BOTUSER` moves the install to that user and replaces the tokens. |
 | `BOTPASSWORD` | The password of an existing `BOTUSER`, local or domain; needed for a domain user. Hidden. Leave it out for a user the install creates. When your directory changes a domain user's password, store the new one with `rpa set-password`. |
@@ -81,7 +99,7 @@ a new install or an upgrade with the properties: a repair (`msiexec /f`) changes
 **Hidden** properties: Windows Installer writes `**********` in their place in every log line, the command line it
 logs included, and keeps them out of the registry. The MSI hands them to the installer on its input, never on a
 command line, and the installer says only whether each was given. What it cannot hide is the `msiexec` command line
-itself: section 4. With PowerShell's module logging, script block logging and transcription on (the group policies of
+itself: give the token with `ENROLLMENT_TOKEN_FILE` to keep it off that line (section 4). With PowerShell's module logging, script block logging and transcription on (the group policies of
 Windows PowerShell and of PowerShell 7), the enrollment token, the bot user's password, the proxy's user name and
 password and a PAC file's URL with a key in it are in none of those logs: the project's tests install with them on.
 
@@ -143,11 +161,18 @@ command line to a whole group. So a rollout uses one token for many machines:
    `control approve <name>` approves one.
 4. When the rollout is done, end the token: `control token list` shows its id, `control token revoke <id>` ends it.
 
-The token is on the command line: the management tool shows it in its console to whoever can read the app, may write
-it in its logs on each machine (the Intune Management Extension's logs, Configuration Manager's `AppEnforce.log`), and
-Windows records it with each process start where process auditing logs command lines. The MSI's own log does not show
-it. Treat the token as used once the rollout starts: keep it short-lived, approval on, and end it afterwards. The same
-goes for `PROXYPASSWORD`: where the proxy takes the machine's account, leave `PROXYUSER` and `PROXYPASSWORD` out.
+Give the token in a file with `ENROLLMENT_TOKEN_FILE`. Then it is on no command line: the management tool's console,
+its logs on each machine and Windows' process auditing see only the path. Put the file on each machine before the
+install, and remove it after the install. How the file gets there is up to you: whatever carries it sees the token.
+
+With `ENROLLMENT_TOKEN`, the token is on the command line: the management tool shows it in its console to whoever can
+read the app, may write it in its logs on each machine (the Intune Management Extension's logs, Configuration
+Manager's `AppEnforce.log`), and Windows records it with each process start where process auditing logs command
+lines. The MSI's own log does not show it in either form.
+
+Either way, treat the token as used once the rollout starts: keep it short-lived, approval on, and end it afterwards.
+`PROXYPASSWORD` is always on the command line: where the proxy takes the machine's account, leave `PROXYUSER` and
+`PROXYPASSWORD` out.
 
 ## 5. Enroll at first boot, never image an enrolled machine
 
@@ -161,7 +186,8 @@ task that runs once at startup), so that each machine enrolls with a key of its 
 Push the MSI of the new version with the same command line. Windows Installer replaces the version installed (the MSI
 keeps the same upgrade code across versions), and the installer upgrades RPA in place: the enrollment, the machine
 key, the bot user and the data stay, and the token, `CONTROL_URL`, `MACHINENAME` and the route of section 7 are not
-used (the log says so); `rpa set-route` changes the route. An older MSI than the one installed is refused.
+used (the log says so); `rpa set-route` changes the route. The token file you removed after the install is not
+needed: an upgrade goes on without it. An older MSI than the one installed is refused.
 
 When an upgrade fails, `msiexec` ends with 1603 and Windows Installer puts the earlier version back, registered as
 before. The installer puts back what it changed: the enrollment, the machine key, the bot user, the data, the service

@@ -7,9 +7,14 @@
 #   1. A first install with a made-up token, which RPA Control refuses at the installer's last step: msiexec ends with
 #      1603, nothing is registered, and nothing the run made is left (the programs, the package, the data directory,
 #      the service, the tasks, the machine key the refused enrollment made); the existing bot user stays.
-#   2. The same command with a good token: 0 (or 3010), the machine enrolled, active and online, unattended, no inbound
-#      firewall rule, nothing listening but on the loopback; connection.json holds the proxy, its protected credential
-#      and the pinned CA, and the proxy carried the connections.
+#   1t. ENROLLMENT_TOKEN_FILE that cannot be used: given with ENROLLMENT_TOKEN, a file that is not there, an empty one,
+#      one over 4096 bytes, one with two lines, and one in a folder every user may change. Each ends with 1603 before
+#      the installer runs, its MSI log names the property and why, and nothing is changed.
+#   2. The same command with a good token, given in a file (ENROLLMENT_TOKEN_FILE), as windows-fleet.md leads with: 0
+#      (or 3010), the MSI read the token from the file and left the file, the machine enrolled, active and online,
+#      unattended, no inbound firewall rule, nothing listening but on the loopback; connection.json holds the proxy, its
+#      protected credential and the pinned CA, and the proxy carried the connections. The file is then removed, as the
+#      page says, and 2b and 3 give the same ENROLLMENT_TOKEN_FILE: an upgrade needs no token and no file.
 #   2a. A repair (msiexec /fa) with another BOTUSER, SIGNINMODE=autosignin and WITHBROWSER=1: the installer does not
 #      run, and the bot user, the sign-in mode and the install stay as they were.
 #   2b. A failed upgrade: the newer build (-NextMsi) with SIGNINMODE=bogus, which the installer refuses. msiexec ends
@@ -37,7 +42,8 @@
 #   5. Neither the enrollment token, the bot user's password nor the proxy's password is in any MSI log, install.log,
 #      the supervisor's log, the registry Windows Installer keeps for the product, or the command line of any process
 #      started during the test other than msiexec.exe itself, which the administrator gave them to (process creation
-#      auditing with command lines is turned on for this); no MSI log holds the proxy's address or user name.
+#      auditing with command lines is turned on for this); no MSI log holds the proxy's address or user name. The
+#      token case 2 gave in a file is on no command line at all, msiexec.exe's included.
 #   6. With PowerShell's module logging (every module), script block logging and transcription on from the start, by
 #      the policy keys of Windows PowerShell and of PowerShell 7 (CiPowerShellLogging.ps1), none of the values above,
 #      nor the PAC file's key, is in the event logs Microsoft-Windows-PowerShell/Operational, PowerShellCore/Operational
@@ -173,6 +179,10 @@ try {
   $logPac = Join-Path $Out 'msi-1p-pac-refused.log'
   $logOpenCa = Join-Path $Out 'msi-1c-ca-refused.log'
   $log2 = Join-Path $Out 'msi-2-install.log'
+  # The token file of case 2, removed after that install; 2b and 3 name it again. The logs of case 1t.
+  $tokenFile = Join-Path $Work 'enrollment-token.txt'
+  $fileToken = $null
+  $tokenFileLogs = [Collections.Generic.List[string]]::new()
   $logRepair = Join-Path $Out 'msi-2a-repair.log'
   $logFailed = Join-Path $Out 'msi-2b-failed-upgrade.log'
   $log3 = Join-Path $Out 'msi-3-upgrade.log'
@@ -248,15 +258,79 @@ try {
     } catch { Complete-Case '1c' $title $_ }
   }
 
+  # ---- 1t. ENROLLMENT_TOKEN_FILE that cannot be used, or given with ENROLLMENT_TOKEN: the action that reads the file
+  # stops the install before the installer runs, and its MSI log names the property and the path, never what the file
+  # holds (made-up values that start like $madeUp, so case 5 and the check here find any copy).
+  $title = 'an ENROLLMENT_TOKEN_FILE that cannot be used, or one given with ENROLLMENT_TOKEN, stops the install'
+  if (Start-Case '1t' $title) {
+    try {
+      $files = Join-Path $Work 'token-files'
+      New-Item -ItemType Directory -Force $files | Out-Null
+      $madeUpFile = Join-Path $files 'made-up.txt'
+      [IO.File]::WriteAllText($madeUpFile, $madeUp)
+      $emptyFile = Join-Path $files 'empty.txt'
+      [IO.File]::WriteAllText($emptyFile, " `r`n")
+      $longFile = Join-Path $files 'long.txt'
+      [IO.File]::WriteAllText($longFile, $madeUp + ('A' * 4096))
+      $twoLines = Join-Path $files 'two-lines.txt'
+      [IO.File]::WriteAllText($twoLines, "$madeUp`r`n$madeUp")
+      $missing = Join-Path $files 'not-there.txt'
+      # A folder every user may change (case 1c makes it too).
+      $open = 'C:\rpa-ci-open'
+      New-Item -ItemType Directory -Force $open | Out-Null
+      & (Join-Path $env:SystemRoot 'System32\icacls.exe') $open /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+      Assert ($LASTEXITCODE -eq 0) "every user may change $open"
+      $openFile = Join-Path $open 'enrollment-token.txt'
+      [IO.File]::WriteAllText($openFile, $madeUp)
+      $cannot = 'RPA: The enrollment token could not be read from ENROLLMENT_TOKEN_FILE {0}: {1}'
+      $refusals = @(
+        @{ Id = 'both'; Line = "ENROLLMENT_TOKEN=$madeUp ENROLLMENT_TOKEN_FILE=`"$madeUpFile`""; Said = @('RPA: Give the enrollment token one way: ENROLLMENT_TOKEN_FILE or ENROLLMENT_TOKEN, not both.') }
+        @{ Id = 'missing'; Line = "ENROLLMENT_TOKEN_FILE=`"$missing`""; Said = @(($cannot -f $missing, 'There is no such file.')) }
+        @{ Id = 'empty'; Line = "ENROLLMENT_TOKEN_FILE=`"$emptyFile`""; Said = @(($cannot -f $emptyFile, 'The file is empty: put the enrollment token RPA Control made in it.')) }
+        @{ Id = 'long'; Line = "ENROLLMENT_TOKEN_FILE=`"$longFile`""; Said = @(($cannot -f $longFile, 'The file is longer than an enrollment token: put only the token in it.')) }
+        @{ Id = 'two-lines'; Line = "ENROLLMENT_TOKEN_FILE=`"$twoLines`""; Said = @(($cannot -f $twoLines, 'The file holds more than one line: put only the enrollment token in it.')) }
+        @{ Id = 'open'; Line = "ENROLLMENT_TOKEN_FILE=`"$openFile`""; Said = @(($cannot -f $openFile, ''), 'Users can change or replace ', 'Put the file in a folder on this machine that only administrators can change, and run this again.') }
+      )
+      foreach ($refusal in $refusals) {
+        $log = Join-Path $Out "msi-1t-$($refusal.Id).log"
+        $tokenFileLogs.Add($log)
+        $code = Invoke-Msiexec "/i `"$Msi`" $common $($refusal.Line)" $log
+        $said = [IO.File]::ReadAllText($log)
+        Assert ($code -eq 1603) "$($refusal.Id): the install stops with 1603 (it was $code)"
+        foreach ($text in $refusal.Said) { Assert ($said.Contains($text)) "$($refusal.Id): the MSI log says: $text" }
+        Assert ($said.Contains('RPA: Nothing was changed.') -and $said -notmatch 'RPA: running ') "$($refusal.Id): the MSI log says nothing was changed, and the installer did not run"
+        Assert ((Get-RpaProducts).Count -eq 0) "$($refusal.Id): nothing is registered in Programs and Features"
+        foreach ($path in $install, $packageDir, $data) { Assert (-not (Test-Path -LiteralPath $path)) "$($refusal.Id): $path is not left" }
+        Assert (-not (Test-Holds $log ($secrets + $madeUp + $hiddenRoute))) "$($refusal.Id): the MSI log holds neither what the file holds, the passwords nor the proxy's address and user name"
+      }
+      foreach ($file in $madeUpFile, $emptyFile, $longFile, $twoLines, $openFile) { Assert (Test-Path -LiteralPath $file) "the MSI did not delete $file" }
+      Complete-Case '1t' $title $null
+    } catch { Complete-Case '1t' $title $_ }
+    # What this case made goes: the next cases expect none of it.
+    foreach ($file in 'made-up.txt', 'empty.txt', 'long.txt', 'two-lines.txt') { Remove-Item -LiteralPath (Join-Path $Work "token-files\$file") -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath (Join-Path $Work 'token-files') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath 'C:\rpa-ci-open\enrollment-token.txt' -Force -ErrorAction SilentlyContinue
+  }
+
   # ---- 2. The same command with a good token.
   $title = 'the same command with a good token installs and enrolls'
   if (Start-Case '2' $title) {
     try {
       $token = New-CiToken $control $Pool
       $secrets += $token
-      Add-CiPlantedValue $logging 'the enrollment token (ENROLLMENT_TOKEN)' $token
-      $code = Invoke-Msiexec "/i `"$Msi`" $common ENROLLMENT_TOKEN=$token" $log2
-      Assert ($code -eq 0 -or $code -eq 3010) "the same command with a good token installs (exit code $code)"
+      $fileToken = $token
+      Add-CiPlantedValue $logging 'the enrollment token (ENROLLMENT_TOKEN_FILE)' $token
+      # The token in a file, its one line with a line break after it, in a folder only administrators can change. Written
+      # by a method call, not a command that PowerShell's logging records.
+      [IO.File]::WriteAllText($tokenFile, $token + "`r`n")
+      $code = Invoke-Msiexec "/i `"$Msi`" $common ENROLLMENT_TOKEN_FILE=`"$tokenFile`"" $log2
+      $fileKept = Test-Path -LiteralPath $tokenFile
+      # As windows-fleet.md says: remove the file after the install. 2b and 3 give the same line without it.
+      Remove-Item -LiteralPath $tokenFile -ErrorAction SilentlyContinue
+      Assert ($code -eq 0 -or $code -eq 3010) "the same command with a good token in ENROLLMENT_TOKEN_FILE installs (exit code $code)"
+      $said = [IO.File]::ReadAllText($log2)
+      Assert ($said.Contains("RPA: Read the enrollment token from ENROLLMENT_TOKEN_FILE $tokenFile.") -and $said -match 'RPA: From the MSI: [^\r\n]*, ENROLLMENT_TOKEN given,') 'the MSI read the token from the file and handed it to the installer as ENROLLMENT_TOKEN'
+      Assert $fileKept 'the MSI did not delete the token file'
       $products = Get-RpaProducts
       Assert ($products.Count -eq 1) "one product is registered: $(@($products | ForEach-Object { '{0} {1}' -f $_.DisplayName, $_.DisplayVersion }) -join ', ')"
       $first = $products[0]
@@ -308,7 +382,7 @@ try {
   $title = 'a failed upgrade keeps the earlier install'
   if (Start-Case '2b' $title '2') {
     try {
-      $code = Invoke-Msiexec "/i `"$NextMsi`" $common ENROLLMENT_TOKEN=$token SIGNINMODE=bogus" $logFailed
+      $code = Invoke-Msiexec "/i `"$NextMsi`" $common ENROLLMENT_TOKEN_FILE=`"$tokenFile`" SIGNINMODE=bogus" $logFailed
       Assert ($code -eq 1603) "an upgrade the installer refuses fails with 1603 (it was $code)"
       Assert ([IO.File]::ReadAllText($logFailed) -match 'RPA: SIGNINMODE=bogus is not a sign-in mode') 'the MSI log says why'
       $products = Get-RpaProducts
@@ -328,8 +402,9 @@ try {
   $title = 'a newer build upgrades and keeps the enrollment'
   if (Start-Case '3' $title '2') {
     try {
-      $code = Invoke-Msiexec "/i `"$NextMsi`" $common ENROLLMENT_TOKEN=$token" $log3
+      $code = Invoke-Msiexec "/i `"$NextMsi`" $common ENROLLMENT_TOKEN_FILE=`"$tokenFile`"" $log3
       Assert ($code -eq 0 -or $code -eq 3010) "the newer MSI upgrades (exit code $code)"
+      Assert ([IO.File]::ReadAllText($log3).Contains("RPA: ENROLLMENT_TOKEN_FILE $tokenFile is not there. This is an upgrade, which keeps the enrollment and needs no token.")) 'the upgrade needs no token file, and its log says so'
       $products = Get-RpaProducts
       Assert ($products.Count -eq 1 -and $products[0].PSChildName -ne $first.PSChildName -and [version]$products[0].DisplayVersion -gt [version]$first.DisplayVersion) "one product is registered, the newer one ($($products[0].DisplayVersion) after $($first.DisplayVersion))"
       Assert ([IO.File]::ReadAllText($log3) -match 'RPA: This machine is enrolled with RPA Control already, and the upgrade keeps that') 'the upgrade says it keeps the enrollment and does not use the token'
@@ -480,7 +555,7 @@ try {
   $title = 'no secret in a log, the registry or a command line'
   if (Start-Case '5' $title) {
     try {
-      foreach ($file in $log1, $logPac, $logOpenCa, $log2, $logRepair, $logFailed, $log3, $log4, $log4a, $log4aRemove, $log4b, $log4c, $log4cRemove) {
+      foreach ($file in @($log1, $logPac, $logOpenCa) + @($tokenFileLogs) + @($log2, $logRepair, $logFailed, $log3, $log4, $log4a, $log4aRemove, $log4b, $log4c, $log4cRemove)) {
         Assert (-not (Test-Holds $file ($secrets + $madeUp + $hiddenRoute + $pacKey))) "$(Split-Path -Leaf $file) holds neither the token, the passwords, the PAC file's key nor the proxy's address and user name"
       }
       foreach ($file in (Join-Path $Out 'install.log'), (Join-Path $Out 'supervisor.log')) {
@@ -494,6 +569,13 @@ try {
       $leaked = @($created | Where-Object { (Split-Path -Leaf $_.Program) -ne 'msiexec.exe' } | Where-Object { $line = $_.CommandLine; @(($secrets + $madeUp + $pacKey) | Where-Object { $line.Contains($_) }).Count -gt 0 })
       foreach ($process in $leaked) { Write-Host "::error::a command line holds a secret: $($process.Program)" }
       Assert ($leaked.Count -eq 0) 'no process but msiexec.exe had the token or the password on its command line'
+      # The token case 2 gave in ENROLLMENT_TOKEN_FILE: on no command line at all, msiexec.exe's included.
+      if ($fileToken) {
+        Assert (@($created | Where-Object { $_.CommandLine.Contains('ENROLLMENT_TOKEN_FILE=') -and (Split-Path -Leaf $_.Program) -eq 'msiexec.exe' }).Count -ge 1) 'the audit recorded msiexec.exe with ENROLLMENT_TOKEN_FILE on its command line'
+        $withToken = @($created | Where-Object { $_.CommandLine.Contains($fileToken) })
+        foreach ($process in $withToken) { Write-Host "::error::a command line holds the token given in a file: $($process.Program)" }
+        Assert ($withToken.Count -eq 0) 'no command line, msiexec.exe''s included, holds the token given in ENROLLMENT_TOKEN_FILE'
+      }
       Complete-Case '5' $title $null
     } catch { Complete-Case '5' $title $_ }
   }

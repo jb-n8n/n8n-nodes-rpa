@@ -18,7 +18,9 @@
 
   Properties, all public and secure (they reach the install when a management tool runs msiexec as SYSTEM):
     CONTROL_URL       RPA Control's https address (a first install)
-    ENROLLMENT_TOKEN  the enrollment token (a first install); hidden
+    ENROLLMENT_TOKEN_FILE  the full path of a file on a local drive that holds the enrollment token and nothing else
+                      (a first install; the action RpaTokenFile reads it, below)
+    ENROLLMENT_TOKEN  the enrollment token, the other way to give it (not both); hidden
     MACHINENAME       the name the machine enrolls under (default: the computer's name)
     BOTUSER           the bot user (default rpa-runner; an upgrade keeps the user of the install)
     BOTPASSWORD       the password of an existing BOTUSER; hidden
@@ -33,6 +35,13 @@
   Hidden: in MsiHiddenProperties, so no MSI log shows their values, also not the command line it logs. They reach the
   custom action only in its CustomActionData (the property RpaInstall, hidden too, set by an action whose target is
   hidden), and the custom action writes them to the installer's input: no registry value, no file, no command line.
+
+  ENROLLMENT_TOKEN_FILE keeps the token off the msiexec command line too. The action RpaTokenFile (ReadEnrollmentTokenFile
+  in actions\RpaMsiActions.cs) reads that file once, before the actions that build the deferred action's data. It is
+  immediate, so it runs as the account that started the install and reads only a file that account can read. It takes
+  the file as Install-Rpa.ps1 -EnrollmentTokenFile does (at most 4096 bytes, one line, in a folder only administrators
+  can change) and sets the hidden ENROLLMENT_TOKEN to the token, which goes on from there as above. It stops the install
+  (1603) when ENROLLMENT_TOKEN is given too or the file cannot be used, and does not delete the file.
 
   The version: Version is the numeric MSI version (Build-Msi.ps1: 0.3.0-beta.N is 0.2.900N, 0.3.0 is 0.3.0); the
   product name carries the release version. The upgrade code never changes.
@@ -53,6 +62,8 @@
     <Property Id="SIGNINMODE" Secure="yes" />
     <Property Id="WITHBROWSER" Secure="yes" />
     <Property Id="CONTROL_CA" Secure="yes" />
+    <!-- A path, not a secret: the action RpaTokenFile reads the token from that file into ENROLLMENT_TOKEN. -->
+    <Property Id="ENROLLMENT_TOKEN_FILE" Secure="yes" />
     <Property Id="ENROLLMENT_TOKEN" Secure="yes" Hidden="yes" />
     <Property Id="PROXY" Secure="yes" Hidden="yes" />
     <Property Id="PROXYUSER" Secure="yes" Hidden="yes" />
@@ -83,6 +94,8 @@
     </Feature>
 
     <Binary Id="RpaMsiActions" SourceFile="$(var.RpaActionsDll)" />
+    <!-- No Execute and no Impersonate: immediate and impersonated, so it runs as the account that started the install. -->
+    <CustomAction Id="RpaTokenFile" BinaryRef="RpaMsiActions" DllEntry="ReadEnrollmentTokenFile" Return="check" />
     <!-- The order is the one Read-RpaMsiInput (RpaInstall.Plan.ps1) reads; the custom action takes PACKAGE off. In two
          actions, as one value is limited to 255 characters: the public properties first (RpaInstallPublic, private,
          no secret in it), then the action's data, which adds the hidden ones. -->
@@ -98,6 +111,7 @@
       <!-- NOT Installed: a first install, and a major upgrade (each build has a product code of its own). Never a repair,
            a modify or a patch of the installed product, which a standard user can start on some Windows builds: its
            properties would reach the installer as SYSTEM. Settings change only through a new install or an upgrade. -->
+      <Custom Action="RpaTokenFile" Before="RpaInstallPublicData" Condition="NOT Installed AND ENROLLMENT_TOKEN_FILE" />
       <Custom Action="RpaInstallPublicData" Before="RpaInstallData" Condition="NOT Installed" />
       <Custom Action="RpaInstallData" Before="RpaInstall" Condition="NOT Installed" />
       <Custom Action="RpaInstall" Before="InstallFinalize" Condition="NOT Installed" />
