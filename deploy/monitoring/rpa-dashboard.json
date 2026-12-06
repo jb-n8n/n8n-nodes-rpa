@@ -211,7 +211,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "max by (namespace, job, status) (rpa_control_machines{namespace=~\"$namespace\"})",
+          "expr": "sum by (namespace, job, status) (max by (namespace, job, pool, status) (rpa_control_machines{namespace=~\"$namespace\"}))",
           "legendFormat": "{{status}} {{namespace}} {{job}}"
         }
       ]
@@ -228,8 +228,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "sum by (namespace, job) (rpa_control_runs_waiting{namespace=~\"$namespace\"})",
-          "legendFormat": "{{namespace}} {{job}}"
+          "expr": "sum by (namespace, job, pool) (rpa_control_runs_waiting{namespace=~\"$namespace\"})",
+          "legendFormat": "{{pool}} {{namespace}} {{job}}"
         }
       ]
     },

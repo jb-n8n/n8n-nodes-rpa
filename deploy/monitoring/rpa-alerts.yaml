@@ -85,16 +85,16 @@ groups:
             https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontroldatabasedown
       - alert: RPAControlRunsWaiting
         expr: |
-          sum by (namespace, job) (rpa_control_runs_waiting) > 0
+          sum by (namespace, job, pool) (rpa_control_runs_waiting) > 0
         for: 10m
         labels:
           severity: ticket
         annotations:
           summary: "Runs have waited for a free machine for 10 minutes"
           description: >-
-            For 10 minutes runs waited in RPA Control for a machine of their pool. A pool has too few machines for
-            its work, or its machines are offline or busy with long runs. First find the pool that is short: the
-            Pools table on the console's Machines page, or control pools. See
+            For 10 minutes runs waited in RPA Control for a machine of the pool in this alert's pool label. The pool
+            has too few machines for its work, or its machines are offline or busy with long runs. First look at that
+            pool in the Pools table on the console's Machines page, or in control pools. See
             https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolrunswaiting
       - alert: RPAControlAuditLag
         expr: |
