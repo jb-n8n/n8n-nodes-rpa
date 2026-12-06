@@ -21,10 +21,10 @@ $pw = Read-Host 'Password of CORP\rpa-bot' -AsSecureString
 - **Windows Server, through RPA Control** (the way above): `-Unattended`. The RPA Supervisor signs `CORP\rpa-bot` in for
   each run, with the password stored for it. The machine dials out, so it takes no `-AllowFrom`. The token and the
   address: [Windows guide](windows.md#through-rpa-control).
-- **Windows Server, directly** (one machine on n8n's network): leave out `-ControlUrl` and the token, and add
-  `-AllowFrom <n8n's IP address>`.
-- **Windows 10 and 11** (directly only, with no RPA Control): `-AutoSignIn` instead of `-Unattended`. Windows signs `CORP\rpa-bot` in at every start and
-  keeps the desktop unlocked. A logon message your domain's policy shows before sign-in stops automatic sign-in.
+- **Directly** (one machine on n8n's network, any supported Windows): leave out `-ControlUrl` and the token, add
+  `-AllowFrom <n8n's IP address>`, and use `-AutoSignIn` instead of `-Unattended`. Unattended needs RPA Control, so a
+  direct install is for a signed-in bot user. Windows signs `CORP\rpa-bot` in at every start and keeps the desktop
+  unlocked. A logon message your domain's policy shows before sign-in stops automatic sign-in.
 
 The installer checks the password once with Windows before it stores it, and refuses a user that does not exist or is
 an administrator. It never creates, changes or removes a domain user, and never sets its password.

@@ -295,7 +295,8 @@ work queue fits better: [Many items and long work](long-work.md).
 ## One machine on n8n's network: the direct connection
 
 Here n8n connects to one Windows machine on TCP port 8765, with a **Connection Line**: one line of text with all n8n
-needs to reach the machine, its address, a token and its certificate's fingerprint. Choose it for:
+needs to reach the machine, its address, a token and its certificate's fingerprint. The bot user stays signed in on
+that machine (automatic sign-in), because running with nobody signed in needs RPA Control. Choose it for:
 
 - a first look on one machine: it takes about a third of the commands of RPA Control;
 - Windows 10 or 11, which RPA Control does not take;
@@ -315,17 +316,16 @@ and a runner does one run at a time. For more machines, use RPA Control.
 
    ```powershell
    Set-ExecutionPolicy -Scope Process Bypass -Force
-   .\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
+   .\Get-Rpa.ps1 -AllowFrom <n8n's IP address> -AutoSignIn
    ```
 
-   `-AllowFrom` takes an IP address, or a range such as `10.0.0.0/24`, not a host name. On Windows 10 or 11, add
-   `-AutoSignIn` ([Signing in](../install/windows.md#4-signing-in)). On Windows Server the install is unattended, and
-   ends with `RPA is installed.`, what is installed, `Next:`, and the question
-   `Show the Connection Line now, to paste into the setup command? (y/N)`. Type `y`: it prints the Connection Line,
-   which starts `rpa-runner://`, and a line that says which address it holds. Keep the window open. If you answered
-   no, or n8n reaches the machine by another name or address (a NAT, a tunnel), print it in the same PowerShell:
-   `& "C:\Program Files\RPA Runner\rpa.cmd" connection -ShowTokens`, with `-Address <that name or address>` if needed
-   ([Connect n8n](../install/windows.md#6-connect-n8n) says which address it takes).
+   `-AllowFrom` takes an IP address, or a range such as `10.0.0.0/24`, not a host name. `-AutoSignIn` has Windows sign
+   the bot user in at every start ([Signing in](../install/windows.md#4-signing-in)). The install ends with
+   `RPA is installed.`, what is installed and `Next:`: restart the machine. About a minute after the bot user's desktop
+   shows, print the Connection Line, which starts `rpa-runner://`, in an administrator PowerShell:
+   `& "C:\Program Files\RPA Runner\rpa.cmd" connection -ShowTokens`. A line below it says which address it holds. If
+   n8n reaches the machine by another name or address (a NAT, a tunnel), add `-Address <that name or address>`
+   ([Connect n8n](../install/windows.md#6-connect-n8n) says which address it takes). Keep the window open.
 3. **The setup command, with the line.** In the repository folder:
 
    ```bash
@@ -359,9 +359,10 @@ the machine. Credentials made by hand, and the other options: [The setup command
 
 ## Moving from the direct connection to RPA Control
 
-A machine installed directly with `-Unattended` (the default on Windows Server) can dial out instead: on it,
-`& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl https://rpa.example.com` asks for an enrollment token and
-removes the inbound firewall rules ([the rpa command](../install/windows.md#5-the-rpa-command)). Then
+A machine installed directly does not switch to dial out in place. On Windows Server, remove RPA with
+`Uninstall-Rpa.ps1` and install it again with `-ControlUrl` and an enrollment token, as in
+[step 3](#3-install-the-windows-machine-and-record-the-bot). It then runs unattended, with nobody signed in. A
+machine that dials out has no browser, so browser work it did runs in the browser service. Then
 `npx n8n-nodes-rpa machines migrate` switches the workflows that reach it directly to RPA Control, by the machine's
 name: [Moving from a direct runner](../reference/operations.md#moving-from-a-direct-runner).
 

@@ -6,8 +6,9 @@ using System.Text.Json.Serialization;
 namespace Rpa.Supervisor.Core;
 
 /// <summary>
-/// Owns the bot user's session. A connection that needs it calls EnsureAsync: the first signs the user in, later ones
-/// reuse the session while it is Active. The supervisor takes a session as its own in two cases only: on a sign-in,
+/// Owns the bot user's session. It is signed in for two causes only: a run that RPA Control opened (DataChannels calls
+/// EnsureAsync after the open went through), and the installer's first sign-in (FirstSignIn). The first EnsureAsync
+/// signs the user in, later ones reuse the session while it is Active. The supervisor takes a session as its own in two cases only: on a sign-in,
 /// the session its Remote Desktop connection reports; after a failed attempt, a half-made session that is inferred to
 /// be the attempt's (see SignOutLeftoverAsync). It does not sign out or take over any other session of the user (a
 /// person signed in as the bot user); EnsureAsync refuses with UserSignedIn instead. Its own session is signed out
@@ -57,7 +58,7 @@ public sealed class SessionManager : Control.IRunSession
         _state = Load();
     }
 
-    /// <summary>The clock for the idle time and the waits; the proxy uses it too.</summary>
+    /// <summary>The clock for the idle time and the waits.</summary>
     internal TimeProvider Time { get; }
 
     /// <summary>The last sign-in or sign-out failure ("Reason: message"), cleared by a successful sign-in. Also in the
@@ -75,10 +76,6 @@ public sealed class SessionManager : Control.IRunSession
             Write(_state);
         }
     }
-
-    /// <summary>Whether the session's Remote Desktop connection is open; read without the lock, so it can be stale.
-    /// A connection that waits for its target uses it to notice that the session went away.</summary>
-    internal bool HasOpenConnection => Volatile.Read(ref _connection) is { Closed.IsCompleted: false };
 
     /// <summary>Returns when a session the supervisor created exists and is Active, or throws SessionException.</summary>
     public async Task EnsureAsync(CancellationToken ct)
@@ -99,7 +96,7 @@ public sealed class SessionManager : Control.IRunSession
         }
     }
 
-    /// <summary>One per proxied connection. While any is held the session is kept; when the last is released the idle
+    /// <summary>One per run (a data channel). While any is held the session is kept; when the last is released the idle
     /// clock starts.</summary>
     public IDisposable Hold()
     {
@@ -369,21 +366,6 @@ public sealed class SessionManager : Control.IRunSession
     }
 
     private bool IsOurs(SessionInfo session) => session.Id == _state.SessionId && session.LogonTime == _state.LogonTime;
-
-    /// <summary>Records that a connection's target (the runner or the browser host in the session) did not listen in
-    /// time, as the last failure, like a sign-in failure: in LastFailure, the state file and the log.</summary>
-    internal async Task RecordTargetFailureAsync(string message)
-    {
-        await _lock.WaitAsync();
-        try
-        {
-            Record(null, message);
-        }
-        finally
-        {
-            _lock.Release();
-        }
-    }
 
     // Records a sign-in failure and returns a fresh exception to throw.
     private SessionException Fail(SessionException e)

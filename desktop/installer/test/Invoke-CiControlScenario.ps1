@@ -1,5 +1,6 @@
 # The protocol scenario through RPA Control, on the desktop workflow's Windows runner (PowerShell 7), against an install
-# with -Unattended whose service RPA Supervisor runs. It proves the whole route on a real Windows machine:
+# made with -ControlUrl, unattended, whose service RPA Supervisor runs. It proves the whole route on a real Windows
+# machine:
 #
 #   1. RPA Control from this checkout (images/control, Node 22) on the PostgreSQL the hosted image carries (its service
 #      is started; the image cannot run Linux containers), with the owner and runtime roles the service documents, the
@@ -7,17 +8,17 @@
 #   2. A TLS front (deploy/test/tls-front.mjs) on https://127.0.0.1:8443 with a certificate of a test CA made here, and
 #      that CA in the machine's trusted roots: the RPA Supervisor checks RPA Control's certificate against the Windows
 #      trust store, and so does the scenario's client. RPA Control's public host is 127.0.0.1:8443, the name in the
-#      certificate and the URL given to rpa enroll.
-#   3. Two enrollment tokens and a client key made through the admin API (shown once, masked in the log, kept in
-#      memory; the token for the install also in a file under -Work, removed after the install).
-#   4. rpa enroll with a token on standard input, on the install with -Unattended that the job made: the supervisor
-#      restarts, listens on 127.0.0.1 only, dials out and is welcomed, and rpa connection prints no Connection Line.
-#   5. That install uninstalled with its data, and a first install made through RPA Control: Install-Rpa.ps1 -ControlUrl
-#      -EnrollmentTokenFile -Name for a new bot user (-OutboundUser), as the guide shows it. First with a made-up token,
-#      which RPA Control refuses at the last step: the undo removes the user and the data directory the run made, and
-#      the same command with the good token then installs. It makes no firewall rule,
-#      records outbound and 127.0.0.1, nothing listens on the runner's ports but on the loopback, the machine comes
-#      online, and neither what the install says, install.log nor the supervisor's log holds the token.
+#      certificate and the URL given to the install.
+#   3. An enrollment token and a client key made through the admin API (shown once, masked in the log, kept in memory;
+#      the token also in a file under -Work, removed after the install).
+#   5. A first install made through RPA Control: Install-Rpa.ps1 -ControlUrl -EnrollmentTokenFile -Name for a new bot
+#      user (-OutboundUser), as the guide shows it. First with a made-up token, which RPA Control refuses at the last
+#      step: the undo removes the user and the data directory the run made, and the same command with the good token
+#      then installs. It makes no firewall rule and records an unattended install that dials out; the installer's
+#      first sign-in goes through the RPA Supervisor's local signal (RpaSupervisor.exe sign-in) and the service signs
+#      the bot user in for it; nothing listens on the runner's or the browser's port (or 10000 above them) but on the
+#      loopback, and the RPA Supervisor listens on nothing; the machine comes online, rpa connection prints no
+#      Connection Line, and neither what the install says, install.log nor the supervisor's log holds the token.
 #      Both runs reach RPA Control through a forward proxy that asks for a user name and password
 #      (forward-proxy.mjs on 127.0.0.1:18128, tunnels to 127.0.0.1:8443 only), with -Proxy, -ProxyCredentialFile and
 #      the test CA pinned with -ControlCa. Before them, an install without the proxy's credentials and one with another
@@ -54,7 +55,6 @@ param(
   [Parameter(Mandatory)][string]$Out,
   [Parameter(Mandatory)][string]$Work,
   [string]$Workspace = $env:GITHUB_WORKSPACE,
-  [string]$MachineName = 'ci-machine',
   [Parameter(Mandatory)][string]$Package,
   [string]$OutboundUser = 'rpa-ci-outbound',
   [string]$OutboundName = 'ci-outbound',
@@ -68,13 +68,17 @@ $ErrorActionPreference = 'Stop'
 if ($Logging) { Add-CiHarnessProcess $Logging $PID }
 function Add-Planted([string]$Label, [string]$Value) { if ($Logging) { Add-CiPlantedValue $Logging $Label $Value } }
 function Wait-Online([string]$name) { $null = Wait-CiMachineOnline $control $name }
-# Nothing listens on the runner's public or inner port but on the loopback, and the RPA Supervisor listens on
-# 127.0.0.1 at the public one.
-function Assert-LoopbackOnly([string]$when) {
-  $listening = @(Get-NetTCPConnection -State Listen -LocalPort 8765, 18765 -ErrorAction SilentlyContinue)
-  $listening | ForEach-Object { Write-Host "  listening: $($_.LocalAddress):$($_.LocalPort)" }
-  Assert (@($listening | Where-Object { '127.0.0.1', '::1' -notcontains $_.LocalAddress }).Count -eq 0) "nothing listens on port 8765 or 18765 but on the loopback ($when)"
-  Assert (@($listening | Where-Object { $_.LocalAddress -eq '127.0.0.1' -and $_.LocalPort -eq 8765 }).Count -ge 1) "the RPA Supervisor listens on 127.0.0.1:8765 ($when)"
+# Nothing listens on the runner's or the browser's port, or 10000 above them, but on the loopback, and the RPA
+# Supervisor listens on nothing at all: no TCP listener and no UDP endpoint of its process.
+function Assert-NothingListens([string]$when) {
+  $listening = @(Get-NetTCPConnection -State Listen -LocalPort 8765, 18765, 3000, 13000 -ErrorAction SilentlyContinue)
+  $listening | ForEach-Object { Write-Host "  listening: $($_.LocalAddress):$($_.LocalPort) (process $($_.OwningProcess))" }
+  Assert (@($listening | Where-Object { '127.0.0.1', '::1' -notcontains $_.LocalAddress }).Count -eq 0) "nothing listens on port 8765, 18765, 3000 or 13000 but on the loopback ($when)"
+  $supervisor = [int](Get-CimInstance Win32_Service -Filter "Name = 'RPA Supervisor'").ProcessId
+  Assert ($supervisor -gt 0) "the RPA Supervisor runs ($when)"
+  $own = @(Get-NetTCPConnection -State Listen -OwningProcess $supervisor -ErrorAction SilentlyContinue) + @(Get-NetUDPEndpoint -OwningProcess $supervisor -ErrorAction SilentlyContinue)
+  $own | ForEach-Object { Write-Host "  the RPA Supervisor's: $($_.LocalAddress):$($_.LocalPort)" }
+  Assert ($own.Count -eq 0) "the RPA Supervisor listens on nothing ($when)"
 }
 $winPs = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
@@ -93,15 +97,10 @@ try {
 
   # ---- 3. A token and a client key through the admin API
   $made = Invoke-CiAdmin $control '/v1/admin/tokens' -Method Post -Body @{ pool = $Pool; uses = 1; hours = 1 }
-  $token = $made.token
-  Write-Host "::add-mask::$token"
-  Assert ($token -like 'rpa_et_*') "an enrollment token for pool $Pool"
-  $made = Invoke-CiAdmin $control '/v1/admin/tokens' -Method Post -Body @{ pool = $Pool; uses = 1; hours = 1 }
   $installToken = $made.token
   Write-Host "::add-mask::$installToken"
-  Assert ($installToken -like 'rpa_et_*' -and $installToken -ne $token) "a second enrollment token for pool $Pool, for the install"
+  Assert ($installToken -like 'rpa_et_*') "an enrollment token for pool $Pool, for the install"
   Write-SecretFile "$Work\enrollment-token" $installToken
-  Add-Planted 'the enrollment token rpa enroll reads on its input' $token
   Add-Planted 'the enrollment token in -EnrollmentTokenFile' $installToken
   $made = Invoke-CiAdmin $control '/v1/admin/client-keys' -Method Post -Body @{ name = 'ci-scenario'; pools = @($Pool); queues = @() }
   $bound = $made.clientKey
@@ -109,59 +108,7 @@ try {
   Write-Host "::add-mask::$bound"; Write-Host "::add-mask::$clientKey"
   Assert ($bound -eq "$clientKey@$public" -and $clientKey -like 'rpa_ck_*') "a client key for pool $Pool, bound to $public"
 
-  # ---- 4. rpa enroll, the token on standard input
-  # First the way in, shown with a made-up value of the token's form (not a secret): what Windows PowerShell started as
-  # rpa.cmd starts it reads from this pipe, and what a .NET program reads from Windows PowerShell's pipe, both read as
-  # rpa enroll read them before it took UTF-8 and dropped a byte order mark ([Console]::In, Console.In). Lengths and
-  # code points only.
-  $probeDir = Join-Path $Work 'probe'
-  New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
-  Set-Content -LiteralPath (Join-Path $probeDir 'probe.cmd') -Encoding Ascii -Value @(
-    '@echo off'
-    '"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0probe.ps1" %*'
-    'exit /b %ERRORLEVEL%')
-  Set-Content -LiteralPath (Join-Path $probeDir 'probe.ps1') -Encoding Ascii -Value @'
-param([string]$Scenario)
-$line = [Console]::In.ReadLine()
-if ($null -eq $line) { $said = 'no line' } else {
-  $odd = @(for ($i = 0; $i -lt $line.Length; $i++) { $c = [int]$line[$i]; if (-not (($c -ge 48 -and $c -le 57) -or ($c -ge 65 -and $c -le 90) -or ($c -ge 97 -and $c -le 122) -or $c -eq 45 -or $c -eq 95)) { 'U+{0:X4} at {1}' -f $c, $i } })
-  $said = '{0} characters, outside A-Za-z0-9-_: {1}' -f $line.Length, $(if ($odd.Count) { $odd -join ', ' } else { 'none' })
-}
-'Windows PowerShell [Console]::In.ReadLine(): {0}; InputEncoding {1}, OutputEncoding {2}' -f $said, [Console]::InputEncoding.WebName, $OutputEncoding.WebName
-$line | & dotnet $Scenario --describe-input
-'@
-  $probe = 'rpa_et_' + ('A' * 43)
-  Write-Host ("  this PowerShell {0}: OutputEncoding {1} (byte order mark of {2} bytes)" -f $PSVersionTable.PSVersion, $OutputEncoding.WebName, $OutputEncoding.GetPreamble().Length)
-  @($probe | & (Join-Path $probeDir 'probe.cmd') (Resolve-Path $Scenario).Path 2>&1) | ForEach-Object { Write-Host "  probe | $_" }
-  $said = @($token | & (Join-Path $Install 'rpa.cmd') enroll -ControlUrl $controlUrl -Name $MachineName 2>&1 | ForEach-Object { "$_" })
-  $code = $LASTEXITCODE
-  $leaked = ($said -join "`n").Contains($token)
-  $token = $null
-  $said | ForEach-Object { Write-Host "  | $_" }
-  Assert ($code -eq 0) "rpa enroll exits 0 (it was $code)"
-  Assert (-not $leaked) 'what rpa enroll says holds no token'
-  $record = Get-Content -Raw -LiteralPath (Join-Path $Install 'install.json') -Encoding UTF8 | ConvertFrom-Json
-  Assert ($record.connection -eq 'outbound') 'install.json says the machine dials out'
-  Assert ((@($record.listenAddresses) -join ',') -eq '127.0.0.1') 'install.json has the RPA Supervisor listen on 127.0.0.1 only'
-  Assert (Test-Path -LiteralPath (Join-Path $data 'connection.json')) 'connection.json is written'
-  Assert (@(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count -eq 0) 'the inbound firewall rules are gone'
-  $shown = @(& (Join-Path $Install 'rpa.cmd') connection 2>&1 | ForEach-Object { "$_" })
-  $shown | ForEach-Object { Write-Host "  | $_" }
-  Assert ($shown -contains 'This machine dials out to RPA Control, which carries the runs of n8n to it: it has no Connection Line.' -and @($shown | Where-Object { $_ -like '*rpa-runner://*' }).Count -eq 0) 'rpa connection prints no Connection Line'
-  Wait-Online $MachineName
-  Assert-LoopbackOnly 'after rpa enroll'
-
-  # ---- 5. A first install through RPA Control (Install-Rpa.ps1 -ControlUrl), after that install and its data are gone
-  $said = @(& $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Install 'Uninstall-Rpa.ps1') 2>&1 | ForEach-Object { "$_" })
-  $code = $LASTEXITCODE
-  $said | ForEach-Object { Write-Host "  | $_" }
-  Assert ($code -eq 0) "Uninstall-Rpa.ps1 exits 0 (it was $code)"
-  Assert (@($said | Where-Object { $_ -like '*RPA Control: this machine no longer connects.*' }).Count -eq 1) 'the uninstall says that the machine no longer connects to RPA Control'
-  $said = @(& $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Package 'Uninstall-Rpa.ps1') -RemoveData 2>&1 | ForEach-Object { "$_" })
-  $code = $LASTEXITCODE
-  $said | ForEach-Object { Write-Host "  | $_" }
-  Assert ($code -eq 0 -and -not (Test-Path -LiteralPath $data)) "Uninstall-Rpa.ps1 -RemoveData exits 0 (it was $code) and the data directory, connection.json in it, is gone"
-
+  # ---- 5. A first install through RPA Control (Install-Rpa.ps1 -ControlUrl)
   # From here on RPA Control is reached through a forward proxy that asks for a user name and password, as a company's
   # proxy does, with the test CA pinned. The proxy's password is a secret: in files under -Work only, never on a
   # command line.
@@ -229,9 +176,15 @@ $line | & dotnet $Scenario --describe-input
   Assert (@(Get-NetFirewallRule -Name 'RPA-*' -ErrorAction SilentlyContinue).Count -eq 0) 'the install made no RPA-* firewall rule'
   $record = Get-Content -Raw -LiteralPath (Join-Path $Install 'install.json') -Encoding UTF8 | ConvertFrom-Json
   Assert ($record.connection -eq 'outbound' -and $record.mode -eq 'unattended' -and $record.user -eq $OutboundUser) 'install.json records an unattended install that dials out'
-  Assert ((@($record.listenAddresses) -join ',') -eq '127.0.0.1') 'install.json has the RPA Supervisor listen on 127.0.0.1 only'
+  Assert ($record.runnerPort -eq 8765 -and $null -eq $record.browserPort -and $record.browser -eq $false) 'install.json records the runner port and no browser'
+  # The first sign-in: the installer raised the RPA Supervisor's local signal, and the service signed the bot user in.
+  Assert (@($said | Where-Object { $_ -like "    waiting for the first sign-in of $OutboundUser through the RPA Supervisor (up to 120 s)" }).Count -eq 1 -and @($said | Where-Object { $_ -like "    $OutboundUser was signed in after * s" }).Count -eq 1) "the installer's first sign-in of $OutboundUser went through the RPA Supervisor"
+  Assert ($supervisorLog.Contains('The installer asked for the first sign-in of the bot user.') -and $supervisorLog.Contains("Signed $OutboundUser in: session")) "the supervisor's log says the installer asked and $OutboundUser was signed in"
   Wait-Online $OutboundName
-  Assert-LoopbackOnly 'install with -ControlUrl'
+  Assert-NothingListens 'install with -ControlUrl'
+  $shown = @(& (Join-Path $Install 'rpa.cmd') connection 2>&1 | ForEach-Object { "$_" })
+  $shown | ForEach-Object { Write-Host "  | $_" }
+  Assert ($shown -contains 'This machine dials out to RPA Control, which carries the runs of n8n to it: it has no Connection Line.' -and @($shown | Where-Object { $_ -like '*rpa-runner://*' }).Count -eq 0) 'rpa connection prints no Connection Line'
   # The route: through the proxy, signed in, the CA pinned, said by rpa status and the supervisor's log, and taken.
   $viaProxy = "through the proxy $proxyAddress set for this machine, with the user name and password set with it"
   $status = @(& (Join-Path $Install 'rpa.cmd') status 2>&1 | ForEach-Object { "$_" })

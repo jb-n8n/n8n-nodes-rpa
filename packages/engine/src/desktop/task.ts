@@ -630,8 +630,8 @@ async function runDesktop(
   };
   /**
    * hello. Through RPA Control the first hello on a connection waits CONTROL_FIRST_HELLO_MS (never past the run's
-   * time): the machine signs its bot user in and starts the runner after `ready`. Directly, the runner is up once the
-   * connect is (the RPA Supervisor holds the TLS handshake while it signs in), so hello has the call's own wait.
+   * time): the machine signs its bot user in and starts the runner after `ready`. Directly, the runner runs in a
+   * signed-in session and is up once the connect is, so hello has the call's own wait.
    */
   const greet = async (c: RunnerClient) => {
     if (!transport) return c.hello();

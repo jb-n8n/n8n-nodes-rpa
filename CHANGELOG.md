@@ -216,6 +216,14 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Changed
 
+- **Windows: an unattended machine always dials out to RPA Control, and the RPA Supervisor listens on no address.**
+  The supervisor signs the bot user in for a run that RPA Control opens, and once at the end of the install. That
+  first sign-in goes through a local signal (`RpaSupervisor.exe sign-in`) that only SYSTEM and administrators may
+  raise. In an unattended install the runner listens on `127.0.0.1` only. `-Unattended` without `-ControlUrl` is
+  refused before anything changes, and on Windows Server an install for a new bot user with no sign-in mode needs
+  `-ControlUrl` or a signed-in mode (`-AutoSignIn`, or `-UserPassword` with a person signing in). A direct install,
+  where n8n connects to the machine, is for a signed-in bot user. `rpa enroll` enrolls again a machine that dials out
+  already, and refuses a direct install: uninstall it and install again with `-ControlUrl`.
 - **Every endpoint of RPA Control, RPA Queue and the browser service asks for a credential**, health and metrics
   included. A caller without one gets a refusal and nothing else.
   - **Health.** Each service makes a health token when it starts and writes it to a file that only its own user can
@@ -398,6 +406,9 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 
 ### Removed
 
+- Windows: the direct unattended install (n8n connecting to a machine where nobody is signed in), the browser on an
+  unattended Windows machine, `rpa enroll -KeepInbound`, and `runnerInnerPort`, `browserInnerPort` and
+  `listenAddresses` in `install.json`. Unattended browser work runs in the browser service.
 - The `aws-ecs-browser` module's input `metrics_cidrs` and the browser task's metrics port. On ECS the browser
   service reports through the metric lines in its log stream, which CloudWatch reads.
 - **Upgrading from 0.3.0 or earlier.** This release is installed new. The work queues an install made in RPA Control

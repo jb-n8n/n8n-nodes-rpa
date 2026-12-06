@@ -101,7 +101,9 @@ step, and start on an empty database.
 **Windows Server only.** A machine that dials out to RPA Control runs unattended (`-Unattended`): the RPA Supervisor
 holds the connection and signs the bot user in for each run. The installer sets that up on Windows Server 2019 or later
 only, and refuses it on Windows 10 and 11, so those connect only the direct way ([Windows guide](../install/windows.md)).
-Such a machine has no browser: the installer refuses `-WithBrowser` with `-ControlUrl`.
+Such a machine has no browser: the installer refuses `-WithBrowser` with `-ControlUrl`. Unattended needs RPA Control:
+the installer refuses `-Unattended` without `-ControlUrl`, and a direct install, on any of these Windows versions, is
+for a signed-in bot user.
 
 **Key exchange.** RPA Control offers the hybrid post-quantum group `X25519MLKEM768` first on its TLS connections, and a
 connection uses it only where the other end has it too: n8n on Node.js 22.20 or later (24.5 or later on Node.js 24),

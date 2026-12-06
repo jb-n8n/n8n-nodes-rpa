@@ -7,14 +7,14 @@
 #                                                              for n8n
 #   rpa policy apply <file>                                    runner\RpaPolicy.exe apply <file>: it shows the change
 #                                                              and asks before it applies it
-#   rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] runner\RpaSupervisor.exe enroll: enrolls this machine
-#              [{-Proxy <address or PAC URL> |                 with RPA Control and switches it to dial out; the
-#                -ProxyFile <file>}                            enrollment token is read from the input (piped, or
-#              [-ProxyCredentialFile <file> | -ProxyCredential]] typed hidden), never from the command line. Only an
-#              [-ControlCa <file>]                             install with -Unattended whose service RPA Supervisor
-#                                                              is registered is switched. Without -KeepInbound it
-#                                                              removes the inbound firewall rules, and the RPA
-#                                                              Supervisor then listens on 127.0.0.1 only. -Proxy: the
+#   rpa enroll -ControlUrl <url> [-Name <name>]                runner\RpaSupervisor.exe enroll: enrolls again a
+#              [{-Proxy <address or PAC URL> |                 machine that dials out to RPA Control already (with a
+#                -ProxyFile <file>}                            new token, after control release <name> or a revoked
+#              [-ProxyCredentialFile <file> | -ProxyCredential]] key, or to another RPA Control); the enrollment token
+#              [-ControlCa <file>]                             is read from the input (piped, or typed hidden), never
+#                                                              from the command line. An install n8n connects to is
+#                                                              refused: it is installed again with -ControlUrl
+#                                                              (Install-Rpa.ps1) or the MSI. -Proxy: the
 #                                                              proxy it reaches RPA Control through (else the
 #                                                              machine's WinHTTP proxy, else directly). What follows
 #                                                              -Proxy is on the command lines of the cmd.exe and
@@ -74,7 +74,6 @@ param(
   [string]$Address,
   [string]$ControlUrl,
   [string]$Name,
-  [switch]$KeepInbound,
   [string]$Proxy,
   [string]$ProxyFile,
   [string]$ProxyCredentialFile,
@@ -536,7 +535,7 @@ function Select-RpaDiagFields($Object, [string[]]$Fields, [string[]]$Known) {
 
 # The fields of each JSON file that are copied, and what each holds. What is left out and why is in rpa-diag.txt.
 function ConvertTo-RpaDiagInstall($Install, [string[]]$Known) {
-  $copy = Select-RpaDiagFields $Install @('version', 'user', 'mode', 'connection', 'runnerPort', 'browserPort', 'browser', 'runnerInnerPort', 'browserInnerPort', 'autoSignIn', 'allowFrom', 'publicNetwork', 'address', 'idleSeconds', 'listenAddresses', 'screenWidth', 'screenHeight') $Known
+  $copy = Select-RpaDiagFields $Install @('version', 'user', 'mode', 'connection', 'runnerPort', 'browserPort', 'browser', 'autoSignIn', 'allowFrom', 'publicNetwork', 'address', 'idleSeconds', 'screenWidth', 'screenHeight') $Known
   # What the install changed for signing in: what and where, never the value it found there before.
   if ($Install.PSObject.Properties.Name -ccontains 'signInChanges') {
     $copy['signInChanges'] = @(foreach ($change in @($Install.signInChanges)) { if ($change) { Select-RpaDiagFields $change @('kind', 'key', 'name') $Known } })
@@ -710,7 +709,7 @@ $show = Join-Path $PSScriptRoot 'Show-RpaConnection.ps1'
 $given = @{}
 if ($ShowTokens) { $given.ShowTokens = $true }
 if ($Address) { $given.Address = $Address }
-$enrollGiven = [bool]($ControlUrl -or $Name -or $KeepInbound -or $Proxy -or $ProxyFile -or $ProxyCredentialFile -or $ProxyCredential -or $ControlCa)
+$enrollGiven = [bool]($ControlUrl -or $Name -or $Proxy -or $ProxyFile -or $ProxyCredentialFile -or $ProxyCredential -or $ControlCa)
 
 if ($Command -eq 'connection' -and -not $Action -and -not $File -and -not $enrollGiven) {
   & $show @given
@@ -728,9 +727,9 @@ if ($Command -eq 'policy' -and $Action -eq 'apply' -and $File -and $given.Count 
   exit $LASTEXITCODE
 }
 if ($Command -eq 'enroll' -and -not $Action -and -not $File -and $given.Count -eq 0 -and $ControlUrl) {
-  # What the switch needs, checked before the token is read: an install with -Unattended, whose service RPA Supervisor
-  # holds the connection to RPA Control and signs the bot user in for each run. Otherwise nothing is changed and the
-  # token is not used.
+  # What the enrollment needs, checked before the token is read: a machine that dials out to RPA Control already
+  # (connection outbound), whose service RPA Supervisor holds the connection and signs the bot user in for each run.
+  # Otherwise nothing is changed and the token is not used.
   $installFile = Join-Path $installDir 'install.json'
   $install = $null
   try { $install = [IO.File]::ReadAllText($installFile) | ConvertFrom-Json } catch { }
@@ -738,13 +737,12 @@ if ($Command -eq 'enroll' -and -not $Action -and -not $File -and $given.Count -e
     Write-Output ('RPA is not installed here: {0} cannot be read. Nothing was changed.' -f $installFile)
     exit 1
   }
-  if ([string]$install.mode -ne 'unattended') {
-    Write-Output 'rpa enroll switches an install with -Unattended (Windows Server 2019 or later): its service RPA Supervisor holds the connection to RPA Control and signs the bot user in for each run. This install has no such service.'
-    Write-Output 'First run Install-Rpa.ps1 -Unattended from the package of this version, then rpa enroll again. Nothing was changed.'
+  if ([string]$install.mode -ne 'unattended' -or [string]$install.connection -ne 'outbound') {
+    Write-Output 'rpa enroll enrolls again a machine that dials out to RPA Control already (with a new token, after control release <name> or a revoked key, or to another RPA Control). This install does not dial out: install RPA with -ControlUrl and the enrollment token (Install-Rpa.ps1), or with the MSI. Nothing was changed.'
     exit 1
   }
   if (-not (Get-Service -Name 'RPA Supervisor' -ErrorAction SilentlyContinue)) {
-    Write-Output 'The service RPA Supervisor is not registered here. First run Install-Rpa.ps1 -Unattended from the package of this version, which registers it, then rpa enroll again. Nothing was changed.'
+    Write-Output 'The service RPA Supervisor is not registered here. Run Install-Rpa.ps1 from the package of this version, which registers it, then rpa enroll again. Nothing was changed.'
     exit 1
   }
 
@@ -809,22 +807,6 @@ if ($Command -eq 'enroll' -and -not $Action -and -not $File -and $given.Count -e
     if ($advice) { Write-Output $advice }
     exit $code
   }
-  if ($KeepInbound) {
-    Write-Output 'The inbound firewall rules stay (-KeepInbound): n8n can still connect to this machine directly.'
-  } else {
-    Remove-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue
-    Write-Output 'The inbound firewall rules RPA-Runner-In and RPA-Browser-In are removed: n8n reaches this machine through RPA Control.'
-    # From its restart on, the RPA Supervisor listens on 127.0.0.1 only, as on an install made with -ControlUrl. The
-    # program has written the connection to install.json: it is read again.
-    try {
-      $install = [IO.File]::ReadAllText($installFile) | ConvertFrom-Json
-      $install | Add-Member -NotePropertyName listenAddresses -NotePropertyValue @('127.0.0.1') -Force
-      [IO.File]::WriteAllText($installFile, ($install | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
-      Write-Output 'The RPA Supervisor listens on 127.0.0.1 only: nothing on the network reaches this machine.'
-    } catch {
-      Write-Output ('Warning: {0} could not be changed ({1}), so the RPA Supervisor still listens on the addresses it names.' -f $installFile, $_.Exception.Message)
-    }
-  }
   # The machine is enrolled by now: a failed restart is a warning, as in the installer.
   try {
     Restart-Service -Name 'RPA Supervisor'
@@ -834,14 +816,14 @@ if ($Command -eq 'enroll' -and -not $Action -and -not $File -and $given.Count -e
   }
   exit 0
 }
-if ($Command -eq 'set-route' -and -not $Action -and -not $File -and $given.Count -eq 0 -and -not $ControlUrl -and -not $Name -and -not $KeepInbound) {
+if ($Command -eq 'set-route' -and -not $Action -and -not $File -and $given.Count -eq 0 -and -not $ControlUrl -and -not $Name) {
   # An administrator, checked first: connection.json is for SYSTEM and administrators only.
   if (-not (New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Output 'rpa set-route changes connection.json, which only SYSTEM and administrators can read and change: run it from an administrator PowerShell. Nothing was changed.'
     exit 1
   }
   if (-not (Test-Path -LiteralPath $connectionFile -PathType Leaf)) {
-    Write-Output 'This machine is not enrolled with RPA Control: rpa set-route changes how an enrolled machine reaches it. Enroll it with rpa enroll -ControlUrl <url>, which takes the same -Proxy, -ProxyCredentialFile, -ProxyCredential and -ControlCa. Nothing was changed.'
+    Write-Output 'This machine is not enrolled with RPA Control: rpa set-route changes how an enrolled machine reaches it. Install RPA with -ControlUrl and the enrollment token (Install-Rpa.ps1), which takes the same -Proxy, -ProxyCredentialFile, -ProxyCredential and -ControlCa, or with the MSI. Nothing was changed.'
     exit 1
   }
   # A machine that pins a CA must be given the CA to pin: rpa set-route never stops pinning. That rule is the
@@ -1087,7 +1069,7 @@ Write-Output 'Usage:'
 Write-Output '  rpa connection [-ShowTokens] [-Address <name or address>]   the lines and values for the n8n credentials'
 Write-Output '  rpa status                                                 the programs, the mode, the sessions and RPA Control'
 Write-Output '  rpa policy apply <file>                                    RpaPolicy.exe apply <file>: shows the change and asks'
-Write-Output '  rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] enrolls with RPA Control (the token is read from the input)'
+Write-Output '  rpa enroll -ControlUrl <url> [-Name <name>]                enrolls this dialing-out machine again (the token is read from the input)'
 Write-Output '             [{-Proxy <address or PAC URL> | -ProxyFile <file>} [-ProxyCredentialFile <file> | -ProxyCredential]]'
 Write-Output '             [-ControlCa <file>]'
 Write-Output '  rpa set-route [{-Proxy <address or PAC URL> | -ProxyFile <file>} [-ProxyCredentialFile <file> | -ProxyCredential]]'

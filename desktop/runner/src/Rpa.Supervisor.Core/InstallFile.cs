@@ -1,13 +1,12 @@
-using System.Net;
 using System.Text.Json;
 
 namespace Rpa.Supervisor.Core;
 
 /// <summary>
-/// The fields of install.json the RPA Supervisor reads. The installer writes the file; it uses these names. The proxy
-/// listens on runnerPort and passes connections to runnerInnerPort on 127.0.0.1, where the runner listens in the bot
-/// user's session; the same for browserPort and browserInnerPort when browserPort is there. connection "outbound"
-/// makes the supervisor dial out to RPA Control in every mode. screenWidth and screenHeight, both or neither, are the
+/// The fields of install.json the RPA Supervisor reads. The installer writes the file; it uses these names. The runner
+/// listens on 127.0.0.1:runnerPort in the bot user's session, where the supervisor relays each run RPA Control opens; the
+/// supervisor itself listens on nothing. connection "outbound" makes the supervisor dial out to RPA Control in every
+/// mode. screenWidth and screenHeight, both or neither, are the
 /// size of the bot user's desktop that the supervisor signs in (an administrator sets them; upgrades keep them).
 /// </summary>
 public static class InstallFile
@@ -15,17 +14,13 @@ public static class InstallFile
     public const string Mode = "mode";
     public const string User = "user";
     public const string RunnerPort = "runnerPort";
-    public const string BrowserPort = "browserPort";
-    public const string RunnerInnerPort = "runnerInnerPort";
-    public const string BrowserInnerPort = "browserInnerPort";
     public const string IdleSeconds = "idleSeconds";
-    public const string ListenAddresses = "listenAddresses";
     public const string Connection = "connection";
     public const string ScreenWidth = "screenWidth";
     public const string ScreenHeight = "screenHeight";
 
-    /// <summary>The value of mode with which the supervisor runs the port proxy and signs the bot user in; with any other
-    /// it does neither.</summary>
+    /// <summary>The value of mode with which the supervisor signs the bot user in (for the runs RPA Control opens, and once
+    /// when the installer asks); with any other it does not.</summary>
     public const string Unattended = "unattended";
 
     /// <summary>The value of connection with which the supervisor runs the connector, in every mode: the machine dials
@@ -66,12 +61,7 @@ public static class InstallFile
         if (!IsName(account, 20, NotInUserName) || (domain != LocalDomain && !IsName(domain, 15, NotInDomain)))
             throw Wrong($"{User} must name a local Windows user of this machine (name, .\\name or {machineName}\\name) or a domain user (DOMAIN\\name), the name at most 20 characters and the domain's short name at most 15 without a dot.");
 
-        var ports = new List<PortMap> { new(Port(root, RunnerPort), Port(root, RunnerInnerPort)) };
-        if (root.TryGetProperty(BrowserPort, out var browser) && browser.ValueKind != JsonValueKind.Null)
-            ports.Add(new PortMap(Port(root, BrowserPort), Port(root, BrowserInnerPort)));
-        var all = ports.SelectMany(p => new[] { p.ListenPort, p.TargetPort }).ToArray();
-        if (all.Distinct().Count() != all.Length)
-            throw Wrong("the ports the RPA Supervisor listens on and the ports it passes connections to must all be different.");
+        var runnerPort = Port(root, RunnerPort);
 
         int? idleSeconds = null;
         if (root.TryGetProperty(IdleSeconds, out var idle))
@@ -79,15 +69,6 @@ public static class InstallFile
             if (idle.ValueKind != JsonValueKind.Number || !idle.TryGetInt32(out var seconds) || seconds is < 0 or > MaxIdleSeconds)
                 throw Wrong($"{IdleSeconds} must be a whole number from 0 to {MaxIdleSeconds}.");
             idleSeconds = seconds;
-        }
-
-        List<string> addresses = ["0.0.0.0"];
-        if (root.TryGetProperty(ListenAddresses, out var listen))
-        {
-            if (listen.ValueKind != JsonValueKind.Array || listen.GetArrayLength() == 0
-                || listen.EnumerateArray().Any(a => a.ValueKind != JsonValueKind.String || !IPAddress.TryParse(a.GetString(), out _)))
-                throw Wrong($"{ListenAddresses} must be a list of IP addresses.");
-            addresses = listen.EnumerateArray().Select(a => a.GetString()!).ToList();
         }
 
         var (width, height) = (DefaultScreenWidth, DefaultScreenHeight);
@@ -101,7 +82,7 @@ public static class InstallFile
                 throw Wrong($"{ScreenWidth} and {ScreenHeight} go together: whole numbers from {MinScreenWidth} to {MaxScreenSide} and from {MinScreenHeight} to {MaxScreenSide} (pixels), or neither for {DefaultScreenWidth} x {DefaultScreenHeight}.");
         }
 
-        var options = new SupervisorOptions(user, ports, addresses, StateFile: stateFile, ScreenWidth: width, ScreenHeight: height);
+        var options = new SupervisorOptions(user, runnerPort, StateFile: stateFile, ScreenWidth: width, ScreenHeight: height);
         return idleSeconds is { } value ? options with { IdleSeconds = value } : options;
     }
 
