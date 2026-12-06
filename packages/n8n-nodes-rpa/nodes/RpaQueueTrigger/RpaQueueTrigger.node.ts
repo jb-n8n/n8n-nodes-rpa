@@ -145,7 +145,7 @@ export async function startQueueTrigger(ctx: ITriggerFunctions, deps: QueueTrigg
   const watcher = watcherOf(ctx.getWorkflow().id, node.id);
   const claim: QueueClaim = { max: Math.min(limit, client.protocol.queue.next.maxItems), waitMs: QUEUE_TRIGGER_WAIT_MS, lockSeconds, watcher, limit };
   const stop = new AbortController();
-  const { random = Math.random } = deps;
+  const { random = Math.random, now: clock = Date.now } = deps;
   const log = (message: string, meta: Record<string, unknown>) => ctx.logger?.warn?.(`RPA Queue Trigger: ${message}`, { queue, workflowId: ctx.getWorkflow().id, node: node.name, ...meta });
 
   /** Claims (or peeks) until the trigger stops, or a refusal that waiting does not fix stops it with its sentence. */
@@ -153,6 +153,8 @@ export async function startQueueTrigger(ctx: ITriggerFunctions, deps: QueueTrigg
     let attempt = 0;
     // 503 not_leader answers in a row: a replica that does not lead, not a failure (it does not count in attempt).
     let notLeader = 0;
+    // When the first not_leader of that row came, on `clock`: after a minute of them the waits are longer (notLeaderDelayMs).
+    let leaderlessSince: number | undefined;
     while (!stop.signal.aborted) {
       const now = await policyRefusal(read, data, client.endpoint);
       if (stop.signal.aborted) return;
@@ -174,6 +176,7 @@ export async function startQueueTrigger(ctx: ITriggerFunctions, deps: QueueTrigg
         }
         attempt = 0;
         notLeader = 0;
+        leaderlessSince = undefined;
         if (manual) {
           if (items.length) {
             ctx.emit([[{ json: queueItemJson(queue, items[0], true) }]]);
@@ -196,11 +199,14 @@ export async function startQueueTrigger(ctx: ITriggerFunctions, deps: QueueTrigg
         let wait: number;
         if (e.code === 'not_leader') {
           // The replica that does not lead (two replicas behind a Service: about half of the new connections reach it):
-          // asked again on a new connection by the protocol's rule for not_leader (control.ts notLeaderDelayMs).
-          wait = notLeaderDelayMs(client.protocol, notLeader++, { ...asked, random: random() });
+          // asked again on a new connection by the protocol's rule for not_leader (control.ts notLeaderDelayMs). After a
+          // minute of nothing but not_leader no replica leads, and the trigger asks every 30 s or so until one does.
+          leaderlessSince ??= clock();
+          wait = notLeaderDelayMs(client.protocol, notLeader++, { ...asked, random: random(), leaderlessMs: clock() - leaderlessSince });
         } else {
           // 503, 429, 5xx or no answer: the protocol's growing wait, with Retry-After as its floor.
           notLeader = 0;
+          leaderlessSince = undefined;
           wait = client.protocol.reconnectDelayMs({ action: 'retry', attempt, ...asked, random: random() });
           attempt++;
         }
