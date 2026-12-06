@@ -505,10 +505,12 @@ RPA Queue keeps work queues: named lists of items, each with a payload, that bot
 a lock that runs out ([protocol](rpa-control-protocol.md#work-queues)). One workflow adds items; another gets one
 execution per item from the [RPA Queue Trigger](#rpa-queue-trigger), runs its bot, and completes the item. The six
 operations and the trigger use the **RPA Queue** credential only, and no browser: the node's browser **Options** do
-not apply (Add Queue Items has its own **Options**: **Priority** and **Defer Until**). Its
-client key must name each queue it uses; a queue the key does not name and a queue that does not exist both fail
-`forbidden`. When an [instance policy](instance-policy.md#rpa-queue-addresses) has `services.queue`, that list must
-hold the URL. With `services.control` set and no `services.queue`, every RPA Queue credential is refused.
+not apply (Add Queue Items has its own **Options**: **Priority** and **Defer Until**). Its client key comes from
+`queue-key` in the RPA Queue container, or from `control key create --queues invoices,payroll` through RPA Queue's
+admin listener ([Install RPA Queue](../install/rpa-queue.md)), and must name each queue it uses: a queue the key does
+not name and a queue that does not exist both fail `forbidden`. When an [instance
+policy](instance-policy.md#rpa-queue-addresses) has `services.queue`, that list must hold the URL. With
+`services.control` set and no `services.queue`, every RPA Queue credential is refused.
 
 The **RPA Queue** credential:
 
