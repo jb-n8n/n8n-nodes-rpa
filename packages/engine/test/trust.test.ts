@@ -1,40 +1,45 @@
-import { createHash, generateKeyPairSync, type KeyObject } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { checkDesktopTrust } from '../src/desktop/task.js';
-import { ACCEPT_HMAC_UNTIL, approvalFromElsewhere, checkTrust, hasSignature, isEmptySteps, unsignedWrites, verifyApproval, type TrustInput } from '../src/lane/trust.js';
 import {
-  approvalRefused, hmacDeprecated, hmacNoLongerAccepted, nameMismatch, PW3_WITHOUT_VERIFY, SIGNATURE_INVALID, SIGNATURE_WITHOUT_KEY, startSiteMismatch,
-  UNSIGNED_REQUIRED, UNSIGNED_WRITES, versionMismatch, versionRevoked,
+  approvalAi, approvalFromElsewhere, checkTrust, hasSignature, isEmptySteps, unsignedWrites, verifyApproval, type TrustInput,
+} from '../src/lane/trust.js';
+import {
+  approvalRefused, nameMismatch, NOT_KEY_PAIR_APPROVAL, PW3_WITHOUT_VERIFY, startSiteMismatch, UNSIGNED_REQUIRED, UNSIGNED_WRITES, versionMismatch,
+  versionRevoked,
 } from '../src/messages.js';
 import { signApproval } from '../src/proposal/proposal.js';
-import { scriptHash, signScript } from '../src/sign.js';
+import { scriptHash, startHostOf } from '../src/sign.js';
 import { signStatement, statementFor, verifySignedSteps, type StatementFields } from '../src/sign3.js';
 import { parseStepPrivateKey } from '../src/step-keys.js';
 import type { Script, Step } from '../src/types.js';
-import { APPROVER, baselineScript, policyFor, TEST_KEY } from './helpers.js';
+import { APPROVER, baselineScript, policyFor, testSignature, TEST_VERIFY } from './helpers.js';
 
 const site = { url: 'http://127.0.0.1:9999', host: '127.0.0.1:9999' };
 const policy = policyFor(site);
-/** A fixed time before ACCEPT_HMAC_UNTIL, so that the HMAC cases below do not change with the calendar. */
+/** A fixed time, so that the approvals below do not expire with the calendar. */
 const NOW = new Date('2026-12-02T10:00:00Z');
 const RUN = { policy, firstRun: false, now: NOW };
 const WAIT: Step = { intent: 'Wait for the table', waitFor: { target: { css: 'table.results' } } };
 /** No signIn, submit or download: allowed unsigned. */
 const readOnly = (over: Partial<Script> = {}): Script => ({ name: 'table', version: 1, startUrl: `${site.url}/public/table`, steps: [WAIT], ...over });
-const sig = (doc: unknown, siteLoginId?: string) =>
-  signScript(doc, TEST_KEY, { approvedBy: APPROVER, ...(siteLoginId ? { siteLoginId } : {}) }).signature;
+/** A key-pair approval of `doc` with the test key pair, made at NOW. */
+const sig = (doc: unknown, siteLoginId?: string) => testSignature(doc, { at: NOW, ...(siteLoginId ? { siteLoginId } : {}) });
 const signedTrust = (doc: unknown, over: Partial<TrustInput> = {}): TrustInput => ({
-  required: true, signature: sig(doc), approvedBy: APPROVER, key: TEST_KEY, ...over,
+  required: true, signature: sig(doc), approvedBy: APPROVER, verify: TEST_VERIFY, ...over,
 });
 const refused = (message: string) => ({ ok: false, code: 'script_untrusted', message });
+/** A signature in the form of a 0.2 shared-key approval (64 hex digits) that is not one. */
 const BAD = 'a'.repeat(64);
+/** The shared-key approval 0.2 made for `doc` with `key`: HMAC-SHA-256 over its pw-steps/2 fields, as 0.2's signScript did. */
+const mac02 = (doc: Script, key: string, siteLoginId = '') =>
+  createHmac('sha256', key).update(['pw-steps/2', scriptHash(doc), doc.name, String(doc.version), startHostOf(doc), siteLoginId, APPROVER].join('\n')).digest('hex');
 
 describe('golden trust messages', () => {
   it('are verbatim', () => {
     expect(UNSIGNED_REQUIRED).toBe('The steps are not signed, or the signature is not valid, and Require Signed Steps is on. To sign a bot again, for example after the signing key changed, open the import form, leave Bot file empty and type the bot\'s name. Its steps may also have been changed in the Data Table after they were approved: read every step on the form before you approve. Steps used without the form: sign them with Sign Steps first.');
-    expect(SIGNATURE_INVALID).toBe('The signature is not valid for these steps: it does not match their name, version, start site, Site Login or approver.');
-    expect(SIGNATURE_WITHOUT_KEY).toBe(
-      'an HMAC signature (pw-steps/2) is present but no key to check it is attached: fill the Legacy HMAC Key of the RPA Step Verification credential, or attach the HMAC RPA Step Signing credential that approved the steps',
+    expect(NOT_KEY_PAIR_APPROVAL).toBe(
+      'The approval of these steps is not accepted (not_key_pair): it is not signed with a key pair. Approve the bot again: open the import form, leave Bot file empty and type the bot\'s name, or sign its steps with Sign Steps.',
     );
     expect(PW3_WITHOUT_VERIFY).toBe(
       'The steps carry a key-pair approval (pw-steps/3), and no RPA Step Verification credential is attached: attach the one that holds the public key of the RPA Step Signing credential that approved them.',
@@ -50,13 +55,6 @@ describe('golden trust messages', () => {
     expect(versionRevoked('orders', 2, 3)).toBe(
       'Version 2 of "orders" is revoked (version_revoked): the RPA Step Verification credential\'s Revoked Versions lets only version 3 and later run.',
     );
-    expect(hmacNoLongerAccepted('2027-06-30')).toBe(
-      'The steps carry an HMAC approval (pw-steps/2), which this n8n instance accepted until 2027-06-30 (acceptHmacUntil). Approve them again with a key pair: an RPA Step Signing credential with Key Type Ed25519.',
-    );
-    expect(hmacDeprecated('2027-06-30')).toBe(
-      'These steps run on an HMAC approval (pw-steps/2), accepted until 2027-06-30 (acceptHmacUntil). Approve them again with a key pair (an RPA Step Signing credential with Key Type Ed25519) before then.',
-    );
-    expect(ACCEPT_HMAC_UNTIL).toBe('2027-06-30');
     expect(UNSIGNED_WRITES).toBe('Unsigned steps cannot sign in, submit a form or download through a form. Sign them with Sign Steps, or turn on Options → Allow Unsigned Writes.');
     expect(nameMismatch('prices', 'stock')).toBe('the signed steps are named "prices", not "stock"');
     expect(versionMismatch(3, 4)).toBe('the signed steps are version 3, but Expected Version is 4');
@@ -69,27 +67,12 @@ describe('checkTrust: signatures', () => {
     expect(checkTrust(readOnly(), { required: false }, RUN)).toEqual({ ok: true, signed: false });
   });
   it('a missing signature fails when Require Signed Steps is on', () => {
-    expect(checkTrust(readOnly(), { required: true, key: TEST_KEY }, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
-  });
-  it('a wrong signature is UNSIGNED_REQUIRED when required and SIGNATURE_INVALID when not', () => {
-    expect(checkTrust(readOnly(), { required: true, signature: BAD, approvedBy: APPROVER, key: TEST_KEY }, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
-    expect(checkTrust(readOnly(), { required: false, signature: BAD, approvedBy: APPROVER, key: TEST_KEY }, RUN)).toEqual(refused(SIGNATURE_INVALID));
-  });
-  it('a signature without a signing key fails, even when Require Signed Steps is off', () => {
-    const doc = readOnly();
-    for (const key of [undefined, '', '   ']) {
-      expect(checkTrust(doc, { required: false, signature: sig(doc), approvedBy: APPROVER, key }, RUN)).toEqual(refused(SIGNATURE_WITHOUT_KEY));
-      expect(checkTrust(doc, { required: true, signature: sig(doc), approvedBy: APPROVER, key }, RUN)).toEqual(refused(SIGNATURE_WITHOUT_KEY));
-    }
+    expect(checkTrust(readOnly(), { required: true, verify: TEST_VERIFY }, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
   });
   it('a valid signature passes and reports signed, whatever the toggle', () => {
     const doc = readOnly();
     expect(checkTrust(doc, signedTrust(doc), RUN)).toEqual({ ok: true, signed: true });
     expect(checkTrust(doc, signedTrust(doc, { required: false }), RUN)).toEqual({ ok: true, signed: true });
-  });
-  it('the approver is bound', () => {
-    const doc = readOnly();
-    expect(checkTrust(doc, signedTrust(doc, { approvedBy: 'mallory@example.com' }), RUN)).toEqual(refused(UNSIGNED_REQUIRED));
   });
 });
 
@@ -97,16 +80,16 @@ describe('blank trust inputs from a Data Table bootstrap item', () => {
   it('undefined, empty and whitespace signatures are absent', () => {
     for (const signature of [undefined, '', '   ']) {
       expect(hasSignature({ required: false, signature })).toBe(false);
-      expect(checkTrust(readOnly(), { required: false, signature, approvedBy: '', key: '' }, RUN)).toEqual({ ok: true, signed: false });
-      expect(checkTrust(readOnly(), { required: true, signature, approvedBy: '', key: TEST_KEY }, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
+      expect(checkTrust(readOnly(), { required: false, signature, approvedBy: '' }, RUN)).toEqual({ ok: true, signed: false });
+      expect(checkTrust(readOnly(), { required: true, signature, approvedBy: '', verify: TEST_VERIFY }, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
     }
   });
   it("the strings 'null' and 'undefined' are present signatures and never valid", () => {
     for (const signature of ['null', 'undefined']) {
       expect(hasSignature({ required: false, signature })).toBe(true);
-      expect(checkTrust(readOnly(), { required: false, signature, approvedBy: APPROVER, key: TEST_KEY }, RUN)).toEqual(refused(SIGNATURE_INVALID));
-      expect(checkTrust(readOnly(), { required: true, signature, approvedBy: APPROVER, key: TEST_KEY }, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
-      expect(checkTrust(readOnly(), { required: false, signature }, RUN)).toEqual(refused(SIGNATURE_WITHOUT_KEY));
+      expect(checkTrust(readOnly(), { required: false, signature, approvedBy: APPROVER, verify: TEST_VERIFY }, RUN)).toEqual(refused(NOT_KEY_PAIR_APPROVAL));
+      expect(checkTrust(readOnly(), { required: true, signature, approvedBy: APPROVER, verify: TEST_VERIFY }, RUN)).toEqual(refused(NOT_KEY_PAIR_APPROVAL));
+      expect(checkTrust(readOnly(), { required: false, signature }, RUN)).toEqual(refused(NOT_KEY_PAIR_APPROVAL));
     }
   });
   it('isEmptySteps: only absent, blank and empty step lists are empty', () => {
@@ -116,14 +99,14 @@ describe('blank trust inputs from a Data Table bootstrap item', () => {
   });
   it('empty steps outside a first run: UNSIGNED_REQUIRED when required, otherwise left to the shape check', () => {
     for (const raw of [undefined, null, '', '  ', [], { steps: [] }]) {
-      expect(checkTrust(raw, { required: true, key: TEST_KEY }, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
+      expect(checkTrust(raw, { required: true, verify: TEST_VERIFY }, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
       expect(checkTrust(raw, { required: false }, RUN)).toEqual({ ok: true, signed: false });
     }
   });
   it('{} is not empty: unsigned and not required, it passes the gate (the shape check then fails it)', () => {
     expect(isEmptySteps({})).toBe(false);
     expect(checkTrust({}, { required: false }, RUN)).toEqual({ ok: true, signed: false });
-    expect(checkTrust({}, { required: true, key: TEST_KEY }, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
+    expect(checkTrust({}, { required: true, verify: TEST_VERIFY }, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
   });
 });
 
@@ -132,7 +115,7 @@ describe('first-run exemption', () => {
     const first = { policy, firstRun: true };
     expect(checkTrust(undefined, { required: true }, first)).toEqual({ ok: true, signed: false });
     expect(checkTrust('', { required: true, signature: 'null' }, first)).toEqual({ ok: true, signed: false });
-    expect(checkTrust({ steps: [] }, { required: true, signature: BAD, approvedBy: APPROVER, key: TEST_KEY }, first)).toEqual({ ok: true, signed: false });
+    expect(checkTrust({ steps: [] }, { required: true, signature: BAD, approvedBy: APPROVER, verify: TEST_VERIFY }, first)).toEqual({ ok: true, signed: false });
   });
 });
 
@@ -168,13 +151,13 @@ describe('unsigned writes', () => {
 describe('bound values', () => {
   it('the Site Login id is bound: signed with one id and verified with another or none, it fails', () => {
     const doc = readOnly();
-    const withA: TrustInput = { required: true, signature: sig(doc, 'cred-a'), approvedBy: APPROVER, key: TEST_KEY };
+    const withA: TrustInput = { required: true, signature: sig(doc, 'cred-a'), approvedBy: APPROVER, verify: TEST_VERIFY };
     expect(checkTrust(doc, { ...withA, expect: { siteLoginId: 'cred-a' } }, RUN)).toEqual({ ok: true, signed: true });
-    expect(checkTrust(doc, { ...withA, expect: { siteLoginId: 'cred-b' } }, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
-    expect(checkTrust(doc, withA, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
-    expect(checkTrust(doc, { ...withA, required: false }, RUN)).toEqual(refused(SIGNATURE_INVALID));
+    expect(checkTrust(doc, { ...withA, expect: { siteLoginId: 'cred-b' } }, RUN)).toEqual(refused(approvalRefused('bind_mismatch')));
+    expect(checkTrust(doc, withA, RUN)).toEqual(refused(approvalRefused('bind_mismatch')));
+    expect(checkTrust(doc, { ...withA, required: false }, RUN)).toEqual(refused(approvalRefused('bind_mismatch')));
     // Signed without a Site Login, verified with one: fails too.
-    expect(checkTrust(doc, { ...signedTrust(doc), expect: { siteLoginId: 'cred-a' } }, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
+    expect(checkTrust(doc, { ...signedTrust(doc), expect: { siteLoginId: 'cred-a' } }, RUN)).toEqual(refused(approvalRefused('bind_mismatch')));
   });
   it('Name and Expected Version must equal the signed values when set', () => {
     const doc = readOnly({ name: 'prices', version: 3 });
@@ -195,14 +178,15 @@ describe('bound values', () => {
     expect(withV('abc')).toEqual(refused(versionMismatch(4, 'abc' as never)));
     for (const unset of ['', '  ', null, undefined]) expect(withV(unset)).toEqual({ ok: true, signed: true });
   });
-  it('a document with valid name and version but broken steps passes the gate when signed', () => {
-    const doc = { name: 'broken', version: 1, startUrl: `${site.url}/public/table`, steps: 'nope' };
-    expect(checkTrust(doc, signedTrust(doc), RUN)).toEqual({ ok: true, signed: true });
+  it('a document whose steps do not parse cannot be approved, and an approval of other steps never passes it', () => {
+    const doc = { name: 'table', version: 1, startUrl: `${site.url}/public/table`, steps: 'nope' };
+    expect(() => sig(doc)).toThrow();
+    expect(checkTrust(doc, signedTrust(readOnly()), RUN)).toEqual(refused(approvalRefused('steps_mismatch')));
   });
   it('the signed start site must be the run start site', () => {
     const doc = readOnly();
     const elsewhere = { ...policy, startUrl: 'https://example.com/login', navHosts: ['example.com', site.host] };
-    expect(checkTrust(doc, signedTrust(doc), { policy: elsewhere, firstRun: false })).toEqual(refused(startSiteMismatch(site.host, 'example.com')));
+    expect(checkTrust(doc, signedTrust(doc), { policy: elsewhere, firstRun: false, now: NOW })).toEqual(refused(startSiteMismatch(site.host, 'example.com')));
   });
 });
 
@@ -222,14 +206,14 @@ const pw3 = (doc: unknown, over: Partial<StatementFields> = {}, signer = A) => {
   const fields: StatementFields = { kid: 'approvals-2026', siteLogin: '', instance: INSTANCE, by: APPROVER, at, exp: at + 30 * 86_400, ai: { repair: true, pictures: false }, ...over };
   return signStatement(statementFor(doc, fields), signer.privateKey);
 };
-/** What Run Steps gives the engine with only the verify credential: its keys, the trusted set, the instance. No HMAC key. */
+/** What Run Steps gives the engine: the verify credential's keys, the trusted set, the instance. */
 const pw3Trust = (doc: unknown, over: Partial<TrustInput> = {}, envelope = pw3(doc)): TrustInput => ({
   required: true, signature: envelope, approvedBy: APPROVER, verify: { keys: [A.pem], trusted: 'any-candidate', instance: INSTANCE }, ...over,
 });
 const at = (iso: string) => ({ ...RUN, now: new Date(iso) });
 
 describe('key-pair approvals (pw-steps/3)', () => {
-  it('run with only the verify credential: its public keys, no HMAC key and no signing key', () => {
+  it('run with only the verify credential: its public keys, no signing key', () => {
     const doc = readOnly();
     expect(checkTrust(doc, pw3Trust(doc), RUN)).toEqual({ ok: true, signed: true });
     expect(checkTrust(doc, pw3Trust(doc, { required: false }), RUN)).toEqual({ ok: true, signed: true });
@@ -238,19 +222,15 @@ describe('key-pair approvals (pw-steps/3)', () => {
     // With signing.trustedKeys: a listed key runs.
     expect(checkTrust(doc, pw3Trust(doc, { verify: { keys: [A.pem], trusted: [A.fp], instance: INSTANCE } }), RUN)).toEqual({ ok: true, signed: true });
   });
-  it('a pw3 signature without the verify credential refuses, even with an HMAC key: it is never checked as HMAC', () => {
+  it('a pw3 signature without the verify credential refuses', () => {
     const doc = readOnly();
     for (const required of [true, false]) {
       expect(checkTrust(doc, pw3Trust(doc, { required, verify: undefined }), RUN)).toEqual(refused(PW3_WITHOUT_VERIFY));
-      expect(checkTrust(doc, pw3Trust(doc, { required, verify: undefined, key: TEST_KEY }), RUN)).toEqual(refused(PW3_WITHOUT_VERIFY));
     }
   });
-  it('a failed pw3 check never falls back to the HMAC key, and an HMAC signature is never checked with the public keys', () => {
+  it('a pw3 signature by a key the verify credential does not hold refuses (signature_invalid)', () => {
     const doc = readOnly();
-    // Signed by B, which the verify credential does not hold: refused although a valid HMAC key is there too.
-    expect(checkTrust(doc, pw3Trust(doc, { key: TEST_KEY }, pw3(doc, {}, B)), RUN)).toEqual(refused(approvalRefused('signature_invalid')));
-    // An HMAC signature with only the verify credential's keys: no key to check it.
-    expect(checkTrust(doc, { ...pw3Trust(doc), signature: sig(doc) }, RUN)).toEqual(refused(SIGNATURE_WITHOUT_KEY));
+    expect(checkTrust(doc, pw3Trust(doc, {}, pw3(doc, {}, B)), RUN)).toEqual(refused(approvalRefused('signature_invalid')));
   });
   it('an approval whose time is over refuses (statement_expired)', () => {
     const doc = readOnly();
@@ -312,19 +292,23 @@ describe('key-pair approvals (pw-steps/3)', () => {
     expect(checkTrust(doc, pw3Trust(doc, { expect: { name: 'stock' } }), RUN)).toEqual(refused(nameMismatch('prices', 'stock')));
     expect(checkTrust(doc, pw3Trust(doc, { expect: { version: 4 } }), RUN)).toEqual(refused(versionMismatch(3, 4)));
   });
-  it('a 0.2 approval re-signed with a key pair says migratedFrom pw-steps/2 and runs as any key-pair approval; an HMAC key cannot carry it', () => {
+  it('a key-pair approval that 0.3 re-signed from a 0.2 one (migratedFrom pw-steps/2) still runs as any key-pair approval', () => {
     const doc = readOnly();
-    const key = parseStepPrivateKey(A.privateKey.export({ format: 'pem', type: 'pkcs8' }), 'Private Key');
-    const signer = { kid: 'approvals-2026', key, instance: INSTANCE, days: 30, ai: { repair: true, pictures: false } };
-    const { hash, signature } = signApproval(doc, signer, { approvedBy: APPROVER, at: NOW, migratedFrom: 'pw-steps/2' });
-    expect(hash).toBe(scriptHash(doc));
+    const signature = pw3(doc, { migratedFrom: 'pw-steps/2' });
     const checked = verifySignedSteps(doc, signature, { keys: [A.pem], trusted: 'any-candidate', siteLogin: '', instance: INSTANCE, now: NOW });
     expect(checked.ok && checked.statement).toMatchObject({ migratedFrom: 'pw-steps/2', by: APPROVER, at: seconds(NOW) });
     expect(checkTrust(doc, pw3Trust(doc, {}, signature), RUN)).toEqual({ ok: true, signed: true });
-    // Without it, no migratedFrom in the statement.
-    const plain = verifySignedSteps(doc, signApproval(doc, signer, { approvedBy: APPROVER, at: NOW }).signature, { keys: [A.pem], trusted: 'any-candidate', siteLogin: '', instance: INSTANCE, now: NOW });
-    expect(plain.ok && plain.statement).not.toHaveProperty('migratedFrom');
-    expect(() => signApproval(doc, TEST_KEY, { approvedBy: APPROVER, at: NOW, migratedFrom: 'pw-steps/2' })).toThrow('Only a key pair re-signs an HMAC (pw-steps/2) approval.');
+    // Its key, binding, expiry and Revoked Versions are checked as for any other.
+    expect(checkTrust(doc, pw3Trust(doc, { verify: { keys: [A.pem, B.pem], trusted: [B.fp], instance: INSTANCE } }, signature), RUN)).toEqual(refused(approvalRefused('key_untrusted')));
+    expect(checkTrust(doc, pw3Trust(doc, { verify: { keys: [A.pem], trusted: 'any-candidate', instance: 'instance-other' } }, signature), RUN)).toEqual(refused(approvalRefused('bind_mismatch')));
+    expect(checkTrust(doc, pw3Trust(doc, { revokedBelow: 2 }, signature), RUN)).toEqual(refused(versionRevoked('table', 1, 2)));
+    // Signing today never writes one: signApproval has no migratedFrom.
+    const key = parseStepPrivateKey(A.privateKey.export({ format: 'pem', type: 'pkcs8' }), 'Private Key');
+    const signer = { kid: 'approvals-2026', key, instance: INSTANCE, days: 30, ai: { repair: true, pictures: false } };
+    const { hash, signature: plain } = signApproval(doc, signer, { approvedBy: APPROVER, at: NOW });
+    expect(hash).toBe(scriptHash(doc));
+    const read = verifySignedSteps(doc, plain, { keys: [A.pem], trusted: 'any-candidate', siteLogin: '', instance: INSTANCE, now: NOW });
+    expect(read.ok && read.statement).not.toHaveProperty('migratedFrom');
   });
 });
 
@@ -342,7 +326,7 @@ describe('an approval made on another n8n instance (approvalFromElsewhere)', () 
     // With the trusted key listed by fingerprint too.
     expect(approvalFromElsewhere(doc, here({ verify: { keys: [A.pem], trusted: [A.fp], instance: INSTANCE } }), NOW)).toBeDefined();
   });
-  it('none for anything else: bound here already, only another Site Login on this instance, an untrusted or unknown key, changed steps, expired, revoked, HMAC', () => {
+  it('none for anything else: bound here already, only another Site Login on this instance, an untrusted or unknown key, changed steps, expired, revoked, not a key pair', () => {
     // Already for this instance: it runs as it is (or, with another Site Login here, it belongs to that Site Login).
     expect(approvalFromElsewhere(doc, here({}, pw3(doc, { siteLogin: 'cred-new' })), NOW)).toBeUndefined();
     expect(approvalFromElsewhere(doc, here({}, pw3(doc, { siteLogin: 'cred-old' })), NOW)).toBeUndefined();
@@ -356,8 +340,8 @@ describe('an approval made on another n8n instance (approvalFromElsewhere)', () 
     expect(approvalFromElsewhere(doc, here(), new Date(NOW.getTime() + 31 * 86_400_000))).toBeUndefined();
     expect(approvalFromElsewhere(doc, here({ revokedBelow: 5 }), NOW)).toBeUndefined();
     expect(approvalFromElsewhere(doc, here({ revokedBelow: 4 }), NOW)).toBeDefined();
-    // An HMAC approval, or no verify credential.
-    expect(approvalFromElsewhere(doc, { ...here(), signature: sig(doc) }, NOW)).toBeUndefined();
+    // A signature that is not a key-pair approval, or no verify credential.
+    expect(approvalFromElsewhere(doc, { ...here(), signature: BAD }, NOW)).toBeUndefined();
     expect(approvalFromElsewhere(doc, here({ verify: undefined }), NOW)).toBeUndefined();
   });
   it('signed here again with rebound: the source approval in the statement, its AI choices, and an expiry never later than the source\'s', () => {
@@ -379,30 +363,37 @@ describe('an approval made on another n8n instance (approvalFromElsewhere)', () 
   });
 });
 
-describe('HMAC approvals (pw-steps/2) until acceptHmacUntil', () => {
-  it('run through the last day of ACCEPT_HMAC_UNTIL (UTC), and refuse from the next day, however valid', () => {
-    const doc = readOnly();
-    expect(checkTrust(doc, signedTrust(doc), at('2027-06-30T23:59:59.999Z'))).toEqual({ ok: true, signed: true });
-    for (const required of [true, false]) {
-      expect(checkTrust(doc, signedTrust(doc, { required }), at('2027-07-01T00:00:00Z'))).toEqual(refused(hmacNoLongerAccepted('2027-06-30')));
+describe('a signature that is not a key-pair approval', () => {
+  const doc = readOnly({ name: 'orders', version: 2 });
+  const others = [BAD, mac02(doc, 'a-shared-key-of-at-least-32-characters'), 'null', 'pw2.x', 'PW3.approvals-2026.x.y', ' pw3.x', 'pw3'];
+  it('is refused before anything runs (not_key_pair), whatever Require Signed Steps says', () => {
+    for (const signature of others) {
+      for (const required of [true, false]) {
+        expect(checkTrust(doc, signedTrust(doc, { required, signature }), RUN), signature).toEqual(refused(NOT_KEY_PAIR_APPROVAL));
+      }
     }
   });
-  it('the instance policy may end them earlier, never later; a day that cannot be read ends them now', () => {
-    const doc = readOnly();
-    expect(checkTrust(doc, signedTrust(doc, { acceptHmacUntil: '2026-12-01' }), RUN)).toEqual(refused(hmacNoLongerAccepted('2026-12-01')));
-    expect(checkTrust(doc, signedTrust(doc, { acceptHmacUntil: '2026-12-02' }), RUN)).toEqual({ ok: true, signed: true });
-    for (const day of ['2027-07-01', '2099-01-01', '2026-13-01', '2026-02-30', 'soon', '']) {
-      expect(checkTrust(doc, signedTrust(doc, { acceptHmacUntil: day }), RUN), day).toEqual(refused(hmacNoLongerAccepted(day)));
+  it('is refused with no key, with the verify credential, with a trusted key listed, at any time: nothing makes one run', () => {
+    // The shared-key approval 0.2 made for exactly these steps and this approver.
+    const signature = mac02(doc, 'a-shared-key-of-at-least-32-characters');
+    const trusts: TrustInput[] = [
+      { required: false, signature, approvedBy: APPROVER },
+      { required: true, signature, approvedBy: APPROVER, verify: TEST_VERIFY },
+      { required: true, signature, approvedBy: APPROVER, verify: { keys: [A.pem], trusted: [A.fp], instance: INSTANCE } },
+      { required: false, signature, approvedBy: APPROVER, verify: TEST_VERIFY, allowUnsignedWrites: true, expect: { name: 'orders', version: 2 } },
+    ];
+    for (const trust of trusts) {
+      for (const now of [NOW, new Date('2027-01-01T00:00:00Z'), new Date('2020-01-01T00:00:00Z')]) {
+        expect(checkTrust(doc, trust, { ...RUN, now })).toEqual(refused(NOT_KEY_PAIR_APPROVAL));
+        expect(verifyApproval(doc, trust, now)).toEqual(refused(NOT_KEY_PAIR_APPROVAL));
+      }
+      expect(approvalFromElsewhere(doc, trust, NOW)).toBeUndefined();
+      expect(approvalAi(doc, trust, NOW)).toEqual({ repair: false, pictures: false });
     }
   });
-  it('a missing key refuses before the date is looked at; an invalid MAC refuses as before', () => {
-    const doc = readOnly();
-    expect(checkTrust(doc, signedTrust(doc, { key: undefined }), at('2028-01-01T00:00:00Z'))).toEqual(refused(SIGNATURE_WITHOUT_KEY));
-    expect(checkTrust(doc, { ...signedTrust(doc), signature: BAD }, RUN)).toEqual(refused(UNSIGNED_REQUIRED));
-  });
-  it('Revoked Versions applies to HMAC approvals too', () => {
-    const doc = readOnly({ name: 'orders', version: 2 });
-    expect(checkTrust(doc, signedTrust(doc, { revokedBelow: 5 }), RUN)).toEqual(refused(versionRevoked('orders', 2, 5)));
+  it('is refused before Revoked Versions or the start site is looked at', () => {
+    const elsewhere = { ...policy, startUrl: 'https://example.com/login', navHosts: ['example.com', site.host] };
+    expect(checkTrust(doc, signedTrust(doc, { signature: BAD, revokedBelow: 5 }), { policy: elsewhere, firstRun: false, now: NOW })).toEqual(refused(NOT_KEY_PAIR_APPROVAL));
   });
 });
 
@@ -410,7 +401,7 @@ describe('desktop steps: the same check', () => {
   const desktop = { surface: 'desktop', name: 'erp-orders', version: 2, app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Open the order', click: { uia: { path: [{ controlType: 'DataItem', automationId: 'row1' }] } } }] };
   it('a pw3 desktop approval runs with the verify credential; the refusals are those of browser steps', () => {
     expect(checkDesktopTrust(desktop, pw3Trust(desktop), NOW)).toEqual({ ok: true, signed: true });
-    expect(checkDesktopTrust(desktop, pw3Trust(desktop, { verify: undefined, key: TEST_KEY }), NOW)).toEqual(refused(PW3_WITHOUT_VERIFY));
+    expect(checkDesktopTrust(desktop, pw3Trust(desktop, { verify: undefined }), NOW)).toEqual(refused(PW3_WITHOUT_VERIFY));
     expect(checkDesktopTrust(desktop, pw3Trust(desktop, { revokedBelow: 3 }), NOW)).toEqual(refused(versionRevoked('erp-orders', 2, 3)));
     expect(checkDesktopTrust(desktop, pw3Trust(desktop, { verify: { keys: [A.pem], trusted: [B.fp], instance: INSTANCE } }), NOW)).toEqual(refused(approvalRefused('key_untrusted')));
     expect(checkDesktopTrust(desktop, pw3Trust(desktop, { verify: { keys: [A.pem], trusted: 'any-candidate', instance: 'instance-other' } }), NOW)).toEqual(refused(approvalRefused('bind_mismatch')));
@@ -418,9 +409,10 @@ describe('desktop steps: the same check', () => {
     const other = { ...desktop, app: { exe: 'Other.exe' } };
     expect(checkDesktopTrust(other, pw3Trust(other, {}, pw3(desktop)), NOW)).toEqual(refused(approvalRefused('steps_mismatch')));
   });
-  it('HMAC desktop approvals stop after acceptHmacUntil', () => {
-    const trust = { required: true, signature: sig(desktop), approvedBy: APPROVER, key: TEST_KEY };
-    expect(checkDesktopTrust(desktop, trust, NOW)).toEqual({ ok: true, signed: true });
-    expect(checkDesktopTrust(desktop, trust, new Date('2027-07-01T00:00:00Z'))).toEqual(refused(hmacNoLongerAccepted('2027-06-30')));
+  it('a desktop signature that is not a key-pair approval is refused before anything runs', () => {
+    for (const required of [true, false]) {
+      expect(checkDesktopTrust(desktop, { required, signature: BAD, approvedBy: APPROVER, verify: TEST_VERIFY }, NOW)).toEqual(refused(NOT_KEY_PAIR_APPROVAL));
+      expect(checkDesktopTrust(desktop, { required, signature: 'null', approvedBy: APPROVER }, NOW)).toEqual(refused(NOT_KEY_PAIR_APPROVAL));
+    }
   });
 });

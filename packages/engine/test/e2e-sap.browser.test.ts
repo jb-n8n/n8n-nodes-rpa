@@ -8,7 +8,7 @@ import { readPostLabel } from '../src/policy/read-posts.js';
 import { signSteps, type SignedStepsRow } from '../src/proposal/proposal.js';
 import type { PortalPolicy, Script, Step } from '../src/types.js';
 import { clickNamed, done, fakeModel, refByName, use } from './fake-model.js';
-import { APPROVER, fioriScript, LOCAL, policyFor, SAP_VARS, sapPolicy, SECRETS, SIGN_IN_STEPS, signedLaneInput, TEST_KEY, webguiScript } from './helpers.js';
+import { APPROVER, fioriScript, LOCAL, policyFor, SAP_VARS, sapPolicy, SECRETS, SIGN_IN_STEPS, signedLaneInput, TEST_KEY, TEST_VERIFY, webguiScript } from './helpers.js';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
 beforeAll(async () => { portal = await startPortal(); });
@@ -126,7 +126,7 @@ describe('a renamed web GUI heals with the read-only POSTs in the evidence', () 
     if (!signedRow.ok) throw new Error(signedRow.reasons.join('; '));
     const row: SignedStepsRow = signedRow.row;
     const next = await runTask({
-      script: row.steps, trust: { required: true, signature: row.signature, approvedBy: row.approvedBy, key: TEST_KEY },
+      script: row.steps, trust: { required: true, signature: row.signature, approvedBy: row.approvedBy, verify: TEST_VERIFY },
       policy: sapPolicy(portal), secrets: SECRETS, output: OUTPUT, endpoint: LOCAL, defaultStepTimeoutMs: 3000, vars: SAP_VARS,
       repair: { model: noModel, goal: 'Read the September line items.', deliverUnconfirmed: true },
     });

@@ -11,7 +11,6 @@ import { CANCELLED } from '../src/lane/script-lane.js';
 import { runTask } from '../src/lane/task.js';
 import { DESKTOP_STEPS_NEED_RUNNER, RUNNER_BUSY, UNSIGNED_REQUIRED, UNSIGNED_SECRET_VARIABLE, desktopNotInteractive } from '../src/messages.js';
 import { createMasker } from '../src/secrets/mask.js';
-import { signScript } from '../src/sign.js';
 import type { DesktopLocator } from '../src/types.js';
 import { NoRunError } from '../src/desktop/protocol.js';
 import { runBinaryTooLarge, runnerAppMissing, runnerAppNotAllowed, runnerTooOldFor, secretAppNotListed } from '../src/messages.js';
@@ -20,8 +19,8 @@ import { MAX_EXPECTED_FILE_BYTES } from '../src/steps/parse.js';
 import { newRunState, runSteps, type StepContext } from '../src/steps/run.js';
 import { DEMO_PASSWORD, DEMO_POLICY, DEMO_USER, FakeRunner, RUNNER_MAX_FILE_BYTES } from './fake-runner.js';
 import { selfSignedCert } from './fake-runner-cert.js';
+import { signedTrust } from './helpers.js';
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const WHO = 'ops@example.com';
 const uia = (automationId: string, controlType = 'Edit'): DesktopLocator => ({ uia: { path: [{ controlType, automationId }] } });
 const inSaveAs = (automationId: string, controlType: string): DesktopLocator => ({ uia: { window: { title: 'Save As' }, path: [{ controlType, automationId }] } });
@@ -57,7 +56,7 @@ afterEach(async () => {
   runner = undefined;
 });
 
-const signed = (d: unknown) => ({ required: true, signature: signScript(d, KEY, { approvedBy: WHO }).signature, approvedBy: WHO, key: KEY });
+const signed = (d: unknown) => signedTrust(d, {}, { approvedBy: WHO });
 async function run(d: unknown, more: Partial<DesktopTaskInput> = {}, opts: ConstructorParameters<typeof FakeRunner>[0] = {}): Promise<DesktopTaskResult> {
   runner ??= await FakeRunner.start(opts);
   return runDesktopTask({ script: d, trust: signed(d), runner: runner.endpoint, vars: VARS, defaultStepTimeoutMs: 2000, ...more });

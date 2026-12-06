@@ -4,10 +4,9 @@ import { chromium } from 'playwright-core';
 import { startPortal, SANDBOX } from 'n8n-rpa-sandbox/testing.js';
 import { createMasker } from '../src/secrets/mask.js';
 import { MAX_BUDGET_MS, openLaneRuntime, runScriptLane, screenshotMasks, type ScriptLaneInput } from '../src/lane/script-lane.js';
-import { ENDPOINT_NOT_SECURE, nameMismatch, offListSite, privateAddress, UNSIGNED_REQUIRED, UNSIGNED_WRITES } from '../src/messages.js';
+import { approvalRefused, ENDPOINT_NOT_SECURE, nameMismatch, offListSite, privateAddress, UNSIGNED_REQUIRED, UNSIGNED_WRITES } from '../src/messages.js';
 import type { Script, Step } from '../src/types.js';
-import { APPROVER, baselineScript, LOCAL, policyFor, reportScript, SECRETS, SIGN_IN_STEPS, signedLaneInput, TEST_KEY } from './helpers.js';
-import { verifyScript } from '../src/sign.js';
+import { APPROVER, baselineScript, LOCAL, policyFor, reportScript, SECRETS, SIGN_IN_STEPS, signedLaneInput, TEST_VERIFY } from './helpers.js';
 import { parseScript } from '../src/steps/parse.js';
 import { describeStep } from '../src/proposal/describe.js';
 import { secretFillVariables } from '../src/secrets/secret-fills.js';
@@ -111,7 +110,7 @@ describe('runScriptLane', () => {
     const tampered = { ...inp, script: { ...script, version: 2 } };
     const r = await runScriptLane(tampered);
     expect(r.ok).toBe(false);
-    if (!r.ok) { expect(r).toMatchObject({ code: 'script_untrusted', message: UNSIGNED_REQUIRED }); expect(r.durationMs).toBeLessThan(bound(500)); }
+    if (!r.ok) { expect(r).toMatchObject({ code: 'script_untrusted', message: approvalRefused('steps_mismatch') }); expect(r.durationMs).toBeLessThan(bound(500)); }
   });
   it('an undeclared submit is a policy violation before any browser work', async () => {
     const s = baselineScript(portal.url);
@@ -312,7 +311,7 @@ describe('trust gate at the lane', () => {
   // If anything opened this endpoint the result would be browser_unavailable, never script_untrusted.
   const NEVER_OPENED = { mode: 'playwright' as const, wsUrl: 'ws://browser.invalid:1/' };
   it('a refused trust check opens no browser', async () => {
-    const r = await runScriptLane(input(baselineScript(portal.url), { endpoint: NEVER_OPENED, trust: { required: true, key: TEST_KEY } }));
+    const r = await runScriptLane(input(baselineScript(portal.url), { endpoint: NEVER_OPENED, trust: { required: true, verify: TEST_VERIFY } }));
     if (r.ok) throw new Error('expected failure');
     expect(r).toMatchObject({ code: 'script_untrusted', message: UNSIGNED_REQUIRED });
     expect(r.durationMs).toBeLessThan(bound(500));
@@ -333,10 +332,11 @@ describe('trust gate at the lane', () => {
     const r = await runScriptLane({ ...input(baselineScript(portal.url)), script: {}, endpoint: NEVER_OPENED, trust: { required: false } });
     expect(r).toMatchObject({ ok: false, code: 'policy_violation' });
   });
-  it('a signed document with broken steps is a policy_violation and opens no browser', async () => {
-    const doc = { name: 'broken', version: 1, startUrl: portal.url, steps: 'nope' };
-    const r = await runScriptLane({ ...input(baselineScript(portal.url)), ...signedLaneInput(doc, { endpoint: NEVER_OPENED }) });
-    expect(r).toMatchObject({ ok: false, code: 'policy_violation' });
+  it('a document with broken steps cannot carry an approval: refused at the gate, and no browser opens', async () => {
+    const doc = { name: 'demo-sandbox', version: 1, startUrl: portal.url, steps: 'nope' };
+    const approved = signedLaneInput(baselineScript(portal.url), {});
+    const r = await runScriptLane({ ...input(baselineScript(portal.url)), script: doc, trust: approved.trust, endpoint: NEVER_OPENED });
+    expect(r).toMatchObject({ ok: false, code: 'script_untrusted', message: approvalRefused('steps_mismatch') });
   });
   it('Name must equal the signed name', async () => {
     const base = input(baselineScript(portal.url));
@@ -570,14 +570,6 @@ describe('a step list signed before this change verifies and runs', () => {
       { intent: 'Open Notices & Holds', click: { role: 'link', name: 'Notices & Holds' }, expect: { heading: 'Notices & Holds' }, checkpoint: true },
       { intent: 'Read the notices', extract: { scope: { css: 'main' }, idPattern: 'N26-\\d{4}', textMode: 'textContent' } },
     ],
-  });
-  /** signScript(signedBefore('http://127.0.0.1:9999'), TEST_KEY, { approvedBy: APPROVER }) with the code of 0.2.0. */
-  const SIGNED_AT_0_2_0 = '72f36144ddc82d2041f1d4d82245899ab3031201c3ec1a26920d5a3d720cd312';
-
-  it('the signature made before the change still verifies, and signing gives the same one', () => {
-    const doc = signedBefore('http://127.0.0.1:9999');
-    expect(verifyScript(doc, TEST_KEY, { approvedBy: APPROVER, signature: SIGNED_AT_0_2_0 })).toBe(true);
-    expect(signedLaneInput(doc, {}).trust.signature).toBe(SIGNED_AT_0_2_0);
   });
   it('when.visible: a step whose element shows runs, one whose element is absent is skipped', async () => {
     portal.setState({ interrupts: ['survey'] });

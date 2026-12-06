@@ -92,7 +92,7 @@ export const PICTURE_MASK_TOO_SHORT = 'a masked value is shorter than the runner
 
 /**
  * The texts the runner must cover in a screenshot: every secret the view's masker holds (secret variables, the runner
- * token) except the ones that never go to the runner (the step-signing key), and the run's typed variable values and
+ * token) except the ones that never go to the runner (RPA Control's client key), and the run's typed variable values and
  * clipboard texts of MIN_MASKED_TYPED characters or more. Undefined with the reason when the runner could not look for
  * all of them (too many, too long, or a secret too short for its search): then no picture is asked for.
  */
@@ -195,7 +195,7 @@ export class RunnerTooOldError extends RunnerError {
 /** Creates the desktop surface for one run (run.begin already answered). */
 /**
  * `neverToRunner`: secrets the view's masker holds that are never sent to the runner, not even for it to cover in a
- * screenshot (the step-signing key: the runner never gets it).
+ * screenshot (RPA Control's client key: the runner never gets it).
  */
 export function createDesktopSurface(client: RunnerClient, runId: string, app: DesktopApp, opts: { neverToRunner?: readonly string[] } = {}): DesktopSurface {
   const neverToRunner = (opts.neverToRunner ?? []).filter((t): t is string => typeof t === 'string' && t.length > 0);

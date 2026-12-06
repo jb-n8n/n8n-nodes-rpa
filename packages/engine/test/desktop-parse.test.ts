@@ -1,11 +1,13 @@
-import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { checkDesktopTrust } from '../src/desktop/task.js';
 import { checkTrust } from '../src/lane/trust.js';
-import { BROWSER_STEPS_NEED_BROWSER, DESKTOP_STEPS_NEED_RUNNER, DESKTOP_UNSIGNED_WRITES, UNSIGNED_REQUIRED } from '../src/messages.js';
-import { desktopBinding, scriptHash, signScript, startHostOf, verifyScript } from '../src/sign.js';
+import { approvalRefused, BROWSER_STEPS_NEED_BROWSER, DESKTOP_STEPS_NEED_RUNNER, DESKTOP_UNSIGNED_WRITES, UNSIGNED_REQUIRED } from '../src/messages.js';
+import { signApproval } from '../src/proposal/proposal.js';
+import { desktopBinding, scriptHash, startHostOf } from '../src/sign.js';
+import { verifySignedSteps } from '../src/sign3.js';
 import { isDesktopDocument, parseDesktopScript, parseScript, ScriptShapeError } from '../src/steps/parse.js';
 import type { PortalPolicy } from '../src/types.js';
+import { signedTrust, testSignature, TEST_KEY, TEST_VERIFY, verifiesWithTestKey } from './helpers.js';
 
 const uia = (automationId: string, controlType = 'Edit') => ({ uia: { path: [{ controlType, automationId }] } });
 const desktop = (steps: unknown[], more: Record<string, unknown> = {}) => ({
@@ -223,39 +225,37 @@ describe('browser step sets next to desktop ones', () => {
 });
 
 describe('desktop step sets: signing', () => {
-  const KEY = 'desktop-signing-key-0123456789abcdef';
   const WHO = 'ops@example.com';
   const doc = desktop([{ intent: 'Sign in', click: uia('btnSignIn', 'Button') }]);
 
   it('signs without a startUrl, binding the app where a browser step set binds its start host', () => {
-    const { hash, signature } = signScript(doc, KEY, { approvedBy: WHO });
+    const now = new Date();
+    const { hash, signature } = signApproval(doc, TEST_KEY, { approvedBy: WHO, at: now });
     expect(hash).toBe(scriptHash(doc));
     expect(startHostOf(doc)).toBe('desktop app ErpDemo.exe');
     expect(desktopBinding('ErpDemo.exe')).toBe('desktop app ErpDemo.exe');
-    const mac = createHmac('sha256', KEY).update(`pw-steps/2\n${hash}\nerp-orders\n1\ndesktop app ErpDemo.exe\n\n${WHO}`).digest('hex');
-    expect(signature).toBe(mac);
-    expect(verifyScript(doc, KEY, { approvedBy: WHO, signature })).toBe(true);
+    const checked = verifySignedSteps(doc, signature, { ...TEST_VERIFY, siteLogin: '', now });
+    expect(checked.ok && checked.statement).toMatchObject({ name: 'erp-orders', version: 1, hash, bind: { start: 'desktop app ErpDemo.exe', siteLogin: '' }, by: WHO });
   });
 
   it('signing refuses a desktop step set that does not parse', () => {
-    expect(() => signScript(desktop([{ intent: 'x', goto: 'https://example.com/' }]), KEY, { approvedBy: WHO })).toThrow(
+    expect(() => testSignature(desktop([{ intent: 'x', goto: 'https://example.com/' }]), { approvedBy: WHO })).toThrow(
       'invalid steps: steps[0]: "goto" is a browser step, not allowed in a desktop step set',
     );
   });
 
   it('a desktop signature never verifies another app, a browser document or a changed surface', () => {
-    const { signature } = signScript(doc, KEY, { approvedBy: WHO });
-    expect(verifyScript({ ...doc, app: { exe: 'Other.exe' } }, KEY, { approvedBy: WHO, signature })).toBe(false);
-    expect(verifyScript({ ...doc, app: { exe: 'ErpDemo.exe', args: ['/admin'] } }, KEY, { approvedBy: WHO, signature })).toBe(false);
+    const signature = testSignature(doc, { approvedBy: WHO });
+    expect(verifiesWithTestKey(doc, signature, { approvedBy: WHO })).toBe(true);
+    expect(verifiesWithTestKey({ ...doc, app: { exe: 'Other.exe' } }, signature, { approvedBy: WHO })).toBe(false);
+    expect(verifiesWithTestKey({ ...doc, app: { exe: 'ErpDemo.exe', args: ['/admin'] } }, signature, { approvedBy: WHO })).toBe(false);
     const { surface: _s, app: _a, ...asBrowser } = doc;
-    expect(verifyScript({ ...asBrowser, startUrl: 'https://example.com/' }, KEY, { approvedBy: WHO, signature })).toBe(false);
-    expect(verifyScript({ ...doc, surface: 'browser' }, KEY, { approvedBy: WHO, signature })).toBe(false);
-    expect(verifyScript(doc, KEY, { approvedBy: 'other@example.com', signature })).toBe(false);
+    expect(verifiesWithTestKey({ ...asBrowser, startUrl: 'https://example.com/' }, signature, { approvedBy: WHO })).toBe(false);
+    expect(verifiesWithTestKey({ ...doc, surface: 'browser' }, signature, { approvedBy: WHO })).toBe(false);
   });
 
   it('a signed desktop step set passes the desktop gate and never the browser lane', () => {
-    const { signature } = signScript(doc, KEY, { approvedBy: WHO });
-    const trust = { required: true, signature, approvedBy: WHO, key: KEY };
+    const trust = signedTrust(doc, {}, { approvedBy: WHO });
     expect(checkDesktopTrust(doc, trust)).toEqual({ ok: true, signed: true });
     expect(checkDesktopTrust(doc, { ...trust, expect: { name: 'other' } })).toMatchObject({ ok: false, code: 'script_untrusted' });
     expect(checkDesktopTrust(doc, { ...trust, expect: { version: 2 } })).toMatchObject({ ok: false, code: 'script_untrusted' });
@@ -268,8 +268,8 @@ describe('desktop step sets: signing', () => {
 
   it('a browser signature never passes the desktop gate', () => {
     const browserDoc = { name: 'erp-orders', version: 1, startUrl: 'https://example.com/', steps: [{ intent: 'x', click: { role: 'button', name: 'Go' } }] };
-    const { signature } = signScript(browserDoc, KEY, { approvedBy: WHO });
-    expect(checkDesktopTrust(doc, { required: true, signature, approvedBy: WHO, key: KEY })).toEqual({ ok: false, code: 'script_untrusted', message: UNSIGNED_REQUIRED });
+    const signature = testSignature(browserDoc, { approvedBy: WHO });
+    expect(checkDesktopTrust(doc, { required: true, signature, approvedBy: WHO, verify: TEST_VERIFY })).toEqual({ ok: false, code: 'script_untrusted', message: approvalRefused('steps_mismatch') });
   });
 
   it('unsigned desktop steps with a write step need Allow Unsigned Writes', () => {

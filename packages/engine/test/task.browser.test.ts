@@ -10,7 +10,6 @@ import type { DownloadTemplate } from '../src/steps/file-check.js';
 import { FIELDS_UNSUPPORTED, repairKind, downloadTemplateOf, repairPrecondition, runTask, type TaskInput, type TaskResult } from '../src/lane/task.js';
 import { proposalDigest } from '../src/proposal/proposal.js';
 import type { ProveInput } from '../src/prove/prove.js';
-import { signScript } from '../src/sign.js';
 import { signStatement, statementFor, type StatementFields } from '../src/sign3.js';
 import { AI_OFF_FIRST_RUN, effectiveAi, type AiPolicy } from '../src/ai-setting.js';
 import {
@@ -20,7 +19,7 @@ import {
 } from '../src/messages.js';
 import type { BrowserEndpoint, Script, Step } from '../src/types.js';
 import { clickNamed, done, fakeModel, refByName, use, type FakeTurn } from './fake-model.js';
-import { APPROVER, baselineScript, LOCAL, policyFor, publicPolicy, SECRETS, SIGN_IN_STEPS, TEST_KEY } from './helpers.js';
+import { APPROVER, baselineScript, LOCAL, policyFor, publicPolicy, SECRETS, SIGN_IN_STEPS, signedTrust, TEST_VERIFY } from './helpers.js';
 import { bound } from './timing.js';
 const TOTAL_PATTERN = 'Showing \\d+[-–]\\d+ of (\\d+)';
 
@@ -168,9 +167,8 @@ type Over = Partial<TaskInput> & {
 };
 function task(over: Over = {}, script: Script = baselineScript(portal.url)): TaskInput {
   const { model, name, agentBudget, deliverUnconfirmed = true, alreadyRan, held, download, aiPolicy, ...rest } = over;
-  const { signature } = signScript(script, TEST_KEY, { approvedBy: APPROVER });
   return {
-    script, trust: { required: true, signature, approvedBy: APPROVER, key: TEST_KEY }, policy: policyFor(portal), secrets: { ...SECRETS },
+    script, trust: signedTrust(script), policy: policyFor(portal), secrets: { ...SECRETS },
     output: { idPattern: 'N26-\\d{4}', totalPattern: TOTAL_PATTERN }, endpoint: LOCAL, defaultStepTimeoutMs: 3000,
     ...(model ? {
       repair: { model, goal: GOAL, deliverUnconfirmed, ...(name ? { name } : {}), ...(agentBudget ? { agentBudget } : {}), ...(alreadyRan ? { alreadyRan } : {}), ...(held !== undefined ? { held } : {}), ...(download ? { download } : {}), ...(aiPolicy ? { aiPolicy } : {}) },
@@ -628,7 +626,7 @@ describe('runTask', () => {
   it('a refused trust check opens no browser and stays on the script lane', async () => {
     const model = fakeModel(HEAL());
     const neverOpened = { mode: 'playwright' as const, wsUrl: 'ws://browser.invalid:1/' };
-    const r = await runTask(task({ model, endpoint: neverOpened, trust: { required: true, key: TEST_KEY } }));
+    const r = await runTask(task({ model, endpoint: neverOpened, trust: { required: true, verify: TEST_VERIFY } }));
     expect(r).toMatchObject({ ok: false, code: 'script_untrusted', lane: 'script', message: UNSIGNED_REQUIRED });
     if (!r.ok) expect(r.durationMs).toBeLessThan(bound(500));
     const unsigned = await runTask(task({ model, endpoint: neverOpened, trust: { required: false } }));

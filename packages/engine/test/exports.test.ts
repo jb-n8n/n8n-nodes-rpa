@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
  * list in the same commit. Type-only exports (interfaces, types) do not exist at runtime and are not listed.
  */
 const EXPORTS = [
-  'ACCEPT_HMAC_UNTIL', 'AGENT_OUT_OF_BUDGET', 'AGENT_TOOLS', 'AI_OFF_FIRST_RUN', 'AI_POLICY_VALUES', 'ALLOWED_INVALID', 'ALLOW_HOST', 'ALLOW_METHODS', 'ALLOW_PATH', 'ALSO_CHANGED',
+  'AGENT_OUT_OF_BUDGET', 'AGENT_TOOLS', 'AI_OFF_FIRST_RUN', 'AI_POLICY_VALUES', 'ALLOWED_INVALID', 'ALLOW_HOST', 'ALLOW_METHODS', 'ALLOW_PATH', 'ALSO_CHANGED',
   'AgentTools', 'BROWSER_CERT_NOT_TRUSTED', 'BROWSER_CERT_NOT_TRUSTED_CDP', 'BROWSER_FINGERPRINT_INVALID',
   'BROWSER_FINGERPRINT_MISMATCH', 'BROWSER_FINGERPRINT_NEEDS_WSS', 'BrowserUnavailableError', 'CANCELLED',
   'CHOICES_NOT_STEPS', 'CHOICES_PRESET', 'CIRCLE_NUDGE_TEXT', 'CLOCK_SKEW_SECONDS', 'CODE_WORKFLOW_REJECTED_TWICE',
@@ -27,7 +27,7 @@ const EXPORTS = [
   'MAX_FOUND', 'MAX_KEY_TEXT', 'MAX_KID', 'MAX_LITERAL_LOAD', 'MAX_LITERAL_PROPOSAL', 'MAX_RENDERED', 'MAX_ROWS',
   'MAX_RUN_BINARY_BYTES', 'MAX_SCREENSHOT_HEIGHT', 'MAX_SECONDS', 'MAX_SELECT_TOTAL', 'MAX_SELECT_VALUES',
   'MAX_STATEMENT_BYTES', 'MAX_STEP_TIMEOUT_MS', 'MAX_TEXT_BYTES', 'MAX_TRACE_BYTES', 'MAX_TRUSTED_KEYS', 'MAX_TYPED', 'METHOD_NOT_FOUND',
-  'MIME', 'MIN_PROVE_MS', 'MIN_TOTP_SECRET_LENGTH', 'NO_REVIEW_DIGEST', 'NoFreeSessionError', 'NoRunError', 'OLDEST_RUNNER_VERSION', 'ONE_SESSION_NO_FILES',
+  'MIME', 'MIN_PROVE_MS', 'MIN_TOTP_SECRET_LENGTH', 'NOT_KEY_PAIR_APPROVAL', 'NO_REVIEW_DIGEST', 'NoFreeSessionError', 'NoRunError', 'OLDEST_RUNNER_VERSION', 'ONE_SESSION_NO_FILES',
   'PAGINATE_MAX', 'PAGINATE_NEXT_WAIT_MS', 'PICTURES_REFUSED_NOTE', 'PICTURE_OMITTED', 'PLAYWRIGHT_VERSION',
   'PROTOCOL_VERSION', 'PROVE_RESERVE_MS', 'PW3_WITHOUT_VERIFY', 'PolicyError', 'PolicyRefusedError', 'PrivateNetworkError', 'REF_ATTR',
   'RUNNER_0_3', 'RUNNER_CONNECT_TIMEOUT_MS', 'RUNNER_ERROR_CODES', 'RUNNER_LIMIT', 'RUNNER_PATH', 'RUNNER_ROW', 'RowHiddenRefusedError',
@@ -47,7 +47,7 @@ const EXPORTS = [
   'desktopWriteRulesChanged',  'detectImportSource', 'detectTotal', 'documentStart', 'downloadTemplateIssues', 'downloadTemplateOf',
   'driveAgentLoop', 'effectiveAi', 'effectivePolicy', 'effectiveWriteMode', 'elideOldPages', 'extractsFields', 'fileFacts',
   'filesEvidenceProblem', 'filesEvidenceText', 'fingerprintOf', 'firstPresent', 'firstUserMessage', 'flattenSteps',
-  'foundTogether', 'groupValue', 'groupVarInvalid', 'hasChangePassword', 'hasChoices', 'hasSecretFill', 'hasSignature', 'hmacDeprecated', 'hmacNoLongerAccepted',
+  'foundTogether', 'groupValue', 'groupVarInvalid', 'hasChangePassword', 'hasChoices', 'hasSecretFill', 'hasSignature',
   'hostnameOf', 'imageTokenEstimate', 'importCannotProve', 'importSource', 'installInterrupts', 'isDesktopDocument',
   'isDestructive', 'isEmptySteps', 'isKeyPairSignature', 'isLoginPage', 'isPrivateAddress', 'isVisibleNow', 'keptTrace', 'keyFingerprintOf', 'laneFailure',
   'laneMasker', 'latestPictureOnly', 'localLaunchArgs', 'loginBlockEnd', 'maskLog', 'maskedName', 'matchingReadPost',
@@ -62,11 +62,11 @@ const EXPORTS = [
   'readPostsProblem', 'renderSnapshot', 'renderVars', 'repairKind', 'repairPrecondition', 'requestFrame', 'resolveGoto',
   'resolveUnique', 'responseText', 'reviewDesktopLocator', 'reviewLocator', 'rowTargetWords', 'runAgentLoop', 'runDesktopSession', 'runDesktopTask',
   'runSteps', 'runTask', 'runnerAddress', 'runnerConnected', 'runnerError', 'runnerVersionBelow', 'runnerVersionTooOld', 'sanitizeFileName', 'screenshotMasks',
-  'scriptHash', 'scrubTrace', 'settle', 'shownFailure', 'shownUrl', 'signApproval', 'signDesktopSteps', 'signScript', 'signStatement',
+  'scriptHash', 'scrubTrace', 'settle', 'shownFailure', 'shownUrl', 'signApproval', 'signDesktopSteps', 'signStatement',
   'signStepStatement', 'signSteps', 'snapshot', 'sniffMime', 'startHostOf', 'statedIdPattern', 'statementFor',
   'stepChanges', 'stopTrace', 'stripShownPrefix', 'substituteVars', 'toErrorCode', 'toModelMessage', 'totp',
   'totpSecretProblem', 'tryDraft', 'tryableUpTo', 'unsignedWrites', 'validateScript', 'valueNotTaken', 'verbOf', 'verifyApproval',
-  'verifyRows', 'verifyScript', 'verifySignedSteps', 'verifyStatement', 'versionRevoked', 'violationMessage', 'wantTrace',
+  'verifyRows', 'verifySignedSteps', 'verifyStatement', 'versionRevoked', 'violationMessage', 'wantTrace',
   'withoutLearning',
 ];
 

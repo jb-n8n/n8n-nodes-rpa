@@ -16,8 +16,8 @@ import type { DesktopLocator, DesktopScript, DesktopStep, Step } from '../src/ty
 import { fakeModel, type FakeTurn } from './fake-model.js';
 import { DEMO_PASSWORD, DEMO_POLICY, DEMO_USER, ERP_PASSWORD, ERP_POLICY, ERP_USER, FakeRunner } from './fake-runner.js';
 import { EXPECTED, VARS } from './fixtures/erp-steps.js';
+import { TEST_KEY, TEST_VERIFY } from './helpers.js';
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const OWNER = 'owner@example.com';
 let runner: FakeRunner | undefined;
 afterEach(async () => {
@@ -136,9 +136,9 @@ describe('the deny list reads names and automation ids', () => {
 /** The sample with sign-in by a click (the proof goes on), Search given a check that no longer holds. */
 function signed(script: DesktopScript) {
   const p = desktopProposal(script);
-  const s = signDesktopSteps({ proposal: p, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16] });
+  const s = signDesktopSteps({ proposal: p, key: TEST_KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16] });
   if (!s.ok) throw new Error(s.reasons.join('; '));
-  return { script: JSON.parse(JSON.stringify(s.row.steps)) as unknown, trust: { required: true, signature: s.row.signature, approvedBy: OWNER, key: KEY } };
+  return { script: JSON.parse(JSON.stringify(s.row.steps)) as unknown, trust: { required: true, signature: s.row.signature, approvedBy: OWNER, verify: TEST_VERIFY } };
 }
 const latestView = (messages: ModelMessage[]): string => [...messages].map(modelMessageText).reverse().find((t) => t.includes('<page_content>')) ?? '';
 function ref(text: string, controlType: string, name: string | RegExp): string {
@@ -192,10 +192,10 @@ describe('the per-fix cap', () => {
       on('add_step', 'Button', 'Search'), call('give_up', { reason: 'stuck' }),
     ]);
     const p = desktopProposal(d);
-    const s = signDesktopSteps({ proposal: p, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [] });
+    const s = signDesktopSteps({ proposal: p, key: TEST_KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [] });
     if (!s.ok) throw new Error(s.reasons.join('; '));
     const r = await runDesktopTask({
-      script: s.row.steps, trust: { required: true, signature: s.row.signature, approvedBy: OWNER, key: KEY }, runner: runner.endpoint,
+      script: s.row.steps, trust: { required: true, signature: s.row.signature, approvedBy: OWNER, verify: TEST_VERIFY }, runner: runner.endpoint,
       vars: { user: DEMO_USER, password: DEMO_PASSWORD }, defaultStepTimeoutMs: 400, budgetMs: 60_000, repair: { model },
     });
     if (r.ok) throw new Error('expected a failure');

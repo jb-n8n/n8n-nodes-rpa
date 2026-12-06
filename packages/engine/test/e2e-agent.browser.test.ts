@@ -6,7 +6,7 @@ import { runTask, type TaskInput, type TaskResult } from '../src/lane/task.js';
 import { signSteps, UNVERIFIED_COUNT_FLAG, type SignedStepsRow } from '../src/proposal/proposal.js';
 import type { Script } from '../src/types.js';
 import { clickNamed, done, fakeModel, refByName, use } from './fake-model.js';
-import { APPROVER, baselineScript, LOCAL, policyFor, SECRETS, signedLaneInput, TEST_KEY } from './helpers.js';
+import { APPROVER, baselineScript, LOCAL, policyFor, SECRETS, signedLaneInput, TEST_KEY, TEST_VERIFY } from './helpers.js';
 const TOTAL_PATTERN = 'Showing \\d+[-–]\\d+ of (\\d+)';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
@@ -34,7 +34,7 @@ function signed(steps: Script, over: Partial<TaskInput> & { model?: ChatModel; n
 }
 /** A signed row as the steps table holds it, ready for the script lane. */
 const laneInput = (row: SignedStepsRow): ScriptLaneInput => ({
-  script: row.steps, trust: { required: true, signature: row.signature, approvedBy: row.approvedBy, key: TEST_KEY },
+  script: row.steps, trust: { required: true, signature: row.signature, approvedBy: row.approvedBy, verify: TEST_VERIFY },
   policy: policyFor(portal), secrets: SECRETS, output: OUTPUT, endpoint: LOCAL, defaultStepTimeoutMs: 3000,
 });
 const approve = (r: TaskResult): SignedStepsRow => {

@@ -38,7 +38,7 @@ const LIMIT_PREFIX = 'limit: ';
 /** Input for one script-lane run. `script` is the raw step document; the trust gate checks it before it is parsed. */
 export interface ScriptLaneInput {
   script: unknown;
-  /** Signature, approver, signing key and the Require Signed Steps / Allow Unsigned Writes switches (lane/trust.ts). */
+  /** Signature, approver, verify keys and the Require Signed Steps / Allow Unsigned Writes switches (lane/trust.ts). */
   trust: TrustInput;
   policy: PortalPolicy;
   /** Site Login secrets; absent without a Site Login. */
@@ -191,14 +191,14 @@ export function codeSettings(input: { codeProvider?: CodeProvider; codeTimeoutMs
 }
 
 /**
- * The run masker: the Site Login's password and TOTP Secret (when attached), the endpoint token, the signing key and the
- * secret variables' values; the Site Login's user name only as a whole word in its own case, and in data (rows, read
+ * The run masker: the Site Login's password and TOTP Secret (when attached), the endpoint token and the secret
+ * variables' values; the Site Login's user name only as a whole word in its own case, and in data (rows, read
  * values) only when longer than 3 characters (Masker.mask).
  */
 export function laneMasker(input: {
-  secrets?: PortalSecrets; endpoint: BrowserEndpoint; signingKey?: string; vars?: Record<string, string>; secretVars?: readonly string[];
+  secrets?: PortalSecrets; endpoint: BrowserEndpoint; vars?: Record<string, string>; secretVars?: readonly string[];
 }): Masker {
-  const masker = createMasker([input.secrets?.password, input.secrets?.totpSecret, input.endpoint.token, input.signingKey], { username: input.secrets?.username });
+  const masker = createMasker([input.secrets?.password, input.secrets?.totpSecret, input.endpoint.token], { username: input.secrets?.username });
   registerSecretVars(input.secretVars, input.vars ?? {}, masker);
   return masker;
 }
@@ -520,7 +520,7 @@ export async function startScriptLane(
 ): Promise<{ run: ScriptRun; runtime?: LaneRuntime }> {
   const t0 = opts.t0 ?? Date.now();
   // Built first: the gate's messages carry names and hosts, and every result string is masked.
-  const masker = laneMasker({ secrets: input.secrets, endpoint: input.endpoint, signingKey: input.trust.key, vars: input.vars, secretVars: input.secretVars });
+  const masker = laneMasker({ secrets: input.secrets, endpoint: input.endpoint, vars: input.vars, secretVars: input.secretVars });
   // The trust gate runs before the steps are parsed for the run and before any browser opens.
   const gate = checkTrust(input.script, input.trust, { policy: input.policy, firstRun: false });
   if (!gate.ok) return { run: { result: laneFailure(t0, masker, gate.code, masker.mask(gate.message)) } };

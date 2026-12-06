@@ -10,12 +10,12 @@ import { runDesktopTask, type DesktopTaskInput, type DesktopTaskResult } from '.
 import { runnerOtherProtocol, runnerTooOld, runnerTooOldFor } from '../src/messages.js';
 import { desktopProposal, signDesktopSteps } from '../src/proposal/desktop.js';
 import { proposalDigest } from '../src/proposal/proposal.js';
-import { signScript } from '../src/sign.js';
 import type { DesktopLocator, DesktopScript } from '../src/types.js';
 import { fakeModel, type FakeTurn } from './fake-model.js';
 import { call, on, V2_TURNS } from './erp-v2-turns.js';
 import { DEMO_PASSWORD, DEMO_USER, ERP_POLICY, FakeRunner, type FakeRunnerOptions } from './fake-runner.js';
 import { EXPECTED, VARS as ERP_VARS } from './fixtures/erp-steps.js';
+import { signedTrust, TEST_KEY, TEST_VERIFY } from './helpers.js';
 
 /** The 0.2.0 runner's methods, each with the params it reads (desktop-v0.2.0: RunnerService.Dispatch and each method). */
 const RELEASE_0_2_0: Record<string, readonly string[]> = {
@@ -38,7 +38,6 @@ const AS_0_2_0: FakeRunnerOptions = { version: '0.2.0', release: RELEASE_0_2_0 }
 /** The methods added to the runner since 0.2.0 (table.read: readTable steps). A 0.2.0 runner answers them -32601. */
 const ADDED_SINCE_0_2_0 = ['table.read'];
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const WHO = 'ops@example.com';
 const uia = (automationId: string, controlType = 'Edit'): DesktopLocator => ({ uia: { path: [{ controlType, automationId }] } });
 const inSaveAs = (automationId: string, controlType: string): DesktopLocator => ({ uia: { window: { title: 'Save As' }, path: [{ controlType, automationId }] } });
@@ -65,7 +64,7 @@ afterEach(async () => {
   runner = undefined;
 });
 
-const signed = (d: unknown) => ({ required: true, signature: signScript(d, KEY, { approvedBy: WHO }).signature, approvedBy: WHO, key: KEY });
+const signed = (d: unknown) => signedTrust(d, {}, { approvedBy: WHO });
 async function runPlain(opts: FakeRunnerOptions): Promise<DesktopTaskResult> {
   runner = await FakeRunner.start(opts);
   return runDesktopTask({ script: PLAIN, trust: signed(PLAIN), runner: runner.endpoint, vars: VARS, defaultStepTimeoutMs: 2000 });
@@ -76,9 +75,9 @@ function signedErp(): { script: unknown; trust: DesktopTaskInput['trust'] } {
   const script: DesktopScript = structuredClone(EXPECTED);
   script.steps[3] = { intent: 'Click Sign in', click: { uia: { window: { exe: 'erpdemo.exe', title: 'ERP Demo - Sign in' }, path: [{ controlType: 'Button', automationId: 'btnSignIn', name: 'Sign in' }] } } };
   const p = desktopProposal(script);
-  const s = signDesktopSteps({ proposal: p, key: KEY, approverId: WHO, reviewedDigest: proposalDigest(p), writeSteps: [16] });
+  const s = signDesktopSteps({ proposal: p, key: TEST_KEY, approverId: WHO, reviewedDigest: proposalDigest(p), writeSteps: [16] });
   if (!s.ok) throw new Error(s.reasons.join('; '));
-  return { script: JSON.parse(JSON.stringify(s.row.steps)) as unknown, trust: { required: true, signature: s.row.signature, approvedBy: WHO, key: KEY } };
+  return { script: JSON.parse(JSON.stringify(s.row.steps)) as unknown, trust: { required: true, signature: s.row.signature, approvedBy: WHO, verify: TEST_VERIFY } };
 }
 /** ERP Demo v2 on a 0.2.0 runner: step 9 drifts and AI repair plays `turns`. */
 async function runRepair(turns: FakeTurn[]): Promise<DesktopTaskResult> {

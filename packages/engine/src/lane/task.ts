@@ -222,7 +222,7 @@ export function repairPrecondition(raw: unknown, output: OutputSpec | undefined,
 }
 
 const withoutName = ({ name: _name, ...rest }: RepairInput): RepairInput => rest;
-const maskerOf = (input: TaskInput) => laneMasker({ secrets: input.secrets, endpoint: input.endpoint, signingKey: input.trust.key, vars: input.vars, secretVars: input.secretVars });
+const maskerOf = (input: TaskInput) => laneMasker({ secrets: input.secrets, endpoint: input.endpoint, vars: input.vars, secretVars: input.secretVars });
 
 /**
  * One run: the script lane, then (on drift, with AI repair) the agent lane on the same session, compile, prove and

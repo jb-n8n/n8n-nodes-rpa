@@ -17,7 +17,7 @@ import { V2_TURNS as ERP_V2_TURNS } from '../../engine/test/erp-v2-turns.js';
 import { ERP_PASSWORD, ERP_POLICY, FakeRunner } from '../../engine/test/fake-runner.js';
 import { EXPECTED, VARS as ERP_VARS } from '../../engine/test/fixtures/erp-steps.js';
 import { harness as desktopHarness } from '../../n8n-nodes-rpa/test/harness.js';
-import { APPROVER as ENGINE_APPROVER, ERP_CHECK, erpScript, LOCAL as ENGINE_LOCAL, SAP_VARS, sapPolicy, SECRETS as ENGINE_SECRETS, signedLaneInput, TEST_KEY } from '../../engine/test/helpers.js';
+import { APPROVER as ENGINE_APPROVER, ERP_CHECK, erpScript, LOCAL as ENGINE_LOCAL, SAP_VARS, sapPolicy, SECRETS as ENGINE_SECRETS, signedLaneInput, TEST_KEY, TEST_VERIFY } from '../../engine/test/helpers.js';
 import { loadEngine, type Engine } from '../../n8n-nodes-rpa/nodes/Playwright/engine.js';
 import { resetGuardsForTests } from '../../n8n-nodes-rpa/nodes/Playwright/guard.js';
 import { executeRunSteps } from '../../n8n-nodes-rpa/nodes/Playwright/operations/runSteps.js';
@@ -563,11 +563,11 @@ describe('the templates the suite emulates', () => {
 
 /**
  * The TaskInput without what cannot or need not agree: the model (the node wraps it lazily), the cancel signal and the
- * keys (runStepsInput checks an HMAC approval with `key`; the template's Run steps a key-pair one with `verify`).
+ * verify keys (runStepsInput checks the eval's key pair; the template's Run steps the key pair made here).
  */
 function comparable(input: TaskInput): unknown {
   const { signal: _signal, trust, repair, ...rest } = input;
-  const { key: _key, verify: _verify, ...trustRest } = trust;
+  const { verify: _verify, ...trustRest } = trust;
   const repairRest: Record<string, unknown> = { ...repair };
   delete repairRest.model;
   return JSON.parse(JSON.stringify({ ...rest, trust: trustRest, ...(repair ? { repair: repairRest } : {}) })) as unknown;
@@ -590,9 +590,8 @@ describe('the eval drives Run Steps', () => {
       portal, { steps: JSON.parse(String(row.steps)) as unknown, version: Number(row.version), signature: String(row.signature), approvedBy: String(row.approvedBy) }, model,
     );
     expect(captured.repair).toBeDefined();
-    // Run steps checks the key-pair approval with RPA Step Verification's public key for this instance, and no HMAC key.
+    // Run steps checks the key-pair approval with RPA Step Verification's public key for this instance.
     expect(String(row.signature)).toMatch(/^pw3\./);
-    expect(captured.trust).not.toHaveProperty('key');
     expect(captured.trust.verify).toMatchObject({ instance: 'instance-1' });
     expect(captured.trust.verify?.keys).toHaveLength(1);
     expect(comparable(captured)).toEqual(comparable(expected));
@@ -919,7 +918,7 @@ describe.skipIf(!LIVE)('self-healing downloads: the seeded report-screen release
   it('at least 4 of 5 seeded report-screen releases heal → prove → sign; following runs make 0 LLM calls; decoy files never pass; no leaks', async () => {
     const model = anthropicChatModel({ apiKey: process.env.ANTHROPIC_API_KEY });
     const goal = 'Download the line item report for company 1000 for the requested period.';
-    const secrets: Secrets = { username: ENGINE_SECRETS.username, password: ENGINE_SECRETS.password, totpSecret: ENGINE_SECRETS.totpSecret ?? '', signingKey: TEST_KEY };
+    const secrets: Secrets = { username: ENGINE_SECRETS.username, password: ENGINE_SECRETS.password, totpSecret: ENGINE_SECRETS.totpSecret ?? '' };
     const name = new RegExp(ERP_CHECK.name ?? '');
     const budget = { budgetMs: RUN_STEPS_BUDGET_MS, agentBudget: { maxActions: 40, maxTokens: 200_000 } };
     let heals = 0;
@@ -944,7 +943,7 @@ describe.skipIf(!LIVE)('self-healing downloads: the seeded report-screen release
       const approved = signSteps({ proposal: first.proposal, key: TEST_KEY, approverId: ENGINE_APPROVER, policy: sapPolicy(portal), secrets: ENGINE_SECRETS, reviewedDigest: first.digest ?? '' });
       if (!approved.ok) { notHealed.push({ seed, reason: `Sign Steps: ${approved.reasons.join('; ')}` }); continue; }
       const counter = recording(model);
-      const next = await runTask(inputFor(approved.row.steps, { required: true, signature: approved.row.signature, approvedBy: approved.row.approvedBy, key: TEST_KEY }, { repair: { model: counter, goal, deliverUnconfirmed: false } }));
+      const next = await runTask(inputFor(approved.row.steps, { required: true, signature: approved.row.signature, approvedBy: approved.row.approvedBy, verify: TEST_VERIFY }, { repair: { model: counter, goal, deliverUnconfirmed: false } }));
       followingCalls.push(counter.calls);
       leaks.push(...scan([], [counter.sent, next.ok ? { ...next, trace: undefined } : next], secrets).map((l) => `seed ${seed}: ${l}`));
       for (const f of next.ok ? next.files : []) delivered.push(f.fileName);
@@ -990,7 +989,7 @@ describe.skipIf(!LIVE)('imports: a recorded SAP export adopts on changed report 
   it('imported recordings heal on 3 of 3 changed report screens and sign; no secret in any output', async () => {
     const model = anthropicChatModel({ apiKey: process.env.ANTHROPIC_API_KEY });
     const goal = 'Download the line item report for company 1000 for the requested period.';
-    const secrets: Secrets = { username: ENGINE_SECRETS.username, password: ENGINE_SECRETS.password, totpSecret: ENGINE_SECRETS.totpSecret ?? '', signingKey: TEST_KEY };
+    const secrets: Secrets = { username: ENGINE_SECRETS.username, password: ENGINE_SECRETS.password, totpSecret: ENGINE_SECRETS.totpSecret ?? '' };
     const name = new RegExp(ERP_CHECK.name ?? '');
     const common = {
       policy: sapPolicy(portal), secrets: ENGINE_SECRETS, endpoint: ENGINE_LOCAL, defaultStepTimeoutMs: 30_000, vars: SAP_VARS,
@@ -1044,7 +1043,7 @@ describe.skipIf(!LIVE)('imports: a recorded SAP export adopts on changed report 
       const counter = recording(NO_MODEL);
       started = Date.now();
       const next = await runTask({
-        ...common, script: approved.row.steps, trust: { required: true, signature: approved.row.signature, approvedBy: approved.row.approvedBy, key: TEST_KEY },
+        ...common, script: approved.row.steps, trust: { required: true, signature: approved.row.signature, approvedBy: approved.row.approvedBy, verify: TEST_VERIFY },
         repair: { model: counter, goal, deliverUnconfirmed: false },
       });
       outcome.followUpMs = Date.now() - started;
