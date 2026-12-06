@@ -9,8 +9,7 @@
 // It runs no steps, so it signs nothing and reads no approved steps.
 //
 // Fill in (workflow new lists these as data.fill): the time on On a schedule; Get work (the person); the queue, the
-// reference, the payload and the RPA Queue credential on Add queue items, bound by its id. Add queue items is node
-// version 2.1, which reads RPA Queue.
+// reference, the payload and the RPA Queue credential on Add queue items, bound by its id.
 
 const BOT = '__BOT_NAME__';
 

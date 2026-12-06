@@ -301,7 +301,7 @@
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000016",
       "name": "Try steps",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [
         1120,
         -520
@@ -570,7 +570,7 @@
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000027",
       "name": "Import for approval",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [
         2000,
         -260
@@ -869,7 +869,7 @@
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000039",
       "name": "Check the active version",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [
         1560,
         200

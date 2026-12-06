@@ -480,7 +480,7 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
   const QUEUE_DEFERS =
     'A run refused because no free machine or browser session took it defers the item for a minute or two with its attempt, so a short lack of capacity never fails it; '
     + 'after 30 deferrals (MAX_DEFERRALS in the code, Send to Review After on Defer a minute or two) RPA Queue puts it in review, with the reason that it was deferred too often and nothing ran, where a person runs it again.';
-  /** The RPA nodes of a queue pattern that talk to RPA Queue: version 2.1, which reads the RPA Queue credential. */
+  /** The RPA nodes of a queue pattern that talk to RPA Queue, with the RPA Queue credential. */
   const QUEUE_NODE_NAMES = ['Add queue items', 'Extend lock', 'Defer a minute or two', 'Complete done', 'Complete business failure', 'Complete system failure'];
   /** A pattern's SDK code for one node, from its `node({` to the next one. */
   const nodeCode = (name: string, nodeName: string) => {
@@ -515,7 +515,7 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
         expect(n.typeVersion, `${name}: ${n.name}`).toBe(2.1);
         expect(nodeCode(name, n.name), `${name}: ${n.name}`).toContain("rpaQueueApi: newCredential('RPA Queue')");
         expect(nodeCode(name, n.name), `${name}: ${n.name}`).not.toContain('rpaControlApi');
-        // The hidden field that says which credential a queue node reads keeps its default: it is never written out.
+        // No parameter says which credential a queue node reads.
         expect(n.parameters, `${name}: ${n.name}`).not.toHaveProperty('queueCredential');
       }
       const code = built.find((p) => p.name === name)!.code;
@@ -531,8 +531,7 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
       expect(byName(flowOf(name), 'RPA Queue Trigger').typeVersion, name).toBe(1.1);
       expect(nodeCode(name, 'RPA Queue Trigger'), name).toContain("rpaQueueApi: newCredential('RPA Queue')");
       expect(nodeCode(name, 'RPA Queue Trigger'), name).not.toContain('rpaControlApi');
-      // Run steps stays on version 2.
-      expect(byName(flowOf(name), 'Run steps').typeVersion, name).toBe(2);
+      expect(byName(flowOf(name), 'Run steps').typeVersion, name).toBe(2.1);
     }
     // queue-add-items and the browser worker hold no RPA Control at all; the desktop worker only on Run steps.
     for (const name of ['queue-add-items', 'queue-work-items-browser']) {

@@ -101,7 +101,7 @@ describe('a form this command made, brought up to date', () => {
     expect(yes.code, yes.out).toBe(0);
     const [after] = formsOf(fake);
     const n = (name: string) => after.nodes.find((x) => x.name === name);
-    for (const name of ['Import steps', 'Sign steps']) expect(n(name).typeVersion, name).toBe(2);
+    for (const name of ['Import steps', 'Sign steps']) expect(n(name).typeVersion, name).toBe(2.1);
     expect(n('Import steps').credentials).toEqual(credentials);
     expect(n('Import steps').parameters).toMatchObject({ runsOn: 'browserAndDesktop', shareAcrossWorkers: true });
     const again = await run(setup(fake.url), ENV);
