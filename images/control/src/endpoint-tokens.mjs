@@ -106,8 +106,10 @@ export function writeHealthTokenFile(path, token, setting) {
     throw fileError(setting, typeof err?.code === 'string' ? err.code : 'error', "its folder cannot be made: it must be writable by the service's user");
   }
   const st = lstatSync(dir);
+  // Owner and mode are checked where the platform has them. Windows has neither (Node reports a fixed mode there);
+  // the images run on Linux, and only the Windows tests of the desktop workflow start the service on Windows.
   const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
-  if (!st.isDirectory() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o077) !== 0) {
+  if (!st.isDirectory() || (uid !== undefined && (st.uid !== uid || (st.mode & 0o077) !== 0))) {
     throw fileError(setting, 'EFOLDER', "its folder must be a folder of the service's user alone (mode 0700), such as the default's");
   }
   const temporary = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;

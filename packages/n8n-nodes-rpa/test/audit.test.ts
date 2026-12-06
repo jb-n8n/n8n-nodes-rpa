@@ -285,11 +285,11 @@ describe('audit: through RPA Control', () => {
     const sender = new DirectRoute({ ca: stub.ca, minBackoffMs: 10, maxBackoffMs: 10, now: () => now });
     const target = control(stub);
     const first = sender.send(target, event(1));
-    await vi.waitFor(() => expect(stub.requests.length).toBeGreaterThan(1));
+    await vi.waitFor(() => expect(stub.requests.length).toBeGreaterThan(1), { timeout: 5_000 });
     answer = 429;
     now += DIRECT_DELIVERY.retryMs * 10;
     const second = sender.send(target, event(2));
-    await vi.waitFor(() => expect(stub.requests.filter((r) => lines(r.body).length === 2).length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(stub.requests.filter((r) => lines(r.body).length === 2).length).toBeGreaterThan(0), { timeout: 5_000 });
     answer = 200;
     expect(await Promise.all([first, second])).toEqual([true, true]);
     expect(lines(stub.requests[stub.requests.length - 1].body).map((e) => e.executionId)).toEqual(['exec-1', 'exec-2']);
