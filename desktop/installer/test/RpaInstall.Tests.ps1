@@ -258,7 +258,7 @@ Describe 'Get-RpaInstallPlan' {
       (Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts $facts).Refusals.Count | Should -Be 0
     }
 
-    # On Windows Server such an install is unattended (Context 'without a sign-in mode').
+    # On Windows Server it is refused too, with a sentence that also names -ControlUrl (Context 'without a sign-in mode').
     It 'refuses a new local user without -AutoSignIn and without -UserPassword on Windows 10 or 11' {
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-TestFacts @{ IsServer = $false })
       $plan.Refusals | Should -BeExactly @('Give -UserPassword for the new user rpa-runner, or use -AutoSignIn to have a random password stored for automatic sign-in.')
@@ -1868,12 +1868,12 @@ Describe 'Get-RpaInstallPlan' {
       @{ Why = '-AllowFromAnyAddress'; Change = @{ AllowFromAnyAddress = $true; IncludePublicNetwork = $true }; Upgrade = $false; Expected = '-AllowFrom, -AllowFromAnyAddress and -IncludePublicNetwork let n8n in through the firewall, and a machine that dials out to RPA Control needs no inbound port. Leave them out.' }
       @{ Why = 'no enrollment token'; Change = @{ EnrollmentTokenFile = $null }; Upgrade = $false; Expected = "-ControlUrl needs the enrollment token RPA Control made for this machine: -EnrollmentTokenFile <file>, or -EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString)." }
       @{ Why = 'the token given twice'; Change = @{ EnrollmentToken = (New-Object Security.SecureString) }; Upgrade = $false; Expected = 'Give the enrollment token one way: -EnrollmentTokenFile or -EnrollmentToken.' }
-      @{ Why = 'a token without -ControlUrl'; Change = @{ ControlUrl = $null; AllowFrom = @('10.0.0.5') }; Upgrade = $false; Expected = '-EnrollmentToken and -EnrollmentTokenFile go with -ControlUrl, the address of RPA Control.' }
+      @{ Why = 'a token without -ControlUrl'; Change = @{ ControlUrl = $null; AllowFrom = @('10.0.0.5'); AutoSignIn = $true }; Upgrade = $false; Expected = '-EnrollmentToken and -EnrollmentTokenFile go with -ControlUrl, the address of RPA Control.' }
       @{ Why = 'an address that is not https'; Change = @{ ControlUrl = 'http://rpa.example.com' }; Upgrade = $false; Expected = "-ControlUrl http://rpa.example.com is not RPA Control's address. Give its https address, such as https://rpa.example.com." }
       @{ Why = 'an address with a path'; Change = @{ ControlUrl = 'https://rpa.example.com/v1/enroll' }; Upgrade = $false; Expected = "-ControlUrl https://rpa.example.com/v1/enroll is not RPA Control's address. Give its https address, such as https://rpa.example.com." }
       @{ Why = 'http to this machine itself'; Change = @{ ControlUrl = 'http://127.0.0.1:8090' }; Upgrade = $false; Expected = "-ControlUrl http://127.0.0.1:8090 is not RPA Control's address. Give its https address, such as https://rpa.example.com." }
       @{ Why = 'http to localhost'; Change = @{ ControlUrl = 'http://localhost:8090' }; Upgrade = $false; Expected = "-ControlUrl http://localhost:8090 is not RPA Control's address. Give its https address, such as https://rpa.example.com." }
-      @{ Why = '-Name without -ControlUrl'; Change = @{ ControlUrl = $null; EnrollmentTokenFile = $null; AllowFrom = @('10.0.0.5'); Name = 'BOTPC-01' }; Upgrade = $false; Expected = "-Name is this machine's name at RPA Control and goes with -ControlUrl." }
+      @{ Why = '-Name without -ControlUrl'; Change = @{ ControlUrl = $null; EnrollmentTokenFile = $null; AllowFrom = @('10.0.0.5'); AutoSignIn = $true; Name = 'BOTPC-01' }; Upgrade = $false; Expected = "-Name is this machine's name at RPA Control and goes with -ControlUrl." }
       @{ Why = 'a name RPA Control does not take'; Change = @{ Name = '-botpc 01' }; Upgrade = $false; Expected = '-Name -botpc 01 is not a machine name RPA Control takes: 1 to 63 of A-Z a-z 0-9 . _ - that start with a letter or a digit.' }
       @{ Why = 'a person signing the bot user in'; Change = @{ Unattended = $false; UnattendedGiven = $true; UserPassword = (New-Object Security.SecureString) }; Upgrade = $false; Expected = 'A machine that dials out to RPA Control runs unattended (-Unattended, Windows Server 2019 or later): the RPA Supervisor holds the connection and signs the bot user in for each run.' }
       @{ Why = '-WithBrowser'; Change = @{ WithBrowser = $true }; Upgrade = $false; Expected = '-WithBrowser is for a machine n8n connects to: through RPA Control n8n reaches the runner only. Leave out -WithBrowser.' }
@@ -1888,6 +1888,24 @@ Describe 'Get-RpaInstallPlan' {
       if ($Outbound) { $facts.InstalledConnection = 'outbound' }
       $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters $Change) -Facts $facts
       $plan.Refusals | Should -BeExactly @($Expected)
+      $plan.Steps.Count | Should -Be 0
+    }
+
+    # The rows above give -AutoSignIn so that only the refusal under test is left. Without a sign-in mode a new user on
+    # Windows Server is refused as well, and that refusal comes first.
+    It 'refuses <Why> and no sign-in mode with both sentences, the sign-in mode first' -ForEach @(
+      @{ Why = 'a token without -ControlUrl'; Change = @{}; Expected = '-EnrollmentToken and -EnrollmentTokenFile go with -ControlUrl, the address of RPA Control.' }
+      @{ Why = '-Name without -ControlUrl'; Change = @{ EnrollmentTokenFile = $null; Name = 'BOTPC-01' }; Expected = "-Name is this machine's name at RPA Control and goes with -ControlUrl." }
+      @{ Why = '-Proxy without -ControlUrl'; Change = @{ EnrollmentTokenFile = $null; Proxy = 'http://proxy.example.com:3128' }; Expected = '-Proxy, -ProxyCredential, -ProxyCredentialFile and -ControlCa go with -ControlUrl, the address of RPA Control.' }
+      @{ Why = '-ControlCa without -ControlUrl'; Change = @{ EnrollmentTokenFile = $null; ControlCa = 'C:\ca.pem' }; Expected = '-Proxy, -ProxyCredential, -ProxyCredentialFile and -ControlCa go with -ControlUrl, the address of RPA Control.' }
+    ) {
+      $Change.ControlUrl = $null
+      $Change.AllowFrom = @('10.0.0.5')
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters $Change) -Facts (New-TestFacts)
+      $plan.Refusals | Should -BeExactly @(
+        'Give -UserPassword for the new user rpa-runner (a person signs it in), or use -AutoSignIn to have a random password stored for automatic sign-in, or give -ControlUrl and the enrollment token for an unattended machine that dials out to RPA Control.'
+        $Expected
+      )
       $plan.Steps.Count | Should -Be 0
     }
 
@@ -1926,8 +1944,8 @@ Describe 'Get-RpaInstallPlan' {
     }
 
     It 'refuses <Why> before anything changes' -ForEach @(
-      @{ Why = '-Proxy without -ControlUrl'; Change = @{ ControlUrl = $null; EnrollmentTokenFile = $null; AllowFrom = @('10.0.0.5'); Proxy = 'http://proxy.example.com:3128' }; Expected = '-Proxy, -ProxyCredential, -ProxyCredentialFile and -ControlCa go with -ControlUrl, the address of RPA Control.' }
-      @{ Why = '-ControlCa without -ControlUrl'; Change = @{ ControlUrl = $null; EnrollmentTokenFile = $null; AllowFrom = @('10.0.0.5'); ControlCa = 'C:\ca.pem' }; Expected = '-Proxy, -ProxyCredential, -ProxyCredentialFile and -ControlCa go with -ControlUrl, the address of RPA Control.' }
+      @{ Why = '-Proxy without -ControlUrl'; Change = @{ ControlUrl = $null; EnrollmentTokenFile = $null; AllowFrom = @('10.0.0.5'); AutoSignIn = $true; Proxy = 'http://proxy.example.com:3128' }; Expected = '-Proxy, -ProxyCredential, -ProxyCredentialFile and -ControlCa go with -ControlUrl, the address of RPA Control.' }
+      @{ Why = '-ControlCa without -ControlUrl'; Change = @{ ControlUrl = $null; EnrollmentTokenFile = $null; AllowFrom = @('10.0.0.5'); AutoSignIn = $true; ControlCa = 'C:\ca.pem' }; Expected = '-Proxy, -ProxyCredential, -ProxyCredentialFile and -ControlCa go with -ControlUrl, the address of RPA Control.' }
       @{ Why = 'a password in -Proxy'; Change = @{ Proxy = 'http://bot:s3cr3t@proxy.example.com:3128' }; Expected = "-Proxy takes the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it: give the credentials with -ProxyCredentialFile or -ProxyCredential." }
       @{ Why = 'a quote in -Proxy'; Change = @{ Proxy = 'http://proxy.example.com:3128" --ca x' }; Expected = "-Proxy takes the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it: give the credentials with -ProxyCredentialFile or -ProxyCredential." }
       @{ Why = 'credentials without -Proxy'; Change = @{ ProxyCredentialFile = 'C:\proxy.txt' }; Expected = '-ProxyCredential and -ProxyCredentialFile go with -Proxy, the proxy they are for.' }
@@ -8634,7 +8652,8 @@ Describe 'The Start menu shortcut' {
   }
 
   It 'is a step of the plan, once, on a first install and on an upgrade, before the tasks are started' {
-    $first = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-TestFacts)
+    $first = Get-RpaInstallPlan -Parameters (New-TestParameters @{ UserPassword = New-TestPassword }) -Facts (New-TestFacts)
+    $first.Refusals | Should -BeNullOrEmpty
     @($first.Steps | Where-Object { $_ -eq 'add the Start menu shortcut' }).Count | Should -Be 1
     $first.Steps[-1] | Should -BeExactly 'add the Start menu shortcut'
     $upgrade = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-InstalledFacts)
