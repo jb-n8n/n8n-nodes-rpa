@@ -187,6 +187,16 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   `queue.item.resolve` with `reason: "cancel"` (migration 0019).
 - RPA Queue: the metric `rpa_queue_oldest_ready_seconds` by `queue` says how long the oldest item that can be handed
   out has waited, and the alert `RPAQueueItemWaitingLong` fires when that passes an hour for 5 minutes.
+- The work queue patterns (`queue-work-items`, `queue-work-items-browser`) tell whoever asked. Once an item is final
+  (done, failed or in review), **Tell the requester** hands its queue, id, reference, status, failure kind, result,
+  error and payload to a workflow you pick. It is an Execute Workflow node that ships turned off with no workflow
+  chosen, is not waited for, and comes after Complete or Defer, so a failure to tell never changes an outcome. RPA
+  has no notifier: n8n does the tracking and the telling.
+- A new pattern, `queue-submit-and-status` (`workflow new --pattern queue-submit-and-status`). One webhook takes a
+  request, adds it to a work queue and answers at once with its id and reference. A second webhook answers its
+  status by reference: 200, 404 when the queue holds no such item, or 503 when RPA Queue could not be asked. Both
+  ask for a Header Auth credential, a request sent twice with one reference adds one job, and no answer holds the
+  payload or an error text. The guide has a new section, "Track a job and tell who asked".
 - `deploy/scripts/rpa-secrets.sh --namespace <namespace> [--control] [--queue]` makes the Secrets of the values RPA
   generates: the browser token, and one Secret per service (`rpa-control`, `rpa-queue`) with the admin key and the
   audit signing key. It never replaces a Secret that exists and never prints a value, and it lists what is still
