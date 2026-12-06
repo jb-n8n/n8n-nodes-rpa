@@ -429,7 +429,7 @@ async function scenario(sc) {
   const shortest = ran.length ? Math.min(...ran.map((e) => e.runStepsMs)) : null;
   // The bot's own time is the warm-up's, alone and with no wait: the shortest run of a burst may have waited. A tenth
   // off, because Run steps takes a little longer than it holds a session.
-  const botMs = result.warmUp?.directRunStepsS ? result.warmUp.directRunStepsS * 1000 * 0.9 : null;
+  const botMs = botAloneS ? botAloneS * 1000 * 0.9 : null;
   if (botMs !== null && firstToLastMs !== null && outcome.done * botMs > SESSIONS * firstToLastMs) {
     problems.push(`${outcome.done} jobs counted as done in ${secs(firstToLastMs)} s, more than ${SESSIONS} sessions can run at ${secs(botMs)} s each`);
   }
@@ -524,6 +524,8 @@ function markdown(result) {
   return lines.join('\n');
 }
 
+// The bot's time alone, from the warm-up: what a scenario checks its count of jobs done against.
+let botAloneS = null;
 const result = { commit: env.GITHUB_SHA ?? null, n8nVersion: env.SCALE_N8N_VERSION ?? null, settings: { jobs: JOBS, sessions: SESSIONS, workerConcurrency: WORKER_CONCURRENCY, baseWorkers: BASE_WORKERS, maxWorkers: MAX_WORKERS, waitForSessionS: STATE.waitForSessionS, defaultWaitForSessionS: DEFAULT_WAIT_S, scaler: { streak: SCALER_STREAK, cooldownS: SCALER_COOLDOWN_MS / 1000 }, sampleMs: SAMPLE_MS }, warmUp: null, scenarios: [], problems: [] };
 function write() {
   mkdirSync(OUT, { recursive: true });
@@ -534,6 +536,7 @@ function write() {
 try {
   for (const [key, service] of [['postgres', 'postgres'], ['redis', 'redis'], ['queue', 'rpa-queue'], ['queueDb', 'rpa-queue-db']]) ids[key] = await containerOf(service);
   result.warmUp = await warmUp();
+  botAloneS = result.warmUp?.directRunStepsS ?? null;
   let limit = 4;
   for (const sc of SCENARIOS) {
     if (sc.limit && sc.limit !== limit) {
