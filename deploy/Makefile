@@ -8,6 +8,8 @@
 #              REQUIRE_TFLINT=1 (CI sets it, so a missing tflint fails there)
 #   helm       the chart's render checks (helm lint, helm template | kubeconform, the policy asserts)
 #   monitoring promtool check rules and promtool test rules on the alert rules in monitoring/
+#   scripts    the secrets script's test (test/rpa-secrets.test.sh: scripts/rpa-secrets.sh against a stand-in kubectl;
+#              needs a POSIX shell, awk and openssl)
 # Needs terraform >= 1.11, helm, kubeconform, promtool and node; tflint optional locally. terraform init and kubeconform
 # download providers and schemas, so the first run needs the network.
 #
@@ -21,9 +23,9 @@ SHELL := /bin/bash
 TF_ROOTS := $(sort $(patsubst %/,%,$(wildcard terraform/modules/*/ terraform/examples/*/)))
 TF_DATA_ROOT ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/rpa-deploy-check$(CURDIR)
 
-.PHONY: check fmt terraform tflint helm monitoring
+.PHONY: check fmt terraform tflint helm monitoring scripts
 
-check: fmt terraform tflint helm monitoring
+check: fmt terraform tflint helm monitoring scripts
 	@echo "deploy check: all passed"
 
 fmt:
@@ -62,3 +64,7 @@ monitoring:
 	@echo "== monitoring rules"
 	promtool check rules monitoring/rpa-alerts.yaml
 	promtool test rules monitoring/rpa-alerts.test.yaml
+
+scripts:
+	@echo "== scripts"
+	sh test/rpa-secrets.test.sh
