@@ -290,10 +290,10 @@ online and free, runs waiting, the longest wait) are on the admin API and the co
 | `rpa_control_leader` | `1` while this replica leads |
 | `rpa_control_machines_connected` | Machines with an authenticated connection to this replica |
 | `rpa_control_channels_open` | Data channels open on this replica |
-| `rpa_control_runs_waiting` | Workers waiting for a free machine on this replica |
+| `rpa_control_runs_waiting{pool}` | Workers waiting for a free machine, by pool: one sample for each pool that has a machine row, `0` when none waits, on the replica that leads (the others show `0`) |
 | `rpa_control_service_connections` | Connections open on the service listener of this replica, at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS`; left out of a scrape when the count cannot be read |
 | `rpa_control_data_channel_open_timeouts_total` | Counter: opens a machine did not answer with its data channel within 10 seconds, on this replica since it started; each one is also logged as `machine did not open its data channel` with the machine id |
-| `rpa_control_machines{status}` | Enrolled machines by status (`pending`, `active`, `revoked`, `released`) |
+| `rpa_control_machines{pool,status}` | Enrolled machines by pool and status (`pending`, `active`, `revoked`, `released`). A pool has one spelling here, whatever the letter case of its machines' pool names |
 | `rpa_control_audit_outbox_pending` | Audit events waiting for delivery to the audit address (`0` when no audit address is set: nothing is delivered then) |
 | `rpa_control_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery (kept) |
 | `rpa_control_audit_outbox_lag_seconds` | Age of the oldest audit event waiting for delivery (`0` when none waits, or when no audit address is set) |
