@@ -189,6 +189,65 @@ RPA Queue reads its certificate at start. After you renew the Secret, run
 2. Set `queue.enabled: false` and run the same `helm upgrade`. The chart removes RPA Queue's objects.
 3. The database and the Secrets stay. Back up the database if you need its items, then drop it and delete the Secrets.
 
+## Follow the machines of a Windows pool
+
+This is off by default. Turn it on when a queue feeds a pool whose machines are not always on, such as one physical
+machine that is off at night. RPA Queue then asks RPA Control how many machines of each pool its queues feed are
+online and free. It hands out an item of a pool only while one of its machines can take it. While the machines are
+off, the items wait in the queue untouched: no attempt and no deferral is spent. Every rule is in
+[Following a pool's machines](../../images/control/README.md#following-a-pools-machines).
+
+RPA Queue asks, and RPA Control answers. RPA Control never connects to RPA Queue and holds no key of it.
+
+1. Make a read-only client key on RPA Control for every pool the queues feed. This needs RPA Control's admin key. The
+   key goes from the command into a file that only you can read, and from there into a Secret:
+
+   ```sh
+   (umask 077 && kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control key create --read-only --pools finance | tail -n 1 > control-key)
+   kubectl -n rpa create secret generic rpa-queue-control-key --from-file=client-key=control-key
+   rm control-key
+   ```
+
+   The key reads the machines and the capacity of those pools, and RPA Control refuses it everything else.
+2. If a private CA issued RPA Control's certificate, put that CA's certificate in a ConfigMap. RPA Queue then trusts
+   that CA alone for RPA Control.
+
+   ```sh
+   kubectl -n rpa create configmap rpa-control-ca --from-file=ca.crt=ca.pem
+   ```
+
+3. Add three values and run the same `helm upgrade`:
+
+   ```yaml
+   queue:
+     control:
+       url: https://rpa.example.com
+       keySecret:
+         name: rpa-queue-control-key
+       caConfigMap:
+         name: rpa-control-ca   # only with a private CA
+   ```
+
+- `queue.control.url` is RPA Control's one address, the first of `control.publicHosts` and the address after the `@`
+  of the key. The chart does not guess it: the name of RPA Control's Service is not the name in its certificate. RPA
+  Queue does not start with a key made for another address.
+- **The network path, with RPA Control in the same release** and `control.tls.mode: pod`: the chart adds one
+  NetworkPolicy, `rpa-browser-queue-control`. It lets RPA Queue's pods connect to RPA Control's pods on the service
+  listener (8080), and RPA Control's policy admits them there. Nothing else changes. RPA Control's pods get no path to
+  RPA Queue: RPA Queue's service listener still admits n8n's pods only. The address must lead to RPA Control's
+  Service inside the cluster, as for n8n: make `rpa.example.com` resolve to the Service, for example with a CoreDNS
+  rewrite ([TLS in the pod](rpa-control-kubernetes.md#tls-in-the-pod)).
+- **The network path, otherwise** (RPA Control elsewhere, or behind your ingress with `control.tls.mode: proxy`): set
+  `queue.networkPolicy.control.to` to where RPA Queue reaches RPA Control, for example its load balancer's range or
+  your ingress controller's pods. The chart opens that one path, on the port of `queue.control.url` only. Let RPA
+  Queue's pods in on RPA Control's side too: in its load balancer's allowed ranges or its firewall.
+
+Without `queue.control.url` the chart renders exactly as before, and the chart refuses the other values without it.
+`control feeds list` in RPA Queue then shows each pool's machines online, or why the pool cannot be followed.
+
+To turn it off, remove the values and run `helm upgrade`. Then delete the Secret, and revoke the key on RPA Control
+with `control key revoke <id>`.
+
 ## Move the work queues from RPA Control
 
 RPA Control still serves the queues it made on 0.3.0, for this release only. It makes no new queue. Move

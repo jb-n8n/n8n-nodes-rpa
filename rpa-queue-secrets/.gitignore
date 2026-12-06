@@ -1,4 +1,5 @@
-# RPA Queue's admin key (docs/install/rpa-queue.md, section 7), mounted read-only in rpa-queue (docker-compose.yml).
+# RPA Queue's admin key (docs/install/rpa-queue.md, section 7) and its read-only key for RPA Control (section 8), mounted
+# read-only in rpa-queue (docker-compose.yml).
 # Kept out of git: the folder is in the repository, its content is not.
 *
 !.gitignore

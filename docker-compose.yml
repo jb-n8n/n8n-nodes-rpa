@@ -5,7 +5,8 @@
 # RPA Queue), `rpa-queue-db` (RPA Queue and its database) and `rpa-queue-init` (rpa-queue-init alone). The three RPA
 # Queue networks are internal: no route out, and nothing else is on them, so the browser, the sample site, Mailpit and
 # RPA Control have no path to RPA Queue or its database, and RPA Queue none to them. The control profile adds two more
-# (`control`, `control-db`, below).
+# (`control`, `control-db`, below). docker-compose.pool-follow.yml, only when you name it, adds one internal network for
+# RPA Queue and RPA Control alone, so that RPA Queue can follow the machines of the pools its queues feed.
 # The browser is on neither mail network, so a compromised page cannot
 # read approval links from Mailpit. The sample site can reach Mailpit, so it is a test-only part of the stack: leave it
 # out of any stack that sends real approval mail. The browser can still reach n8n:5678 on `browser`

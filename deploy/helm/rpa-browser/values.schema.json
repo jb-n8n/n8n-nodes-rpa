@@ -335,6 +335,15 @@
             "identityProviderTo": { "type": "array", "items": { "type": "object" } }
           }
         },
+        "control": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": { "type": "string", "pattern": "^$|^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?/?$", "description": "RPA Control's address, https://host[:port]: no path, query, user name or fragment. Empty: off." },
+            "keySecret": { "type": "object", "additionalProperties": false, "properties": { "name": { "type": "string" }, "key": { "type": "string", "minLength": 1 } } },
+            "caConfigMap": { "type": "object", "additionalProperties": false, "properties": { "name": { "type": "string" }, "key": { "type": "string", "minLength": 1 } } }
+          }
+        },
         "networkPolicy": {
           "type": "object",
           "additionalProperties": false,
@@ -346,7 +355,8 @@
               "additionalProperties": false,
               "properties": { "to": { "type": ["array", "null"], "items": { "type": "object", "minProperties": 1, "additionalProperties": false, "properties": { "podSelector": { "type": "object", "additionalProperties": false, "properties": { "matchLabels": { "type": "object", "additionalProperties": { "type": "string" } }, "matchExpressions": { "type": "array", "items": { "type": "object" } } } }, "namespaceSelector": { "type": "object", "additionalProperties": false, "properties": { "matchLabels": { "type": "object", "additionalProperties": { "type": "string" } }, "matchExpressions": { "type": "array", "items": { "type": "object" } } } }, "ipBlock": { "type": "object", "additionalProperties": false, "required": ["cidr"], "properties": { "cidr": { "type": "string" }, "except": { "type": "array", "items": { "type": "string" } } } } } } }, "port": { "type": "integer", "minimum": 1, "maximum": 65535 } }
             },
-            "audit": { "type": "object", "additionalProperties": false, "properties": { "to": { "type": ["array", "null"], "items": { "type": "object", "minProperties": 1, "additionalProperties": false, "properties": { "podSelector": { "type": "object", "additionalProperties": false, "properties": { "matchLabels": { "type": "object", "additionalProperties": { "type": "string" } }, "matchExpressions": { "type": "array", "items": { "type": "object" } } } }, "namespaceSelector": { "type": "object", "additionalProperties": false, "properties": { "matchLabels": { "type": "object", "additionalProperties": { "type": "string" } }, "matchExpressions": { "type": "array", "items": { "type": "object" } } } }, "ipBlock": { "type": "object", "additionalProperties": false, "required": ["cidr"], "properties": { "cidr": { "type": "string" }, "except": { "type": "array", "items": { "type": "string" } } } } } } } } }
+            "audit": { "type": "object", "additionalProperties": false, "properties": { "to": { "type": ["array", "null"], "items": { "type": "object", "minProperties": 1, "additionalProperties": false, "properties": { "podSelector": { "type": "object", "additionalProperties": false, "properties": { "matchLabels": { "type": "object", "additionalProperties": { "type": "string" } }, "matchExpressions": { "type": "array", "items": { "type": "object" } } } }, "namespaceSelector": { "type": "object", "additionalProperties": false, "properties": { "matchLabels": { "type": "object", "additionalProperties": { "type": "string" } }, "matchExpressions": { "type": "array", "items": { "type": "object" } } } }, "ipBlock": { "type": "object", "additionalProperties": false, "required": ["cidr"], "properties": { "cidr": { "type": "string" }, "except": { "type": "array", "items": { "type": "string" } } } } } } } } },
+            "control": { "type": "object", "additionalProperties": false, "properties": { "to": { "type": ["array", "null"], "items": { "type": "object", "minProperties": 1, "additionalProperties": false, "properties": { "podSelector": { "type": "object", "additionalProperties": false, "properties": { "matchLabels": { "type": "object", "additionalProperties": { "type": "string" } }, "matchExpressions": { "type": "array", "items": { "type": "object" } } } }, "namespaceSelector": { "type": "object", "additionalProperties": false, "properties": { "matchLabels": { "type": "object", "additionalProperties": { "type": "string" } }, "matchExpressions": { "type": "array", "items": { "type": "object" } } } }, "ipBlock": { "type": "object", "additionalProperties": false, "required": ["cidr"], "properties": { "cidr": { "type": "string" }, "except": { "type": "array", "items": { "type": "string" } } } } } } } } }
           }
         },
         "serviceMonitor": {

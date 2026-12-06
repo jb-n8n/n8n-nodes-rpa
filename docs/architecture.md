@@ -30,6 +30,7 @@ graph LR
   NODE -- "queue client key" --> QUEUE
   TRIG -- "queue client key" --> QUEUE
   NODE -- "client key" --> CTRL
+  QUEUE -- "read-only client key: counts of a pool's machines, only with pool following" --> CTRL
   CTRL ~~~ WIN
   WIN -- "dial out on 443, machine key" --> CTRL
   QUEUE --> QPG
@@ -68,7 +69,9 @@ and token of the **RPA Browser** credential ([Browser bots](#browser-bots)).
 
 **RPA Queue** holds the work queues. n8n adds items and claims them with the RPA Queue credential. Every queue feeds
 the browser service or one Windows pool, with a limit on runs at once. RPA Queue has no machine side, and RPA
-Control never connects to it. It is built from the same code as RPA Control, as a second image, with its own database,
+Control never connects to it. Only when pool following is set, RPA Queue asks RPA Control with a read-only client key
+how many machines of each pool its queues feed are online and free, and hands out an item of a pool only while one of
+them can take it. It is built from the same code as RPA Control, as a second image, with its own database,
 certificate, keys and settings (`RPA_QUEUE_*`). Its two listeners are those of RPA Control below, without the
 machines ([RPA Queue and RPA Control](../images/control/README.md)).
 
@@ -128,6 +131,7 @@ first look on one machine on n8n's network ([The direct connection](#the-direct-
 | Public keys | The **RPA Step Verification** credential, on every workflow that runs bots | Check a key-pair approval, never make one. While its Legacy HMAC Key is filled, whoever can use it can also make 0.2 approvals |
 | Client key (`rpa_ck_…`) | The **RPA Control** credential | Runs on its pools, and items of its queues for a workflow saved on 0.3.0, sent only to the address it is bound to |
 | Queue client key (`rpa_ck_…`, from `queue-key`) | The **RPA Queue** credential, on the work queue nodes and the RPA Queue Trigger of new workflows | Items of its queues, sent only to the address it is bound to |
+| Read-only client key (`rpa_ck_…`, from `control key create --read-only`) | A file RPA Queue reads (`RPA_QUEUE_CONTROL_KEY_FILE`), only with pool following, or a scaling tool of yours | Read the machines and the capacity of the pools it names, nothing else |
 | Audit key | A file the instance policy names (`audit.clientKeyFile`) | Post the node's audit events to RPA Queue or RPA Control, nothing else |
 | Enrollment token | A file the installer reads once | Enroll machines into one pool, as many as its uses (1 by default, 500 at most) |
 | Machine key (ECDSA P-256) | The Windows machine key store, not exportable | Prove the machine to RPA Control |

@@ -431,6 +431,30 @@
           "legendFormat": "{{namespace}} {{job}}"
         }
       ]
+    },
+    {
+      "type": "timeseries",
+      "id": 22,
+      "title": "May run now against the limit",
+      "description": "For the browser service and each Windows pool (feeds): the most runs at once now, against the limit a person set. They are the same unless RPA Queue follows a pool's machines: then may run now is what the machines can take now, 0 while they are off or while RPA Queue cannot follow the pool. Only the replica that leads has may run now.",
+      "gridPos": { "x": 0, "y": 59, "w": 24, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0, "decimals": 0 }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "none" } },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "max by (namespace, job, feeds) (rpa_queue_feeds_limit{namespace=~\"$namespace\"})",
+          "legendFormat": "limit {{feeds}} {{namespace}} {{job}}"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "max by (namespace, job, feeds) (rpa_queue_feeds_may_run{namespace=~\"$namespace\"})",
+          "legendFormat": "may run now {{feeds}} {{namespace}} {{job}}"
+        }
+      ]
     }
   ]
 }

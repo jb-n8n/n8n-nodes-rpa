@@ -2,8 +2,8 @@
 # (group rpa-queue).
 # Load the file as it is (rule_files in prometheus.yml), or put it under the spec of a PrometheusRule. Load only the
 # group of each service you run: each group has an alert that fires when its service reports no metrics at all.
-# Every alert sums by namespace and job (two of RPA Queue's also by feeds, what its queues feed), so two installs in one
-# Prometheus stay apart. With the chart's PodMonitor and ServiceMonitors both labels are set; a scrape config of your
+# Every alert sums by namespace and job (three of RPA Queue's also by feeds, what its queues feed), so two installs in
+# one Prometheus stay apart. With the chart's PodMonitor and ServiceMonitors both labels are set; a scrape config of your
 # own sets job, and namespace may be left out.
 # The metrics are counts with fixed names. What each alert means and what to do first: docs/reference/monitoring.md.
 # Checked in CI by promtool check rules and promtool test rules (rpa-alerts.test.yaml).
@@ -172,15 +172,17 @@ groups:
           max by (namespace, job, feeds) (rpa_queue_feeds_demand) > 0
           and
           max by (namespace, job, feeds) (rpa_queue_feeds_in_progress) == 0
+          unless
+          max by (namespace, job, feeds) (max_over_time(rpa_queue_feeds_may_run[10m])) == 0
         for: 10m
         labels:
           severity: ticket
         annotations:
           summary: "Items have been ready in RPA Queue for 10 minutes with none in progress"
           description: >-
-            For 10 minutes the queues that feed one thing (the label feeds) had items ready and none in progress:
-            nothing claimed them. First check that the workflow that takes these items is published and active,
-            then that n8n runs and its RPA Queue credential reaches RPA Queue. See
+            For 10 minutes the queues that feed one thing (the label feeds) had items ready, room to run them and
+            none in progress: nothing claimed them. First check that the workflow that takes these items is
+            published and active, then that n8n runs and its RPA Queue credential reaches RPA Queue. See
             https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueuenothinginprogress
       - alert: RPAQueueAtLimit
         expr: |
@@ -198,6 +200,22 @@ groups:
             too small for the load. First compare the limit (control feeds list) with what the browser service or
             the pool runs at once at its largest. See
             https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueueatlimit
+      - alert: RPAQueueCannotFollowPool
+        expr: |
+          max by (namespace, job, feeds) (max_over_time(rpa_queue_feeds_read_up[5m])) == 0
+          and
+          max by (namespace, job, feeds) (rpa_queue_feeds_demand) > max by (namespace, job, feeds) (rpa_queue_feeds_in_progress)
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "RPA Queue has not been able to follow a Windows pool's machines for 10 minutes"
+          description: >-
+            For 10 minutes RPA Queue had no good read from RPA Control of what the machines of one pool (the label
+            feeds) can take, and items for that pool were ready. It hands out nothing to the pool until it can, so
+            the items wait untouched. First run control feeds list in RPA Queue: its line for the pool says why,
+            such as RPA Control out of reach or a key it refuses. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueuecannotfollowpool
       - alert: RPAQueueAuditLag
         expr: |
           max by (namespace, job) (rpa_queue_audit_outbox_lag_seconds) > 3600

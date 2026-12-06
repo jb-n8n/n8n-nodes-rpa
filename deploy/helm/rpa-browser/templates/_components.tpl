@@ -108,10 +108,28 @@ is refused.
 {{- end -}}
 
 {{/*
+RPA Queue follows the machines of the pools its queues feed (queue.control.url) through RPA Control's pods of this
+release: RPA Control is in the release with TLS in the pod, the NetworkPolicy is on and queue.networkPolicy.control.to
+is empty. RPA Queue's pods then reach those pods on 8080, and RPA Control's service policy admits them there. "true" or
+empty.
+*/}}
+{{- define "rpa-browser.queueFollowsControlPods" -}}
+{{- $q := .Values.queue -}}
+{{- if and $q.enabled $q.control.url .Values.networkPolicy.enabled .Values.control.enabled (eq .Values.control.tls.mode "pod") (empty $q.networkPolicy.control.to) -}}true{{- end -}}
+{{- end -}}
+
+{{/* The port of queue.control.url (https://host[:port]; values.schema.json holds that form): 443 when it names none. */}}
+{{- define "rpa-browser.queueControlPort" -}}
+{{- $parts := trimPrefix "https://" .Values.queue.control.url | trimSuffix "/" | splitList ":" -}}
+{{- ternary (last $parts) "443" (eq (len $parts) 2) -}}
+{{- end -}}
+
+{{/*
 Who reaches a component's service listener, as a JSON list of NetworkPolicy peers. RPA Control: n8n's pods with TLS in
-the pod, and rpa-browser.controlServiceFrom (the machines', the load balancer's or the proxy's). RPA Queue: n8n's pods
-(n8n.podSelector) and queue.networkPolicy.service.from, other n8n pods named by their labels (a main instance that runs
-the RPA Queue Trigger, when n8n.podSelector names the workers only); nothing else.
+the pod, rpa-browser.controlServiceFrom (the machines', the load balancer's or the proxy's), and RPA Queue's pods when
+they follow the pools' machines here (rpa-browser.queueFollowsControlPods). RPA Queue: n8n's pods (n8n.podSelector) and
+queue.networkPolicy.service.from, other n8n pods named by their labels (a main instance that runs the RPA Queue
+Trigger, when n8n.podSelector names the workers only); nothing else.
 */}}
 {{- define "rpa-browser.componentServiceFrom" -}}
 {{- $k := include "rpa-browser.component" . | fromJson -}}
@@ -119,6 +137,9 @@ the RPA Queue Trigger, when n8n.podSelector names the workers only); nothing els
 {{- if $k.machines -}}
 {{- if eq .root.Values.control.tls.mode "pod" }}{{ $from = include "rpa-browser.n8nPeer" .root | fromYamlArray }}{{ end -}}
 {{- $from = concat $from (include "rpa-browser.controlServiceFrom" .root | fromJsonArray) -}}
+{{- if include "rpa-browser.queueFollowsControlPods" .root -}}
+{{- $from = append $from (dict "podSelector" (dict "matchLabels" (include "rpa-browser.componentSelectorLabels" (dict "root" .root "key" "queue") | fromYaml))) -}}
+{{- end -}}
 {{- else -}}
 {{- $from = concat (include "rpa-browser.n8nPeer" .root | fromYamlArray) (.root.Values.queue.networkPolicy.service.from | default list) -}}
 {{- end -}}
@@ -134,6 +155,7 @@ the RPA Queue Trigger, when n8n.podSelector names the workers only); nothing els
 {{- $c := index .root.Values $k.key }}
 {{- $tlsPod := or (not $k.machines) (eq (dig "tls" "mode" "pod" $c) "pod") }}
 {{- $postQuantum := eq ($c.tls.postQuantum | default "prefer") "require" }}
+{{- $follow := and (not $k.machines) (dig "control" "url" "" $c) }}
 {{- if $k.machines }}
 # RPA Control (the rpa-control image): the service listener (8080) for the machines and n8n's workers, the admin listener
 # (8081) for the admin API and /metrics. Every secret is a file from an existing Secret (RPA Control refuses a secret in
@@ -295,6 +317,18 @@ spec:
               value: {{ $k.etc }}/audit-ca/ca.crt
             {{- end }}
             {{- end }}
+            {{- if $follow }}
+            # Following the machines of the Windows pools the queues feed: RPA Control's address, and the read-only client
+            # key of queue.control.keySecret that reads their capacity there.
+            - name: RPA_QUEUE_CONTROL_URL
+              value: {{ $c.control.url | quote }}
+            - name: RPA_QUEUE_CONTROL_KEY_FILE
+              value: {{ $k.secrets }}/control/client-key
+            {{- if $c.control.caConfigMap.name }}
+            - name: RPA_QUEUE_CONTROL_CA_FILE
+              value: {{ $k.etc }}/control-ca/ca.crt
+            {{- end }}
+            {{- end }}
             {{- if $c.console.issuer }}
             # The admin console with single sign-on, on the admin listener.
             - name: {{ $k.prefix }}OIDC_ISSUER
@@ -414,6 +448,16 @@ spec:
               readOnly: true
             {{- end }}
             {{- end }}
+            {{- if $follow }}
+            - name: control-key
+              mountPath: {{ $k.secrets }}/control
+              readOnly: true
+            {{- if $c.control.caConfigMap.name }}
+            - name: control-ca
+              mountPath: {{ $k.etc }}/control-ca
+              readOnly: true
+            {{- end }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -498,6 +542,24 @@ spec:
             defaultMode: 292 # 0444
             items:
               - key: {{ $c.audit.caConfigMap.key }}
+                path: ca.crt
+        {{- end }}
+        {{- end }}
+        {{- if $follow }}
+        - name: control-key
+          secret:
+            secretName: {{ $c.control.keySecret.name }}
+            defaultMode: 288 # 0440
+            items:
+              - key: {{ $c.control.keySecret.key }}
+                path: client-key
+        {{- if $c.control.caConfigMap.name }}
+        - name: control-ca
+          configMap:
+            name: {{ $c.control.caConfigMap.name }}
+            defaultMode: 292 # 0444
+            items:
+              - key: {{ $c.control.caConfigMap.key }}
                 path: ca.crt
         {{- end }}
         {{- end }}
@@ -724,9 +786,10 @@ spec:
 {{- end -}}
 
 {{/*
-The NetworkPolicies, rendered with networkPolicy.enabled only: one per listener and one between the replicas. Ingress to
-the service listener from rpa-browser.componentServiceFrom; egress to cluster DNS, the database, the audit collector
-(with <key>.audit.url) and the console's identity provider (with the console), nothing else.
+The NetworkPolicies, rendered with networkPolicy.enabled only: one per listener and one between the replicas, and for
+RPA Queue with queue.control.url one more for its way to RPA Control. Ingress to the service listener from
+rpa-browser.componentServiceFrom; egress to cluster DNS, the database, the audit collector (with <key>.audit.url) and
+the console's identity provider (with the console), nothing else.
 */}}
 {{- define "rpa-browser.componentNetworkPolicies" -}}
 {{- $k := include "rpa-browser.component" . | fromJson }}
@@ -859,6 +922,42 @@ spec:
       ports:
         - port: 8081
           protocol: TCP
+{{- if and (not $k.machines) (dig "control" "url" "" $c) }}
+{{- $pods := include "rpa-browser.queueFollowsControlPods" $root }}
+---
+# With queue.control.url: RPA Queue's pods (not the migration Job) reach RPA Control's service listener, to read how many
+# machines of the pools the queues feed are online and free. One way only: RPA Control gets no path to RPA Queue.
+{{- if $pods }}
+# RPA Control is in this release with TLS in the pod: its pods on 8080, and its service policy admits RPA Queue's pods.
+{{- else }}
+# Where queue.networkPolicy.control.to says, on the port of queue.control.url.
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $k.name }}-control
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "rpa-browser.componentLabels" (dict "root" $root "key" $k.key "component" (printf "%s-control" $k.key)) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "rpa-browser.componentSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        {{- if $pods }}
+        - podSelector:
+            matchLabels:
+              {{- include "rpa-browser.componentSelectorLabels" (dict "root" $root "key" "control") | nindent 14 }}
+        {{- else }}
+        {{- toYaml $c.networkPolicy.control.to | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ ternary 8080 (include "rpa-browser.queueControlPort" $root | int) (not (empty $pods)) }}
+          protocol: TCP
+{{- end }}
 {{- end -}}
 
 {{/* ---- the checks ------------------------------------------------------------------------------------------------- */}}
@@ -934,6 +1033,12 @@ behind the NetworkPolicy (so the checks of the earlier values speak first).
 {{- fail "queue.adminKey names the Secret and key of control.adminKey: RPA Queue needs an admin key of its own, so make a new key in its own Secret and set queue.adminKey.existingSecret to it" -}}
 {{- end -}}
 {{- end -}}
+{{- /* Following the pools' machines: off unless queue.control.url is set, and nothing of it without the address. */ -}}
+{{- if $c.control.url -}}
+{{- $_ = required "queue.control.keySecret.name is required with queue.control.url: an existing Secret whose key holds the read-only client key of RPA Control, as control key create --read-only --pools <names> printed it (kubectl create secret generic rpa-queue-control-key --from-file=client-key=control-key)" $c.control.keySecret.name -}}
+{{- else if or $c.control.keySecret.name $c.control.caConfigMap.name $c.networkPolicy.control.to -}}
+{{- fail "queue.control.keySecret, queue.control.caConfigMap and queue.networkPolicy.control.to need queue.control.url, RPA Control's https:// address: set it too, or none of them (a Windows pool then has its limit on runs at once alone)" -}}
+{{- end -}}
 {{- end -}}
 {{- if $root.Values.networkPolicy.enabled -}}
 {{- if empty $c.networkPolicy.database.to -}}
@@ -943,7 +1048,7 @@ behind the NetworkPolicy (so the checks of the earlier values speak first).
 {{- fail (printf "%s.networkPolicy.audit.to is required with %s.audit.url while networkPolicy.enabled: where the audit collector is (an ipBlock, or a podSelector for one in the cluster); egress is DNS, the database and the collector only" $key $key) -}}
 {{- end -}}
 {{- $metadata := include "rpa-browser.metadataRanges" $root | fromJsonArray -}}
-{{- $egress := list (list (printf "%s.networkPolicy.database.to" $key) $c.networkPolicy.database.to "database") (list (printf "%s.networkPolicy.audit.to" $key) $c.networkPolicy.audit.to "collector") -}}
+{{- $egress := list (list (printf "%s.networkPolicy.database.to" $key) $c.networkPolicy.database.to "database") (list (printf "%s.networkPolicy.audit.to" $key) $c.networkPolicy.audit.to "collector") (list (printf "%s.networkPolicy.control.to" $key) (dig "networkPolicy" "control" "to" (list) $c) "RPA Control load balancer") -}}
 {{- range $e := $egress -}}
 {{- range (index $e 1) -}}
 {{- with .ipBlock -}}
@@ -962,6 +1067,9 @@ behind the NetworkPolicy (so the checks of the earlier values speak first).
 {{- end -}}
 {{- else -}}
 {{- include "rpa-browser.namedPeers" (dict "peers" ($c.networkPolicy.service.from | default list) "what" "queue.networkPolicy.service.from (other n8n pods, by their labels)") -}}
+{{- if and $c.control.url (empty $c.networkPolicy.control.to) (not (include "rpa-browser.queueFollowsControlPods" $root)) -}}
+{{- fail "queue.networkPolicy.control.to is required with queue.control.url while networkPolicy.enabled, unless RPA Control is in this release with control.tls.mode pod: where RPA Control's service listener is reached (an ipBlock of its load balancer, or your ingress controller's pods), egress on the port of queue.control.url only" -}}
+{{- end -}}
 {{- end -}}
 {{- include "rpa-browser.namedPeers" (dict "peers" ($c.networkPolicy.admin.from | default list) "what" (printf "%s.networkPolicy.admin.from" $key)) -}}
 {{- end -}}

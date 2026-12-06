@@ -33,14 +33,19 @@ locals {
   tls_in_task    = var.load_balancer.type == "network"
   lb_subnet_ids  = coalesce(var.load_balancer.subnet_ids, var.subnet_ids)
   migrate        = var.rds != null || var.migrate_database_url_secret_arn != null
+  # RPA Queue follows the machines of the Windows pools its queues feed (aws-ecs-queue's control_url): null unless set.
+  follow = var.internal_rpa_queue_control
 
   # The URL without a password, with the RDS certificate checked (verify-full) against database_ca_pem.
   rds_url = var.rds == null ? null : "postgres://%s@${one(aws_db_instance.this[*].address)}:${one(aws_db_instance.this[*].port)}/${local.database_name}?sslmode=verify-full&sslrootcert=${local.secrets_dir}/database_ca.pem"
 
   # The entry shell: each RPA_ECS_* value it was given becomes a file in /tmp/rpa-secrets, then they leave the
   # environment and the image's entrypoint runs ("$@": serve or migrate). printf is the shell's builtin, so no value is
-  # ever on a command line. A fixed text: nothing of a secret is interpolated into it.
-  entry_script = <<-EOT
+  # ever on a command line. A fixed text: nothing of a secret is interpolated into it. The lines for the read-only key
+  # of RPA Control and its CA are in it only when RPA Queue follows pools, so without that it is the text it was.
+  entry_follow_put   = local.follow == null ? "" : "put control_key \"$${RPA_ECS_CONTROL_KEY:-}\"\nput control_ca.pem \"$${RPA_ECS_CONTROL_CA:-}\"\n"
+  entry_follow_unset = local.follow == null ? "" : " RPA_ECS_CONTROL_KEY RPA_ECS_CONTROL_CA"
+  entry_script       = <<-EOT
     set -eu
     umask 077
     mkdir -p ${local.secrets_dir}
@@ -54,7 +59,7 @@ locals {
     put audit_hmac_key "$${RPA_ECS_AUDIT_HMAC_KEY:-}"
     put audit_authorization "$${RPA_ECS_AUDIT_AUTHORIZATION:-}"
     put audit_ca.pem "$${RPA_ECS_AUDIT_CA:-}"
-    unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY RPA_ECS_AUDIT_HMAC_KEY RPA_ECS_AUDIT_AUTHORIZATION RPA_ECS_AUDIT_CA
+    ${local.entry_follow_put}unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY RPA_ECS_AUDIT_HMAC_KEY RPA_ECS_AUDIT_AUTHORIZATION RPA_ECS_AUDIT_CA${local.entry_follow_unset}
     exec /opt/${local.container_name}/entrypoint.sh "$@"
   EOT
 
@@ -140,6 +145,16 @@ locals {
         { name = "${local.settings}AUDIT_CA_FILE", value = "${local.secrets_dir}/audit_ca.pem" },
         { name = "RPA_ECS_AUDIT_CA", value = var.audit_ca_pem },
       ],
+      # RPA Queue only, and only when it follows the machines of the pools its queues feed: RPA Control's address, the
+      # read-only client key a file from its secret, RPA Control's CA (not a secret) a file too.
+      local.follow == null ? [] : [
+        { name = "RPA_QUEUE_CONTROL_URL", value = local.follow.url },
+        { name = "RPA_QUEUE_CONTROL_KEY_FILE", value = "${local.secrets_dir}/control_key" },
+      ],
+      try(local.follow.ca_pem, null) == null ? [] : [
+        { name = "RPA_QUEUE_CONTROL_CA_FILE", value = "${local.secrets_dir}/control_ca.pem" },
+        { name = "RPA_ECS_CONTROL_CA", value = local.follow.ca_pem },
+      ],
     )
     secrets = concat(
       local.database_secrets.app,
@@ -150,6 +165,7 @@ locals {
       var.admin_key_secret_arn == null ? [] : [{ name = "RPA_ECS_ADMIN_KEY", valueFrom = var.admin_key_secret_arn }],
       var.audit_url == null ? [] : [{ name = "RPA_ECS_AUDIT_HMAC_KEY", valueFrom = var.audit_hmac_key_secret_arn }],
       var.audit_authorization_secret_arn == null ? [] : [{ name = "RPA_ECS_AUDIT_AUTHORIZATION", valueFrom = var.audit_authorization_secret_arn }],
+      local.follow == null ? [] : [{ name = "RPA_ECS_CONTROL_KEY", valueFrom = local.follow.key_secret_arn }],
     )
     mountPoints = [{ sourceVolume = "tmp", containerPath = "/tmp", readOnly = false }]
     # RPA Control stops within 20 s of SIGTERM (images/control/README.md, Signals).

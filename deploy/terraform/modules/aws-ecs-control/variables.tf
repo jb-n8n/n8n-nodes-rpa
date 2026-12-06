@@ -513,3 +513,20 @@ variable "internal_rpa_queue_module" {
     error_message = "RPA Queue takes an internal network load balancer in the task's subnets that admits no address range, and no machine switch: only n8n_security_group_ids reach it."
   }
 }
+
+variable "internal_rpa_queue_control" {
+  description = "Internal, not an input of RPA Control: leave it unset. The aws-ecs-queue module sets it when RPA Queue follows the machines of the Windows pools its queues feed (its control_url, control_key_secret_arn, control_ca_pem and control_cidrs), and checks the values."
+  type = object({
+    url            = string
+    key_secret_arn = string
+    ca_pem         = optional(string)
+    cidrs          = list(string)
+  })
+  default = null
+
+  validation {
+    # RPA Queue follows pools, RPA Control does not: without the aws-ecs-queue module this input is refused.
+    condition     = var.internal_rpa_queue_control == null || var.internal_rpa_queue_module != null
+    error_message = "internal_rpa_queue_control is set by the aws-ecs-queue module only: remove it. For RPA Queue, use the aws-ecs-queue module and its control_url."
+  }
+}

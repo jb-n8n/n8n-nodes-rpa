@@ -205,6 +205,55 @@ variable "audit_cidrs" {
   nullable    = false
 }
 
+variable "control_url" {
+  description = "To follow the machines of the Windows pools the queues feed: RPA Control's address, https://host[:port] with no path (RPA_QUEUE_CONTROL_URL), the address its client keys are bound to. RPA Queue then asks RPA Control how many machines of each such pool are online and free, and hands out an item of a pool only while one can take it. Null (the default): a pool has its limit on runs at once alone."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.control_url == null || can(regex("^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?/?$", var.control_url))
+    error_message = "control_url must be RPA Control's address, https://host[:port] in lowercase, with no path, query, user name or #fragment (for example https://rpa.example.com)."
+  }
+}
+
+variable "control_key_secret_arn" {
+  description = "The secret holding a read-only client key of RPA Control for the pools the queues feed, as `control key create --read-only --pools <a,b>` printed it (rpa_ck_...@host). Written to a file in the task (RPA_QUEUE_CONTROL_KEY_FILE). Required with control_url."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.control_url == null ? var.control_key_secret_arn == null : can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+-[A-Za-z0-9]{6}$", var.control_key_secret_arn))
+    error_message = "control_key_secret_arn is required with control_url (a full Secrets Manager secret ARN, ending in the 6-character suffix), and only with it."
+  }
+}
+
+variable "control_ca_pem" {
+  description = "The PEM certificate(s) of the CA that issued RPA Control's certificate, when that is not a public CA; not a secret. RPA Queue then trusts that CA alone for RPA Control (RPA_QUEUE_CONTROL_CA_FILE). Null: the public CAs only."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.control_ca_pem == null || (var.control_url != null && can(regex("-----BEGIN CERTIFICATE-----", var.control_ca_pem)))
+    error_message = "control_ca_pem must hold PEM certificates, and is only for a control_url."
+  }
+}
+
+variable "control_cidrs" {
+  description = "Where RPA Control's load balancer is: the task may reach these ranges on the port of control_url (443 when it names none), and nothing else there. Required with control_url."
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for c in var.control_cidrs : can(cidrhost(c, 0)) && !startswith(cidrhost(c, 0), "169.254.")])
+    error_message = "control_cidrs must be CIDRs outside the link-local range, for example 10.0.30.0/24."
+  }
+  validation {
+    condition     = (var.control_url == null) == (length(var.control_cidrs) == 0)
+    error_message = "control_cidrs is required with control_url (the task's only egress to RPA Control is to these ranges), and only with it."
+  }
+}
+
 variable "admin_security_group_ids" {
   description = "Security groups that may reach the admin listener (8081: admin API, /metrics) on the task's address, for example a bastion or the metrics scraper. Empty (the default): the admin listener stays on the task's loopback. It is never on the load balancer. Never n8n's security groups: n8n runs user code."
   type        = list(string)

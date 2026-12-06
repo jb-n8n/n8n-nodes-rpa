@@ -261,3 +261,106 @@ run "no_variable_takes_a_secret_value" {
     error_message = "Secrets are given by Secrets Manager ARN only, never as a value."
   }
 }
+
+# Following the machines of the Windows pools the queues feed: off unless control_url is set. What the task then gets
+# is checked in aws-ecs-control/tests/rpa_queue.tftest.hcl.
+run "follows_the_machines_of_its_pools_with_the_address_the_key_and_where_rpa_control_is" {
+  command = plan
+
+  variables {
+    control_url            = "https://rpa.example.com"
+    control_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-control-key-AbCdEf"
+    control_ca_pem         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    control_cidrs          = ["10.0.30.0/24"]
+  }
+
+  assert {
+    condition = can(regex(
+      "internal_rpa_queue_control = var\\.control_url == null \\? null : \\{\\s+url\\s+= var\\.control_url\\s+key_secret_arn = var\\.control_key_secret_arn\\s+ca_pem\\s+= var\\.control_ca_pem\\s+cidrs\\s+= var\\.control_cidrs\\s+\\}",
+      file("${path.module}/main.tf"),
+    ))
+    error_message = "The module passes the four inputs on only when control_url is set, and nothing of them otherwise."
+  }
+  assert {
+    condition     = output.queue_address == "https://rpa-queue.internal.example.com"
+    error_message = "The module plans through aws-ecs-control's checks with pool following on."
+  }
+}
+
+run "refuses_an_address_of_rpa_control_with_a_path" {
+  command = plan
+
+  variables {
+    control_url            = "https://rpa.example.com/v1"
+    control_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-control-key-AbCdEf"
+    control_cidrs          = ["10.0.30.0/24"]
+  }
+
+  expect_failures = [var.control_url]
+}
+
+run "refuses_an_address_of_rpa_control_without_https" {
+  command = plan
+
+  variables {
+    control_url            = "http://rpa.example.com"
+    control_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-control-key-AbCdEf"
+    control_cidrs          = ["10.0.30.0/24"]
+  }
+
+  expect_failures = [var.control_url]
+}
+
+run "refuses_following_without_the_key" {
+  command = plan
+
+  variables {
+    control_url   = "https://rpa.example.com"
+    control_cidrs = ["10.0.30.0/24"]
+  }
+
+  expect_failures = [var.control_key_secret_arn]
+}
+
+run "refuses_the_key_without_the_address" {
+  command = plan
+
+  variables {
+    control_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-control-key-AbCdEf"
+  }
+
+  expect_failures = [var.control_key_secret_arn]
+}
+
+run "refuses_the_ca_without_the_address" {
+  command = plan
+
+  variables {
+    control_ca_pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+  }
+
+  expect_failures = [var.control_ca_pem]
+}
+
+run "refuses_following_without_where_rpa_control_is" {
+  command = plan
+
+  variables {
+    control_url            = "https://rpa.example.com"
+    control_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-control-key-AbCdEf"
+  }
+
+  expect_failures = [var.control_cidrs]
+}
+
+run "refuses_the_link_local_range_as_where_rpa_control_is" {
+  command = plan
+
+  variables {
+    control_url            = "https://rpa.example.com"
+    control_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-control-key-AbCdEf"
+    control_cidrs          = ["169.254.169.254/32"]
+  }
+
+  expect_failures = [var.control_cidrs]
+}

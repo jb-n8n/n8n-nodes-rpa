@@ -1,6 +1,6 @@
 # RPA Queue: install
 
-**For:** whoever runs the compose stack of this repository. **What:** RPA Queue in that stack: how to make a queue, connect n8n to it, back it up, renew its certificate, upgrade from 0.3.0, turn its admin key on and remove it.
+**For:** whoever runs the compose stack of this repository. **What:** RPA Queue in that stack: how to make a queue, connect n8n to it, back it up, renew its certificate, upgrade from 0.3.0, turn its admin key on, let it follow a Windows pool's machines and remove it.
 
 RPA Queue is the work queue service. Workflows add items to a queue in it, and the **RPA Queue Trigger** starts a
 workflow for each item, for browser bots and desktop bots alike.
@@ -20,7 +20,8 @@ add and work the items: [Many items and long work](../guides/long-work.md#work-q
 | `rpa-queue` | RPA Queue itself. It serves HTTPS at `https://rpa-queue` with that certificate. |
 
 RPA Queue publishes no port. Only n8n and n8n's workers reach it, on a network of their own. The browser, the sample
-site, Mailpit and RPA Control have no path to it or to its database.
+site, Mailpit and RPA Control have no path to it or to its database. Only following a pool's machines, when you turn it
+on, adds a network between RPA Queue and RPA Control (section 8).
 
 Check that it runs:
 
@@ -203,14 +204,81 @@ Queue refuses them: set a later time and run `docker compose up -d` again.
 To turn it off, remove its two lines from `.env`, run `docker compose up -d`, and delete the file:
 `rm rpa-queue-secrets/admin_key`.
 
-## 8. Audit events
+## 8. Follow the machines of a Windows pool
+
+A queue that feeds a Windows pool hands out its items whether the pool's machines are on or not. An item handed out
+while the machine is off finds no machine. The work queue patterns then defer it, and it is ready again a minute or two
+later. After 30 deferrals it goes to a person.
+
+Turn this on, and RPA Queue asks RPA Control how many machines of each pool its queues feed are online and free. It
+hands out an item of a pool only while one of its machines can take it. While the machines are off, the items wait in
+the queue untouched: no attempt and no deferral is spent. Every rule is in
+[Following a pool's machines](../../images/control/README.md#following-a-pools-machines).
+
+It needs RPA Control in this stack, with the `control` profile and its admin key on ([RPA Control: install](rpa-control.md)).
+RPA Queue asks, and RPA Control answers. RPA Control never connects to RPA Queue and holds no key of it.
+
+1. Make a read-only client key on RPA Control for the pools the queues feed. It goes straight into a file that only you
+   can read:
+
+   ```sh
+   (umask 077 && docker compose exec -T control /opt/rpa-control/entrypoint.sh control key create --read-only --pools finance | tail -n 1 > rpa-queue-secrets/control_key)
+   ```
+
+   Name every pool the queues feed, with commas. The key reads the machines and the capacity of those pools, and RPA
+   Control refuses it everything else. On a Linux host where `id -u` is not 1000, also run
+   `sudo chown 1000 rpa-queue-secrets/control_key`.
+2. Add these two lines to `.env`. The second is RPA Control's address: `https://` and `RPA_CONTROL_HOST`, with
+   `:RPA_CONTROL_PORT` when the port is not 443. It is the address after the `@` of the key.
+
+   ```
+   COMPOSE_FILE=docker-compose.yml:docker-compose.pool-follow.yml
+   RPA_QUEUE_CONTROL_URL=https://rpa.example.com
+   ```
+
+   On Windows, separate the two files with `;` in place of `:`. With `COMPOSE_FILE` set, Compose no longer reads a
+   `docker-compose.override.yml` by itself: add yours to the list if you have one.
+3. If a private CA issued RPA Control's certificate, copy that CA's certificate, never its key, to
+   `rpa-queue-secrets/control_ca.pem`, and add a third line. RPA Queue then trusts that CA alone for RPA Control.
+
+   ```
+   RPA_QUEUE_CONTROL_CA_FILE=/run/secrets/rpa-queue/control_ca.pem
+   ```
+
+4. Make RPA Queue and RPA Control again with the new settings:
+
+   ```sh
+   docker compose --profile control up -d
+   ```
+
+`docker compose logs rpa-queue` then says `the machines of a pool the work queues feed are followed` for each pool.
+With the admin key on (section 7), `control feeds list` shows each pool's machines online, or why a pool cannot be
+followed. Until RPA Queue has an answer for a pool, it hands out nothing to that pool.
+
+What this changes in the stack:
+
+- `docker-compose.pool-follow.yml` adds one network, `rpa-queue-control`, with RPA Queue and RPA Control on it and
+  nothing else. It is internal, so RPA Queue still has no route out.
+- On it, RPA Queue reaches RPA Control's service listener at `RPA_CONTROL_HOST`, the name in RPA Control's certificate.
+- A Docker network has no direction, so RPA Control could reach RPA Queue's service listener too. RPA Queue answers
+  there only over TLS and only with one of its own client keys, and RPA Control holds none. Neither admin listener and
+  neither database is on the network.
+- The key is a file in the folder RPA Queue already has, read-only. No new mount, and no secret in `.env`.
+
+In the queue-mode stack, add `-f docker-compose.pool-follow.yml` after that stack's other files, and give RPA Control's
+address with that stack's port: `RPA_QUEUE_CONTROL_URL=https://rpa.example.com:38090` (`RPA_QUEUE_CONTROL_PORT`).
+
+To turn it off, remove the lines from `.env` and run `docker compose --profile control up -d`. Then delete the key file,
+and revoke the key on RPA Control: `control key list` shows its id, and `control key revoke <id>` ends it.
+
+## 9. Audit events
 
 RPA Queue keeps its audit events in its own database. This stack does not deliver them to a SIEM: RPA Queue's
 networks have no route out, on purpose, so it cannot reach a collector, on this computer or elsewhere. The
 `RPA_QUEUE_AUDIT_*` settings of [RPA Queue and RPA Control](../../images/control/README.md) are not passed to it here.
 With the admin key on, `control audit` shows the audit outbox.
 
-## 9. Remove it
+## 10. Remove it
 
 1. Turn off the workflows that use RPA Queue, and delete the RPA Queue credential in n8n. Turn the admin key off, if it
    is on (section 7).

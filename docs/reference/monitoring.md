@@ -115,7 +115,7 @@ machine series: no `rpa_queue_machines_connected`, `rpa_queue_channels_open`, `r
 | `rpa_queue_feeds_in_progress{feeds}` | Items in progress across the queues that feed it |
 | `rpa_queue_feeds_demand{feeds}` | Items in progress plus items ready now, across the queues that feed it (deferred items and items in review are left out) |
 | `rpa_queue_feeds_may_run{feeds}` | The most runs at once now: the limit, or for a Windows pool whose machines RPA Queue follows, the smaller of the limit and what the machines can take now. On the replica that leads |
-| `rpa_queue_feeds_read_up{feeds}` | For a Windows pool RPA Queue follows only: `1` when its last read of the pool from RPA Control is good, else `0`. On the replica that leads |
+| `rpa_queue_feeds_read_up{feeds}` | For a Windows pool RPA Queue follows only: `1` when it has a good answer for the pool from RPA Control of the last 15 seconds, else `0`. On the replica that leads |
 | `rpa_queue_audit_outbox_pending` | Audit events waiting for delivery to the audit address (`0` when no audit address is set) |
 | `rpa_queue_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery, and kept |
 | `rpa_queue_audit_outbox_lag_seconds` | Age of the oldest audit event waiting for delivery (`0` when none waits, or when no audit address is set) |
@@ -132,7 +132,13 @@ above it for a while: the runs in progress end, and nothing more is handed out u
 Two more `feeds` series exist when RPA Queue follows a Windows pool's machines (`RPA_QUEUE_CONTROL_URL`,
 [RPA Queue and RPA Control](../../images/control/README.md)). `rpa_queue_feeds_may_run` at 0 while the pool's limit is
 above 0 means no machine of the pool can take a run now, and its items wait untouched. `rpa_queue_feeds_read_up` at 0
-means RPA Queue cannot follow the pool, and nothing is handed out to it until it can: `feeds list` says why.
+means RPA Queue cannot follow the pool, and nothing is handed out to it until it can: `feeds list` says why. Only the
+replica that leads has these two series, so read them with `max by (namespace, job, feeds)`.
+
+No alert watches `rpa_queue_feeds_may_run` at 0 while items are ready. It looks the same for a machine that is off for
+the night or the weekend on purpose as for one that broke, and for a pool whose machines are busy with runs that did
+not come from its queues. No wait tells these apart. RPA: Operations mails a machine that is offline for over 5
+minutes ([What RPA: Operations covers instead](#what-rpa-operations-covers-instead)).
 
 ## Load the files
 
@@ -188,7 +194,8 @@ chart's KEDA query for each install), replicas serving and draining, and refusal
 shows the leader and the database, machines connected and by status, runs waiting for a machine, data channels open,
 the items of the work queues made on 0.3.0 by queue and status, and the audit events waiting, abandoned and their lag.
 The row **RPA Queue** shows the leader and the database, the limit, in progress and demand of each thing the queues
-feed on one panel, work queue items by queue and status, and the audit events waiting, abandoned and their lag.
+feed on one panel, work queue items by queue and status, the audit events waiting, abandoned and their lag, and what
+each thing fed may run now against its limit.
 
 ## Alerts
 
@@ -205,8 +212,9 @@ feed on one panel, work queue items by queue and status, and the audit events wa
 | [RPAControlDataChannelNotOpened](#rpacontroldatachannelnotopened) | ticket | at once | Machines did not open their data channel three times or more in 15 minutes |
 | [RPAQueueNotOneLeader](#rpaqueuenotoneleader) | page | 1 minute | Not exactly one replica leads, or none reports |
 | [RPAQueueDatabaseDown](#rpaqueuedatabasedown) | page | 2 minutes | A replica cannot read its database |
-| [RPAQueueNothingInProgress](#rpaqueuenothinginprogress) | ticket | 10 minutes | Items are ready for one thing the queues feed, and none is in progress |
+| [RPAQueueNothingInProgress](#rpaqueuenothinginprogress) | ticket | 10 minutes | Items are ready for one thing the queues feed, it may run them, and none is in progress |
 | [RPAQueueAtLimit](#rpaqueueatlimit) | ticket | 30 minutes | One thing the queues feed is at its limit on runs at once, and more items are ready |
+| [RPAQueueCannotFollowPool](#rpaqueuecannotfollowpool) | ticket | 10 minutes | RPA Queue cannot follow the machines of a Windows pool, and items for it are ready |
 | [RPAQueueAuditLag](#rpaqueueauditlag) | ticket | 5 minutes | The oldest audit event waiting for delivery is more than an hour old |
 | [RPAQueueAuditAbandoned](#rpaqueueauditabandoned) | ticket | at once | The count of abandoned audit events went up in the last day |
 
@@ -314,7 +322,7 @@ First check PostgreSQL, its connections and the network path from RPA Queue, the
 ### RPAQueueNothingInProgress
 
 For 10 minutes the queues that feed one thing, the browser service or a Windows pool (the alert's `feeds` label), had
-items ready and none in progress. Nothing claimed them, so the work waits.
+items ready, room to run them and none in progress. Nothing claimed them, so the work waits.
 
 First check, in this order:
 
@@ -322,9 +330,12 @@ First check, in this order:
 2. n8n runs, and the workflow's RPA Queue credential reaches RPA Queue: a wrong key or an instance policy that refuses
    RPA Queue's address stops every claim.
 
-A Windows pool with no machine online does not show here: its items are still handed out, find no machine and are
-deferred. RPA: Operations mails each machine that is offline for over 5 minutes, and an item deferred 30 times goes to
-a person ([A run refused for lack of capacity](../guides/long-work.md#a-run-refused-for-lack-of-capacity)).
+A Windows pool with no machine online does not show here. When RPA Queue follows the pool's machines, the pool may run
+nothing (`rpa_queue_feeds_may_run` at 0), so nothing claims its items on purpose. The alert stays quiet while the pool
+could run nothing for the whole last 10 minutes. When RPA Queue does not follow the pool, its items are still handed
+out, find no machine and are deferred. RPA: Operations mails each machine that is offline for over 5 minutes, and an
+item deferred 30 times goes to a person
+([A run refused for lack of capacity](../guides/long-work.md#a-run-refused-for-lack-of-capacity)).
 
 ### RPAQueueAtLimit
 
@@ -336,6 +347,26 @@ First compare the limit (`control feeds list`) with what the browser service or 
 for the browser service its most replicas times the sessions of each, for a pool its machines. If the limit is
 smaller, raise it with `control feeds set`. If it is already that large, add capacity first, then raise the limit, or
 spread the work over the day ([Scaling](../guides/scaling.md)).
+
+### RPAQueueCannotFollowPool
+
+For 10 minutes RPA Queue had no good read from RPA Control of what the machines of one Windows pool (the alert's
+`feeds` label) can take, and items for that pool were ready. RPA Queue hands out nothing to that pool until it can.
+The items wait untouched: no attempt and no deferral is spent. Nothing fails, so this is a ticket, not a page.
+
+The alert reads `rpa_queue_feeds_read_up`. Only the replica that leads has it, and only for a pool RPA Queue follows.
+A restart or a change of leader leaves a gap of a few seconds, and a new leader shows 0 until its first answer. So the
+alert fires only when no read of the last 5 minutes was good, and that has held for 5 minutes more. A takeover in RPA
+Control takes 10 seconds at most. When RPA Control itself is down,
+[RPAControlNotOneLeader](#rpacontrolnotoneleader) fires too.
+
+First run `control feeds list` in RPA Queue. Its line for the pool says why: RPA Control cannot be reached or did not
+answer in time, it refused the key, its answer has no such pool (the key does not name it, or no machine is enrolled
+in it), or its answer cannot be read. RPA Queue logs one line when the pool's state changes, with a code such as
+`ETIMEDOUT` or `HTTP 401`. Then fix the network path to RPA Control's service listener, or make a new read-only key
+that names the pool ([Follow the machines of a Windows pool](../install/rpa-queue.md#8-follow-the-machines-of-a-windows-pool),
+[on Kubernetes](../install/rpa-queue-kubernetes.md#follow-the-machines-of-a-windows-pool),
+[on Amazon ECS](../install/rpa-queue-ecs.md#follow-a-windows-pools-machines)).
 
 ### RPAQueueAuditLag
 

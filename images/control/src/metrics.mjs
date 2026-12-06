@@ -32,8 +32,8 @@
 // deferred items and items in review are left out). What a browser autoscaler or a tool that powers machines on reads.
 // RPA Control, whose queues feed nothing, has none of them. Two more come from the replica's own memory (pool-read.mjs):
 // rpa_queue_feeds_may_run (the most runs at once now: the limit, or for a Windows pool whose machines are followed the
-// smaller of the limit and what they can take now) and rpa_queue_feeds_read_up (for a followed pool only: 1 when its
-// last read is good, else 0). Only the replica that leads reads the pools: on the other both have no sample, so an
+// smaller of the limit and what they can take now) and rpa_queue_feeds_read_up (for a followed pool only: 1 when it
+// has a good answer of the last freshMs, else 0). Only the replica that leads reads the pools: on the other both have no sample, so an
 // alert on read_up 0 fires for the replica that leads alone.
 //
 // A name is the prefix and the series' own part: rpa_control_leader, rpa_queue_leader. A part that starts with the
@@ -85,7 +85,7 @@ const FEEDS_HELP = {
   feeds_in_progress: 'Work queue items in progress across the queues that feed it, by feeds.',
   feeds_demand: 'Work queue items ready now plus those in progress across the queues that feed it, by feeds (deferred items and items in review left out).',
   feeds_may_run: 'The most runs at once now, by feeds: the limit, or for a Windows pool whose machines are followed the smaller of the limit and what they can take now (on the replica that leads).',
-  feeds_read_up: '1 when the last read of a followed Windows pool from RPA Control is good, else 0, by feeds (on the replica that leads).',
+  feeds_read_up: '1 when a followed Windows pool has a good answer from RPA Control of the last 15 seconds, else 0, by feeds (on the replica that leads).',
 };
 /** Every series' name with a prefix (RPA Queue's has its own feeds series too). */
 export const metricNames = (prefix) => Object.freeze([

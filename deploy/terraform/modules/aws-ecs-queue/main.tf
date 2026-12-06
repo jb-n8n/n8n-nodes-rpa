@@ -53,6 +53,14 @@ module "queue" {
   audit_ca_pem                   = var.audit_ca_pem
   audit_cidrs                    = var.audit_cidrs
 
+  # Following the machines of the pools the queues feed: nothing of it unless control_url is set.
+  internal_rpa_queue_control = var.control_url == null ? null : {
+    url            = var.control_url
+    key_secret_arn = var.control_key_secret_arn
+    ca_pem         = var.control_ca_pem
+    cidrs          = var.control_cidrs
+  }
+
   allow_newer_schema              = var.allow_newer_schema
   platform_egress_cidrs           = var.platform_egress_cidrs
   platform_egress_prefix_list_ids = var.platform_egress_prefix_list_ids

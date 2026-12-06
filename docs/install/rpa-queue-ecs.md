@@ -220,6 +220,55 @@ tasks: `aws ecs update-service --cluster automation --service rpa-queue --force-
 3. Remove the module block and apply. RDS keeps a final snapshot, `rpa-queue-final`.
 4. Delete the secrets you made in step 2 and the DNS record.
 
+## Follow a Windows pool's machines
+
+This is off by default. Turn it on when a queue feeds a pool whose machines are not always on, such as one physical
+machine that is off at night. RPA Queue then asks RPA Control how many machines of each pool its queues feed are
+online and free. It hands out an item of a pool only while one of its machines can take it. While the machines are
+off, the items wait in the queue untouched: no attempt and no deferral is spent. Every rule is in
+[Following a pool's machines](../../images/control/README.md#following-a-pools-machines).
+
+RPA Queue asks, and RPA Control answers. RPA Control never connects to RPA Queue and holds no key of it.
+
+1. Make a read-only client key on RPA Control for every pool the queues feed. Reach RPA Control's admin listener as
+   [section 5](#5-make-a-queue-key) reaches RPA Queue's, with RPA Control's task and RPA Control's admin key. The key
+   goes from the command into a file that only you can read, and from there into a secret:
+
+   ```sh
+   umask 077
+   npx n8n-nodes-rpa control key create --read-only --pools finance --admin-key-file control-admin-key | tail -n 1 > control-key
+   aws secretsmanager create-secret --name rpa-queue-control-key --secret-string file://control-key
+   rm -f control-key control-admin-key
+   ```
+
+   Name every pool the queues feed, with commas. The key reads the machines and the capacity of those pools, and RPA
+   Control refuses it everything else.
+2. Add the inputs and run `terraform apply`:
+
+   ```hcl
+   control_url            = "https://rpa.example.com"
+   control_key_secret_arn = "<ARN of rpa-queue-control-key>"
+   control_cidrs          = ["10.0.30.0/24", "10.0.31.0/24"]
+   ```
+
+   - `control_url` is RPA Control's one address, the address after the `@` of the key. With `aws-ecs-control` in the
+     same configuration it is `module.rpa_control.control_address`. RPA Queue does not start with a key made for
+     another address.
+   - `control_cidrs` is where RPA Control's load balancer is, for example the ranges of its subnets. RPA Queue's
+     tasks may reach those ranges on the port of `control_url`, and nothing else there.
+   - If a private CA issued RPA Control's certificate, also give `control_ca_pem`, that CA's certificate in PEM. RPA
+     Queue then trusts that CA alone for RPA Control.
+3. Let RPA Queue's tasks in on RPA Control's side. With `aws-ecs-control`, add RPA Queue's `security_group_id` output
+   to RPA Control's `n8n_security_group_ids`, which admits callers inside the VPC on 443. With a load balancer of your
+   own, allow that security group or the ranges of RPA Queue's subnets.
+
+Without `control_url` the plan is exactly as before, and the module refuses the other inputs without it. Then
+`npx n8n-nodes-rpa control feeds list` through RPA Queue's admin listener (section 5) shows each pool's machines
+online, or why the pool cannot be followed.
+
+To turn it off, remove the inputs and apply. Then delete the secret, and revoke the key on RPA Control:
+`control key list` shows its id, and `control key revoke <id>` ends it.
+
 ## Move the work queues from RPA Control
 
 RPA Control still serves the queues it made on 0.3.0, for this release only. It makes no new queue. Move

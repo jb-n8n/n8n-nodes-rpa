@@ -139,6 +139,11 @@ RPA Control's, without the keys only the machines need. It adds:
 - one NetworkPolicy per listener: the service listener admits n8n's pods (and the n8n pods of
   `queue.networkPolicy.service.from`) and nothing else. Egress is DNS, its database and the audit collector.
 - a migration Job, a PodDisruptionBudget and an optional ServiceMonitor
+- with `queue.control.url` only: RPA Queue follows the machines of the Windows pools its queues feed. It reads them
+  from RPA Control with a read-only client key from an existing Secret (`queue.control.keySecret`). One more
+  NetworkPolicy lets RPA Queue's pods reach RPA Control and nothing else: RPA Control's pods of the same release, or
+  `queue.networkPolicy.control.to`. RPA Control gets no path to RPA Queue. Off by default, and then nothing of it is
+  rendered.
 
 RPA Queue needs a database, a certificate and an admin key of its own. With `control.enabled` the chart refuses
 RPA Control's. Every secret comes from an existing Secret, mounted as a file. The operator guide:
@@ -147,8 +152,9 @@ RPA Control's. Every secret comes from an existing Secret, mounted as a file. Th
 ## Checks
 
 `tests/render.sh` needs helm, kubeconform and node, plus the network on the first run to fetch schemas. It runs from any directory and checks:
-- `helm lint --strict` with ten value sets: four with RPA Control on (one with `control.tls.postQuantum: require`), two
-  with RPA Queue on (one beside RPA Control) and one with a scrape interval of `1m30s` for the KEDA query's rate window
+- `helm lint --strict` with eleven value sets: five with RPA Control on (one with `control.tls.postQuantum: require`),
+  three with RPA Queue on (two beside RPA Control, one of them following the pools' machines) and one with a scrape
+  interval of `1m30s` for the KEDA query's rate window
 - kubeconform with the Kubernetes and CRD schemas
 - the renders that must fail, each with its message
 - `tests/assert.mjs`: the policy facts (metadata ranges, ingress, drain, scalers and the KEDA demand query, token, ports)
