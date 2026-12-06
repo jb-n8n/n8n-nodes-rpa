@@ -349,14 +349,17 @@ async function scenario(sc) {
   let queue = null;
   if (sc.path === 'direct') {
     botExecutions = await executions(STATE.direct.id, t0);
+    // The execution's own status is not the job's outcome: Run steps has an error output, so an execution whose run was
+    // refused busy still ends "success". What its Run steps said decides.
     for (const e of botExecutions) {
-      if (e.status === 'success') outcome.done += 1;
-      else if (FINISHED.includes(e.status) && e.busy) outcome.busy += 1;
-      else if (FINISHED.includes(e.status)) {
+      if (!FINISHED.includes(e.status)) outcome.lost += 1;
+      else if (e.busy) outcome.busy += 1;
+      else if (e.status === 'success' && !e.errorOut) outcome.done += 1;
+      else {
         outcome.failedOther += 1;
         const why = e.hasData ? e.message || e.status : `${e.status}, no run data`;
         reasons[why] = (reasons[why] ?? 0) + 1;
-      } else outcome.lost += 1;
+      }
     }
     if (botExecutions.length > JOBS) problems.push(`${botExecutions.length} executions for ${JOBS} calls`);
     outcome.lost += Math.max(0, JOBS - botExecutions.length);
@@ -420,6 +423,13 @@ async function scenario(sc) {
     if (queue.addFailed) problems.push(`${queue.addFailed} of the executions that add an item failed`);
   }
   if (botExecutions.some((e) => FINISHED.includes(e.status) && e.status !== 'success' && !e.hasData)) problems.push('an execution that failed has no run data in n8n\'s database: its cause could not be read');
+  // The bots that ran: not refused busy, and nothing on the error output. Their count is checked against what the
+  // sessions can do in the time, so that a job counted as done without its bot having run is seen.
+  const ran = botExecutions.filter((e) => e.status === 'success' && !e.busy && !e.errorOut && e.runStepsMs !== null);
+  const shortest = ran.length ? Math.min(...ran.map((e) => e.runStepsMs)) : null;
+  if (shortest !== null && firstToLastMs !== null && outcome.done * shortest > SESSIONS * firstToLastMs * 1.05) {
+    problems.push(`${outcome.done} jobs counted as done in ${secs(firstToLastMs)} s, more than ${SESSIONS} sessions can run at ${secs(shortest)} s each`);
+  }
 
   const slotWaits = botExecutions.map((e) => (e.started && e.created ? e.started - e.created : null));
   const workersOver = samples.map((s) => s.workers).filter((x) => x !== null);
@@ -439,7 +449,8 @@ async function scenario(sc) {
     reasons,
     firstToLastS: secs(firstToLastMs),
     slotWaitS: { median: secs(median(slotWaits)), max: secs(max(slotWaits)) },
-    runStepsS: { median: secs(median(botExecutions.map((e) => e.runStepsMs))), max: secs(max(botExecutions.map((e) => e.runStepsMs))) },
+    runStepsS: { median: secs(median(ran.map((e) => e.runStepsMs))), max: secs(max(ran.map((e) => e.runStepsMs))) },
+    waitedOverThreeQuarters: ran.filter((e) => e.runStepsMs - (shortest ?? 0) > STATE.waitForSessionS * 750).length,
     executions: botExecutions.map(({ message, ...e }) => ({ ...e, ...(e.status === 'success' ? {} : { message }) })),
     problems,
     samples,
@@ -495,11 +506,12 @@ function markdown(result) {
   lines.push('');
   lines.push('n8n waiting and active count every execution in n8n\'s queue: through RPA Queue (C to E) that includes the 60 short executions that add the items. Last execution waiting in n8n: the last sample, from the first call, with an execution waiting. Sessions in use, mean: over the samples from the first call to the last outcome.');
   lines.push('');
-  lines.push('Wait for a worker slot: from the execution\'s creation to its start on a worker (n8n\'s execution data). Run steps time: the wait for a free browser session plus the bot. Through RPA Queue, "Failed busy" counts items sent to review after too many deferrals; a run refused busy there defers its item, counted under Deferrals.');
+  lines.push('Wait for a worker slot: from the execution\'s creation to its start on a worker (n8n\'s execution data). Run steps time: the wait for a free browser session plus the bot, of the runs whose bot ran. Started directly, "Failed busy" counts the runs that waited their whole wait for a session and were refused: nothing ran, the work is kept nowhere, and n8n still shows the execution as a success when the node\'s error output is on. Through RPA Queue, "Failed busy" counts items sent to review after too many deferrals; a run refused busy there defers its item, counted under Deferrals.');
   for (const s of result.scenarios) {
     const notes = [];
     if (s.scaler) notes.push(s.workers.added.length ? `workers added: ${s.workers.added.map((e) => `${e.workers} at ${e.t} s (healthy at ${cell(e.healthyT)} s)`).join(', ')}` : 'the scaler added no worker');
     if (s.queue) notes.push(`${s.queue.runs} runs for ${JOBS} items, ${s.queue.runsRefusedBusy} refused busy, ${s.queue.runsFailedOtherwise} failed otherwise; ${s.queue.itemsDeferredAtLeastOnce} items deferred at least once; rpa_queue_feeds_in_progress max ${cell(s.queue.feedsInProgressMax)}, demand max ${cell(s.queue.feedsDemandMax)}`);
+    notes.push(`${s.waitedOverThreeQuarters} runs got a session after more than three quarters of the wait`);
     if (s.n8n.source === 'metrics') notes.push(`Bull lists for comparison: waiting max ${cell(s.n8n.bullWaitMax)}, active max ${cell(s.n8n.bullActiveMax)}`);
     for (const [why, n] of Object.entries(s.reasons)) notes.push(`failed otherwise (${n}): ${why}`);
     for (const p of s.problems) notes.push(`**invariant: ${p}**`);
