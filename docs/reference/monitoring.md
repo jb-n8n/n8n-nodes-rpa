@@ -42,6 +42,23 @@ read access to these two Secrets only. Prometheus scrapes
 every 30 seconds (`queue.serviceMonitor.interval`). RPA Control's ServiceMonitor works the same way, with `control.` in
 place of `queue.`.
 
+On the pod's address the admin listener serves HTTPS with the service's certificate (`queue.tls.existingSecret`, and
+`control.tls.existingSecret` with `control.tls.mode: pod`). The ServiceMonitor scrapes over HTTPS and checks the
+certificate against the first public host. Prometheus trusts its own roots, which fits a certificate from a public CA.
+For a certificate from a private CA, put the CA in a ConfigMap in the release's namespace and name it:
+
+```yaml
+queue:
+  serviceMonitor:
+    caConfigMap:
+      name: rpa-queue-ca   # kubectl -n rpa create configmap rpa-queue-ca --from-file=ca.crt=./queue-ca.pem
+      key: ca.crt          # the default
+```
+
+The ServiceMonitor never names the Secret that holds the private key, so the monitoring stack needs no access to it.
+With `control.tls.mode: proxy` RPA Control's ServiceMonitor scrapes plain HTTP. The `k8s-browser` module does not pass
+`caConfigMap` on.
+
 With the [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) Terraform module, the same values are
 inputs. `network_policy_enabled` is on by default, and `queue` and `control` each take the other two:
 
@@ -98,8 +115,10 @@ gate token's Secret here, and refuses `metrics.podMonitor.enabled` or KEDA witho
 
 ### RPA Control
 
-`GET /metrics` on the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, `127.0.0.1:8081` by default), plain HTTP with
-`Authorization: Bearer <metrics token>`. The token is a file you make, named by `RPA_CONTROL_METRICS_TOKEN_FILE`: one
+`GET /metrics` on the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, `127.0.0.1:8081` by default), with
+`Authorization: Bearer <metrics token>`. On the loopback it is plain HTTP. On any other address it is HTTPS when RPA
+Control has its certificate (`RPA_CONTROL_TLS_CERT_FILE`), checked against the first host of
+`RPA_CONTROL_PUBLIC_HOSTS`. The token is a file you make, named by `RPA_CONTROL_METRICS_TOKEN_FILE`: one
 line of `rpa_mt_` and 32 random bytes in base64url, or two lines while you change it. Without the setting `/metrics`
 answers `401` to every request. The token opens `/metrics` and nothing else. The admin listener stays on the loopback
 until you open it. The
@@ -131,9 +150,9 @@ RPA Control has no work queues, so it reports no work queue items: those are RPA
 ### RPA Queue
 
 RPA Queue, the image that holds the work queues, serves `GET /metrics` on its admin listener
-(`RPA_QUEUE_ADMIN_LISTEN`, `127.0.0.1:8081` by default) as RPA Control does, with the same rules: plain HTTP with a
-metrics token (`RPA_QUEUE_METRICS_TOKEN_FILE`, else `401` to every request), on the loopback until you open it, and
-never to n8n. The chart opens it behind a NetworkPolicy that
+(`RPA_QUEUE_ADMIN_LISTEN`, `127.0.0.1:8081` by default) as RPA Control does, with the same rules: a metrics token
+(`RPA_QUEUE_METRICS_TOKEN_FILE`, else `401` to every request), on the loopback until you open it, HTTPS with RPA
+Queue's certificate once it is open, and never to n8n. The chart opens it behind a NetworkPolicy that
 admits only `queue.networkPolicy.admin.from`. The ECS module `aws-ecs-queue` opens it only to the security groups in
 `admin_security_group_ids`.
 
@@ -482,11 +501,17 @@ aws cloudwatch put-metric-alarm --alarm-name rpa-browser-runs-waiting \
 RPA Control on ECS serves the same `/metrics`. Give the module `metrics_token_secret_arn`, a Secrets Manager secret
 of its own that holds the metrics token alone. Only the scraper's role may read it. The task reads it as a file. A Prometheus in a security group that
 `admin_security_group_ids` admits can then scrape it with the same token in a file of its own, and load the group
-`rpa-control`:
+`rpa-control`. With TLS in the task (`load_balancer.type = "network"`, the default) the admin listener serves HTTPS
+with the task's certificate. Prometheus trusts the CA that issued it, or the certificate itself, and checks the first
+of `public_hosts`, since it scrapes the task's address:
 
 ```yaml
 scrape_configs:
   - job_name: rpa-control
+    scheme: https
+    tls_config:
+      ca_file: /etc/prometheus/rpa-control-ca.pem   # the CA of the task's certificate, or the certificate
+      server_name: rpa.example.com                  # the first of public_hosts
     authorization:
       type: Bearer
       credentials_file: /etc/prometheus/rpa-control-metrics-token   # the token, one line
@@ -494,5 +519,8 @@ scrape_configs:
       - targets: ["<task address>:8081"]
 ```
 
+With TLS at an application load balancer the admin listener serves plain HTTP inside the VPC: leave out `scheme` and
+`tls_config`.
+
 RPA Queue on ECS (the module `aws-ecs-queue`) does the same with its own `metrics_token_secret_arn`,
-`admin_security_group_ids` and the group `rpa-queue`.
+`admin_security_group_ids` and the group `rpa-queue`, always over HTTPS with the task's certificate.

@@ -163,12 +163,17 @@ The issuer is `https://<keycloak host>/realms/<realm>`.
 
 ## Reach the console
 
-The admin listener serves plain HTTP: put your TLS proxy in front of it, on the host of `RPA_CONTROL_CONSOLE_URL`,
-and send it **only the path `/console` and what is below it**. Do not route `/` there: the admin API and `/metrics`
+Put your TLS proxy in front of the admin listener, on the host of `RPA_CONTROL_CONSOLE_URL`, and send it **only the
+path `/console` and what is below it**. Do not route `/` there: the admin API and `/metrics`
 are on the same listener. Each asks for a credential of its own, and neither belongs on an address people browse to. Set `RPA_CONTROL_ADMIN_LISTEN` to an
 address the proxy reaches (it is `127.0.0.1:8081` by default), and keep everything that is not the proxy or your
 metrics scraper off that port; never n8n, which runs user code. RPA Control calls the identity provider directly over
 HTTPS, with no outbound proxy, so its host or pod must be allowed to reach the provider.
+
+On an address other than the loopback, the admin listener serves HTTPS whenever RPA Control has its certificate
+(`RPA_CONTROL_TLS_CERT_FILE` and `RPA_CONTROL_TLS_KEY_FILE`). The proxy then connects to it over HTTPS. It trusts that
+certificate, or the CA that issued it, and checks it against the first host of `RPA_CONTROL_PUBLIC_HOSTS`, which is
+the name the certificate carries. Without a certificate in RPA Control the admin listener serves plain HTTP.
 
 Open `https://rpa-admin.example.com/console`: it sends you to the provider and back, then shows who you are signed in
 as, with which role, the pages and a **Sign out** button; when machines wait for approval, a line says how many,
@@ -212,6 +217,46 @@ module takes these as its `control.console` input, in its own names (`client_id`
 
 Then make an Ingress of your own for `rpa-admin.example.com` with the path `/console` (`pathType: Prefix`) to the
 Service `<release>-control-admin`, port `admin` (8081). `rolesClaim` and `roleMap` set the two optional settings.
+
+With `control.tls.mode: pod` (the default) the admin listener serves HTTPS with the certificate of
+`control.tls.existingSecret`, so the Ingress speaks HTTPS to it. For ingress-nginx, put the CA that issued that
+certificate, or the certificate itself, in a Secret of its own with the key `ca.crt` and nothing else. Never name the
+TLS Secret of RPA Control here: it holds the private key. Then name the first of `control.publicHosts` as the name to
+check:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rpa-console
+  namespace: rpa
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
+    # kubectl -n rpa create secret generic rpa-control-admin-ca --from-file=ca.crt=./control-ca.pem
+    nginx.ingress.kubernetes.io/proxy-ssl-secret: "rpa/rpa-control-admin-ca"
+    nginx.ingress.kubernetes.io/proxy-ssl-verify: "on"
+    nginx.ingress.kubernetes.io/proxy-ssl-name: "rpa.example.com"   # the first of control.publicHosts
+    nginx.ingress.kubernetes.io/proxy-ssl-server-name: "on"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [rpa-admin.example.com]
+      secretName: rpa-admin-tls
+  rules:
+    - host: rpa-admin.example.com
+      http:
+        paths:
+          - path: /console
+            pathType: Prefix
+            backend:
+              service:
+                name: rpa-control-admin   # <release>-control-admin
+                port:
+                  name: admin
+```
+
+With `control.tls.mode: proxy` the admin listener serves plain HTTP: leave out the four `proxy-ssl` annotations and
+`backend-protocol`.
 For a provider whose certificate a private CA issued (AD FS, PingFederate, a Keycloak in the cluster), put the CA
 certificates in a ConfigMap and name it in `caConfigMap` (`name`, and `key`, `ca.crt` by default); the chart mounts it
 read-only and sets `RPA_CONTROL_OIDC_CA_FILE`:
