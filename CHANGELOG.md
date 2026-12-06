@@ -119,12 +119,11 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   backup and restore, a new certificate, the upgrade from 0.3.0, the admin key and removal. The RPA Control install
   page no longer has steps for work queues and says how to move queues to RPA Queue.
 - Run Steps has **Steps From**. With **An Approved Bot**, type the bot's name and pick **RPA: Approved steps**: Run
-  Steps fetches the newest approved version itself and checks its approval as before. The bot needs no node before
-  Run Steps and no mapped Signature, Approved By, Name or Expected Version. **This Node's Input** is the default and
-  what every saved node means, so nothing changes for a workflow you have. The new configuration errors of this mode
-  are in the errors reference. In this mode Run Steps has no RPA Step Signing slot and never reads that credential,
-  so the workflow that runs a bot holds no key that approves steps. An HMAC (0.2) approval is checked there with the
-  Legacy HMAC Key of RPA Step Verification only, and without it the run stops with a message that says what to do.
+  Steps fetches the newest approved version itself and checks its approval as before. The bot needs no node before Run
+  Steps and no mapped Signature, Approved By, Name or Expected Version. **This Node's Input** is the default and what
+  every saved node means, so nothing changes for a workflow you have. The new configuration errors of this mode are in
+  the errors reference. In this mode Run Steps has no RPA Step Signing slot and never reads that credential, so the
+  workflow that runs a bot holds no key that approves steps.
 - **Wait for a Free Browser Session (Seconds)** under Options on Run Steps and the quick operations. When every session
   of the browser service is in use, a browser run waits up to 300 seconds by default and at most 600. Max Seconds
   starts once the run has a session.
@@ -202,9 +201,7 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - The setup command moves a copy you installed to the new shape when it updates it. It keeps the workflow you picked
   and the bot's name you set, and says in its output what it could not keep, for example a name that was set with an
   expression, which Bot Name does not take. It takes an RPA Step Signing credential off that Run steps, which no
-  longer reads it, and its note says what a bot approved in 0.2 (an HMAC approval) then needs: the Signing Key in the
-  Legacy HMAC Key of RPA Step Verification, or a new approval with a key pair. A bot approved with a key pair needs
-  nothing. The update copies no key.
+  longer reads it, and says so in a note. The update copies no key.
 - `check layout` names one fix for a workflow that reads the steps table itself: delete its Data Table node and set
   **Steps From** on its Run Steps node to **An Approved Bot**.
 - The browser service scales on sessions in use plus runs waiting, over capacity. Before, it scaled on sessions in use
@@ -248,8 +245,7 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   had the same Key ID and Run Steps stopped with a configuration error until one was renamed. Existing keys keep their
   Key IDs.
 - Docs: rotating the signing key is described once, as numbered steps with the `keys` commands, under "Rotate the
-  signing key" in the security reference. `setup --replace-signing-key` is for an HMAC key made by 0.2 or a lost key,
-  and the setup command's messages about a new signing key are now correct for key pairs as well as HMAC keys.
+  signing key" in the security reference. `setup --replace-signing-key` is for a lost key.
 - Docs and texts: every page, the RPA Control credential's notice, the command summaries and the UiPath import's
   messages say that work queues are in RPA Queue and that RPA Control connects the Windows machines. The architecture
   page and the threat model show RPA Queue as a service of its own. The capacity page has numbers for queues that
@@ -283,6 +279,16 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - The setup command no longer updates an import form made by 0.1.0. It stops on such a form and changes nothing. Run
   the setup command of 0.3.0 first (`npx n8n-nodes-rpa@0.3.0 setup`, with the same options), or make a new form with
   `--new-workflow`.
+- **Approvals signed with a shared key (HMAC, from 0.2).** An approval is signed with a key pair and nothing else. A
+  signature that is not a key-pair one is refused before anything runs (`script_untrusted`, `not_key_pair`), and no
+  key, setting or date makes it run: approve such a bot again. Gone with it: the Key Type choice and the Signing Key
+  field of RPA Step Signing, the Legacy HMAC Key of RPA Step Verification, `acceptHmacUntil` in the instance policy
+  (it is refused as an unknown key), the last-day hint on runs, Check Only and Re-Sign for 0.2 rows, the `bot.sign`
+  audit event, the question for a 0.2 key in `setup --replace-signing-key`, and the 0.2 half of the Re-sign approvals
+  page of **RPA: Approve by email**. A saved RPA Step Signing credential that holds a shared key is refused with a
+  message that says to make a key pair.
+- The stricter n8n API key of the setup command needs no Data Table scopes: they were read only to check a 0.2 key
+  against 0.2 approvals.
 - `deploy/scripts/configure-n8n.mjs`, the second script that set n8n up. The setup command makes the same RPA Browser
   credential. It does not import the example workflows: import the ones you want from the package's `templates/`
   folder.
@@ -1109,7 +1115,7 @@ at version 2. In this order:
    rename them, and nothing breaks if you don't (see [Changed](#changed)). For **RPA: Operations**, run
    `setup --alerts <address>` afterwards, on its own: it takes no other setup option but how to reach n8n.
 4. **Move to key-pair approvals**, as
-   [From 0.2 to key-pair approvals](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/security.md#from-02-to-key-pair-approvals)
+   [From 0.2 to key-pair approvals](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/security.md#from-02-to-key-pair-approvals)
    says. Until then your 0.2.0 approvals keep running, with a hint that names their last day: 2027-06-30, or an
    earlier `acceptHmacUntil` in the instance policy. From the next day they are refused. The steps, numbered as on
    that page:
