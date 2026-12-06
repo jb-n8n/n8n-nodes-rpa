@@ -79,8 +79,18 @@ n8n:
   namespaceSelector: {}
 
 metrics:
+  # The metrics token: Prometheus sends it as a Bearer token on every scrape of port 9464. Without it the gate opens no
+  # metrics port, so metrics.podMonitor and autoscaling.mode keda need it. existingSecret names an existing Secret in
+  # the release namespace whose key holds the token: rpa_mt_ and at least 43 base64url characters (the gate also takes a
+  # second line with a second token). The monitoring stack reads this Secret, so it holds nothing else: never the gate token's
+  # Secret (the chart refuses that). The chart never creates it (through a pipe, so the token is in no command line):
+  #   printf 'rpa_mt_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" | kubectl -n <namespace> create secret generic rpa-browser-metrics --from-file=metrics-token=/dev/stdin
+  token:
+    existingSecret: ""
+    key: metrics-token
   # NetworkPolicy peers that may scrape port 9464 (your Prometheus pods). Empty: nothing may reach the metrics port, so
-  # set this when you use metrics.podMonitor or KEDA. The Service never exposes 9464.
+  # set this when you use metrics.podMonitor or KEDA. Each peer names pods or namespaces by their labels: an empty
+  # selector is refused. The Service never exposes 9464.
   from: []
   podMonitor:
     # A Prometheus Operator PodMonitor for port 9464 that writes the namespace and app_kubernetes_io_instance labels the

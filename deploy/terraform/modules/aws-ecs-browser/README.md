@@ -7,12 +7,12 @@ n8n's workers connect to the service through the RPA Browser credential in Brows
 ## What it creates
 
 - **Network:**
-  - an internal NLB with a TCP listener on 3000 and an IP target group (health check `GET /healthz`)
+  - an internal NLB with a TCP listener on 3000 and an IP target group (TCP health check)
   - two security groups, one for the NLB and one for the tasks (see [Security groups](#security-groups))
 - **Token:** a Secrets Manager secret with a generated token, written write-only. Skipped when you pass `existing_token_secret_arn`.
 - **Task:**
   - a CloudWatch log group
-  - a Fargate task definition
+  - a Fargate task definition, whose container health check runs the image's health command
   - an execution role and a task role, each with an inline policy only
 - **Service and scaling:**
   - the ECS service: private subnets, no public IP, deployment circuit breaker with rollback
@@ -103,7 +103,6 @@ Add `--project-id <id>` to work in that n8n project instead of your personal one
 | `subnet_ids` | `list(string)` | required | Private subnets for the tasks and the internal NLB. |
 | `cluster_arn` | `string` | required | The existing ECS cluster. The region and account of every ARN come from it. |
 | `n8n_security_group_ids` | `list(string)` | required | Security groups of the n8n tasks that open sessions. Only they reach the NLB on 3000. |
-| `metrics_cidrs` | `list(string)` | `[]` | CIDRs that may scrape 9464. Scaling doesn't need it. |
 | `allowed_egress_cidrs` | `list(string)` | `[]` | CIDRs the browser may reach on 80 and 443. Link-local and metadata ranges are refused. |
 | `platform_egress_cidrs` | `list(string)` | `[]` | More CIDRs on 443 for the registry, Secrets Manager and CloudWatch Logs: VPC endpoint subnets, or `0.0.0.0/0` behind NAT. |
 | `platform_egress_prefix_list_ids` | `list(string)` | `[]` | Prefix lists on 443, for example the S3 gateway endpoint's (ECR layers). |
@@ -148,12 +147,16 @@ n8n reaches the tasks through the NLB, and the target group uses IP targets with
 | NLB | in | TCP 3000 | each of `n8n_security_group_ids` |
 | NLB | out | TCP 3000 | the task security group |
 | tasks | in | TCP 3000 | the NLB security group |
-| tasks | in | TCP 9464 | `metrics_cidrs` (none by default) |
 | tasks | out | TCP 80, 443 | `allowed_egress_cidrs` |
 | tasks | out | TCP 443 | `platform_egress_cidrs`, `platform_egress_prefix_list_ids` |
 | tasks | out | TCP, UDP 53 | `vpc_dns_cidrs` (the VPC resolver by default) |
 
-Terraform removes the default allow-all outbound rule from security groups it creates, so this table is everything. Port 9464 is never on the NLB.
+Terraform removes the default allow-all outbound rule from security groups it creates, so this table is everything. The gate's metrics port is closed on ECS: the gate reports through the EMF lines in its log stream (see [Scaling](#scaling)).
+
+### Health checks
+
+- **The NLB checks TCP on 3000.** It sees that the gate accepts connections, nothing more. `/healthz` answers only with the gate's health token, so the NLB does not ask it.
+- **The container checks itself.** Its `healthCheck` runs the image's health command, `node /opt/rpa-browser/gate/healthcheck.mjs`, every 10 s. The command reads the health token the gate writes to `/tmp` at start and asks `/healthz` with it. It exits 0 on 200 and 1 otherwise, also while the run-server is down or the gate drains. After three failures in a row ECS marks the task unhealthy and replaces it. The first 60 s after start don't count.
 
 ### Drain
 
@@ -161,7 +164,9 @@ Fargate gives a container at most 120 s between SIGTERM and SIGKILL (`stopTimeou
 
 1. **Task scale-in protection, the main guard.** With `BROWSER_GATE_ECS_PROTECTION=on`, the gate asks the ECS agent (`ECS_AGENT_URI`) to protect its task while any session is open, and clears it at zero. Scale-in and deployments skip protected tasks, so a busy task isn't picked at all. The task role allows only `ecs:UpdateTaskProtection`.
 2. **Load balancer deregistration.** When ECS stops a task, it first deregisters the target. This happens in the task's DEACTIVATING state, before SIGTERM ([task lifecycle](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-lifecycle-explanation.html)). The NLB sends the task no new connections. With `connection_termination = false` it never cuts the open ones, so the delay doesn't end live sessions; it only postpones SIGTERM. The delay is `deregistration_delay_seconds`, by default `max_run_seconds + 60` (at most 3600). It covers a session that opened just before protection was set, or a task stopped for another reason.
-3. **The gate's own drain.** On SIGTERM the gate refuses new sessions (503 `draining`, `/healthz` 503) and waits for the open ones up to `BROWSER_GATE_DRAIN_SECONDS`, within the 120 s stop timeout. `target_health_state.enable_unhealthy_connection_termination = false`, so a 503 health check never cuts a live session.
+3. **The gate's own drain.** On SIGTERM the gate refuses new sessions (503 `draining`) and waits for the open ones up to `BROWSER_GATE_DRAIN_SECONDS`, within the 120 s stop timeout. The health command fails from then on, but the task has already left the target group in step 2. `target_health_state.enable_unhealthy_connection_termination = false`, so a failed health check never cuts a live session.
+
+The NLB's TCP check doesn't see the drain, and doesn't need to. ECS takes a stopping task out of the target group before SIGTERM, so no new session reaches a draining task through the NLB. If one still does, for example when a task stops without the deregistration delay, the gate answers 503 `draining` and the node asks again on a new connection, which the NLB sends to a task that serves.
 
 The listener's TCP idle timeout is `max_run_seconds + 60` (60 to 6000), so a quiet stretch in a run doesn't drop the connection.
 

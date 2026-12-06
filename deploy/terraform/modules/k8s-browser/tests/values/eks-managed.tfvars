@@ -26,7 +26,10 @@ metrics_from = [{
 }]
 pod_monitor_enabled = true
 pod_monitor_labels  = { release = "kube-prometheus-stack" }
-n8n_url             = "https://n8n.example.com"
+
+metrics_token_secret_name = "rpa-browser-metrics"
+
+n8n_url = "https://n8n.example.com"
 control = {
   replicas        = 2
   public_hosts    = ["rpa.example.com"]

@@ -216,11 +216,50 @@ variable "metrics_from" {
     error_message = "Each metrics_from entry needs a pod_selector or a namespace_selector."
   }
   validation {
+    condition = alltrue([
+      for p in var.metrics_from : (p.pod_selector == null || length(coalesce(p.pod_selector, {})) > 0) && (p.namespace_selector == null || length(coalesce(p.namespace_selector, {})) > 0)
+    ])
+    error_message = "A metrics_from selector must name labels: an empty one would admit every pod or namespace. The chart refuses it too."
+  }
+  validation {
     condition = (
       !var.network_policy_enabled || length(var.metrics_from) > 0 ||
       !(var.autoscaling.mode == "keda" || (var.autoscaling.mode == "" && var.autoscaling.prometheus_server != ""))
     )
     error_message = "KEDA scaling behind the NetworkPolicy needs metrics_from (your Prometheus pods): otherwise Prometheus can't scrape port 9464 and KEDA sees no sessions. The chart refuses it too."
+  }
+}
+
+variable "metrics_token_secret_name" {
+  description = "Name of an existing Secret in namespace that holds the metrics token (rpa_mt_ and at least 43 base64url characters), mounted into the pods as a file and named by the PodMonitor. Your monitoring stack reads this Secret, so it should hold nothing else, and it is never token_secret_name. Empty: the gate opens no metrics port. Required with pod_monitor_enabled or KEDA scaling."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.metrics_token_secret_name == "" || can(regex("^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$", var.metrics_token_secret_name))
+    error_message = "metrics_token_secret_name must be the name of an existing Secret (DNS subdomain)."
+  }
+  validation {
+    condition     = var.metrics_token_secret_name != var.token_secret_name
+    error_message = "metrics_token_secret_name names the gate token's Secret: the monitoring stack reads the metrics token's Secret, so the metrics token goes in a Secret of its own. The chart refuses it too."
+  }
+  validation {
+    condition = (
+      var.metrics_token_secret_name != "" ||
+      !(var.pod_monitor_enabled || var.autoscaling.mode == "keda" || (var.autoscaling.mode == "" && var.autoscaling.prometheus_server != ""))
+    )
+    error_message = "pod_monitor_enabled and KEDA scaling need metrics_token_secret_name: without a metrics token the gate opens no metrics port. The chart refuses it too."
+  }
+}
+
+variable "metrics_token_secret_key" {
+  description = "Key in the metrics token Secret that holds the metrics token."
+  type        = string
+  default     = "metrics-token"
+
+  validation {
+    condition     = can(regex("^[-._a-zA-Z0-9]+$", var.metrics_token_secret_key))
+    error_message = "metrics_token_secret_key must be a Secret key name."
   }
 }
 

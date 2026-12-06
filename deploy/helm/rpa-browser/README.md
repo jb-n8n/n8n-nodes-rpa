@@ -2,7 +2,7 @@
 
 **For:** the platform operator who installs the chart. **What:** the chart's install command, its values and what to check on the first install.
 
-The RPA browser service for n8n workers. Each pod runs the `rpa-browser` image: Playwright's run-server behind the token gate. A pod serves at most `sessionsPerReplica` browser sessions, reports metrics on port 9464, and drains on scale-in. The chart works with Helm 3 and Helm 4 (`apiVersion: v2`).
+The RPA browser service for n8n workers. Each pod runs the `rpa-browser` image: Playwright's run-server behind the token gate. A pod serves at most `sessionsPerReplica` browser sessions, reports metrics on port 9464 when it has a metrics token, and drains on scale-in. The chart works with Helm 3 and Helm 4 (`apiVersion: v2`).
 
 The token goes from `openssl` to the Secret through a pipe, so it is in no command line and no shell history. The key of the Secret is `token` (the chart's `token.key`):
 
@@ -28,7 +28,7 @@ Use the RPA Browser credential in Browser Server mode, with endpoint `ws://<rele
 
 ## Drain and eviction
 
-On SIGTERM the gate refuses new sessions and `/healthz` turns 503. The pod exits once its sessions end, or once `drainSeconds` has passed. `terminationGracePeriodSeconds` is `drainSeconds + 30` (630 s by default).
+On SIGTERM the gate refuses new sessions and its readiness probe fails, so the pod leaves the Service. The probe runs the image's health command, which asks `/healthz` with the health token the gate writes to `/tmp` at start. The liveness probe stays a TCP check, so a draining pod is not restarted. The pod exits once its sessions end, or once `drainSeconds` has passed. `terminationGracePeriodSeconds` is `drainSeconds + 30` (630 s by default).
 
 Anything that stops pods has to allow that long:
 
@@ -70,6 +70,24 @@ With `keda`, the service scales on sessions in use plus runs waiting. A run that
 - `ignoreNullValues: "false"`: if there are no samples, or every pod is draining (capacity 0), the result is empty. KEDA reports an error and keeps the current replica count. It never scales in on missing data.
 - `metrics.podMonitor.enabled` writes both labels. If you scrape port 9464 another way, your scrape config must write the same two labels.
 - While `networkPolicy.enabled`, `metrics.from` must name your Prometheus pods, or the chart refuses to render: the policy would block the scrape.
+- KEDA reads the metrics, so `keda` needs a metrics token. See [Metrics](#metrics).
+
+## Metrics
+
+The gate opens its metrics port (9464) only with a metrics token. Every scrape sends it as a Bearer token. Without it there are no metrics, so `metrics.podMonitor.enabled` and the `keda` mode refuse to render without `metrics.token.existingSecret`.
+
+Put the token in a Secret of its own. The monitoring stack reads this Secret, so it holds the metrics token and nothing else. The chart refuses the gate token's Secret here. The token is `rpa_mt_` and at least 43 base64url characters:
+
+```sh
+printf 'rpa_mt_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" \
+  | kubectl -n rpa-browser create secret generic rpa-browser-metrics --from-file=metrics-token=/dev/stdin
+helm upgrade rpa-browser deploy/helm/rpa-browser -n rpa-browser --reuse-values \
+  --set metrics.token.existingSecret=rpa-browser-metrics
+```
+
+- The pod reads the key `metrics-token` (`metrics.token.key`) as a file. The PodMonitor points its `authorization` at the same Secret and key.
+- Give your Prometheus read access to this Secret only. It never needs the gate token's Secret.
+- Each peer in `metrics.from` names pods or namespaces by their labels. An empty selector would admit every pod, so the chart refuses it.
 
 ## Egress
 

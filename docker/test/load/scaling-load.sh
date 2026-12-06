@@ -60,7 +60,7 @@ finish() {
   if [ "${SCALE_KEEP:-}" != 1 ] && [ -s "$env_file" ]; then compose --profile scaler down -v --remove-orphans >/dev/null 2>&1; fi
   if [ "$made_admin_key" = 1 ]; then rm -f "$admin_key_file" 2>/dev/null || sudo -n rm -f "$admin_key_file"; fi
   if [ "$made_metrics_token" = 1 ]; then rm -f "$metrics_token_file" 2>/dev/null || sudo -n rm -f "$metrics_token_file"; fi
-  rm -f "$env_file" "$jar" "$work/state.json" "$work/api-key"
+  rm -f "$env_file" "$jar" "$work/state.json" "$work/api-key" "$work/metrics/metrics-token"
   exit "$status"
 }
 trap finish EXIT
@@ -94,6 +94,15 @@ printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\nRPA_EXPORTS_DIR=%s\nSCALE_ROOT=
   "$browser_token" "$encryption_key" "$work/exports" "$root" /run/secrets/rpa-queue/admin_key \
   "$(date -u -d '+3 hours' +%Y-%m-%dT%H:%M:%SZ)" >"$env_file"
 unset encryption_key
+# The gate's metrics token: rpa_mt_ and 43 base64url characters. The browser reads it as pwuser through a bind mount, so
+# the file is readable by all, in a folder of this run's that only this user may enter.
+metrics_token="rpa_mt_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+mask "$metrics_token"
+mkdir -p "$work/metrics"
+printf '%s\n' "$metrics_token" >"$work/metrics/metrics-token"
+chmod 0644 "$work/metrics/metrics-token"
+unset metrics_token
+printf 'SCALE_GATE_METRICS_TOKEN_FILE=%s\n' "$work/metrics/metrics-token" >>"$env_file"
 
 echo "== scaling: build"
 # The images the queue-mode file names: n8n once (the main process and every worker run it), then the others.
@@ -161,5 +170,6 @@ grep -m 1 '^SCALING-LOAD-STATE ' <<<"$setup_log" | sed 's/^SCALING-LOAD-STATE //
 
 echo "== scaling: the scenarios"
 SCALE_STATE="$work/state.json" SCALE_OUT="$out" SCALE_ROOT="$root" SCALE_PROJECT="$project" SCALE_ENV_FILE="$env_file" \
+  SCALE_GATE_METRICS_TOKEN_FILE="$work/metrics/metrics-token" \
   SCALE_COMPOSE_FILE="$here/scaling-load.compose.yml" SCALE_N8N_PORT="$port" SCALE_QUEUE="$queue_name" SCALE_N8N_VERSION="$n8n_version" \
   node "$here/scaling-load.mjs"

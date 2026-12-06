@@ -282,6 +282,10 @@ locals {
         namespaceSelector = var.n8n_namespace_selector
       }
       metrics = {
+        token = {
+          existingSecret = var.metrics_token_secret_name
+          key            = var.metrics_token_secret_key
+        }
         from = [
           for peer in var.metrics_from : merge(
             peer.pod_selector == null ? {} : { podSelector = { matchLabels = peer.pod_selector } },

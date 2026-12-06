@@ -84,7 +84,7 @@ finish() {
     for f in "$follow_key_file" "$follow_ca_file"; do rm -f "$f" 2>/dev/null || sudo -n rm -f "$f"; done
   fi
   if [ "$made_metrics_token" = 1 ]; then rm -f "$metrics_token_file" 2>/dev/null || sudo -n rm -f "$metrics_token_file"; fi
-  rm -f "$env_file" "$jar" "$work/state.json" "$work/api-key" "$work/machine/enroll_token" \
+  rm -f "$env_file" "$jar" "$work/state.json" "$work/api-key" "$work/machine/enroll_token" "$work/metrics/metrics-token" \
     "$secrets/database_password" "$secrets/admin_key" "$secrets/tls_key.pem" "$work/ca/rpa-ca-key.pem"
   exit "$status"
 }
@@ -104,6 +104,14 @@ printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\nRPA_EXPORTS_DIR=%s\nSCALE_ROOT=
   "$browser_token" "$encryption_key" "$work/exports" "$root" "$control_host" "$secrets" \
   "$(date -u -d '+3 hours' +%Y-%m-%dT%H:%M:%SZ)" "$control_url" >"$env_file"
 unset encryption_key
+# scaling-load.compose.yml mounts the gate's metrics token: this half leaves the browser idle, but the gate still starts.
+metrics_token="rpa_mt_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+mask "$metrics_token"
+mkdir -p "$work/metrics"
+printf '%s\n' "$metrics_token" >"$work/metrics/metrics-token"
+chmod 0644 "$work/metrics/metrics-token"
+unset metrics_token
+printf 'SCALE_GATE_METRICS_TOKEN_FILE=%s\n' "$work/metrics/metrics-token" >>"$env_file"
 # RPA Control's secrets folder, as docs/install/rpa-control.md steps 2 and 4 make it: read by two users in the containers
 # (RPA Control's and its database's).
 openssl rand -hex 32 | tr -d '\n' >"$secrets/database_password"

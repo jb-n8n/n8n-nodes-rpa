@@ -82,7 +82,7 @@ test('the run-server and the browsers it launches never see the gate token', { s
     const check = (pattern) => docker(['exec', id, 'sh', '-c', script, 'sh', pattern]).stdout.trim().split('\n').filter(Boolean);
     const gate = check('gate/gate.mjs');
     assert.ok(gate.length > 0 && gate.every((l) => l.endsWith(' token')), `the gate has the token: ${gate}`);
-    const runServer = check('playwright run-server');
+    const runServer = check('host/run-server.mjs');
     assert.ok(runServer.length > 0, 'the run-server is running');
     assert.deepEqual(runServer.filter((l) => !l.endsWith(' clean')), [], 'the run-server has no token');
     const chromium = check('chrom');

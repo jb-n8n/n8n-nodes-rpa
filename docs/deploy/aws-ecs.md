@@ -106,7 +106,7 @@ aws elbv2 describe-target-health --target-group-arn "$(aws elbv2 describe-target
   --query 'TargetGroups[0].TargetGroupArn' --output text)"
 ```
 
-Targets turn `healthy` once `/healthz` answers 200. The gate's log (CloudWatch Logs, log group `/ecs/rpa-browser` unless you renamed it) names its session limit and never prints the token.
+Targets turn `healthy` once the gate accepts connections on 3000: the NLB checks TCP. The task's own health check runs the image's health command, which asks `/healthz` with the health token the gate wrote to `/tmp` at start. `aws ecs describe-tasks` shows its `healthStatus` as `HEALTHY` once it passes. The gate's log (CloudWatch Logs, log group `/ecs/rpa-browser` unless you renamed it) names its session limit and never prints the token.
 
 ## 6. Configure n8n
 
@@ -160,7 +160,7 @@ Every RPA run holds one browser session from its first step to its last, and eac
 
 ## 9. Security notes
 
-- **Security groups.** n8n's security groups reach the NLB on 3000; the NLB reaches the tasks on 3000; nothing else comes in (9464 only from `metrics_cidrs`, empty by default). The tasks go out only on 80/443 to `allowed_egress_cidrs`, 443 to `platform_egress_cidrs`, and DNS to the VPC resolver. The module README has the full table.
+- **Security groups.** n8n's security groups reach the NLB on 3000; the NLB reaches the tasks on 3000; nothing else comes in. The gate opens no metrics port on ECS: it reports through the EMF lines in its log stream. The tasks go out only on 80/443 to `allowed_egress_cidrs`, 443 to `platform_egress_cidrs`, and DNS to the VPC resolver. The module README has the full table.
 - **Security groups have no exceptions.** With `allowed_egress_cidrs = ["0.0.0.0/0"]` the browser can also reach this VPC's own services on 80 and 443, such as an internal load balancer in front of n8n. n8n's 5678, Redis and Postgres stay closed. Narrow the list to the sites your runs visit where you can.
 - **Platform egress is shared.** Fargate gives a task one network interface, so the browser can use the 443 path you open for the registry, Secrets Manager and Logs. VPC endpoints keep that path inside AWS.
 - **DNS can't be blocked by security groups.** Traffic to the Route 53 Resolver (VPC + 2) isn't filtered. To filter names, use Route 53 Resolver DNS Firewall.
@@ -170,7 +170,7 @@ Every RPA run holds one browser session from its first step to its last, and eac
   - The worst case is bounded by the task role, which allows only `ecs:UpdateTaskProtection` on this cluster's tasks: a page that found the agent endpoint could hold scale-in protection and delay scale-in. It could not read the token, which reaches the gate through `secrets`; the run-server and browsers start without it.
   - IAM can scope that action to the cluster, not to one task. A tag condition (`aws:ResourceTag` on the service's propagated tags) could narrow it to this service's tasks; how that applies to the agent's calls isn't verified, so it is a follow-up.
 - **The token on the task.** The gate and Chromium run as the same user (`pwuser`). A page that escaped Chromium and ran code as that user could read the token from the gate's `/proc/<pid>/environ`. With it, it could open sessions on this service, which only n8n's security groups reach. Rotate the token if you suspect a browser compromise.
-- **Plain `ws://` inside the VPC.** The module serves the gate without TLS (its load balancer health check asks `/healthz` over plain HTTP), so the connection between n8n and the browser service carries the token, the passwords a `signIn` step types and the content of the pages in the clear inside the VPC. Whoever can watch that traffic can read them; keep n8n and the browser service in private subnets that only they use.
+- **Plain `ws://` inside the VPC.** The module serves the gate without TLS, so the connection between n8n and the browser service carries the token, the passwords a `signIn` step types and the content of the pages in the clear inside the VPC. Whoever can watch that traffic can read them; keep n8n and the browser service in private subnets that only they use.
 - **Hardening:** all capabilities dropped, never privileged, non-root, no public IP, inline least-privilege IAM, a task role trust policy limited to ECS in this account and region (`aws:SourceAccount`, `aws:SourceArn`), and a read-only root filesystem as in the Kubernetes chart. `/tmp` is a task bind mount: the image declares `VOLUME ["/tmp"]` (root-owned 1777), and Fargate copies that path's owner and mode into the mount, so `pwuser` can write it. An image of your own needs the same; the module README explains it.
 - **EC2 launch type.** On EC2 the task can reach the instance metadata service, and through it the instance role, unless the ECS agent runs with `ECS_AWSVPC_BLOCK_IMDS=true`. Set it, or stay on Fargate.
 
@@ -181,7 +181,9 @@ Every RPA run holds one browser session from its first step to its last, and eac
 1. **Task scale-in protection, the main guard.** The gate asks the ECS agent to protect its task while any session is open (for the drain time plus 5 minutes, renewed 5 minutes before it runs out) and clears it at zero. Scale-in and deployments skip protected tasks.
    - If the task stops while a protection request is still in flight, the final "off" can be lost. Protection then lingers until it expires, at most `max_run_seconds` + 5 minutes, and only delays scale-in of that task.
 2. **Load balancer deregistration.** A stopping task is deregistered first and gets SIGTERM only after the deregistration delay (`max_run_seconds + 60`, at most 3600, by default). Live connections are never cut during the delay.
-3. **The gate's own drain** on SIGTERM: it refuses new sessions (`503`, `X-RPA-Browser: draining`), turns `/healthz` to 503, and waits for open sessions within the 120 s.
+3. **The gate's own drain** on SIGTERM: it refuses new sessions (`503`, `X-RPA-Browser: draining`) and waits for open sessions within the 120 s. The health command fails from then on, but the task has already left the target group in step 2.
+
+The NLB checks TCP, so it does not see the drain. It does not need to: ECS takes a stopping task out of the target group before SIGTERM. If a new session still reaches a draining task, the gate answers `503 draining` and the node asks again about a second later on a new connection, which the NLB sends to a task that serves.
 
 **What it costs.** Each scale-in, and each deployment or rollback batch, takes about the deregistration delay extra, 11 minutes by default, even for idle tasks. Lower `deregistration_delay_seconds` for faster deployments; protection, not the delay, keeps busy tasks running.
 
@@ -192,7 +194,7 @@ Every RPA run holds one browser session from its first step to its last, and eac
 1. The gates report once a minute and the policy reads one-minute sums, so a minute ends before its figure exists.
 2. `AlarmHigh` must see the figure above the target for its evaluation periods, one minute each. Step 2 of the checks below shows the alarm.
 3. The desired count rises, and Fargate pulls the image and starts the task.
-4. The load balancer sends the task sessions once two health checks 10 s apart have passed.
+4. The load balancer sends the task sessions once two TCP health checks 10 s apart have passed.
 
 That can take longer than the default wait of 300 s. Set **Options → Wait for a Free Browser Session** to 600 on the Run Steps nodes (and quick operations) whose runs should ride through a scale-out, so they wait for the new task instead of failing `busy`.
 
@@ -260,6 +262,7 @@ These were checked against AWS and provider documentation and with mocked `terra
 - [ ] **The task role's `ecs:cluster` condition matches the agent's call**: with a session open, the gate's log shows no `AccessDeniedException`, and `aws ecs get-task-protection` reports the task protected.
 - [ ] **`/tmp` is writable on the read-only root**: the connection check's screenshot works (Chromium can't start without a writable `/tmp`). Docker copies the image's `/tmp` owner and mode into the volume the same way (`images/browser/test/container.test.js` checks it); that Fargate does is from the AWS documentation, not run here.
 - [ ] **The NLB's health checks reach the targets** through the NLB security group: targets turn `healthy`.
+- [ ] **The container health check passes**: `aws ecs describe-tasks` shows the task `HEALTHY` within a minute of its start.
 - [ ] **AWS accepts the `cpu`/`memory` pair** you chose (the module checks the documented pairs, not AWS itself).
 - [ ] **Deployments take about the deregistration delay extra** per batch, and scale-in about that long per task.
 - [ ] **The credential type is accepted by the public API**: the setup command creates the credential without a schema error.

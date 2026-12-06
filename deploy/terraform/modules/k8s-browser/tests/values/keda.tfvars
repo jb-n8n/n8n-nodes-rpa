@@ -25,8 +25,13 @@ metrics_from = [{
   namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }
   pod_selector       = { "app.kubernetes.io/name" = "prometheus" }
 }]
-pod_monitor_enabled  = true
-pod_monitor_labels   = { release = "kube-prometheus-stack" }
+pod_monitor_enabled = true
+pod_monitor_labels  = { release = "kube-prometheus-stack" }
+
+# A Secret of its own: the monitoring stack reads it.
+metrics_token_secret_name = "rpa-browser-metrics"
+metrics_token_secret_key  = "scrape-token"
+
 allowed_egress_cidrs = ["0.0.0.0/0"]
 egress_except_cidrs  = ["10.0.0.0/8", "172.16.0.0/12"]
 egress_fqdns         = ["portal.example.com", "*.example.org"]

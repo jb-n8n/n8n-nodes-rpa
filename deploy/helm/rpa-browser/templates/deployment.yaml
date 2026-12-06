@@ -71,10 +71,13 @@ spec:
             - name: gate
               containerPort: 3000
               protocol: TCP
-            # Only on the pod, for Prometheus (metrics.from); the Service never carries it.
+            {{- if .Values.metrics.token.existingSecret }}
+            # Only on the pod, for Prometheus (metrics.from); the Service never carries it. Without a metrics token the
+            # gate does not open it.
             - name: metrics
               containerPort: 9464
               protocol: TCP
+            {{- end }}
           env:
             - name: BROWSER_GATE_TOKEN
               valueFrom:
@@ -83,8 +86,12 @@ spec:
                   key: {{ .Values.token.key }}
             - name: BROWSER_GATE_PORT
               value: "3000"
+            {{- if .Values.metrics.token.existingSecret }}
             - name: BROWSER_GATE_METRICS_PORT
               value: "9464"
+            - name: BROWSER_GATE_METRICS_TOKEN_FILE
+              value: /run/secrets/rpa-browser/metrics/metrics-token
+            {{- end }}
             - name: BROWSER_GATE_MAX_SESSIONS
               value: {{ .Values.sessionsPerReplica | quote }}
             - name: BROWSER_GATE_DRAIN_SECONDS
@@ -96,15 +103,16 @@ spec:
               value: /tmp/.cache
             - name: XDG_CONFIG_HOME
               value: /tmp/.config
-          # 503 while draining or while the run-server is down: the pod leaves the Service and gets no new sessions.
+          # The image's health command asks /healthz with the health token the gate wrote to /tmp at start. It fails
+          # while draining or while the run-server is down: the pod leaves the Service and gets no new sessions.
+          # 5 s: the command's own limit is 4 s, plus Node's start.
           readinessProbe:
-            httpGet:
-              path: /healthz
-              port: gate
+            exec:
+              command: ["node", "/opt/rpa-browser/gate/healthcheck.mjs"]
             periodSeconds: 5
-            timeoutSeconds: 2
+            timeoutSeconds: 5
             failureThreshold: 2
-          # TCP only: a draining gate answers /healthz with 503 and must not be restarted for it.
+          # TCP only: a draining gate fails the health command and must not be restarted for it.
           livenessProbe:
             tcpSocket:
               port: gate
@@ -119,6 +127,11 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.metrics.token.existingSecret }}
+            - name: metrics-token
+              mountPath: /run/secrets/rpa-browser/metrics
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -128,6 +141,15 @@ spec:
             {{- with .Values.tmpVolume.sizeLimit }}
             sizeLimit: {{ . }}
             {{- end }}
+        {{- if .Values.metrics.token.existingSecret }}
+        - name: metrics-token
+          secret:
+            secretName: {{ .Values.metrics.token.existingSecret }}
+            defaultMode: 288 # 0440
+            items:
+              - key: {{ .Values.metrics.token.key }}
+                path: metrics-token
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

@@ -1,7 +1,7 @@
 {{- include "rpa-browser.validate" . }}
 {{- if .Values.metrics.podMonitor.enabled }}
-# Scrapes the gate's metrics port. The relabelings write namespace and app_kubernetes_io_instance, the two labels the
-# KEDA query selects (a PodMonitor doesn't copy pod labels by default).
+# Scrapes the gate's metrics port with the metrics token from metrics.token's Secret. The relabelings write namespace
+# and app_kubernetes_io_instance, the two labels the KEDA query selects (a PodMonitor doesn't copy pod labels by default).
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
@@ -23,6 +23,11 @@ spec:
     - port: metrics
       path: /metrics
       interval: {{ .Values.metrics.podMonitor.interval }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ .Values.metrics.token.existingSecret }}
+          key: {{ .Values.metrics.token.key }}
       relabelings:
         - action: replace
           sourceLabels:
