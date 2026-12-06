@@ -126,9 +126,10 @@ repository, with `kubectl` on your cluster's context and `openssl`:
 deploy/scripts/rpa-secrets.sh --namespace rpa --control --queue
 ```
 
-- `rpa-control` holds RPA Control's admin key under `admin-key`, its audit signing key under `hmac-key` and the token
-  that `/metrics` asks for under `metrics-token`.
-- `rpa-queue` holds the same three for RPA Queue ([RPA Queue on Kubernetes](rpa-queue-kubernetes.md)). Leave `--queue`
+- `rpa-control` holds RPA Control's admin key under `admin-key` and its audit signing key under `hmac-key`.
+- `rpa-control-metrics` holds the token that `/metrics` asks for under `metrics-token`, and nothing else. Your
+  monitoring stack reads it, so give it read access to this Secret only, never to `rpa-control`.
+- `rpa-queue` and `rpa-queue-metrics` hold the same for RPA Queue ([RPA Queue on Kubernetes](rpa-queue-kubernetes.md)). Leave `--queue`
   out when you do not install RPA Queue.
 - `rpa-browser-token` holds the browser service's token under `token`, the one
   [the runbook](../deploy/kubernetes.md#4-create-the-token-secret) makes. A token Secret that is there stays as it is.
@@ -517,7 +518,7 @@ and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on th
   `/metrics`) listens on the pod's address behind its own NetworkPolicy and the Service `rpa-browser-control-admin`.
   Only the pods and namespaces in `control.networkPolicy.admin.from` reach it, for example your Prometheus with
   `control.serviceMonitor.enabled`. An address range is refused. `/metrics` asks for the token in
-  `control.metricsToken` (the Secret `rpa-control`, key `metrics-token`), which the ServiceMonitor sends. The RPA Control pods also reach each other's admin
+  `control.metricsToken` (the Secret `rpa-control-metrics`, key `metrics-token`), which the ServiceMonitor sends. The RPA Control pods also reach each other's admin
   listener (and no other port of each other): with two replicas the one that does not lead passes admin requests on to
   the one that leads. That hop is encrypted and authenticated under a key the replicas share through the database, so
   the caller's admin key or console cookie and the answers do not cross the network in the clear between the replicas.
@@ -686,7 +687,8 @@ module "rpa_control" {
   Make them from the files of [section 3](#3-the-secrets) before you remove those, each holding the value alone as its
   whole SecretString: `aws secretsmanager create-secret --name rpa-control-tls-chain --secret-string file://chain.pem`,
   the same for `key.pem` (`tls_key_secret_arn`), `admin-key` (`admin_key_secret_arn`), `hmac-key`
-  (`audit_hmac_key_secret_arn`) and, to scrape `/metrics`, `metrics-token` (`metrics_token_secret_arn`). Each command prints the ARN to give the module.
+  (`audit_hmac_key_secret_arn`) and, to scrape `/metrics`, a metrics token in a secret of its own
+  (`metrics_token_secret_arn`), which is the only one your scraper's role may read. Each command prints the ARN to give the module.
   ECS has no secret files: a short shell at the start of the container writes each secret to a file on the task's own
   storage and removes it from the environment before RPA Control starts. That is why the module runs on Fargate only
   ([Secrets as files](../../deploy/terraform/modules/aws-ecs-control/README.md#secrets-as-files)).

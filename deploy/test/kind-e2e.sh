@@ -21,7 +21,7 @@
 # 7. RPA Control: builds images/control and loads it; makes a test CA with certificates for RPA Control's Service and an
 #    audit receiver, and the database password and the collector's token from random values, each a file (0600) that
 #    becomes a Secret, never printed; deploy/scripts/rpa-secrets.sh makes rpa-control and rpa-queue (the admin keys and
-#    the audit HMAC keys) as an install does, and keeps the test's own token Secret; starts a Postgres and the HTTPS
+#    the audit HMAC keys) and rpa-control-metrics and rpa-queue-metrics (the metrics tokens) as an install does, and keeps the test's own token Secret; starts a Postgres and the HTTPS
 #    audit receiver (deploy/test/audit-receiver.mjs, which checks every delivery's X-RPA-Signature as
 #    docs/reference/audit-events.md says, and its Authorization header) in the cluster.
 # 8. helm upgrade of the same release with control.enabled (an existing release upgrades in place): the migration Job,
@@ -36,7 +36,7 @@
 #    X25519MLKEM768 is accepted while one offering X25519 alone is refused in the handshake.
 # 11. RPA Queue: builds images/control with --target queue and loads it; a second Postgres (RPA Queue's own database)
 #    and a certificate for its Service from the test CA; helm upgrade with queue.enabled (two replicas, its admin key
-#    and metrics token from rpa-queue) and networkPolicy.enabled for the whole release. Its migration Job ends, both pods are ready and exactly one leads
+#    from rpa-queue, its metrics token from rpa-queue-metrics) and networkPolicy.enabled for the whole release. Its migration Job ends, both pods are ready and exactly one leads
 #    (rpa_queue_leader, read in each pod with its metrics token),
 #    RPA Control is ready again and the fake machine online. `queue-key` prints a key bound to RPA Queue's address. A pod
 #    with n8n's labels (deploy/test/queue-client.mjs) adds an item, claims it and completes it over TLS with the test CA,
@@ -387,8 +387,8 @@ k create secret tls rpa-control-tls --cert="$CA/control.pem" --key="$CA/control.
 # prints none. The token Secret is the test's own (step 3: its client must present the token), so the script keeps it.
 sh "$ROOT/deploy/scripts/rpa-secrets.sh" --namespace "$NAMESPACE" --control --queue >"$WORK/rpa-secrets.out" 2>&1 \
   || { cat "$WORK/rpa-secrets.out" >&2; fail "deploy/scripts/rpa-secrets.sh failed"; }
-grep -qx 'made: rpa-control rpa-queue' "$WORK/rpa-secrets.out" && grep -qx 'kept: rpa-browser-token' "$WORK/rpa-secrets.out" \
-  || { cat "$WORK/rpa-secrets.out" >&2; fail "rpa-secrets.sh did not make rpa-control and rpa-queue and keep the token Secret"; }
+grep -qx 'made: rpa-control rpa-control-metrics rpa-queue rpa-queue-metrics' "$WORK/rpa-secrets.out" && grep -qx 'kept: rpa-browser-token' "$WORK/rpa-secrets.out" \
+  || { cat "$WORK/rpa-secrets.out" >&2; fail "rpa-secrets.sh did not make rpa-control, rpa-queue and their metrics Secrets and keep the token Secret"; }
 # The log check below needs the audit HMAC key, and the runner masks each value: read back from the Secrets into 0600
 # files, never printed.
 secret_value() { k get secret "$1" -o "go-template={{index .data \"$2\"}}" | base64 -d; }
@@ -397,8 +397,8 @@ secret_value() { k get secret "$1" -o "go-template={{index .data \"$2\"}}" | bas
   secret_value rpa-control hmac-key >"$WORK/audit-hmac-key"
   secret_value rpa-control admin-key >"$WORK/admin-key"
   secret_value rpa-queue admin-key >"$WORK/queue-admin-key"
-  secret_value rpa-control metrics-token >"$WORK/metrics-token"
-  secret_value rpa-queue metrics-token >"$WORK/queue-metrics-token"
+  secret_value rpa-control-metrics metrics-token >"$WORK/metrics-token"
+  secret_value rpa-queue-metrics metrics-token >"$WORK/queue-metrics-token"
 ) || fail "could not read back the values rpa-secrets.sh made"
 for f in audit-hmac-key admin-key queue-admin-key metrics-token queue-metrics-token; do [ -s "$WORK/$f" ] || fail "rpa-secrets.sh made no $f"; done
 # On Actions, the runner hides each value should anything print it after all.
@@ -528,7 +528,7 @@ control:
     existingSecret: rpa-control
     expires: "$EXPIRES"
   metricsToken:
-    existingSecret: rpa-control
+    existingSecret: rpa-control-metrics
   audit:
     url: "https://$RECEIVER_HOST:8443/rpa-audit"
     hmacKeySecret:
@@ -797,7 +797,7 @@ queue:
     existingSecret: rpa-queue
     expires: "$EXPIRES"
   metricsToken:
-    existingSecret: rpa-queue
+    existingSecret: rpa-queue-metrics
   networkPolicy:
     database:
       to:

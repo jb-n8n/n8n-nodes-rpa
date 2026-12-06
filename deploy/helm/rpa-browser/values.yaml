@@ -256,8 +256,10 @@ control:
   metricsToken:
     # The token /metrics on the admin listener asks for (RPA_CONTROL_METRICS_TOKEN_FILE), sent as Authorization: Bearer:
     # an existing Secret whose key holds one line, rpa_mt_ and 32 random bytes in base64url, or two such lines while you
-    # replace it. deploy/scripts/rpa-secrets.sh puts one in the Secret rpa-control. Required with serviceMonitor.enabled,
-    # whose ServiceMonitor reads the same Secret. Empty: /metrics refuses every request.
+    # replace it. deploy/scripts/rpa-secrets.sh makes it in the Secret rpa-control-metrics. Required with
+    # serviceMonitor.enabled, whose ServiceMonitor reads the same Secret. The monitoring stack reads this Secret, so it
+    # should hold nothing else: never the admin key or the audit key (the chart cannot check another Secret's content).
+    # Empty: /metrics refuses every request.
     existingSecret: ""
     key: metrics-token
   # Audit delivery to your SIEM (docs/reference/audit-events.md). Empty url (the default): events stay in RPA Control's
@@ -461,7 +463,8 @@ queue:
     key: admin-key
     expires: ""
   # The token /metrics asks for (RPA_QUEUE_METRICS_TOKEN_FILE), as control.metricsToken. deploy/scripts/rpa-secrets.sh
-  # puts one in the Secret rpa-queue. Required with serviceMonitor.enabled.
+  # makes it in the Secret rpa-queue-metrics. Required with serviceMonitor.enabled. The monitoring stack reads this
+  # Secret, so it should hold nothing else.
   metricsToken:
     existingSecret: ""
     key: metrics-token

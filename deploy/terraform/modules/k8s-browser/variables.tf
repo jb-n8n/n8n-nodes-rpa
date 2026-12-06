@@ -353,7 +353,8 @@ variable "control" {
     load_balancer_source_ranges (the Service keeps each machine's address), unless the load balancer proxies TCP. admin_from: named namespaces and pods (no cidr) that may reach the admin
     listener. database_to: where the database is. Each is { pod_selector, namespace_selector } or { cidr }.
     metrics_token: the Secret holding the token /metrics asks for (key metrics-token by default, as
-    deploy/scripts/rpa-secrets.sh makes it). Null: /metrics refuses every request.
+    deploy/scripts/rpa-secrets.sh makes it in rpa-control-metrics). The monitoring stack reads it, so it holds nothing
+    else. Null: /metrics refuses every request.
     service_monitor: a Prometheus Operator ServiceMonitor on /metrics (needs admin_from and metrics_token; it sends the
     token from the same Secret).
     audit: delivery of the audit events to your SIEM. url: the collector's https:// address (no query, user name or

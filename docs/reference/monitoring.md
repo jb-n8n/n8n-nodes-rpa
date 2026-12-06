@@ -25,7 +25,7 @@ queue:
     enabled: true
     labels: { release: kube-prometheus-stack }   # the labels your Prometheus's serviceMonitorSelector selects
   metricsToken:
-    existingSecret: rpa-queue   # key metrics-token, which deploy/scripts/rpa-secrets.sh makes
+    existingSecret: rpa-queue-metrics   # key metrics-token, which deploy/scripts/rpa-secrets.sh makes
   networkPolicy:
     admin:
       from:   # your Prometheus pods: NetworkPolicy peers by namespace and pod labels
@@ -36,7 +36,9 @@ queue:
 The chart refuses `queue.serviceMonitor.enabled` without `networkPolicy.enabled` and `queue.networkPolicy.admin.from`:
 without them the admin listener stays on the pod's loopback, or its NetworkPolicy blocks the scrape. It also refuses it
 without `queue.metricsToken.existingSecret`. The chart mounts that token as a file for RPA Queue, and the ServiceMonitor
-sends it from the same Secret as `Authorization: Bearer`, so the token is in no manifest. Prometheus scrapes
+sends it from the same Secret as `Authorization: Bearer`, so the token is in no manifest. The metrics tokens have
+Secrets of their own, `rpa-control-metrics` and `rpa-queue-metrics`, which hold nothing else. Give the monitoring stack
+read access to these two Secrets only. Prometheus scrapes
 every 30 seconds (`queue.serviceMonitor.interval`). RPA Control's ServiceMonitor works the same way, with `control.` in
 place of `queue.`.
 
@@ -47,7 +49,7 @@ inputs. `network_policy_enabled` is on by default, and `queue` and `control` eac
   queue = {
     # ... as before
     service_monitor = { enabled = true, labels = { release = "kube-prometheus-stack" } }
-    metrics_token   = { secret_name = "rpa-queue" }
+    metrics_token   = { secret_name = "rpa-queue-metrics" }
     admin_from = [{
       namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }
       pod_selector       = { "app.kubernetes.io/name" = "prometheus" }
@@ -470,7 +472,7 @@ aws cloudwatch put-metric-alarm --alarm-name rpa-browser-runs-waiting \
 ```
 
 RPA Control on ECS serves the same `/metrics`. Give the module `metrics_token_secret_arn`, a Secrets Manager secret
-that holds the metrics token alone. The task reads it as a file. A Prometheus in a security group that
+of its own that holds the metrics token alone. Only the scraper's role may read it. The task reads it as a file. A Prometheus in a security group that
 `admin_security_group_ids` admits can then scrape it with the same token in a file of its own, and load the group
 `rpa-control`:
 

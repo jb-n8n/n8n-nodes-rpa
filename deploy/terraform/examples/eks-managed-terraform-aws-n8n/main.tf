@@ -280,10 +280,10 @@ module "browser" {
     database_ca  = { config_map_name = "rpa-control-database-ca" }
     database_to  = local.rpa_database_to
 
-    # The admin key, the audit signing key and the metrics token are in the Secret rpa-control that
-    # deploy/scripts/rpa-secrets.sh makes.
+    # The admin key and the audit signing key are in the Secret rpa-control that deploy/scripts/rpa-secrets.sh makes,
+    # the metrics token in rpa-control-metrics: Prometheus reads that one only.
     admin_key     = { secret_name = "rpa-control", expires = var.admin_key_expires }
-    metrics_token = { secret_name = "rpa-control" }
+    metrics_token = { secret_name = "rpa-control-metrics" }
     # A machine that enrolls waits until an admin approves it.
     approve_new_machines = true
 
@@ -321,11 +321,11 @@ module "browser" {
     database_ca  = { config_map_name = "rpa-queue-database-ca" }
     database_to  = local.rpa_database_to
 
-    # The admin key, the audit signing key and the metrics token are in the Secret rpa-queue that
-    # deploy/scripts/rpa-secrets.sh makes. The admin key lets control queue create and control key create make the
-    # queues and keys after the first.
+    # The admin key and the audit signing key are in the Secret rpa-queue that deploy/scripts/rpa-secrets.sh makes,
+    # the metrics token in rpa-queue-metrics: Prometheus reads that one only. The admin key lets control queue create
+    # and control key create make the queues and keys after the first.
     admin_key     = { secret_name = "rpa-queue", expires = var.admin_key_expires }
-    metrics_token = { secret_name = "rpa-queue" }
+    metrics_token = { secret_name = "rpa-queue-metrics" }
 
     service_from = local.n8n_main_peer
 

@@ -560,7 +560,7 @@ run "control_maps_to_the_chart_values" {
       database_ca          = { config_map_name = "rpa-control-db-ca" }
       migrate_url          = { secret_name = "rpa-control-db-owner", key = "owner-url" }
       admin_key            = { secret_name = "rpa-control-admin-key", expires = "2027-01-31T00:00:00Z" }
-      metrics_token        = { secret_name = "rpa-control" }
+      metrics_token        = { secret_name = "rpa-control-metrics" }
       service_type         = "LoadBalancer"
       service_from         = [{ cidr = "198.51.100.0/24" }]
       admin_from           = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }, pod_selector = { "app.kubernetes.io/name" = "prometheus" } }]
@@ -586,7 +586,7 @@ run "control_maps_to_the_chart_values" {
         migrate          = { enabled = true, urlSecret = { name = "rpa-control-db-owner", key = "owner-url" } }
       }
       adminKey           = { existingSecret = "rpa-control-admin-key", key = "admin-key", expires = "2027-01-31T00:00:00Z" }
-      metricsToken       = { existingSecret = "rpa-control", key = "metrics-token" }
+      metricsToken       = { existingSecret = "rpa-control-metrics", key = "metrics-token" }
       approveNewMachines = true
       requirePolicy      = false
       service            = { type = "LoadBalancer", annotations = {}, loadBalancerSourceRanges = [] }
@@ -1151,7 +1151,7 @@ run "queue_maps_to_the_chart_values" {
       database_url    = { secret_name = "rpa-queue-db-app" }
       migrate_url     = { secret_name = "rpa-queue-db-owner", key = "owner-url" }
       admin_key       = { secret_name = "rpa-queue-admin-key", expires = "2027-01-31T00:00:00Z" }
-      metrics_token   = { secret_name = "rpa-queue", key = "token" }
+      metrics_token   = { secret_name = "rpa-queue-metrics", key = "token" }
       service_from    = [{ pod_selector = { "app.kubernetes.io/component" = "main" } }]
       admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }, pod_selector = { "app.kubernetes.io/name" = "prometheus" } }]
       database_to     = [{ cidr = "10.20.1.0/24" }]
@@ -1173,7 +1173,7 @@ run "queue_maps_to_the_chart_values" {
         migrate          = { enabled = true, urlSecret = { name = "rpa-queue-db-owner", key = "owner-url" } }
       }
       adminKey     = { existingSecret = "rpa-queue-admin-key", key = "admin-key", expires = "2027-01-31T00:00:00Z" }
-      metricsToken = { existingSecret = "rpa-queue", key = "token" }
+      metricsToken = { existingSecret = "rpa-queue-metrics", key = "token" }
       networkPolicy = {
         service  = { from = [{ podSelector = { matchLabels = { "app.kubernetes.io/component" = "main" } } }] }
         admin    = { from = [{ namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "monitoring" } }, podSelector = { matchLabels = { "app.kubernetes.io/name" = "prometheus" } } }] }
