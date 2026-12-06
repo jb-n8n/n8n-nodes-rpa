@@ -279,6 +279,19 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - `machines migrate` counted a Run Steps node without a **Runs On** value as one that connects to a Windows machine
   directly. The node's default is **A Browser**, and the command now reads it so.
 
+- Two replicas of RPA Queue or RPA Control: a request from n8n that reaches the replica that does not lead is asked
+  again on a new connection after a quarter of a second, up to 12 times, before the longer waits begin. It waited a
+  second or more per try, so with two replicas behind one Service some Add Queue Items, Complete and List calls ended
+  with `not_leader` after 15 seconds although a replica led the whole time, and the RPA Queue Trigger paused for up
+  to a minute with items ready. The trigger no longer counts such an answer as a failure. The audit events the node
+  sends through RPA Control follow the same rule.
+- Windows package: a machine takes the next run of its pool about two seconds after the one before ended. The
+  runner answered a run that arrived while it still closed the previous run's applications with `runner_busy`, and
+  the machine then stayed reserved for the run's lease (60 seconds) with runs waiting for the pool. The runner now
+  waits for its own close-down, up to 8 seconds, before it answers, a refused start no longer reserves the machine,
+  and the node asks again on the same connection for up to 10 seconds. Machines need the Windows package of this
+  release for it.
+
 ### Removed
 
 - **Upgrading from 0.3.0 or earlier.** This release is installed new. The work queues an install made in RPA Control
