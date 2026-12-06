@@ -49,6 +49,7 @@ const REFUSALS = Object.freeze({
   key_revoked: 'This client key is ended: make a new one.',
   two_values: 'This key has two values already: use End this value on the one n8n no longer uses, then Add a second value again.',
   last_value: 'This is the only value of this key: to turn the key off, end the key itself.',
+  key_expired: 'This key has expired: give the new value an expiry date of its own, or make a new key.',
 });
 const refusal = (err) => REFUSALS[err.code] ?? err.message;
 export const KEY_STATES = Object.freeze([
@@ -96,7 +97,7 @@ function keyActions(k, session, nowMs) {
 
 /** A date field of a form as the module takes it: 00:00 UTC that day, the text itself when it is not a date, or none. */
 const expiryOf = (text) => (text === null || text === '' ? undefined : /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(text) ? `${text}T00:00:00.000Z` : text);
-const expiryField = (value) => html`<div><label for="expires">Expires on</label><input id="expires" name="expires" type="date" value="${value ?? ''}" aria-describedby="expires-help"><span id="expires-help" class="muted">Optional; at 00:00 UTC that day</span></div>`;
+const expiryField = (value, help = 'Optional; at 00:00 UTC that day') => html`<div><label for="expires">Expires on</label><input id="expires" name="expires" type="date" value="${value ?? ''}" aria-describedby="expires-help"><span id="expires-help" class="muted">${help}</span></div>`;
 
 /**
  * The form that makes a key: values as sent (after a refusal), a new form id each time it is shown. machines: false
@@ -121,11 +122,11 @@ ${expiryField(values.expires)}
 </form>`;
 }
 
-/** The form that adds a second value to a key. */
+/** The form that adds a second value to a key. Left empty, the expiry is the key's own. */
 export function rotateForm({ csrf, k, values = {} }) {
   return html`<form class="make" method="post" action="${BASE}/${k.id}/rotate" aria-label="Add a second value to ${k.name}">
 <input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="once" value="${newFormId()}">
-${expiryField(values.expires)}
+${expiryField(values.expires, 'Optional; at 00:00 UTC that day. Left empty, the new value ends when the key does')}
 <div><button type="submit">Add a second value</button></div>
 </form>`;
 }
@@ -163,7 +164,7 @@ const namesOf = (text) => (text === null || text.trim() === '' ? [] : text.split
 /** The page that shows a new key or value, this once. */
 export function keyShown(made, bound, { rotated = false, product = IMAGE_ROLE.product, queues = true } = {}) {
   const what = rotated
-    ? html`The client key <strong>${made.name}</strong> has a second value now (<code>${made.value.id}</code>${made.value.expiresAt ? html`, until ${time(made.value.expiresAt)}` : ''}). Both values work until one of them ends.`
+    ? html`The client key <strong>${made.name}</strong> has a second value now (<code>${made.value.id}</code>, ${made.value.expiresAt ? html`until ${time(made.value.expiresAt)}` : 'with no expiry'}). Both values work until one of them ends.`
     : made.audit ? html`The audit key <strong>${made.name}</strong> is made: it posts the RPA node's audit events and nothing else. Put it in the file the instance policy's audit.clientKeyFile names.`
     : made.readOnly ? html`The read-only key <strong>${made.name}</strong> is made, for pools ${list(made.pools)}${made.expiresAt ? html`, until ${time(made.expiresAt)}` : ''}: it reads their machines and capacity and nothing else.`
     : html`The client key <strong>${made.name}</strong> is made, for pools ${list(made.pools)}${queues ? html` and queues ${list(made.queues)}` : ''}${made.expiresAt ? html`, until ${time(made.expiresAt)}` : ''}.`;

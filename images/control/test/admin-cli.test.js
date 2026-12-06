@@ -542,6 +542,30 @@ test('key list shows the old and the new value of a key that has two, with their
   assert.match(listed.out, new RegExp(`^  new value ${NEW_VALUE}  made 2026-12-03T00:00:00.000Z  expires 2027-06-30T00:00:00.000Z  1 open connection$`, 'm'));
 });
 
+test('key list marks a key whose every value is past its expiry as expired; a key with one value still live is not', async () => {
+  const EXPIRED_ID = '33333333-3333-4333-8333-333333333333';
+  const value = (id, expiresAt, expired) => ({ id, createdAt: '2026-11-01T00:00:00.000Z', expiresAt, expired, connections: 0 });
+  const listed = await cli(['key', 'list'], {
+    answer: () => ({ status: 200, body: { clientKeys: [
+      { id: EXPIRED_ID, name: 'ended', pools: [], queues: ['invoices'], createdAt: '2026-11-01T00:00:00.000Z', expiresAt: '2026-11-30T00:00:00.000Z', revokedAt: null, createdBy: 'admin-key', values: [value(OLD_VALUE, '2026-11-30T00:00:00.000Z', true)] },
+      { id: KEY_ID, name: 'n8n-prod', pools: [], queues: ['invoices'], createdAt: '2026-11-01T00:00:00.000Z', expiresAt: '2026-11-30T00:00:00.000Z', revokedAt: null, createdBy: 'admin-key', values: [
+        value(OLD_VALUE, '2026-11-30T00:00:00.000Z', true), value(NEW_VALUE, '2027-06-30T00:00:00.000Z', false),
+      ] },
+    ] } }),
+  });
+  assert.equal(listed.code, 0);
+  assert.match(listed.out, new RegExp(`^${EXPIRED_ID}  ended  pools -  queues invoices  expired 2026-11-30T00:00:00.000Z$`, 'm'));
+  assert.match(listed.out, new RegExp(`^${KEY_ID}  n8n-prod  pools -  queues invoices  expires 2026-11-30T00:00:00.000Z$`, 'm'), 'its new value still works');
+  assert.match(listed.out, new RegExp(`^  old value ${OLD_VALUE}  made 2026-11-01T00:00:00.000Z  expired 2026-11-30T00:00:00.000Z  0 open connections$`, 'm'));
+});
+
+test('key rotate on a key that has expired, without --expires: the refusal is printed with the service\'s sentence', async () => {
+  const r = await cli(['key', 'rotate', KEY_ID], { answer: () => ({ status: 409, body: { error: 'key_expired', message: CLIENT_KEY_ERRORS.key_expired.message } }) });
+  assert.equal(r.code, 2);
+  assert.match(r.err, /key_expired/);
+  assert.ok(r.err.includes(CLIENT_KEY_ERRORS.key_expired.message));
+});
+
 test('with two admin keys in the file (the key being changed), the first is sent, and the second only when the first is refused', async () => {
   const NEXT = issueSecret('adminKey').secret;
   const files = { ...FILES, '/run/secrets/admin-key': `${ADMIN_KEY}\n${NEXT}\n` };

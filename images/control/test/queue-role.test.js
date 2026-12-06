@@ -547,6 +547,30 @@ test('RPA Queue: the queue path works: queue create, add, peek, claim, extend, c
   });
 });
 
+test("RPA Queue and RPA Control: key rotate keeps the key's expiry without expiresAt and takes the one given, for the keys each makes", { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    const ENDS = '2999-03-01T00:00:00.000Z';
+    const GIVEN = '2999-09-01T00:00:00.000Z';
+    for (const [cfg, scope] of [[queue(), { queues: ['invoices'] }], [control(), { pools: ['finance'] }]]) {
+      await withControl(cfg, async ({ admin }) => {
+        const adminCall = (method, path, body) => call(admin, method, path, { auth: ADMIN_KEY, body });
+        const product = cfg.role.product;
+        for (const [name, body, expected] of [['kept', {}, ENDS], ['given', { expiresAt: GIVEN }, GIVEN]]) {
+          const made = await adminCall('POST', '/v1/admin/client-keys', { name: `${cfg.role.name}-${name}`, ...scope, expiresAt: ENDS });
+          assert.equal(made.status, 201, `${product}: ${made.text}`);
+          const rotated = await adminCall('POST', `/v1/admin/client-keys/${made.json.id}/rotate`, body);
+          assert.equal(rotated.status, 201, `${product}: ${rotated.text}`);
+          assert.equal(rotated.json.value.expiresAt, expected, `${product} ${name}`);
+          assert.deepEqual([rotated.json.pools, rotated.json.queues], [made.json.pools, made.json.queues], `${product}: the scope stays`);
+        }
+      }, pool);
+    }
+    const events = (await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'client-key.rotate' ORDER BY seq")).rows.map((r) => r.event);
+    assert.deepEqual(events.map((e) => e.value.expiresAt), [ENDS, GIVEN, ENDS, GIVEN], "each rotation's event carries the new value's expiry");
+  });
+});
+
 test('RPA Queue leaves the rows of machines and tokens alone: inert there, and RPA Control still shows them', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });

@@ -615,8 +615,9 @@ are all of them.
 
 A client key can have two values at once, both accepted, so n8n moves to a new value without a refused run:
 
-1. `control key rotate <id>` (`--expires <time>` to give the new value an end). It prints the new value once, as
-   `rpa_ck_…@<host>`, and the command of step 4 with the old value's id.
+1. `control key rotate <id>`. The new value ends when the key does (no expiry if the key has none), unless
+   `--expires <time>` gives it another end. It prints the new value once, as `rpa_ck_…@<host>`, with its expiry, and
+   the command of step 4 with the old value's id.
 2. Paste the new value as the Client Key of the RPA Control credential in n8n and save it. Runs that start from then on
    use it; runs under way finish on the old one.
 3. Check: `control key list` shows the key's old and new value, each with its open connections. Wait until the old
@@ -627,8 +628,9 @@ A client key can have two values at once, both accepted, so n8n moves to a new v
 Both values are stored as SHA-256 hashes, each with an id, the time it was made and an optional expiry; a value past
 its expiry is refused like an unknown one, and its open connections end within a second. A key has two values at most:
 `rotate` is refused (`two_values`, 409) while it has two, so two admins rotating at once (on either replica) get one
-new value and one refusal, never a third value or a value replaced after it was shown. The only value of a key cannot be
-revoked on its own (`last_value`, 409): revoke the key. Every rotation and every value ended is an audit event
+new value and one refusal, never a third value or a value replaced after it was shown. A key whose value has expired
+is rotated only with `--expires` (without it: `key_expired`, 409). The only value of a key cannot be revoked on its
+own (`last_value`, 409): revoke the key. Every rotation and every value ended is an audit event
 (`client-key.rotate`, `client-key.revoke-value`), and `bot.run` names the value a run used (`clientKey.value`). To end
 the new value instead (it leaked before you used it), revoke it by its id the same way. An older RPA Control (a rollback
 by one release) accepts only the key's first value: rotate after the upgrade is complete.

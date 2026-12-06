@@ -835,7 +835,8 @@ the gated keys and the export folder. n8n cannot switch it off.
     run, reaches no queue and only reads the machines and the capacity of its pools (`GET /v1/machines`,
     `GET /v1/pools`). The credential stores the key with RPA Control's address
     (`rpa_ck_…@host`) and sends it to that address only; RPA Control keeps only the SHA-256 of each of its values.
-    `control key rotate` adds a second value, and `control key revoke` ends a value or the key at once
+    `control key rotate` adds a second value, which keeps the key's expiry unless `--expires` is given, and
+    `control key revoke` ends a value or the key at once
     ([Admin API](../../images/control/README.md#admin-api)).
   - **The machine key**, on each machine that dials out to RPA Control: an ECDSA P-256 key in the Windows machine key
     store, made not exportable and usable by SYSTEM only (the RPA Supervisor). The machine signs its enrollment and every
