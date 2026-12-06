@@ -77,9 +77,11 @@ ln -s "$(command -v openssl)" "$T/no-kubectl/openssl"
 ln -s "$(command -v awk)" "$T/no-openssl/awk"
 ln -s "$T/bin/kubectl" "$T/no-openssl/kubectl"
 
-# run <case> <PATH> [arguments...]: runs the script with the stand-in, its log in $T/<case>; sets OUT, ERR and STATUS.
+# Each case's log is a folder of its own under $T/log, apart from the tool folders above, whose names some cases share.
+mkdir "$T/log"
+# run <case> <PATH> [arguments...]: runs the script with the stand-in, its log in $T/log/<case>; sets OUT, ERR, STATUS.
 run() {
-  LOG="$T/$1"
+  LOG="$T/log/$1"
   export LOG
   mkdir "$LOG"
   : >"$LOG/args"
@@ -189,7 +191,7 @@ run no-kubectl "$T/no-kubectl" --namespace t
 [ "$STATUS" = 2 ] && printf '%s\n' "$ERR" | grep -q 'kubectl not found' || fail "no kubectl: exit $STATUS: $ERR"
 run no-openssl "$T/no-openssl" --namespace t
 [ "$STATUS" = 2 ] && printf '%s\n' "$ERR" | grep -q 'openssl not found' && [ ! -s "$LOG/args" ] || fail "no openssl: exit $STATUS: $ERR"
-LOG="$T/traced"
+LOG="$T/log/traced"
 mkdir "$LOG"
 : >"$LOG/args"
 set +e
