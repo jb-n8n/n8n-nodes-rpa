@@ -116,7 +116,7 @@ export interface RunnerMethods {
    * more rows than `maxRows`, more than 200 columns or more than 8 MiB of cell text; `timeout` when the list kept
    * changing while it was read; invalid params ("the element does not ...") for an element that holds no rows or does
    * not number them. A cell of a password field or of a credential-like field or column comes back empty, and
-   * `hiddenColumns` (only when there are any; a 0.2 runner never sends it) lists those columns. -32601 from an older runner.
+   * `hiddenColumns` (only when there are any) lists those columns. -32601 from an older runner.
    */
   'table.read': { params: { runId: string; target: RunnerTarget; maxRows: number; timeoutMs: number }; result: { columns: string[]; rows: string[][]; hiddenColumns?: number[] } };
 }
