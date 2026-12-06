@@ -292,6 +292,11 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   and the node asks again on the same connection for up to 10 seconds. Machines need the Windows package of this
   release for it.
 
+- RPA Queue and RPA Control: the second value of a client key (`control key rotate <id>`, the admin API, the
+  console's **Add a second value**) ends when the key does, unless `--expires` gives it another end. It was made with
+  no expiry, so a key with an end date had none once the old value was ended. A key whose value has expired is rotated
+  only with an expiry given (`key_expired`, 409), and `control key list` shows such a key as `expired`.
+
 ### Removed
 
 - **Upgrading from 0.3.0 or earlier.** This release is installed new. The work queues an install made in RPA Control
