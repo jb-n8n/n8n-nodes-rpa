@@ -167,6 +167,24 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   console). Such a key reads the machines and the capacity of its pools and nothing else: it opens no run and reaches
   no queue. It is for a tool that powers Windows machines on and off with demand, which then needs neither the admin
   key nor the admin listener (migration 0015).
+- RPA Queue: a client key reads one item of a queue it names, by the id the add answered
+  (`GET /v1/items/<id>`) or by its own reference (`GET /v1/queues/<queue>/items?reference=<text>`): status, attempt,
+  deferrals, failure kind, the review reason, times, result and error text. The payload comes only with
+  `payload=true`, and that read is written to the audit trail as `queue.peek`. An item of a queue the key does not
+  name gets the answer of an id that does not exist.
+- RPA Queue: the answer of complete, extend and defer, and of the read above, has `final`: `true` when the service
+  does nothing more with the item by itself (`done`, `failed`, `review`).
+- `deploy/scripts/rpa-secrets.sh --namespace <namespace> [--control] [--queue]` makes the Secrets of the values RPA
+  generates: the browser token, and one Secret per service (`rpa-control`, `rpa-queue`) with the admin key and the
+  audit signing key. It never replaces a Secret that exists and never prints a value, and it lists what is still
+  needed from you. The install pages use one Secret per service, which takes the objects made by hand from 13 to 8.
+- The EKS example with n8n's Terraform module (`deploy/terraform/examples/eks-managed-terraform-aws-n8n`) sets the
+  whole shape: RPA Queue and RPA Control with two replicas each, browser autoscaling with KEDA, a Prometheus that
+  scrapes all three, both admin keys and audit delivery. Its README gives the apply order and the blocks to delete
+  for less.
+- Windows: `RpaPolicy.exe` takes `--yes` and `--policy` when it runs as the SYSTEM account, so a management tool can
+  allow an application without anyone at a console. As SYSTEM with nobody to answer and without `--yes`, it changes
+  nothing and ends with exit code 1.
 
 ### Changed
 
@@ -264,6 +282,13 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   two services take the same kind of key, and until now nothing said which one a credential pointed at.
 - `npx n8n-nodes-rpa control key create --queues`, for a key with no pools, says to paste the key into the RPA Queue
   credential or to give it to `setup --queue`. It named the RPA Control credential.
+- RPA Control: `rpa_control_runs_waiting` and `rpa_control_machines` are by pool (`pool` label, and `status` for the
+  machines), one sample per pool, `0` when nothing waits. The waiting number counts the runs in the line of the
+  replica that leads, as `control pools` shows them. It no longer counts a run whose machine is opening its data
+  channel or a resume. The alert `RPAControlRunsWaiting` names the pool. The admin listener's `/metrics` has no
+  authentication and now carries pool names in that label, as RPA Queue's carries queue names.
+- The RPA Queue Trigger and the audit sender ask about every 30 seconds once a minute has passed in which no replica
+  of the service led. The first minute is as before, and the first other answer brings the quick tries back.
 
 ### Fixed
 
@@ -296,6 +321,8 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   console's **Add a second value**) ends when the key does, unless `--expires` gives it another end. It was made with
   no expiry, so a key with an end date had none once the old value was ended. A key whose value has expired is rotated
   only with an expiry given (`key_expired`, 409), and `control key list` shows such a key as `expired`.
+- RPA Queue and RPA Control: `key create` and `key rotate` with an expiry the database's clock finds too early
+  answer 400 with the words for a time in the past. They answered 500.
 
 ### Removed
 
