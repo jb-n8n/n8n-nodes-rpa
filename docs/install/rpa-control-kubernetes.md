@@ -126,8 +126,9 @@ repository, with `kubectl` on your cluster's context and `openssl`:
 deploy/scripts/rpa-secrets.sh --namespace rpa --control --queue
 ```
 
-- `rpa-control` holds RPA Control's admin key under `admin-key` and its audit signing key under `hmac-key`.
-- `rpa-queue` holds the same two for RPA Queue ([RPA Queue on Kubernetes](rpa-queue-kubernetes.md)). Leave `--queue`
+- `rpa-control` holds RPA Control's admin key under `admin-key`, its audit signing key under `hmac-key` and the token
+  that `/metrics` asks for under `metrics-token`.
+- `rpa-queue` holds the same three for RPA Queue ([RPA Queue on Kubernetes](rpa-queue-kubernetes.md)). Leave `--queue`
   out when you do not install RPA Queue.
 - `rpa-browser-token` holds the browser service's token under `token`, the one
   [the runbook](../deploy/kubernetes.md#4-create-the-token-secret) makes. A token Secret that is there stays as it is.
@@ -261,8 +262,8 @@ control:
   that keeps the client's address. A load balancer that ends TLS itself does not fit this mode: use the next one.
   On EKS with the AWS Load Balancer Controller, these annotations make an internal network load balancer
   with `ip` targets. With `ip` targets the client's address is kept only with the target group attribute
-  `preserve_client_ip.enabled=true`, which the chart's source checks need, and the health check goes to the service
-  listener over HTTPS
+  `preserve_client_ip.enabled=true`, which the chart's source checks need, and the health check opens a TCP connection
+  to the service listener
   ([the controller's annotation list](https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/)):
 
   ```yaml
@@ -273,12 +274,14 @@ control:
         service.beta.kubernetes.io/aws-load-balancer-scheme: internal
         service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
         service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: preserve_client_ip.enabled=true
-        service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: HTTPS
-        service.beta.kubernetes.io/aws-load-balancer-healthcheck-path: /healthz
+        service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: TCP
         service.beta.kubernetes.io/aws-load-balancer-healthcheck-port: traffic-port
         service.beta.kubernetes.io/aws-load-balancer-name: rpa-control   # optional, up to 32 characters
   ```
 
+  A TCP check sees whether the pod takes connections. Whether RPA Control is ready is the readiness probe's to say:
+  a pod that is not ready, or that is stopping, leaves the Service's endpoints, and the controller takes it out of the
+  target group.
   `aws-load-balancer-type: external` hands the Service to the controller, so it must be installed. Set the annotations
   before the Service is created: the controller does not accept a change of type on an existing Service.
   Without the `aws-load-balancer-subnets` annotation (subnet IDs or names, one per Availability Zone), the controller
@@ -318,9 +321,8 @@ control:
   with a hybrid ML-KEM group only, so a machine or n8n that cannot do the hybrid exchange cannot connect. Which Windows
   builds and which Node.js versions can is in
   [Post-quantum cryptography](../reference/security.md#post-quantum-cryptography): check every machine and n8n before
-  you set it. With `require` the kubelet's HTTPS request, which may offer no hybrid group, is not used: the readiness
-  and liveness probes run the image's own health check (`node /opt/rpa-control/healthcheck.mjs --admin-listener`),
-  which asks the same `/healthz` on the admin listener, plain HTTP on the pod's loopback. The chart refuses `require` with `control.tls.mode: proxy`: TLS then ends at the proxy, before RPA Control.
+  you set it. With `require` the probes' health command asks the admin listener, plain HTTP on the pod's loopback
+  (`node /opt/rpa-control/healthcheck.mjs --admin-listener`), since it may offer no hybrid group. The chart refuses `require` with `control.tls.mode: proxy`: TLS then ends at the proxy, before RPA Control.
 
 ### TLS at the ingress
 
@@ -432,7 +434,14 @@ kubectl -n rpa logs deploy/rpa-browser-control
 The Job stays only when the migration failed; Helm deletes it once it succeeded.
 
 Point the DNS name at the load balancer's address (`kubectl -n rpa get service rpa-browser-control`, or your ingress),
-then check it from a machine's network: `https://rpa.example.com/healthz` answers `{"status":"ok"}`.
+then check that RPA Control answers. In the cluster, the health command the probes run exits 0:
+`kubectl -n rpa exec deploy/rpa-browser-control -- node /opt/rpa-control/healthcheck.mjs`. Through the one address,
+test the RPA Control credential in n8n, or run `control machines` ([6. Admin commands](#6-admin-commands)).
+
+The readiness and liveness probes run the image's health command in every TLS mode. It reads the health token the
+service writes to `/tmp/rpa-control/health-token` at start and asks `/healthz` with it. `/healthz` answers a request
+without that token with `401`, the same in every state, so a check from outside the pod only shows that something
+answers.
 
 With Terraform, the `k8s-browser` module takes most of these values, the console's included (`control.console`), as
 its `control` input (not `control.tls.postQuantum`, the PodDisruptionBudget or the scheduling values: for those, use
@@ -507,7 +516,8 @@ and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on th
 - **The admin listener on the network.** With `networkPolicy.enabled` the admin listener (8081: admin API and
   `/metrics`) listens on the pod's address behind its own NetworkPolicy and the Service `rpa-browser-control-admin`.
   Only the pods and namespaces in `control.networkPolicy.admin.from` reach it, for example your Prometheus with
-  `control.serviceMonitor.enabled`; an address range is refused. The RPA Control pods also reach each other's admin
+  `control.serviceMonitor.enabled`. An address range is refused. `/metrics` asks for the token in
+  `control.metricsToken` (the Secret `rpa-control`, key `metrics-token`), which the ServiceMonitor sends. The RPA Control pods also reach each other's admin
   listener (and no other port of each other): with two replicas the one that does not lead passes admin requests on to
   the one that leads. That hop is encrypted and authenticated under a key the replicas share through the database, so
   the caller's admin key or console cookie and the answers do not cross the network in the clear between the replicas.
@@ -562,7 +572,7 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
 - **What the chart does with two.** A rolling update replaces one pod at a time and never takes both down; the
   PodDisruptionBudget keeps one up while a node drains (keep `control.podDisruptionBudget.maxUnavailable` at 1); the
   pods prefer two nodes, softly, so a cluster with one node still runs both (`control.affinity` of your own replaces
-  that). Readiness is `/healthz` on both pods, the one that does not lead included: a readiness true only on the leader
+  that). Readiness is the health command on both pods, the one that does not lead included: a readiness true only on the leader
   would leave the other never ready, and a rolling update would never complete. Both pods are endpoints of the Service.
   The migration Job runs once per install or upgrade, whatever the count.
 - **The balancer in front.** Whatever carries the one address to the pods (the `LoadBalancer` Service and kube-proxy,
@@ -570,8 +580,9 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
   random, with no session stickiness, and never by least connections, least outstanding requests or response time
   (ingress-nginx's `ewma`). The replica that does not lead answers at once and holds no connection, so such a balancer
   would send it every retry and the clients would never reach the leader. kube-proxy picks at random, or round robin in
-  IPVS mode; do not set an IPVS scheduler by least connections. Its health check, if it has one, is `GET /healthz` on
-  the service listener, which both replicas pass. TLS stays where it is: passed through and ended in RPA Control
+  IPVS mode. Do not set an IPVS scheduler by least connections. Its health check, if it has one, opens a TCP connection
+  to the service listener, which both replicas accept. A balancer that can only check over HTTP asks `GET /healthz`
+  and expects `401`, which both replicas answer. TLS stays where it is: passed through and ended in RPA Control
   (`control.tls.mode: pod`), or ended at your ingress (`proxy`).
 - **What clients do.** The replica that does not lead answers `503` with `Retry-After: 1` and the error `not_leader`.
   Every client sends such a request again on a new connection: a run's channel open, a machine's data channel open or
@@ -674,8 +685,8 @@ module "rpa_control" {
 - **Secrets.** Each secret is a Secrets Manager ARN; no input takes a secret value, so none is in the plan or the state.
   Make them from the files of [section 3](#3-the-secrets) before you remove those, each holding the value alone as its
   whole SecretString: `aws secretsmanager create-secret --name rpa-control-tls-chain --secret-string file://chain.pem`,
-  the same for `key.pem` (`tls_key_secret_arn`), `admin-key` (`admin_key_secret_arn`) and `hmac-key`
-  (`audit_hmac_key_secret_arn`). Each command prints the ARN to give the module.
+  the same for `key.pem` (`tls_key_secret_arn`), `admin-key` (`admin_key_secret_arn`), `hmac-key`
+  (`audit_hmac_key_secret_arn`) and, to scrape `/metrics`, `metrics-token` (`metrics_token_secret_arn`). Each command prints the ARN to give the module.
   ECS has no secret files: a short shell at the start of the container writes each secret to a file on the task's own
   storage and removes it from the environment before RPA Control starts. That is why the module runs on Fargate only
   ([Secrets as files](../../deploy/terraform/modules/aws-ecs-control/README.md#secrets-as-files)).
@@ -715,11 +726,13 @@ module "rpa_control" {
   release with the previous `image` and `allow_newer_schema = true` (`RPA_CONTROL_ALLOW_NEWER_SCHEMA`), and set it back
   to `false` when you roll forward.
 - **Two tasks.** `desired_count = 2` (1 or 2; [8. Two replicas](#8-two-replicas) says what it gives and what not). A
-  deployment replaces one task at a time (minimum healthy 50 %, maximum 100 %). The target group checks `/healthz`,
-  which both tasks pass, and an application load balancer balances round robin (a network load balancer spreads by
-  connection). ECS replaces a task once `/healthz` has failed for a minute (six checks 10 s apart, as the chart's
-  liveness probe). `/healthz` also fails while the database is away, and RPA Control recovers by itself when it is
-  back, so a shorter database failover replaces neither task. Fargate spreads the two tasks over the Availability
+  deployment replaces one task at a time (minimum healthy 50 %, maximum 100 %). A network load balancer checks with a
+  TCP connection and spreads by connection. An application load balancer checks `GET /healthz`, expects `401`, and
+  balances round robin. Both tasks pass either check. The container runs the image's health command, and ECS replaces
+  a task once it has failed for a minute (six checks 10 s apart, as the chart's liveness probe). The health command
+  also fails while the database is away, and RPA Control recovers by itself when it is back, so a shorter database
+  failover replaces neither task. When a task stops, ECS takes it out of the target group and waits the deregistration
+  delay before it stops the container. Fargate spreads the two tasks over the Availability
   Zones of `subnet_ids`: give it subnets in two zones.
   With `admin_security_group_ids` the tasks may reach each other's admin listener (8081) and no other port of each
   other, so a command sent to either task works; without it the admin listener stays on each task's loopback. The

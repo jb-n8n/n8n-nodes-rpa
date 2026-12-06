@@ -297,15 +297,22 @@ the trigger has no lock token: Complete, Extend and Defer refuse it.
 The trigger stops with the same messages; n8n shows them on the workflow and tries to start it again later
 ([RPA Queue Trigger](operations.md#rpa-queue-trigger)).
 
+### The RPA Control credential's test
+
+The test opens `/v1/connect` with the client key. No message holds the client key.
+
+| The message has | What it means | What to do |
+|---|---|---|
+| `does not serve RPA Control's routes` | The full message is `The service at <at> does not serve RPA Control's routes. If it is RPA Queue, give RPA Control's address with a client key made in RPA Control.` Something answers at that address, but not as RPA Control. RPA Queue holds the work queues and no Windows machines. | Give RPA Control's address with a client key made in RPA Control (`control key create`). |
+
 ### The RPA Queue credential's test
 
-The test asks `/healthz`, then asks without the client key whether the address is RPA Control, then reads the review
-list with the key. n8n shows its message, and `npx n8n-nodes-rpa setup --queue` prints it as the reason in its last
+The test reads the review list (`GET /v1/review`) with the client key. n8n shows its message, and `npx n8n-nodes-rpa setup --queue` prints it as the reason in its last
 lines. No message holds the client key.
 
 | The message has | What it means | What to do |
 |---|---|---|
-| `is RPA Control, not RPA Queue` | The address is RPA Control's. RPA Control holds the Windows machines and no work queues. The client key was not sent. | Give RPA Queue's address with a client key made in RPA Queue (`queue-key`). |
+| `does not serve RPA Queue's routes` | The full message is `The service at <at> does not serve RPA Queue's routes. If it is RPA Control, give RPA Queue's address with a client key made in RPA Queue.` Something answers at that address, but not as RPA Queue. RPA Control holds the Windows machines and no work queues. | Give RPA Queue's address with a client key made in RPA Queue (`queue-key`). |
 | `refused the client key (unauthorized)` | RPA Queue did not accept the client key: revoked, expired, or made by another RPA Queue. | Make a new key with `queue-key` and paste it into the credential. |
 | `knows this client key, but it is an audit key or a read-only key` | The key does not name queues. | Make one with `queue-key <queue>` in the RPA Queue container. |
 | `did not answer as RPA Queue` | Something else answers at that address, or it answered with a redirect, which is never followed. | Check the RPA Queue URL. |

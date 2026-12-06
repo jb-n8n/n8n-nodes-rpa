@@ -121,8 +121,11 @@ run "only_443_reaches_the_service_listener_and_nothing_reaches_the_admin_listene
     error_message = "network: TCP 443 passed through to the service listener, with the machines' own addresses."
   }
   assert {
-    condition     = aws_lb_target_group.this.health_check[0].protocol == "HTTPS" && aws_lb_target_group.this.health_check[0].path == "/healthz"
-    error_message = "The health check asks /healthz over HTTPS (the task serves TLS)."
+    condition = (
+      aws_lb_target_group.this.health_check[0].protocol == "TCP" && aws_lb_target_group.this.health_check[0].port == "traffic-port" &&
+      aws_lb_target_group.this.health_check[0].path == null && aws_lb_target_group.this.health_check[0].matcher == null
+    )
+    error_message = "network: the load balancer checks TCP on the service listener, no HTTP request (/healthz needs the health token only the task holds)."
   }
   assert {
     condition     = aws_lb.this.internal == true && aws_ecs_service.this.network_configuration[0].assign_public_ip == false
@@ -168,7 +171,7 @@ run "every_secret_is_a_file_and_never_in_the_service_environment" {
   assert {
     condition = (
       strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "umask 077") &&
-      strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY RPA_ECS_AUDIT_HMAC_KEY RPA_ECS_AUDIT_AUTHORIZATION RPA_ECS_AUDIT_CA") &&
+      strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY RPA_ECS_METRICS_TOKEN RPA_ECS_AUDIT_HMAC_KEY RPA_ECS_AUDIT_AUTHORIZATION RPA_ECS_AUDIT_CA") &&
       strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "exec /opt/rpa-control/entrypoint.sh \"$@\"") &&
       !strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "echo")
     )
@@ -235,9 +238,24 @@ run "one_replica_and_the_old_task_stops_first" {
 run "the_health_check_waits_a_minute_before_a_task_is_replaced" {
   command = plan
 
-  # /healthz fails while the database is away, and ECS replaces an unhealthy target. A database failover shorter than a
-  # minute must not replace the tasks (RPA Control recovers by itself when the database is back): six failed checks
-  # 10 s apart, as the chart's liveness probe.
+  # /healthz fails while the database is away, and ECS replaces a task whose container check fails. A database failover
+  # shorter than a minute must not replace the tasks (RPA Control recovers by itself when the database is back): six
+  # failed checks 10 s apart, as the chart's liveness probe. The check runs the image's health command, which sends the
+  # health token it reads under /tmp.
+  assert {
+    condition = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].healthCheck == {
+      command     = ["CMD", "node", "/opt/rpa-control/healthcheck.mjs"]
+      interval    = 10
+      timeout     = 5
+      retries     = 6
+      startPeriod = 60
+    }
+    error_message = "The container's health check runs the health command, and the task is unhealthy after six failed checks 10 s apart."
+  }
+  assert {
+    condition     = !strcontains(aws_ecs_task_definition.this.container_definitions, "curl") && !strcontains(aws_ecs_task_definition.this.container_definitions, "wget")
+    error_message = "No health check asks /healthz without the health token."
+  }
   assert {
     condition = (
       aws_lb_target_group.this.health_check[0].interval == 10 && aws_lb_target_group.this.health_check[0].timeout == 5 &&
@@ -267,10 +285,10 @@ run "two_replicas_one_task_at_a_time_and_the_admin_hop_between_the_tasks_only" {
   }
   assert {
     condition = (
-      aws_lb_target_group.this.health_check[0].path == "/healthz" && aws_lb_target_group.this.health_check[0].matcher == "200" &&
-      aws_lb_target_group.this.health_check[0].port == "traffic-port"
+      aws_lb_target_group.this.health_check[0].protocol == "TCP" && aws_lb_target_group.this.health_check[0].port == "traffic-port" &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].healthCheck.command == ["CMD", "node", "/opt/rpa-control/healthcheck.mjs"]
     )
-    error_message = "The load balancer checks /healthz on the service listener, which both replicas answer: the one that does not lead stays a healthy target."
+    error_message = "The load balancer checks that the service listener answers, and the container's check asks /healthz, which both replicas pass: the one that does not lead stays healthy."
   }
   assert {
     condition = (
@@ -324,8 +342,15 @@ run "two_replicas_behind_an_application_load_balancer_balance_round_robin" {
   }
 
   assert {
-    condition     = aws_lb_target_group.this.load_balancing_algorithm_type == "round_robin" && aws_lb_target_group.this.health_check[0].path == "/healthz"
+    condition     = aws_lb_target_group.this.load_balancing_algorithm_type == "round_robin"
     error_message = "Round robin, never least outstanding requests: the replica that does not lead holds no request and would get every one."
+  }
+  assert {
+    condition = (
+      aws_lb_target_group.this.health_check[0].protocol == "HTTP" && aws_lb_target_group.this.health_check[0].path == "/healthz" &&
+      aws_lb_target_group.this.health_check[0].matcher == "401" && aws_lb_target_group.this.health_check[0].port == "traffic-port"
+    )
+    error_message = "application: the load balancer cannot check TCP, so it asks /healthz without a credential and takes the 401 as the process answering."
   }
 }
 
@@ -768,6 +793,53 @@ run "the_admin_listener_for_admin_hosts_only" {
       contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_ADMIN_KEY_EXPIRES", value = "2027-01-31T00:00:00Z" })
     )
     error_message = "The admin key is a file from its secret, with its expiry."
+  }
+}
+
+run "the_metrics_token_is_a_file_from_its_secret" {
+  command = plan
+
+  variables {
+    admin_security_group_ids        = ["sg-0eeeeeeeeeeeeeeee"]
+    metrics_token_secret_arn        = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-metrics-AbCdEf"
+    migrate_database_url_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-owner-AbCdEf"
+  }
+
+  assert {
+    condition = (
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets, { name = "RPA_ECS_METRICS_TOKEN", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-metrics-AbCdEf" }) &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_METRICS_TOKEN_FILE", value = "/tmp/rpa-secrets/metrics_token" }) &&
+      strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "put metrics_token \"$${RPA_ECS_METRICS_TOKEN:-}\"") &&
+      contains(jsondecode(aws_iam_role_policy.execution.policy).Statement[0].Resource, "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-metrics-AbCdEf") &&
+      !anytrue([for n in output.notes : strcontains(n, "/metrics refuses")])
+    )
+    error_message = "The metrics token is a file from its secret, written by the entry shell, read by the execution role."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].secrets == [{ name = "RPA_ECS_DATABASE_URL", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-owner-AbCdEf" }]
+    )
+    error_message = "The migration task gets no metrics token."
+  }
+  assert {
+    condition     = !contains(keys(jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0]), "healthCheck")
+    error_message = "The migration task has no health check: it runs once and stops."
+  }
+}
+
+run "metrics_are_refused_without_a_token" {
+  command = plan
+
+  variables {
+    admin_security_group_ids = ["sg-0eeeeeeeeeeeeeeee"]
+  }
+
+  assert {
+    condition = (
+      !strcontains(aws_ecs_task_definition.this.container_definitions, "METRICS_TOKEN_FILE") &&
+      anytrue([for n in output.notes : strcontains(n, "/metrics refuses every request")])
+    )
+    error_message = "Without metrics_token_secret_arn no token file is set, and the notes say /metrics refuses every request."
   }
 }
 

@@ -56,6 +56,10 @@ locals {
       key            = try(var.control.admin_key.key, "admin-key")
       expires        = try(var.control.admin_key.expires, "")
     }
+    metricsToken = {
+      existingSecret = try(var.control.metrics_token.secret_name, "")
+      key            = try(var.control.metrics_token.key, "metrics-token")
+    }
     approveNewMachines = var.control.approve_new_machines
     requirePolicy      = var.control.require_policy
     service = {
@@ -177,6 +181,10 @@ locals {
       existingSecret = try(var.queue.admin_key.secret_name, "")
       key            = try(var.queue.admin_key.key, "admin-key")
       expires        = try(var.queue.admin_key.expires, "")
+    }
+    metricsToken = {
+      existingSecret = try(var.queue.metrics_token.secret_name, "")
+      key            = try(var.queue.metrics_token.key, "metrics-token")
     }
     networkPolicy = merge({
       service = { from = [

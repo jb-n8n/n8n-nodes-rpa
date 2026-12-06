@@ -8,6 +8,8 @@
 #   a time (`--scale n8n-worker=<n>`), standing in for an autoscaler of n8n's workers.
 # - The browser service takes 4 sessions in all (BROWSER_GATE_MAX_SESSIONS, said here so that the size is fixed), and
 #   publishes its gate's metrics port on 127.0.0.1 only for the test to read; its session port is not published.
+# - RPA Queue reads its metrics token from rpa-queue-secrets/metrics_token, which the test makes and removes, so that
+#   the test can read RPA Queue's /metrics with it.
 services:
   n8n:
     environment:
@@ -26,6 +28,10 @@ services:
     hostname: !reset null
     command: ["worker", "--concurrency=5"]
     profiles: [scaler]
+
+  rpa-queue:
+    environment:
+      RPA_QUEUE_METRICS_TOKEN_FILE: /run/secrets/rpa-queue/metrics_token
 
   browser:
     environment:

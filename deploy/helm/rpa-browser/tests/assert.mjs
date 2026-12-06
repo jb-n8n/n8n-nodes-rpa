@@ -61,6 +61,7 @@ const SETS = [
       databaseSecret: { name: 'rpa-control-db-app', key: 'url' }, databaseCa: { name: 'rpa-control-db-ca', key: 'ca.crt' },
       migrateSecret: { name: 'rpa-control-db-owner', key: 'url' },
       tlsSecret: 'rpa-control-tls', adminKey: { name: 'rpa-control-admin-key', key: 'admin-key', expires: '2027-01-31T00:00:00Z' },
+      metricsToken: { name: 'rpa-control-metrics', key: 'metrics-token' },
       approveNewMachines: '1', serviceType: 'LoadBalancer', servicePort: 443,
       serviceFrom: [{ ipBlock: { cidr: '198.51.100.0/24' } }],
       adminFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'monitoring' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'prometheus' } } }],
@@ -88,7 +89,7 @@ const SETS = [
       tls: 'proxy', image: 'ghcr.io/example/rpa-control@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       publicHosts: 'rpa.example.com,rpa.example.com:8443',
       databaseSecret: { name: 'rpa-control-db', key: 'database-url' }, databaseCa: null, migrateSecret: null,
-      tlsSecret: null, adminKey: null, approveNewMachines: '0', serviceType: 'ClusterIP', servicePort: 80,
+      tlsSecret: null, adminKey: null, metricsToken: null, approveNewMachines: '0', serviceType: 'ClusterIP', servicePort: 80,
       serviceFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'ingress-nginx' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'ingress-nginx' } } }],
       adminFrom: [],
       databaseTo: [{ podSelector: { matchLabels: { app: 'rpa-control-db' } } }],
@@ -119,6 +120,7 @@ SETS.push({
     databaseSecret: { name: 'rpa-queue-db-app', key: 'url' }, databaseCa: { name: 'rpa-queue-db-ca', key: 'ca.crt' },
     migrateSecret: { name: 'rpa-queue-db-owner', key: 'url' },
     tlsSecret: 'rpa-queue-tls', adminKey: { name: 'rpa-queue-admin-key', key: 'admin-key', expires: '2027-01-31T00:00:00Z' },
+    metricsToken: { name: 'rpa-queue-metrics', key: 'metrics-token' },
     serviceFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'n8n' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'n8n', 'app.kubernetes.io/component': 'main' } } }],
     adminFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'monitoring' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'prometheus' } } }],
     databaseTo: [{ ipBlock: { cidr: '10.20.1.0/24' } }],
@@ -136,7 +138,7 @@ SETS.push({
     databaseSecret: { name: 'rpa-queue-db-app', key: 'url' }, databaseCa: null,
     migrateSecret: { name: 'rpa-queue-db-owner', key: 'url' },
     tlsSecret: 'rpa-queue-tls', adminKey: { name: 'rpa-queue-admin-key', key: 'admin-key', expires: '2027-01-31T00:00:00Z' },
-    serviceFrom: [], adminFrom: [], databaseTo: [{ ipBlock: { cidr: '10.20.1.0/24' } }], serviceMonitor: false, audit: null,
+    metricsToken: null, serviceFrom: [], adminFrom: [], databaseTo: [{ ipBlock: { cidr: '10.20.1.0/24' } }], serviceMonitor: false, audit: null,
   },
 });
 // The control-queue set again with RPA Queue following the pools' machines through RPA Control of the same release
@@ -687,6 +689,14 @@ function controlChecks(set, all, t) {
       assert.equal(e.RPA_CONTROL_ADMIN_KEY_FILE, undefined, 'no admin key unless control.adminKey.existingSecret');
       assert.equal(e.RPA_CONTROL_ADMIN_KEY_EXPIRES, undefined);
     }
+    // The metrics token: a file from its existing Secret, or nothing (then /metrics refuses every request).
+    if (c.metricsToken) {
+      assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_METRICS_TOKEN_FILE.value), { kind: 'Secret', ...c.metricsToken, mode: 0o440 });
+    } else {
+      assert.equal(e.RPA_CONTROL_METRICS_TOKEN_FILE, undefined, 'no metrics token unless control.metricsToken.existingSecret');
+      assert.ok(!pod().volumes.some((v) => v.name === 'metrics-token'), 'no metrics token volume');
+    }
+    if (job()) assert.equal(env(job().spec.template.spec.containers[0]).RPA_CONTROL_METRICS_TOKEN_FILE, undefined, 'the migration Job has no metrics token');
     // Audit delivery: the address as given, the HMAC key and the collector's Authorization value files from their Secret,
     // the collector's CA a file from its ConfigMap. Without control.audit.url nothing of it is rendered.
     const auditSettings = ['RPA_CONTROL_AUDIT_URL', 'RPA_CONTROL_AUDIT_HMAC_KEY_FILE', 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE', 'RPA_CONTROL_AUDIT_CA_FILE'];
@@ -767,21 +777,18 @@ function controlChecks(set, all, t) {
     }
   });
 
-  t('control: probes on /healthz of the service listener, over HTTPS when the pod serves TLS', () => {
+  t('control: probes run the image\'s health command, in every TLS mode', () => {
     const ctr = container();
-    const scheme = c.tls === 'pod' ? 'HTTPS' : 'HTTP';
-    // Readiness too is /healthz, true on the replica that does not lead: a readiness true on the leader only would keep
-    // the other out of a rollout's count, and a rolling update would never complete.
-    if (c.postQuantum === 'require') {
-      // The image's health check asks the same /healthz on the admin listener, plain HTTP on the loopback (no TLS in
-      // the probe); 5 s for its own 4 s limit and Node's start; the rest as with the kubelet's probes.
-      const command = ['node', '/opt/rpa-control/healthcheck.mjs', '--admin-listener'];
-      assert.deepEqual(ctr.readinessProbe, { exec: { command }, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 2 });
-      assert.deepEqual(ctr.livenessProbe, { exec: { command }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 });
-    } else {
-      assert.deepEqual(ctr.readinessProbe, { httpGet: { path: '/healthz', port: 'service', scheme }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 2 });
-      assert.deepEqual(ctr.livenessProbe, { httpGet: { path: '/healthz', port: 'service', scheme }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 6 });
-    }
+    // /healthz refuses every request without the health token the process wrote under /tmp, so the kubelet cannot ask it
+    // itself: the health command in the container reads the token and asks with it. The service listener, or with
+    // control.tls.postQuantum require the same /healthz on the admin listener (plain HTTP on the loopback), as its HTTPS
+    // request may offer no hybrid group. 5 s for its own 4 s limit and Node's start. Readiness too is /healthz, true on
+    // the replica that does not lead: a readiness true on the leader only would keep the other out of a rollout's count,
+    // and a rolling update would never complete.
+    const command = ['node', '/opt/rpa-control/healthcheck.mjs', ...(c.postQuantum === 'require' ? ['--admin-listener'] : [])];
+    assert.deepEqual(ctr.readinessProbe, { exec: { command }, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 2 });
+    assert.deepEqual(ctr.livenessProbe, { exec: { command }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 });
+    assert.ok(!JSON.stringify(deployment()).includes('httpGet'), 'no probe asks /healthz without the token');
     assert.deepEqual(ctr.ports, [{ name: 'service', containerPort: SERVICE_PORT, protocol: 'TCP' }, { name: 'admin', containerPort: ADMIN_PORT, protocol: 'TCP' }]);
   });
 
@@ -874,6 +881,8 @@ function controlChecks(set, all, t) {
     assert.ok(!matches(sm.spec.selector.matchLabels, named('Service', base).metadata.labels), 'and not the service listener');
     assert.deepEqual(sm.spec.namespaceSelector, { matchNames: [set.namespace] });
     assert.deepEqual(sm.spec.endpoints.map((e) => [e.port, e.path, e.scheme]), [['admin', '/metrics', 'http']]);
+    // The scrape sends the metrics token the pod reads, from the same Secret and key; the token is in no manifest.
+    assert.deepEqual(sm.spec.endpoints[0].authorization, { type: 'Bearer', credentials: c.metricsToken });
     assert.equal(sm.metadata.labels.release, 'kube-prometheus-stack');
   });
 
@@ -974,6 +983,11 @@ function queueChecks(set, all, t) {
       assert.deepEqual(fileSource(pod(), ctr, e.RPA_QUEUE_ADMIN_KEY_FILE.value), { kind: 'Secret', name: q.adminKey.name, key: q.adminKey.key, mode: 0o440 });
       assert.equal(e.RPA_QUEUE_ADMIN_KEY_EXPIRES.value, q.adminKey.expires);
     }
+    if (q.metricsToken) {
+      assert.deepEqual(fileSource(pod(), ctr, e.RPA_QUEUE_METRICS_TOKEN_FILE.value), { kind: 'Secret', ...q.metricsToken, mode: 0o440 });
+    } else {
+      assert.equal(e.RPA_QUEUE_METRICS_TOKEN_FILE, undefined, 'no metrics token unless queue.metricsToken.existingSecret');
+    }
     if (q.audit) {
       assert.equal(e.RPA_QUEUE_AUDIT_URL.value, q.audit.url);
       assert.deepEqual(fileSource(pod(), ctr, e.RPA_QUEUE_AUDIT_HMAC_KEY_FILE.value), { kind: 'Secret', ...q.audit.secret, mode: 0o440 });
@@ -998,16 +1012,18 @@ function queueChecks(set, all, t) {
     if (set.control) {
       const theirs = JSON.stringify(all.filter((o) => appName(o) === 'rpa-control'));
       const mine = JSON.stringify(queue);
-      for (const name of [set.control.databaseSecret.name, set.control.migrateSecret?.name, set.control.tlsSecret, set.control.adminKey?.name].filter(Boolean)) {
+      for (const name of [set.control.databaseSecret.name, set.control.migrateSecret?.name, set.control.tlsSecret, set.control.adminKey?.name, set.control.metricsToken?.name].filter(Boolean)) {
         assert.ok(theirs.includes(`"${name}"`) && !mine.includes(`"${name}"`), `${name} is RPA Control's, never RPA Queue's`);
       }
     }
   });
 
-  t('queue: probes on /healthz over HTTPS, the image\'s own health check path', () => {
+  t('queue: probes run the image\'s health command on the service listener', () => {
     const ctr = container();
-    assert.deepEqual(ctr.readinessProbe, { httpGet: { path: '/healthz', port: 'service', scheme: 'HTTPS' }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 2 });
-    assert.deepEqual(ctr.livenessProbe, { httpGet: { path: '/healthz', port: 'service', scheme: 'HTTPS' }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 6 });
+    const command = ['node', '/opt/rpa-queue/healthcheck.mjs'];
+    assert.deepEqual(ctr.readinessProbe, { exec: { command }, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 2 });
+    assert.deepEqual(ctr.livenessProbe, { exec: { command }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 });
+    assert.ok(!JSON.stringify(deployment()).includes('httpGet'), 'no probe asks /healthz without the token');
   });
 
   t('queue: a ClusterIP Service on 443 for n8n and the admin Service inside the cluster, nothing on a load balancer', () => {
@@ -1107,7 +1123,10 @@ function queueChecks(set, all, t) {
     assert.deepEqual(pdb.spec.selector.matchLabels, deployment().spec.selector.matchLabels);
     const monitors = ofKind(queue, 'ServiceMonitor');
     assert.equal(monitors.length, q.serviceMonitor ? 1 : 0);
-    if (q.serviceMonitor) assert.ok(matches(monitors[0].spec.selector.matchLabels, named('Service', `${base}-admin`).metadata.labels), 'the ServiceMonitor selects the admin Service');
+    if (q.serviceMonitor) {
+      assert.ok(matches(monitors[0].spec.selector.matchLabels, named('Service', `${base}-admin`).metadata.labels), 'the ServiceMonitor selects the admin Service');
+      assert.deepEqual(monitors[0].spec.endpoints.map((e) => e.authorization), [{ type: 'Bearer', credentials: q.metricsToken }], 'the scrape sends the metrics token of queue.metricsToken');
+    }
     const migrate = job();
     assert.equal(migrate.metadata.name, `${base}-migrate`);
     assert.equal(migrate.metadata.annotations['helm.sh/hook'], 'pre-install,pre-upgrade');

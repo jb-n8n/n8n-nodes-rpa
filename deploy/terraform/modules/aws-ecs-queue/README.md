@@ -18,7 +18,7 @@ Everything else is as `aws-ecs-control`'s README describes it: [secrets as files
 
 - **Load balancer:** an internal network load balancer on 443, reached from `n8n_security_group_ids` only, with no public address and no address range. TCP passes through, and RPA Queue serves TLS with the certificate and key in Secrets Manager (`tls_certificate_secret_arn`, `tls_key_secret_arn`). The certificate is for the first of `public_hosts`, the name n8n dials.
 - **Security groups:** the load balancer's (443 from n8n), the task's (8080 from the load balancer only, and out to the database, DNS, the platform on 443, with `audit_url` the audit collector and, with `control_url`, RPA Control: `control_cidrs` on the port of `control_url`) and, with `rds`, the database's. The admin listener (8081: admin API and `/metrics`) is never behind the load balancer. It stays on the task's loopback unless `admin_security_group_ids` admits named security groups to it.
-- **Task:** one Fargate task, or two of which one leads. A read-only root filesystem, no capabilities, no task role, no ECS Exec, an execution role that reads exactly the task's secrets, and the log group `/ecs/<name>`.
+- **Task:** one Fargate task, or two of which one leads. The container's health check runs the image's health command, which sends the health token `/healthz` asks for, and the load balancer checks TCP, as in `aws-ecs-control`. A read-only root filesystem, no capabilities, no task role, no ECS Exec, an execution role that reads exactly the task's secrets, and the log group `/ecs/<name>`.
 - **Migration task:** with `rds`, or with `migrate_database_url_secret_arn`, the one-off task `<name>-migrate` runs `entrypoint.sh migrate` as the owner role before the service takes a new image.
 - **With `rds`:** a private, encrypted, Multi-AZ PostgreSQL 18 with deletion protection, backups, storage that grows, and two generated role passwords, as in `aws-ecs-control`.
 
@@ -34,6 +34,7 @@ Everything else is as `aws-ecs-control`'s README describes it: [secrets as files
 | `rds`, `database_ca_pem` | A database the module makes, and the region's RDS certificate bundle. |
 | `database_url_secret_arn`, `migrate_database_url_secret_arn`, `database_cidrs`, `database_port` | Or a database you run: the runtime and owner URLs, and where it is. |
 | `admin_key_secret_arn`, `admin_key_expires`, `admin_security_group_ids` | RPA Queue's admin key, and who reaches the admin listener. |
+| `metrics_token_secret_arn` | Optional: the token `/metrics` asks for, given to the task as a file. Without it, `/metrics` refuses every request. |
 | `audit_url`, `audit_hmac_key_secret_arn`, `audit_authorization_secret_arn`, `audit_ca_pem`, `audit_cidrs` | Audit delivery to your SIEM, as in `aws-ecs-control`. |
 | `control_url`, `control_key_secret_arn`, `control_ca_pem`, `control_cidrs` | Optional: follow the machines of the Windows pools the queues feed. See [Follow a Windows pool's machines](#follow-a-windows-pools-machines). |
 | `rpa_control` | Optional: RPA Control's `for_rpa_queue` output, to refuse what belongs to it. |
@@ -128,7 +129,7 @@ The client keys n8n uses are made through the admin listener with RPA Queue's ad
 
 - `queue_address`: `https://<first public host>`, the URL of the RPA Queue credential in n8n.
 - `load_balancer_dns_name`: point the first public host's DNS name at it, in a zone n8n's tasks resolve.
-- `cluster_name`, `service_name`, `log_group_name`, `metrics_port`: for monitoring and scaling. `/metrics` (the `rpa_queue_*` series) is on `metrics_port` of the task's address, reached from `admin_security_group_ids` only.
+- `cluster_name`, `service_name`, `log_group_name`, `metrics_port`: for monitoring and scaling. `/metrics` (the `rpa_queue_*` series) is on `metrics_port` of the task's address, reached from `admin_security_group_ids` only, with the token of `metrics_token_secret_arn` as `Authorization: Bearer`.
 - `load_balancer_security_group_id`, `security_group_id`, `rds`, `migrate_command` and `notes`, as in `aws-ecs-control`.
 
 ## Requirements
@@ -144,4 +145,4 @@ The client keys n8n uses are made through the admin listener with RPA Queue's ad
 
 ## Checks
 
-`terraform test` (plan only, mocked AWS provider): the module plans through `aws-ecs-control`, outputs RPA Queue's address and what monitoring and scaling need, names the database and roles `rpa_queue`, has no input the machines use and passes an internal load balancer that admits no address range, takes no secret as a value, refuses RPA Control's name, database, certificate and admin key, and passes pool following on only with `control_url`, refusing an address with a path, a key or a CA without the address, and following without the key or without `control_cidrs`. `aws-ecs-control/tests/rpa_queue.tftest.hcl` checks what its resources render for RPA Queue (the `RPA_QUEUE_` settings, the paths, the names and descriptions, the load balancer for n8n only), that they render for RPA Control exactly as before, that the internal input is refused when set by hand or with what only the machines use, and what pool following adds to the task and its egress, and that there is nothing of it without the input.
+`terraform test` (plan only, mocked AWS provider): the module plans through `aws-ecs-control`, outputs RPA Queue's address and what monitoring and scaling need, names the database and roles `rpa_queue`, has no input the machines use and passes an internal load balancer that admits no address range, takes no secret as a value, refuses RPA Control's name, database, certificate and admin key, and passes the metrics token secret on, passes pool following on only with `control_url`, refusing an address with a path, a key or a CA without the address, and following without the key or without `control_cidrs`. `aws-ecs-control/tests/rpa_queue.tftest.hcl` checks what its resources render for RPA Queue (the `RPA_QUEUE_` settings, the paths, the names and descriptions, the load balancer for n8n only, its health check and metrics token), that they render for RPA Control exactly as before, that the internal input is refused when set by hand or with what only the machines use, and what pool following adds to the task and its egress, and that there is nothing of it without the input.

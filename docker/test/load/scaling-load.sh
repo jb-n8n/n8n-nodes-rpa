@@ -12,11 +12,11 @@
 # the measurement can raise the limit with `control feeds set` for its last scenario.
 #
 # Usage: docker/test/load/scaling-load.sh   (needs docker with compose v2, node 22, curl and openssl; sudo when the
-# runner's user id is not 1000, for the admin key file: RPA Queue reads it as user 1000)
+# runner's user id is not 1000, for the admin key and metrics token files: RPA Queue reads them as user 1000)
 # Settings (environment): SCALE_OUT, where the table and the JSON go (default a temporary folder); SCALE_PROJECT, the
 # compose project (default rpa-scaling-load); SCALE_KEEP=1 leaves the stack running; the sizes of scaling-load.mjs
 # (SCALE_JOBS, SCALE_SCENARIOS). Secrets (the browser token, the encryption key, the owner's password, n8n's API key,
-# the client key, the admin key) are made here, kept in files of a temporary folder or in variables, masked on GitHub Actions, and
+# the client key, the admin key, RPA Queue's metrics token) are made here, kept in files of a temporary folder or in variables, masked on GitHub Actions, and
 # never printed.
 set -euo pipefail
 
@@ -38,6 +38,8 @@ env_file="$work/env"
 jar="$work/cookies"
 admin_key_file="$root/rpa-queue-secrets/admin_key"
 made_admin_key=0
+metrics_token_file="$root/rpa-queue-secrets/metrics_token"
+made_metrics_token=0
 mask() { if [ -n "${GITHUB_ACTIONS:-}" ] && [ -n "$1" ]; then printf '::add-mask::%s\n' "$1"; fi; }
 compose() {
   docker compose --project-directory "$root" -f "$root/docker-compose.yml" -f "$root/docker-compose.queue.yml" \
@@ -57,6 +59,7 @@ finish() {
   fi
   if [ "${SCALE_KEEP:-}" != 1 ] && [ -s "$env_file" ]; then compose --profile scaler down -v --remove-orphans >/dev/null 2>&1; fi
   if [ "$made_admin_key" = 1 ]; then rm -f "$admin_key_file" 2>/dev/null || sudo -n rm -f "$admin_key_file"; fi
+  if [ "$made_metrics_token" = 1 ]; then rm -f "$metrics_token_file" 2>/dev/null || sudo -n rm -f "$metrics_token_file"; fi
   rm -f "$env_file" "$jar" "$work/state.json" "$work/api-key"
   exit "$status"
 }
@@ -73,6 +76,15 @@ unset admin_key
 made_admin_key=1
 chmod 600 "$admin_key_file"
 if [ "$(id -u)" != 1000 ]; then sudo -n chown 1000 "$admin_key_file"; fi
+# RPA Queue's metrics token, the same way (scaling-load.compose.yml names it): the measurement reads /metrics with it.
+[ ! -e "$metrics_token_file" ] || { echo "scaling-load: $metrics_token_file exists already; the test makes its own and removes it" >&2; exit 2; }
+metrics_token="rpa_mt_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+mask "$metrics_token"
+printf '%s\n' "$metrics_token" >"$metrics_token_file"
+unset metrics_token
+made_metrics_token=1
+chmod 600 "$metrics_token_file"
+if [ "$(id -u)" != 1000 ]; then sudo -n chown 1000 "$metrics_token_file"; fi
 
 browser_token="$(openssl rand -hex 32)"
 encryption_key="$(openssl rand -hex 32)"

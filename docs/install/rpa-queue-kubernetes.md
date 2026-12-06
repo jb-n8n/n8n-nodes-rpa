@@ -67,8 +67,8 @@ listener's Service) and `rpa-browser-queue-migrate` (the migration Job).
    deploy/scripts/rpa-secrets.sh --namespace rpa --queue
    ```
 
-   It makes the Secret `rpa-queue`, with RPA Queue's admin key under `admin-key` and its audit signing key under
-   `hmac-key`, and the browser service's token Secret `rpa-browser-token` when it is missing. Each value goes from
+   It makes the Secret `rpa-queue`, with RPA Queue's admin key under `admin-key`, its audit signing key under
+   `hmac-key` and the token that `/metrics` asks for under `metrics-token`, and the browser service's token Secret `rpa-browser-token` when it is missing. Each value goes from
    `openssl rand` through a pipe into `kubectl create`, and none is written to a file or shown. A Secret that is there
    is kept as it is. The script ends with three lists: what it made, what it kept, and what is still needed from you,
    with the heading that says how. `--dry-run` prints the lists and makes nothing.

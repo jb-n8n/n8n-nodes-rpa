@@ -352,7 +352,10 @@ variable "control" {
     balancer's ranges; proxy: only the proxy). Empty with tls_mode pod and service_type LoadBalancer: the
     load_balancer_source_ranges (the Service keeps each machine's address), unless the load balancer proxies TCP. admin_from: named namespaces and pods (no cidr) that may reach the admin
     listener. database_to: where the database is. Each is { pod_selector, namespace_selector } or { cidr }.
-    service_monitor: a Prometheus Operator ServiceMonitor on /metrics (needs admin_from).
+    metrics_token: the Secret holding the token /metrics asks for (key metrics-token by default, as
+    deploy/scripts/rpa-secrets.sh makes it). Null: /metrics refuses every request.
+    service_monitor: a Prometheus Operator ServiceMonitor on /metrics (needs admin_from and metrics_token; it sends the
+    token from the same Secret).
     audit: delivery of the audit events to your SIEM. url: the collector's https:// address (no query, user name or
     fragment). hmac_key: the Secret holding the HMAC key that signs every delivery. authorization: the Secret holding
     the Authorization header value of a collector that wants a token (Bearer <token>; it may be another key of
@@ -395,6 +398,10 @@ variable "control" {
       secret_name = string
       key         = optional(string, "admin-key")
       expires     = optional(string, "")
+    }))
+    metrics_token = optional(object({
+      secret_name = string
+      key         = optional(string, "metrics-token")
     }))
     approve_new_machines        = optional(bool, false)
     require_policy              = optional(bool, false)
@@ -541,9 +548,9 @@ variable "control" {
   }
   validation {
     condition = var.control == null ? true : (
-      !var.control.service_monitor.enabled || (var.network_policy_enabled && length(var.control.admin_from) > 0)
+      !var.control.service_monitor.enabled || (var.network_policy_enabled && length(var.control.admin_from) > 0 && try(var.control.metrics_token.secret_name, "") != "")
     )
-    error_message = "control.service_monitor needs network_policy_enabled and admin_from (your Prometheus pods): otherwise /metrics is on the loopback or blocked."
+    error_message = "control.service_monitor needs network_policy_enabled, admin_from (your Prometheus pods) and metrics_token (the Secret with the token /metrics asks for): otherwise /metrics is on the loopback, blocked or refuses the scrape."
   }
   validation {
     condition = var.control == null ? true : (
@@ -574,7 +581,7 @@ variable "queue" {
     itself, inside the cluster only.
     database_url, database_ca, migrate and migrate_url: as control's, for RPA Queue's own database.
     admin_key: the Secret holding the break-glass admin key, and when it expires (RFC 3339). Null: the admin key is off.
-    The queue-key command, which makes a queue and its client key, needs none.
+    The queue-key command, which makes a queue and its client key, needs none. metrics_token: as control's.
     service_from: other n8n pods that may reach the service listener besides n8n_pod_selector's (the main instance,
     which runs the RPA Queue Trigger, when n8n_pod_selector names the workers only), each { pod_selector } with an
     optional namespace_selector. admin_from: named namespaces and pods that may reach the admin listener. database_to:
@@ -615,6 +622,10 @@ variable "queue" {
       secret_name = string
       key         = optional(string, "admin-key")
       expires     = optional(string, "")
+    }))
+    metrics_token = optional(object({
+      secret_name = string
+      key         = optional(string, "metrics-token")
     }))
     service_from = optional(list(object({
       pod_selector       = map(string)
@@ -778,9 +789,9 @@ variable "queue" {
   }
   validation {
     condition = var.queue == null ? true : (
-      !var.queue.service_monitor.enabled || (var.network_policy_enabled && length(var.queue.admin_from) > 0)
+      !var.queue.service_monitor.enabled || (var.network_policy_enabled && length(var.queue.admin_from) > 0 && try(var.queue.metrics_token.secret_name, "") != "")
     )
-    error_message = "queue.service_monitor needs network_policy_enabled and admin_from (your Prometheus pods): otherwise /metrics is on the loopback or blocked."
+    error_message = "queue.service_monitor needs network_policy_enabled, admin_from (your Prometheus pods) and metrics_token (the Secret with the token /metrics asks for): otherwise /metrics is on the loopback, blocked or refuses the scrape."
   }
   validation {
     condition = var.queue == null ? true : (

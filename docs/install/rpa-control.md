@@ -331,8 +331,19 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
   when one dies or is upgraded, run RPA Control with the chart or the ECS module:
   [Two replicas](rpa-control-kubernetes.md#8-two-replicas).
 - **A machine that does not answer**: RPA Control counts each time a machine did not open its data channel for a run,
-  in `rpa_control_data_channel_open_timeouts_total`, and logs `machine did not open its data channel`. Read the count:
-  `docker compose exec control node -e "fetch('http://127.0.0.1:8081/metrics').then((r) => r.text()).then(console.log)"`.
+  in `rpa_control_data_channel_open_timeouts_total`, and logs `machine did not open its data channel`. `/metrics`
+  asks for a metrics token, and without one it refuses every request. Make the token once, name it in `.env` and
+  start again:
+
+  ```sh
+  printf 'rpa_mt_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > control-secrets/metrics_token
+  chmod 644 control-secrets/metrics_token
+  echo 'RPA_CONTROL_METRICS_TOKEN_FILE=/run/secrets/rpa-control/metrics_token' >> .env
+  docker compose --profile control up -d
+  ```
+
+  Then read the count with the token, in the container:
+  `docker compose exec control node -e "const t = require('fs').readFileSync(process.env.RPA_CONTROL_METRICS_TOKEN_FILE, 'utf8').split('\n')[0]; fetch('http://127.0.0.1:8081/metrics', { headers: { authorization: 'Bearer ' + t } }).then((r) => r.text()).then(console.log)"`.
   To alert on it: [Monitoring](../reference/monitoring.md#rpacontroldatachannelnotopened).
 - **Back up and restore**: what to keep of RPA Control's database, its secret files and the machines, and what to do after a restore: [Backup and restore](../reference/backup-and-restore.md).
 

@@ -50,6 +50,7 @@ output "notes" {
     ),
     length(var.admin_security_group_ids) > 0 ? "The admin listener (8081) is reachable from admin_security_group_ids on the task's address (aws ecs describe-tasks); it is plain HTTP inside the VPC." : "The admin listener stays on the task's loopback: set admin_security_group_ids to reach it from an admin host.",
     var.admin_key_secret_arn == null ? "The admin key is off (no admin_key_secret_arn)." : "",
+    length(var.admin_security_group_ids) > 0 && var.metrics_token_secret_arn == null ? "/metrics refuses every request (no metrics_token_secret_arn): give a metrics token to scrape it." : "",
   ])
 }
 

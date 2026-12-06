@@ -4,13 +4,15 @@
 #   deploy/scripts/rpa-secrets.sh --namespace <namespace> [--control] [--queue] [--dry-run]
 #
 #   rpa-browser-token   key token: the browser service's token (always)
-#   rpa-control         keys admin-key and hmac-key: RPA Control's admin key and audit signing key (--control)
-#   rpa-queue           keys admin-key and hmac-key: RPA Queue's admin key and audit signing key (--queue)
+#   rpa-control         keys admin-key, hmac-key and metrics-token: RPA Control's admin key, audit signing key and
+#                       the token that reads its /metrics (--control)
+#   rpa-queue           keys admin-key, hmac-key and metrics-token: the same for RPA Queue (--queue)
 #
 # What each value is made of, 32 random bytes from openssl rand each time:
 #   token      64 lower-case hex characters (the browser service takes 32 characters or more, without spaces)
 #   hmac-key   64 lower-case hex characters (RPA Control and RPA Queue take 32 characters or more)
 #   admin-key  rpa_ak_ and the bytes in base64url without padding, 43 characters (the admin key's only form)
+#   metrics-token  rpa_mt_ and the bytes in base64url without padding, 43 characters (the metrics token's form)
 # None ends with a newline.
 #
 # Each value goes from openssl through awk, which checks its form and writes the Secret's manifest, straight into
@@ -121,15 +123,16 @@ generate() {
   for spec in "$@"; do
     case ${spec#*:} in
       hex) openssl rand -hex 32 || exit 1 ;;
-      admin) openssl rand -base64 32 || exit 1 ;;
+      admin | metrics) openssl rand -base64 32 || exit 1 ;;
       *) exit 1 ;;
     esac
   done
 }
 
 # manifest <name> <key>:<form>...: the Secret's manifest, written only once every line has the form its key needs
-# (hex: 64 lower-case hex characters; admin: 32 bytes in base64, made base64url and given the rpa_ak_ prefix), and
-# nothing otherwise. The names and forms are on awk's command line, the values reach it on standard input only.
+# (hex: 64 lower-case hex characters; admin and metrics: 32 bytes in base64, made base64url and given the rpa_ak_ or
+# rpa_mt_ prefix), and nothing otherwise. The names and forms are on awk's command line, the values reach it on
+# standard input only.
 manifest() {
   name=$1
   shift
@@ -143,14 +146,14 @@ manifest() {
       v = $0
       if (s[2] == "hex") {
         if (length(v) != 64 || v !~ "^[0-9a-f]+$") ok = 0
-      } else if (s[2] == "admin") {
+      } else if (s[2] == "admin" || s[2] == "metrics") {
         if (length(v) != 44 || v !~ "^[A-Za-z0-9+/]+=$") ok = 0
         gsub("[+]", "-", v)
         gsub("/", "_", v)
         sub("=$", "", v)
         # 32 bytes end in 4 zero bits: the canonical last character, as RPA reads the key back.
         if (substr(v, 43, 1) !~ "^[AEIMQUYcgkosw048]$") ok = 0
-        v = "rpa_ak_" v
+        v = (s[2] == "admin" ? "rpa_ak_" : "rpa_mt_") v
       } else ok = 0
       value[i] = v
     }
@@ -201,8 +204,8 @@ need() {
 }
 
 make_secret rpa-browser-token token:hex
-if [ "$control" = 1 ]; then make_secret rpa-control admin-key:admin hmac-key:hex; fi
-if [ "$queue" = 1 ]; then make_secret rpa-queue admin-key:admin hmac-key:hex; fi
+if [ "$control" = 1 ]; then make_secret rpa-control admin-key:admin hmac-key:hex metrics-token:metrics; fi
+if [ "$queue" = 1 ]; then make_secret rpa-queue admin-key:admin hmac-key:hex metrics-token:metrics; fi
 
 if [ "$control" = 1 ]; then
   page=docs/install/rpa-control-kubernetes.md
