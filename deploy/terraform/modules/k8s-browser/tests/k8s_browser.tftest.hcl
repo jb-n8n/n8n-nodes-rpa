@@ -1161,6 +1161,13 @@ run "queue_maps_to_the_chart_values" {
     error_message = "queue maps to the chart's queue values: secrets by name and key only, n8n pods by their labels, no machine values."
   }
   assert {
+    condition = (
+      !contains(keys(yamldecode(helm_release.this.values[0]).queue), "control") &&
+      !contains(keys(yamldecode(helm_release.this.values[0]).queue.networkPolicy), "control")
+    )
+    error_message = "Without queue.control the module writes no pool following values: the chart's default (off) applies."
+  }
+  assert {
     condition     = output.queue_address == "https://rpa-browser-queue.automation.svc.cluster.local" && output.queue_service == "rpa-browser-queue"
     error_message = "Without public_hosts, n8n reaches RPA Queue at its Service in the cluster."
   }
@@ -1333,6 +1340,182 @@ run "refuses_two_queue_replicas_without_the_network_policy" {
       tls_secret_name = "rpa-queue-tls"
       database_url    = { secret_name = "rpa-queue-db-app" }
       migrate_url     = { secret_name = "rpa-queue-db-owner" }
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+# Following the machines of a Windows pool (the chart's queue.control). Off unless queue.control is set.
+run "queue_control_maps_to_the_chart_values" {
+  command = plan
+
+  variables {
+    queue = {
+      tls_secret_name = "rpa-queue-tls"
+      database_url    = { secret_name = "rpa-queue-db-app" }
+      migrate_url     = { secret_name = "rpa-queue-db-owner" }
+      database_to     = [{ cidr = "10.20.1.0/24" }]
+      control = {
+        url = "https://rpa.example.com"
+        key = { secret_name = "rpa-queue-control-key" }
+        to  = [{ cidr = "10.0.30.0/24" }]
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      yamldecode(helm_release.this.values[0]).queue.control == { url = "https://rpa.example.com", keySecret = { name = "rpa-queue-control-key", key = "client-key" } } &&
+      yamldecode(helm_release.this.values[0]).queue.networkPolicy.control == { to = [{ ipBlock = { cidr = "10.0.30.0/24" } }] }
+    )
+    error_message = "queue.control maps to the chart's queue.control and queue.networkPolicy.control: the key by Secret name and key only, no CA without ca."
+  }
+  assert {
+    condition = alltrue([
+      for k in keys(yamldecode(helm_release.this.values[0]).queue.control) :
+      contains(keys(jsondecode(file("${helm_release.this.chart}/values.schema.json")).properties.queue.properties.control.properties), k)
+    ])
+    error_message = "A queue.control value name the module writes is not in the chart's schema."
+  }
+}
+
+run "queue_control_trusts_a_private_ca" {
+  command = plan
+
+  variables {
+    queue = {
+      tls_secret_name = "rpa-queue-tls"
+      database_url    = { secret_name = "rpa-queue-db-app" }
+      migrate_url     = { secret_name = "rpa-queue-db-owner" }
+      database_to     = [{ cidr = "10.20.1.0/24" }]
+      control = {
+        url = "https://rpa.example.com:8443"
+        key = { secret_name = "rpa-queue-control-key", key = "read-only-key" }
+        ca  = { config_map_name = "rpa-control-ca" }
+        to  = [{ namespace_selector = { "kubernetes.io/metadata.name" = "ingress-nginx" } }]
+      }
+    }
+  }
+
+  assert {
+    condition = yamldecode(helm_release.this.values[0]).queue.control == {
+      url         = "https://rpa.example.com:8443"
+      keySecret   = { name = "rpa-queue-control-key", key = "read-only-key" }
+      caConfigMap = { name = "rpa-control-ca", key = "ca.crt" }
+    }
+    error_message = "queue.control.ca maps to the chart's queue.control.caConfigMap, with ca.crt as the default key."
+  }
+  assert {
+    condition     = yamldecode(helm_release.this.values[0]).queue.networkPolicy.control == { to = [{ namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "ingress-nginx" } } }] }
+    error_message = "queue.control.to maps to the chart's peers as the other queue peers do."
+  }
+}
+
+run "queue_control_reaches_rpa_control_of_the_same_release" {
+  command = plan
+
+  variables {
+    control = {
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db-app" }
+      migrate_url     = { secret_name = "rpa-control-db-owner" }
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+    queue = {
+      tls_secret_name = "rpa-queue-tls"
+      database_url    = { secret_name = "rpa-queue-db-app" }
+      migrate_url     = { secret_name = "rpa-queue-db-owner" }
+      database_to     = [{ cidr = "10.20.1.0/24" }]
+      control = {
+        url = "https://rpa.example.com"
+        key = { secret_name = "rpa-queue-control-key" }
+      }
+    }
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.this.values[0]).queue.networkPolicy.control == { to = [] }
+    error_message = "With RPA Control in the release and TLS in its pods, queue.control needs no to: the chart then reaches RPA Control's pods."
+  }
+}
+
+run "refuses_queue_control_an_address_with_a_path" {
+  command = plan
+  variables {
+    queue = {
+      tls_secret_name = "rpa-queue-tls"
+      database_url    = { secret_name = "rpa-queue-db-app" }
+      migrate_url     = { secret_name = "rpa-queue-db-owner" }
+      database_to     = [{ cidr = "10.20.1.0/24" }]
+      control = {
+        url = "https://rpa.example.com/api"
+        key = { secret_name = "rpa-queue-control-key" }
+        to  = [{ cidr = "10.0.30.0/24" }]
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "refuses_queue_control_without_its_key" {
+  command = plan
+  variables {
+    queue = {
+      tls_secret_name = "rpa-queue-tls"
+      database_url    = { secret_name = "rpa-queue-db-app" }
+      migrate_url     = { secret_name = "rpa-queue-db-owner" }
+      database_to     = [{ cidr = "10.20.1.0/24" }]
+      control = {
+        url = "https://rpa.example.com"
+        key = { secret_name = "" }
+        to  = [{ cidr = "10.0.30.0/24" }]
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "refuses_queue_control_without_a_way_to_rpa_control_behind_the_network_policy" {
+  command = plan
+  variables {
+    queue = {
+      tls_secret_name = "rpa-queue-tls"
+      database_url    = { secret_name = "rpa-queue-db-app" }
+      migrate_url     = { secret_name = "rpa-queue-db-owner" }
+      database_to     = [{ cidr = "10.20.1.0/24" }]
+      control = {
+        url = "https://rpa.example.com"
+        key = { secret_name = "rpa-queue-control-key" }
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "refuses_queue_control_without_a_way_to_rpa_control_behind_an_ingress" {
+  command = plan
+  variables {
+    control = {
+      public_hosts    = ["rpa.example.com"]
+      tls_mode        = "proxy"
+      trusted_proxies = ["10.42.7.0/28"]
+      ingress         = { class_name = "nginx", tls_secret_name = "rpa-control-tls" }
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ namespace_selector = { "kubernetes.io/metadata.name" = "ingress-nginx" } }]
+      database_to     = [{ pod_selector = { app = "rpa-control-db" } }]
+    }
+    queue = {
+      tls_secret_name = "rpa-queue-tls"
+      database_url    = { secret_name = "rpa-queue-db-app" }
+      migrate_url     = { secret_name = "rpa-queue-db-owner" }
+      database_to     = [{ cidr = "10.20.1.0/24" }]
+      control = {
+        url = "https://rpa.example.com"
+        key = { secret_name = "rpa-queue-control-key" }
+      }
     }
   }
   expect_failures = [var.queue]

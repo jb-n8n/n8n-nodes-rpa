@@ -479,7 +479,9 @@ async function child(stub, env = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'rpa-control-child-'));
   writeFileSync(join(dir, 'db-url'), stub ? stub.url() : 'postgres://rpa_control_app:wrong-pass-123@127.0.0.1:1/rpa_control');
   const servicePort = await freePort();
-  const adminPort = await freePort();
+  // The system may hand out the port just closed again: the two listeners need two ports.
+  let adminPort = await freePort();
+  while (adminPort === servicePort) adminPort = await freePort();
   const p = spawn(process.execPath, ['--disable-sigusr1', SERVER], {
     env: {
       RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com',

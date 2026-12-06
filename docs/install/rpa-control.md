@@ -1,6 +1,6 @@
 # RPA Control: install
 
-**For:** the platform operator who runs RPA Control. **What:** the one page for RPA Control's server side with the compose stack, from nothing to a first signed bot, and moving work queues to RPA Queue.
+**For:** the platform operator who runs RPA Control. **What:** the one page for RPA Control's server side with the compose stack, from nothing to a first signed bot, its upgrade, and moving work queues to RPA Queue.
 
 RPA Control is the control service: it connects the Windows machines that run desktop bots. The machines dial out to
 it, n8n asks it for a free machine of a pool, and the run goes through it, so nothing on the network has to reach a
@@ -333,19 +333,50 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
 
 Each command runs as in step 5: `docker compose exec control /opt/rpa-control/entrypoint.sh control <command>`.
 
+## 12. Upgrade
+
+Back up the database first. In this stack the backup is the way back to the earlier release: an earlier RPA Control
+does not start on a database a later one migrated.
+
+```sh
+docker compose exec -T control-db pg_dump -U rpa_control -d rpa_control --format=custom > rpa_control.dump
+```
+
+Then get the new release and make RPA Control again, with its profile:
+
+```sh
+git pull
+docker compose --profile control up -d --build
+```
+
+Name the profile every time: `up` without it leaves the running RPA Control on its old image. RPA Control applies the
+new release's schema to its database when it starts (`migrate-and-serve`), then serves. When it does not start,
+`docker compose logs control` says why.
+
+From 0.3.0, the same command also starts RPA Queue, and n8n needs a few steps more:
+[RPA Queue: install, step 6](rpa-queue.md#6-upgrade-from-030).
+
 ## Moving work queues to RPA Queue
 
 RPA Control makes no new work queue and no client key for one: `control queue create` and `control key create --queues`
 are refused with `queues_moved`. Work queues are made in RPA Queue ([RPA Queue: install](rpa-queue.md)). The queues an
 install made in RPA Control on 0.3.0, with their items and keys, keep working for this release, and its console's
-Queues page says so while it holds one.
+Queues page says so while it holds one. A key that reaches them can still be rotated (`control key rotate`) and
+revoked.
 
-To move a queue:
+To move the queues:
 
-1. Make the queue in RPA Queue, and the RPA Queue credential in n8n: one command
-   ([RPA Queue: install, step 2](rpa-queue.md#2-make-a-queue-and-connect-n8n)).
-2. Point the new work at it. New work queue nodes and RPA Queue Triggers take the RPA Queue credential. Nodes
-   saved on 0.3.0 keep the RPA Control credential and the queue in RPA Control.
+1. Make in RPA Queue every queue you move, and the RPA Queue credential in n8n. Name all the queues in one command,
+   with commas ([RPA Queue: install, step 2](rpa-queue.md#2-make-a-queue-and-connect-n8n)): a credential holds one
+   key, and the key reaches only the queues it was made for. A queue you add later:
+   [A queue added later](rpa-queue.md#a-queue-added-later).
+2. Point the new work at RPA Queue. A node saved on 0.3.0 (the RPA node at version 2, the RPA Queue Trigger at version
+   1) shows no RPA Queue credential. It keeps the RPA Control credential and the queue in RPA Control, and it cannot be
+   switched. Add the node again from the node panel instead: a node added now is version 2.1, or 1.1 for the trigger,
+   and takes the RPA Queue credential. Pick that credential, give the node the fields of the old one, and delete the
+   old node. Do this first for the nodes that add items: new items then go to RPA Queue. For the workflow that works
+   the items, duplicate it, replace its RPA Queue Trigger and its work queue nodes in the copy the same way, and turn
+   the copy on.
 3. Let the old queue run empty. Stop adding items to it, and keep the workflow that works it on until it has no item
    left, none in review included (`control item resolve <id> --to new|done|failed` decides one). Then turn that
    workflow off.

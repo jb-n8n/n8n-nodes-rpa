@@ -134,7 +134,9 @@ Queue. The two rows about queues that feed one thing were measured on RPA Queue.
 The workflow `queue-load` (`.github/workflows/queue-load.yml`, which runs `images/control/test/load/queue-load.sh`) on
 commit `f1140a14`: its weekly phases
 ([run 47456763273](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47456763273)) and its limit phases
-([run 47458363366](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47458363366)).
+([run 47458363366](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47458363366)). The two rows about queues
+that feed one thing, and the finding on them, come from the same workflow on commit `0d2c2fe4`, whose load script added
+that phase ([run 47567849718](https://github.com/jb-n8n/n8n-nodes-rpa/actions/runs/47567849718)).
 
 - **Hardware.** One GitHub-hosted `ubuntu-latest` runner (4 CPUs, 16 GB of memory). Everything ran on it: RPA Control
   (one replica, two for the failover), PostgreSQL 17.11 in a container of its own, a round-robin HAProxy in front, and
