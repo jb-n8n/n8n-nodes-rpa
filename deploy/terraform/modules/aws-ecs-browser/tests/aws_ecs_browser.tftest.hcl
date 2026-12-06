@@ -208,10 +208,8 @@ run "deregistration_delay_covers_the_run_time_and_live_connections_are_kept" {
     error_message = "A target that fails its check keeps its open sessions."
   }
   assert {
-    condition = (
-      aws_lb_target_group.this.health_check[0].protocol == "TCP" && aws_lb_target_group.this.health_check[0].port == "traffic-port" &&
-      try(aws_lb_target_group.this.health_check[0].path, null) == null && try(aws_lb_target_group.this.health_check[0].matcher, null) == null
-    )
+    # The mocked provider fills the check's path and matcher, which the module leaves unset for TCP, with random text.
+    condition     = aws_lb_target_group.this.health_check[0].protocol == "TCP" && aws_lb_target_group.this.health_check[0].port == "traffic-port"
     error_message = "Health check: TCP on 3000, no HTTP request (/healthz needs the health token)."
   }
   assert {
