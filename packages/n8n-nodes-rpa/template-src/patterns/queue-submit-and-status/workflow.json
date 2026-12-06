@@ -1,0 +1,284 @@
+{
+  "name": "RPA bot: __BOT_NAME__, submit and status",
+  "nodes": [
+    {
+      "id": "4ff7f7b9-a34c-4f57-8f0a-bf7fe7b71ab6",
+      "name": "Fill in",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -460
+      ],
+      "parameters": {
+        "content": "### Fill in\n- **Submit** and **Status**: a Header Auth credential each, the same one or two, with a header name and a long random value that only the requester's system knows. And each one's path: one that no other workflow on this n8n uses.\n- **Add queue item**: the queue, the same as on the bot's queue-work-items or queue-work-items-browser workflow, and the RPA Queue credential.\n- **Get queue item**: the same queue and the same RPA Queue credential.\nNever a secret or an n8n resume address in a payload: RPA Queue stores it, hands it to every bot that claims it and shows it to its admins.",
+        "color": 4,
+        "width": 520,
+        "height": 380
+      }
+    },
+    {
+      "id": "32410696-33e0-4807-955b-8a886f2dbdf0",
+      "name": "How it answers",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        560,
+        -460
+      ],
+      "parameters": {
+        "content": "### How it answers\n- **Submit** (POST, { reference, payload }): **Answer accepted**, 202 with { id, reference, status: \"new\" }. Without a reference, the execution's id is the reference. A reference the queue holds already gives that item's id: a request sent twice adds one job.\n- **Answer refused**: 503 with a code and no detail, then the execution fails, so it shows.\n- **Status** (GET, ?reference=): **Answer status**, 200 with { reference, status, final, failureKind, result }, or **Answer not found**, 404.\n- No answer holds the payload or an error text.\n- The bot's workflow tells the requester when the work ends.",
+        "color": 7,
+        "width": 520,
+        "height": 380
+      }
+    },
+    {
+      "id": "bd18ee0a-2b37-41ff-abb7-20a97ad944ed",
+      "name": "Submit",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        96
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rpa-queue-submit",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "d4339200-b018-4bde-bdef-16af6056870b",
+      "credentials": {},
+      "notes": "A request: { reference, payload } in the body. It answers only a call with the header of its Header Auth credential."
+    },
+    {
+      "id": "fb86ab33-7a3e-4f41-806a-453744430a2a",
+      "name": "Add queue item",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2.1,
+      "position": [
+        224,
+        96
+      ],
+      "parameters": {
+        "operation": "addQueueItems",
+        "queue": "",
+        "reference": "={{ $json.body.reference || $execution.id }}",
+        "payload": "={{ $json.body.payload ?? {} }}",
+        "shippedWorkflow": {
+          "id": "pattern-queue-submit-and-status",
+          "version": "0.3.0"
+        }
+      },
+      "credentials": {},
+      "notes": "One queue item for __BOT_NAME__. A reference the queue holds already comes out with added false and the id of that item: one job, never two.",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "61ac7de4-d57f-4f73-908b-6d8cf05f3423",
+      "name": "Answer accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { id: $json.id, reference: $json.reference, status: 'new' } }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "notes": "202: the request is in the queue. Status tells where it is."
+    },
+    {
+      "id": "0437016e-0945-42ed-a1d9-e033275f33c7",
+      "name": "Answer refused",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        448,
+        192
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { code: 'not_added' } }}",
+        "options": {
+          "responseCode": 503
+        }
+      },
+      "notes": "503 with a code and no detail: the request was not added. Why is in this execution."
+    },
+    {
+      "id": "77aa3553-6aa7-4e53-9b58-eed04f7216d4",
+      "name": "Stop and Error",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        672,
+        192
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'Add queue item did not add the request: ' + $json.error }}"
+      },
+      "notes": "Ends the execution as failed after the answer, so a request that was not added shows in Executions and an Error Workflow runs."
+    },
+    {
+      "id": "92c22485-b325-4df1-b232-4005160bb37d",
+      "name": "Status",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        512
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "rpa-queue-status",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "d6f17ddd-3c6d-4dde-a125-a43a76658bcb",
+      "credentials": {},
+      "notes": "A status request: ?reference= in the address. It answers only a call with the header of its Header Auth credential."
+    },
+    {
+      "id": "3e682995-e04a-4828-962b-14a3df4ac929",
+      "name": "Get queue item",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2.1,
+      "position": [
+        224,
+        512
+      ],
+      "parameters": {
+        "operation": "getQueueItem",
+        "findBy": "reference",
+        "queue": "",
+        "reference": "={{ $json.query.reference }}",
+        "shippedWorkflow": {
+          "id": "pattern-queue-submit-and-status",
+          "version": "0.3.0"
+        }
+      },
+      "credentials": {},
+      "notes": "The item as RPA Queue has it now, by its reference. Include Payload stays off: the answer never holds it.",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "5cff6fa4-eba1-4797-80f5-9b360800c8df",
+      "name": "Answer status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        448,
+        416
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { reference: $json.reference, status: $json.status, final: $json.final, failureKind: $json.failureKind ?? null, result: $json.result ?? null } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "notes": "200: where the request is. The work is done or failed only once final is true."
+    },
+    {
+      "id": "193e6084-f1b5-4043-82d7-17233c677b1c",
+      "name": "Answer not found",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        448,
+        608
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { code: 'not_found' } }}",
+        "options": {
+          "responseCode": 404
+        }
+      },
+      "notes": "404: the queue holds no request with this reference, or none was given."
+    }
+  ],
+  "connections": {
+    "Submit": {
+      "main": [
+        [
+          {
+            "node": "Add queue item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add queue item": {
+      "main": [
+        [
+          {
+            "node": "Answer accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer refused",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer refused": {
+      "main": [
+        [
+          {
+            "node": "Stop and Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status": {
+      "main": [
+        [
+          {
+            "node": "Get queue item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get queue item": {
+      "main": [
+        [
+          {
+            "node": "Answer status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer not found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

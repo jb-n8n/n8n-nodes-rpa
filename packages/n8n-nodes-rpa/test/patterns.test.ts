@@ -47,16 +47,23 @@ const nodeTypesProvider = {
 const NAMES = ['bot-with-repair', 'desktop-bot', 'desktop-bot-with-repair', 'many-logins-code-export', 'one-bot-schedule'];
 /** The bots that repair themselves with AI: Run steps has Data, Repaired Steps and error. */
 const REPAIRS = ['bot-with-repair', 'desktop-bot-with-repair'];
-/** The work queue patterns: one adds the work, the other two work it (desktop steps, browser steps). */
-const QUEUE_NAMES = ['queue-add-items', 'queue-work-items', 'queue-work-items-browser'];
+/**
+ * The work queue patterns: one adds the work from a table, one takes a request on a webhook and answers its status, and
+ * two work it (desktop steps, browser steps).
+ */
+const QUEUE_NAMES = ['queue-add-items', 'queue-submit-and-status', 'queue-work-items', 'queue-work-items-browser'];
 const ALL = [...NAMES, ...QUEUE_NAMES].sort();
-/** The patterns whose workflow runs the bot's steps: every one but queue-add-items. */
-const RUNS_STEPS = ALL.filter((n) => n !== 'queue-add-items');
+/** The patterns that only add work and run no steps. */
+const ADDS_ONLY = ['queue-add-items', 'queue-submit-and-status'];
+/** The patterns whose workflow runs the bot's steps: every one but those that only add work. */
+const RUNS_STEPS = ALL.filter((n) => !ADDS_ONLY.includes(n));
 const TRIGGER = 'n8n-nodes-rpa.rpaQueueTrigger';
+const WEBHOOK = 'n8n-nodes-base.webhook';
 /** The trigger's own most for Items at Once, as its field says: the queue patterns set it, so the queue's limit on runs at once decides. */
 const ITEMS_AT_ONCE_MOST = new RpaQueueTrigger().description.properties.find((p) => p.name === 'itemsAtOnce')?.typeOptions?.maxValue;
-/** Each pattern's workflow name: the bot's, and queue-add-items' after it. */
-const workflowName = (name: string, bot: string) => (name === 'queue-add-items' ? `RPA bot: ${bot}, add to queue` : `RPA bot: ${bot}`);
+/** Each pattern's workflow name: the bot's, and what queue-add-items and queue-submit-and-status do after it. */
+const workflowName = (name: string, bot: string) =>
+  ({ 'queue-add-items': `RPA bot: ${bot}, add to queue`, 'queue-submit-and-status': `RPA bot: ${bot}, submit and status` })[name] ?? `RPA bot: ${bot}`;
 const BOT = 'line-item export';
 /** The codes of a Run Steps error that queue-work-items and queue-work-items-browser defer: a run refused for lack of capacity. */
 const CAPACITY_REFUSALS = ['busy'];
@@ -69,6 +76,23 @@ const byName = (w: Flow, name: string): Node => {
 };
 const targets = (w: Flow, from: string, output = 0, type = 'main') => (w.connections[from]?.[type]?.[output] ?? []).map((c) => c.node);
 const rpaNodes = (w: Flow) => w.nodes.filter((n) => n.type === RPA);
+/**
+ * A pattern's workflow as a graph: a node by its name, the nodes an output of a node leads to, and the path from an output
+ * of a node, one node after the other while each leads to one, up to the first If node (included).
+ */
+const graph = (name: string) => {
+  const w = flowOf(name);
+  const next = (from: string, output = 0) => targets(w, from, output);
+  const path = (from: string, output = 0) => {
+    const out: string[] = [];
+    for (let at = next(from, output); at.length === 1 && !out.includes(at[0]); at = next(at[0])) {
+      out.push(at[0]);
+      if (byName(w, at[0]).type === 'n8n-nodes-base.if') break;
+    }
+    return out;
+  };
+  return { node: (n: string) => byName(w, n), next, path };
+};
 /** Every string in a value, with its path. */
 function strings(value: unknown, path = ''): [string, string][] {
   if (typeof value === 'string') return [[path, value]];
@@ -91,7 +115,7 @@ const HIDDEN_OPTIONS = hiddenWhenApproved((description.properties.find((p) => p.
 const oneLine = (text: string) => text.replace(/\n(\/\/)?/g, ' ').replace(/\s+/g, ' ');
 
 describe('the patterns: SDK code the MCP takes, JSON n8n imports', () => {
-  it('are the eight patterns, each with its code and the JSON its code builds (pnpm --filter n8n-nodes-rpa templates writes it)', () => {
+  it('are the nine patterns, each with its code and the JSON its code builds (pnpm --filter n8n-nodes-rpa templates writes it)', () => {
     expect(built.map((p) => p.name)).toEqual(ALL);
     expect(PATTERNS.map((p) => p.name).sort()).toEqual(ALL);
     for (const p of built) {
@@ -624,7 +648,7 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     // What each leaves to fill.
     const fills = (name: string) => PATTERNS.find((p) => p.name === name)!.fill.map((f) => `${f.node} ${f.field}`);
     const QUEUE_FILLS = ['RPA Queue Trigger queue', 'RPA Queue Trigger credentials.rpaQueueApi', 'RPA Queue Trigger itemsAtOnce', 'Run steps approvedStepsWorkflow'];
-    const END_FILLS = ['Run steps options.variables', 'Refused by a business rule? conditions', 'Complete system failure submitted'];
+    const END_FILLS = ['Run steps options.variables', 'Refused by a business rule? conditions', 'Complete system failure submitted', 'Tell the requester workflowId'];
     expect(fills('queue-work-items')).toEqual([...QUEUE_FILLS, 'Run steps pool', 'Run steps credentials.rpaControlApi', 'Run steps credentials.rpaStepVerifyApi', ...END_FILLS]);
     expect(fills('queue-work-items-browser')).toEqual([
       ...QUEUE_FILLS, 'Run steps credentials.playwrightBrowserApi', 'Run steps credentials.playwrightSiteLoginApi', 'Run steps credentials.rpaStepVerifyApi',
@@ -645,10 +669,10 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(completes.map((n) => [n.name, n.parameters.outcome]).sort()).toEqual([
       ['Complete business failure', 'business'], ['Complete done', 'done'], ['Complete system failure', 'system'],
     ]);
-    // Ten nodes and the two stickies: nothing but the queue, the steps and the outcomes.
+    // Fourteen nodes and the three stickies: nothing but the queue, the steps, the outcomes and the telling.
     expect(w.nodes.filter((n) => n.type !== STICKY).map((n) => n.name).sort()).toEqual([
-      'Complete business failure', 'Complete done', 'Complete system failure', 'Defer a minute or two', 'Extend lock', 'RPA Queue Trigger',
-      'Refused by a business rule?', 'Refused for lack of capacity?', 'Run steps', 'Stop and Error',
+      'A system failure?', 'Complete business failure', 'Complete done', 'Complete system failure', 'Defer a minute or two', 'Extend lock', 'Is this the end?',
+      'RPA Queue Trigger', 'Refused by a business rule?', 'Refused for lack of capacity?', 'Run steps', 'Stop and Error', 'Tell the requester', 'What to tell',
     ]);
     // Each finds the item by the trigger's, with .first(): one execution holds one item.
     for (const n of [...completes, byName(w, 'Extend lock'), byName(w, 'Defer a minute or two')]) expect(n.parameters, n.name).toMatchObject({ queueItemId: ITEM_ID, lockToken: LOCK_TOKEN });
@@ -669,8 +693,9 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     // A Complete or a Defer that fails stops the execution (n8n's default): its error is the outcome not recorded, and the
     // item goes to review when its lock runs out.
     for (const n of [...completes, byName(w, 'Defer a minute or two')]) expect(n.onError, n.name).toBeUndefined();
-    expect(targets(w, 'Complete system failure')).toEqual(['Stop and Error']);
-    for (const n of ['Complete done', 'Complete business failure', 'Defer a minute or two', 'Stop and Error']) expect(targets(w, n), n).toEqual([]);
+    // Every outcome recorded goes on to Is this the end? (below); only Stop and Error ends a branch.
+    for (const n of ['Complete done', 'Complete business failure', 'Complete system failure', 'Defer a minute or two']) expect(targets(w, n), n).toEqual(['Is this the end?']);
+    expect(targets(w, 'Stop and Error')).toEqual([]);
     // Nothing is left without an outcome: every node but the stickies is on the way from the trigger.
     const reached = new Set<string>(['RPA Queue Trigger']);
     for (let grew = true; grew; ) {
@@ -702,8 +727,10 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     const fill = PATTERNS.find((p) => p.name === name)!.fill.find((f) => f.node === 'Complete system failure')!;
     expect(fill).toMatchObject({ field: 'submitted', decidedBy: 'person' });
     expect(fill.why).toContain('A run refused for lack of capacity never comes here: Defer a minute or two gives the item back, and RPA Queue puts it in review after too many deferrals.');
-    // The execution ends as failed, with the item and what RPA Queue made of it.
-    const message = evaluate(String(byName(w, 'Stop and Error').parameters.errorMessage), { $json: { id: 'qi-7', status: 'new', attempt: 1 } });
+    // The execution ends as failed, with the item and what RPA Queue made of it: Complete system failure's answer, whatever
+    // the item that reaches Stop and Error is.
+    const answered: Record<string, Record<string, unknown>> = { 'Complete system failure': { id: 'qi-7', status: 'new', attempt: 1 } };
+    const message = evaluate(String(byName(w, 'Stop and Error').parameters.errorMessage), { $json: { error: 'other' }, $: (n: string) => ({ first: () => ({ json: answered[n] }) }) });
     expect(message).toBe('Queue item qi-7 failed. RPA Queue recorded a system failure and set it to new (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Queue.');
   });
 
@@ -798,6 +825,127 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
       expect(work.why, name).toContain("the same as on the bot's queue-add-items workflow");
     }
   });
+
+  for (const name of WORKERS) {
+    it(`${name}: every end leads to "Is this the end?", and telling comes after Complete`, () => {
+      const g = graph(name);
+      for (const end of ['Complete done', 'Complete business failure', 'Complete system failure', 'Defer a minute or two'])
+        expect(g.next(end)).toEqual(['Is this the end?']);
+      expect(g.path('Is this the end?', 0)).toEqual(['What to tell', 'Tell the requester', 'A system failure?']);
+      expect(g.next('Is this the end?', 1)).toEqual(['A system failure?']);
+      expect(g.next('A system failure?', 0)).toEqual(['Stop and Error']);
+      expect(g.node('Tell the requester')).toMatchObject({ disabled: true });
+      expect((g.node('Tell the requester').parameters.options as { waitForSubWorkflow?: boolean }).waitForSubWorkflow).toBe(false);
+    });
+
+    it(`${name}: the requester is told only once the item is final, and a failure to tell leaves the execution as it would end without it`, () => {
+      const w = flowOf(name);
+      // Is this the end? reads final from Complete's or Defer's answer.
+      const end = conditionOf(byName(w, 'Is this the end?'));
+      expect(end).toBe('={{ $json.final }}');
+      expect(evaluate(end, { $json: { id: 'qi-7', status: 'review', final: true } })).toBe(true);
+      expect(evaluate(end, { $json: { id: 'qi-7', status: 'new', final: false } })).toBe(false);
+      // Tell the requester: no workflow picked, off, not waited for, and On Error Continue, so that a workflow that cannot
+      // start passes the item on to A system failure? as well.
+      expect(byName(w, 'Tell the requester')).toMatchObject({
+        type: 'n8n-nodes-base.executeWorkflow', disabled: true, onError: 'continueRegularOutput',
+        parameters: { source: 'database', workflowId: { __rl: true, mode: 'list', value: '' }, options: { waitForSubWorkflow: false } },
+      });
+      // A system failure? reads whether Complete system failure ran, not the item that comes in (the told item, or an error).
+      const failed = conditionOf(byName(w, 'A system failure?'));
+      for (const ran of [true, false]) expect(evaluate(failed, { $json: { error: 'the workflow that tells failed' }, $: () => ({ isExecuted: ran }) })).toBe(ran);
+      expect(targets(w, 'A system failure?', 1)).toEqual([]);
+      // What to tell: the item's fields, from the trigger and from RPA Queue's answer.
+      const fields = (byName(w, 'What to tell').parameters.assignments as { assignments: { name: string; value: string }[] }).assignments;
+      expect(fields.map((f) => f.name)).toEqual(['queue', 'id', 'reference', 'status', 'failureKind', 'result', 'error', 'payload']);
+      const trigger = { id: 'qi-7', queue: 'invoices', reference: 'INV-1', payload: { amount: 5 } };
+      const told = (ran: Record<string, Record<string, unknown>[]>, answer: Record<string, unknown>) =>
+        Object.fromEntries(fields.map((f) => [f.name, evaluate(f.value, {
+          $json: answer,
+          $: (n: string) => ({ isExecuted: n in ran || n === 'RPA Queue Trigger', first: (output = 0) => ({ json: n === 'RPA Queue Trigger' ? trigger : ran[n][output] }) }),
+        })]));
+      const read = { invoice: 'INV-1', total: 5 };
+      expect(told({ 'Run steps': [read], 'Refused by a business rule?': [read], 'Complete done': [{}] }, { id: 'qi-7', status: 'done', final: true }))
+        .toEqual({ queue: 'invoices', id: 'qi-7', reference: 'INV-1', status: 'done', failureKind: null, result: read, error: null, payload: { amount: 5 } });
+      expect(told({ 'Run steps': [read], 'Refused by a business rule?': [read], 'Complete business failure': [{}] }, { id: 'qi-7', status: 'failed', failureKind: 'business', final: true }))
+        .toMatchObject({ status: 'failed', failureKind: 'business', result: read, error: 'A business rule refused the item.' });
+      // A system failure: the error Complete system failure recorded, from Run steps (past Refused for lack of capacity?) or Extend lock.
+      expect(told({ 'Refused for lack of capacity?': [{}, { error: 'timeout: the run took too long.' }], 'Complete system failure': [{}] }, { id: 'qi-7', status: 'review', failureKind: 'system', final: true }))
+        .toMatchObject({ status: 'review', failureKind: 'system', result: null, error: 'timeout: the run took too long.' });
+      expect(told({ 'Extend lock': [{}, { error: 'lock_lost: the lock ran out.' }], 'Complete system failure': [{}] }, { id: 'qi-7', status: 'review', failureKind: 'system', final: true }))
+        .toMatchObject({ result: null, error: 'lock_lost: the lock ran out.' });
+      // Deferred too often: in review, nothing ran.
+      expect(told({ 'Defer a minute or two': [{}] }, { id: 'qi-7', status: 'review', final: true })).toMatchObject({ status: 'review', failureKind: null, result: null, error: null });
+      // The stickies say what to fill in and what happens.
+      expect(String(byName(w, 'Fill in').parameters.content)).toContain('- **Tell the requester** (the person): the workflow that tells whoever asked, then turn the node on. Until then nobody is told.');
+      const sticky = String(byName(w, 'Tell whoever asked').parameters.content);
+      expect(sticky).toContain('An item that goes back to the queue tells nobody yet: its last run does.');
+      expect(sticky).toContain('when that workflow fails, the item\'s outcome stands: it was recorded before.');
+      expect(sticky).toContain('When an administrator decides an item in review, or cancels one that waits, no workflow runs for it, so nobody is told from here.');
+      expect(PATTERNS.find((p) => p.name === name)!.fill.find((f) => f.node === 'Tell the requester')).toMatchObject({ field: 'workflowId', decidedBy: 'person' });
+    });
+  }
+
+  it('queue-submit-and-status: both webhooks ask for a header credential and no answer holds a payload or an error text', () => {
+    const g = graph('queue-submit-and-status');
+    for (const w of ['Submit', 'Status']) expect(g.node(w).parameters.authentication).toBe('headerAuth');
+    for (const a of ['Answer accepted', 'Answer status', 'Answer refused', 'Answer not found'])
+      expect(JSON.stringify(g.node(a).parameters)).not.toMatch(/payload|\.error\b|errorText/);
+  });
+
+  it('queue-submit-and-status: Submit adds and answers 202 at once, once per reference; Status reads the item without its payload and answers 200 or 404', () => {
+    const w = flowOf('queue-submit-and-status');
+    const g = graph('queue-submit-and-status');
+    expect(byName(w, 'Submit')).toMatchObject({ type: WEBHOOK, parameters: { httpMethod: 'POST', responseMode: 'responseNode' } });
+    expect(byName(w, 'Status')).toMatchObject({ type: WEBHOOK, parameters: { httpMethod: 'GET', responseMode: 'responseNode' } });
+    // Each webhook has its own path and its own fixed webhook id, so the JSON is the same on every build.
+    expect(byName(w, 'Submit').parameters.path).not.toBe(byName(w, 'Status').parameters.path);
+    const ids = w.nodes.filter((n) => n.type === WEBHOOK).map((n) => (n as Node & { webhookId?: string }).webhookId);
+    expect(new Set(ids).size).toBe(2);
+    for (const id of ids) expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    // Submit → Add queue item → Answer accepted; its error output → Answer refused → Stop and Error.
+    expect(g.next('Submit')).toEqual(['Add queue item']);
+    expect(g.next('Add queue item', 0)).toEqual(['Answer accepted']);
+    expect(g.path('Add queue item', 1)).toEqual(['Answer refused', 'Stop and Error']);
+    const add = byName(w, 'Add queue item');
+    expect(add).toMatchObject({ onError: 'continueErrorOutput', parameters: { operation: 'addQueueItems', queue: '' } });
+    expect(evaluate(String(add.parameters.reference), { $json: { body: { reference: 'INV-1' } }, $execution: { id: '81' } })).toBe('INV-1');
+    expect(evaluate(String(add.parameters.reference), { $json: { body: {} }, $execution: { id: '81' } })).toBe('81');
+    expect(evaluate(String(add.parameters.payload), { $json: { body: { payload: { amount: 5 } } } })).toEqual({ amount: 5 });
+    expect(evaluate(String(add.parameters.payload), { $json: { body: {} } })).toEqual({});
+    // The answers: their code, and their body from the item that comes in.
+    const answer = (name: string, json: Record<string, unknown>) => {
+      const p = byName(w, name).parameters as { respondWith: string; responseBody: string; options: { responseCode: number } };
+      expect(p.respondWith).toBe('json');
+      return [p.options.responseCode, evaluate(p.responseBody, { $json: json })];
+    };
+    // Added, or held already by that reference (added false, the id of the item that holds it): one job either way.
+    for (const added of [true, false]) expect(answer('Answer accepted', { queue: 'invoices', id: 'qi-7', reference: 'INV-1', added })).toEqual([202, { id: 'qi-7', reference: 'INV-1', status: 'new' }]);
+    expect(answer('Answer refused', { error: 'forbidden: the key does not name the queue.', details: { code: 'forbidden' } })).toEqual([503, { code: 'not_added' }]);
+    // Status → Get queue item → Answer status; its error output (not_found, or no reference) → Answer not found.
+    expect(g.next('Status')).toEqual(['Get queue item']);
+    expect(g.next('Get queue item', 0)).toEqual(['Answer status']);
+    expect(g.next('Get queue item', 1)).toEqual(['Answer not found']);
+    const get = byName(w, 'Get queue item');
+    expect(get).toMatchObject({ onError: 'continueErrorOutput', parameters: { operation: 'getQueueItem', findBy: 'reference', queue: '' } });
+    expect(get.parameters).not.toHaveProperty('queueOptions');
+    expect(evaluate(String(get.parameters.reference), { $json: { query: { reference: 'INV-1' } } })).toBe('INV-1');
+    const item = { id: 'qi-7', queue: 'invoices', reference: 'INV-1', status: 'failed', final: true, attempt: 3, failureKind: 'system', error: 'timeout', result: null, payload: { amount: 5 } };
+    expect(answer('Answer status', item)).toEqual([200, { reference: 'INV-1', status: 'failed', final: true, failureKind: 'system', result: null }]);
+    expect(answer('Answer status', { id: 'qi-8', reference: 'INV-2', status: 'done', final: true, result: { total: 5 } })).toEqual([200, { reference: 'INV-2', status: 'done', final: true, failureKind: null, result: { total: 5 } }]);
+    expect(answer('Answer not found', { error: 'not_found: no such item.' })).toEqual([404, { code: 'not_found' }]);
+    // Nothing else: no Wait, no resume address, and no store of its own.
+    expect(w.nodes.filter((n) => n.type !== STICKY).map((n) => n.name).sort()).toEqual([
+      'Add queue item', 'Answer accepted', 'Answer not found', 'Answer refused', 'Answer status', 'Get queue item', 'Status', 'Stop and Error', 'Submit',
+    ]);
+    expect(JSON.stringify(w)).not.toMatch(/resumeUrl|\$execution\.resume/);
+    // What is left to fill: each webhook's path and credential, and the queue and the RPA Queue credential on both queue nodes.
+    expect(PATTERNS.find((p) => p.name === 'queue-submit-and-status')!.fill.map((f) => `${f.node} ${f.field}`)).toEqual([
+      'Submit path', 'Submit credentials.httpHeaderAuth', 'Add queue item queue', 'Add queue item credentials.rpaQueueApi',
+      'Status path', 'Status credentials.httpHeaderAuth', 'Get queue item queue', 'Get queue item credentials.rpaQueueApi',
+    ]);
+    expect(String(byName(w, 'Fill in').parameters.content)).toContain('Never a secret or an n8n resume address in a payload');
+  });
 });
 
 describe('npx n8n-nodes-rpa workflow new', () => {
@@ -822,7 +970,7 @@ describe('npx n8n-nodes-rpa workflow new', () => {
         expect(f.why.length).toBeGreaterThan(20);
         expect(f.field, `${p.name}: ${f.node} ${f.field}`).not.toMatch(FORBIDDEN_FILL);
         if (f.field.startsWith('credentials.')) {
-          expect(n.type === RPA || n.type === TRIGGER || n.type.includes('lmChat'), f.node).toBe(true);
+          expect(n.type === RPA || n.type === TRIGGER || n.type === WEBHOOK || n.type.includes('lmChat'), f.node).toBe(true);
           expect(f.why).toMatch(/by its id/);
         } else {
           // A field the pattern sets, or an RPA option it leaves for the agent to add (desktop variables).

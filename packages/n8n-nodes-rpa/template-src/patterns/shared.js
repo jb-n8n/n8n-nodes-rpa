@@ -204,12 +204,15 @@ const completeDone = node({
   },
 });
 
+// The error text of a business failure, kept with the item and handed to whoever is told.
+const BUSINESS_FAILURE_TEXT = 'A business rule refused the item.';
+
 const completeBusinessFailure = node({
   type: 'n8n-nodes-rpa.playwright',
   version: 2.1,
   config: {
     name: 'Complete business failure',
-    parameters: { operation: 'completeQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, outcome: 'business', errorText: 'A business rule refused the item.' },
+    parameters: { operation: 'completeQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, outcome: 'business', errorText: BUSINESS_FAILURE_TEXT },
     credentials: { rpaQueueApi: newCredential('RPA Queue') },
     notes: 'Records the item as a business failure: final, never tried again.',
   },
@@ -233,19 +236,6 @@ const completeSystemFailure = node({
   },
 });
 
-const stopFailedItem = node({
-  type: 'n8n-nodes-base.stopAndError',
-  version: 1,
-  config: {
-    name: 'Stop and Error',
-    parameters: {
-      errorType: 'errorMessage',
-      errorMessage: expr(`{{ 'Queue item ' + $json.id + ' failed. RPA Queue recorded a system failure and set it to ' + $json.status + ' (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Queue.' }}`),
-    },
-    notes: 'Ends a failed item\'s execution as failed, so it shows in Executions and an Error Workflow runs.',
-  },
-});
-
 const howItWorks = sticky(`### Every item reaches Complete
 - **Extend lock** gives the item its whole lock again before the run (its note says how long); an item whose work outlasts its lock goes to review.
 - **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.
@@ -255,3 +245,117 @@ const howItWorks = sticky(`### Every item reaches Complete
 - **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.
 - **If this workflow fails before the item is completed** (Complete done cannot reach RPA Queue, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 600, position: [640, -640] });
 // [end shared: queue outcomes]
+
+// [shared: tell the requester]
+// After Complete or Defer, whoever asked for the work is told, once RPA Queue does nothing more with the item by itself:
+// every end of the item leads to Is this the end?, which reads final from RPA Queue's answer (true for done, failed and
+// review). An item that goes back to the queue tells nobody yet: its last run does. Tell the requester calls the
+// workflow the person picks (a chat message, a mail, a ticket): n8n does the telling, and RPA has no notifier. It comes
+// off with no workflow picked, and passes the item on while off. It does not wait for that workflow, and a failure to
+// start it goes on as well (On Error: Continue): the outcome was recorded before, and the execution ends as it would
+// without the step. A system failure? then ends a system failure's execution as failed, reading Complete system
+// failure's answer, whatever came before it.
+const isThisTheEnd = node({
+  type: 'n8n-nodes-base.if',
+  version: 2.2,
+  config: {
+    name: 'Is this the end?',
+    parameters: {
+      conditions: {
+        options: { caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 2 },
+        conditions: [{ id: 'item-final', leftValue: expr(`{{ $json.final }}`), rightValue: '', operator: { type: 'boolean', operation: 'true', singleValue: true } }],
+        combinator: 'and',
+      },
+      options: {},
+    },
+    notes: 'True when RPA Queue does nothing more with the item by itself: done, failed, or in review for a person. False when it runs again.',
+  },
+});
+
+// What the workflow that tells gets. The result: what the steps read, when the run gave data (done or a business
+// failure). The error: the business rule's text, or the error Complete system failure recorded, which came from Extend
+// lock's or Run steps' error output.
+const whatToTell = node({
+  type: 'n8n-nodes-base.set',
+  version: 3.4,
+  config: {
+    name: 'What to tell',
+    parameters: {
+      mode: 'manual',
+      assignments: {
+        assignments: [
+          { id: 'tell-queue', name: 'queue', value: expr(`{{ $('RPA Queue Trigger').first().json.queue }}`), type: 'string' },
+          { id: 'tell-id', name: 'id', value: expr(`{{ $json.id }}`), type: 'string' },
+          { id: 'tell-reference', name: 'reference', value: expr(`{{ $('RPA Queue Trigger').first().json.reference }}`), type: 'string' },
+          { id: 'tell-status', name: 'status', value: expr(`{{ $json.status }}`), type: 'string' },
+          { id: 'tell-failure-kind', name: 'failureKind', value: expr(`{{ $json.failureKind ?? null }}`), type: 'string' },
+          { id: 'tell-result', name: 'result', value: expr(`{{ $('Refused by a business rule?').isExecuted ? $('Run steps').first().json : null }}`), type: 'object' },
+          {
+            id: 'tell-error',
+            name: 'error',
+            value: expr(`{{ $('Complete business failure').isExecuted ? '${BUSINESS_FAILURE_TEXT}' : $('Complete system failure').isExecuted ? (($('Refused for lack of capacity?').isExecuted ? $('Refused for lack of capacity?').first(1) : $('Extend lock').first(1))?.json.error ?? null) : null }}`),
+            type: 'string',
+          },
+          { id: 'tell-payload', name: 'payload', value: expr(`{{ $('RPA Queue Trigger').first().json.payload }}`), type: 'object' },
+        ],
+      },
+      options: {},
+    },
+    notes: 'The item as Tell the requester hands it on: queue, id, reference, status, failureKind, result, error and payload.',
+  },
+});
+
+const tellTheRequester = node({
+  type: 'n8n-nodes-base.executeWorkflow',
+  version: 1.2,
+  config: {
+    name: 'Tell the requester',
+    parameters: {
+      source: 'database',
+      workflowId: { __rl: true, mode: 'list', value: '' },
+      mode: 'once',
+      options: { waitForSubWorkflow: false },
+    },
+    disabled: true,
+    onError: 'continueRegularOutput',
+    notes: 'Off until the person picks the workflow that tells whoever asked (a chat message, a mail, a ticket). It does not wait for it, and a failure there leaves the outcome as recorded.',
+  },
+});
+
+const aSystemFailure = node({
+  type: 'n8n-nodes-base.if',
+  version: 2.2,
+  config: {
+    name: 'A system failure?',
+    parameters: {
+      conditions: {
+        options: { caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 2 },
+        conditions: [{ id: 'system-failure', leftValue: expr(`{{ $('Complete system failure').isExecuted }}`), rightValue: '', operator: { type: 'boolean', operation: 'true', singleValue: true } }],
+        combinator: 'and',
+      },
+      options: {},
+    },
+    notes: 'True when the item ended in Complete system failure: its execution then ends as failed.',
+  },
+});
+
+const stopFailedItem = node({
+  type: 'n8n-nodes-base.stopAndError',
+  version: 1,
+  config: {
+    name: 'Stop and Error',
+    parameters: {
+      errorType: 'errorMessage',
+      errorMessage: expr(`{{ 'Queue item ' + $('Complete system failure').first().json.id + ' failed. RPA Queue recorded a system failure and set it to ' + $('Complete system failure').first().json.status + ' (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Queue.' }}`),
+    },
+    notes: 'Ends a failed item\'s execution as failed, so it shows in Executions and an Error Workflow runs.',
+  },
+});
+
+const howTelling = sticky(`### Tell whoever asked
+- **Is this the end?** is true once RPA Queue does nothing more with the item by itself: done, failed, or in review for a person. An item that goes back to the queue tells nobody yet: its last run does.
+- **What to tell** gathers the item's queue, id, reference, status, failureKind, result (what the steps read), error and payload.
+- **Tell the requester** (the person): pick the workflow that tells whoever asked, such as a chat message, a mail or a ticket, then turn the node on. Until then it is off and passes the item on. It does not wait for that workflow, and when that workflow fails, the item's outcome stands: it was recorded before.
+- **A system failure?** then ends the execution as failed after a system failure, so it shows in Executions and an Error Workflow runs.
+- When an administrator decides an item in review, or cancels one that waits, no workflow runs for it, so nobody is told from here. Get Queue Item shows how it ended.`, [], { name: 'Tell whoever asked', color: 5, width: 600, height: 420, position: [1280, -460] });
+// [end shared: tell the requester]
