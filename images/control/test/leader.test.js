@@ -2,8 +2,9 @@
 // leader that stops renewing is taken over after the lease with epoch + 1 and one control.failover event; a leader cut
 // off from Postgres fences itself at 7 s on its own clock, before the other can take over at 10 s on the database's; a
 // write with an old epoch fails, also when the takeover would commit between the check and the write, and also from a
-// paused process that wakes after its lease ended; a planned stop hands over at once; both replicas answer /healthz;
-// the one that does not lead answers 503 not_leader with Retry-After: 1.
+// paused process that wakes after its lease ended; a planned stop hands over at once; both replicas answer /healthz
+// (with the health token); the one that does not lead answers 503 not_leader with Retry-After: 1, and an admin request
+// without the admin key 401 before it would pass it on.
 //
 // The tests that need Postgres are skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is not set, and run in
 // CI's control-db job (Postgres 16 and 17, direct and through PgBouncer in transaction mode, so the lease and the
@@ -24,7 +25,7 @@ import { createLeader, LEASE, NotLeaderError } from '../src/leader.mjs';
 import { createControl, createPool } from '../src/server.mjs';
 import { createToken } from '../src/tokens.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
-import { fakePool, get, LOOPBACK, memoryLog, testConfig } from './service-helpers.js';
+import { adminKeyEnv, fakePool, get, getHealth, getMetrics, LOOPBACK, memoryLog, TEST_ADMIN_KEY, testConfig, withToken } from './service-helpers.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -71,7 +72,7 @@ const NOT_LEADER = 'This replica of RPA Control does not lead: another replica l
 test('a replica that does not lead answers every request but /healthz and /metrics with 503 not_leader and Retry-After: 1', async () => {
   const state = { leading: false };
   const pool = fakePool();
-  const control = createControl({ config: testConfig(), pool, log: memoryLog().log, leader: standIn(pool, state) });
+  const control = createControl({ config: testConfig(adminKeyEnv()), pool, log: memoryLog().log, leader: standIn(pool, state) });
   await control.listen(LOOPBACK);
   try {
     const service = control.address('service');
@@ -88,9 +89,18 @@ test('a replica that does not lead answers every request but /healthz and /metri
     await refused(service, '/v1/machines', { headers: { Authorization: 'Bearer rpa_ck_x' } });
     // The pools' capacity: never this replica's own empty numbers.
     await refused(service, '/v1/pools', { headers: { Authorization: 'Bearer rpa_ck_x' } });
-    await refused(admin, '/v1/admin/tokens');
-    await refused(admin, '/v1/admin/machines/PC-01/revoke', { method: 'POST' });
-    await refused(admin, '/v1/admin/pools');
+    // The admin API with the admin key: checked here, then passed on, and no leader answers (this test has none).
+    const key = withToken(TEST_ADMIN_KEY);
+    await refused(admin, '/v1/admin/tokens', key);
+    await refused(admin, '/v1/admin/machines/PC-01/revoke', { ...key, method: 'POST' });
+    await refused(admin, '/v1/admin/pools', key);
+    // Without it: the leader's 401, here, before anything is passed on.
+    for (const path of ['/v1/admin/tokens', '/v1/admin/pools']) {
+      const r = await get(admin, path);
+      assert.equal(r.status, 401, path);
+      assert.equal(JSON.parse(r.body).error, 'unauthorized');
+      assert.equal(r.headers.get('www-authenticate'), 'Bearer');
+    }
     for (const path of ['/v1/machine', '/v1/connect?pool=finance', '/v1/data/0123456789abcdef0123456789abcdef']) {
       const e = await openWebSocket(`${service}${path}`).then(() => assert.fail(`${path} was upgraded`), (err) => err);
       assert.ok(e instanceof UpgradeRefusedError, `${path}: ${e}`);
@@ -99,8 +109,10 @@ test('a replica that does not lead answers every request but /healthz and /metri
       assert.equal(JSON.parse(e.body).error, 'not_leader', path);
       assert.equal(JSON.parse(e.body).message, NOT_LEADER, path);
     }
-    for (const base of [service, admin]) assert.equal((await get(base, '/healthz')).status, 200);
-    const metrics = await get(admin, '/metrics');
+    for (const which of ['service', 'admin']) assert.equal((await getHealth(control, which)).status, 200);
+    for (const base of [service, admin]) assert.equal((await get(base, '/healthz')).status, 401, 'without the token, on this replica too');
+    assert.equal((await get(admin, '/metrics')).status, 401);
+    const metrics = await getMetrics(admin);
     assert.equal(metrics.status, 200);
     assert.match(metrics.body, /^rpa_control_leader 0$/m);
     // A path neither listener has is still 404, and a wrong method 405: leadership is checked for real routes only.
@@ -110,7 +122,7 @@ test('a replica that does not lead answers every request but /healthz and /metri
     state.leading = true;
     assert.equal((await get(service, '/v1/machines')).status, 401, 'the leader serves (no key: 401)');
     assert.equal((await get(service, '/v1/pools')).status, 401, 'the leader serves the pools too (no key: 401)');
-    assert.match((await get(admin, '/metrics')).body, /^rpa_control_leader 1$/m);
+    assert.match((await getMetrics(admin)).body, /^rpa_control_leader 1$/m);
   } finally {
     await control.close(0);
   }
@@ -585,12 +597,12 @@ test('two controls: both answer /healthz, the follower answers 503, the leader t
       await a.tick();
       await b.tick();
       for (const c of controls) await c.listen(LOOPBACK);
-      for (const c of controls) for (const which of ['service', 'admin']) assert.equal((await get(c.address(which), '/healthz')).status, 200);
+      for (const c of controls) for (const which of ['service', 'admin']) assert.equal((await getHealth(c, which)).status, 200);
       assert.equal((await get(ca.address('service'), '/v1/machines')).status, 401, 'the leader serves');
       const r = await get(cb.address('service'), '/v1/machines');
       assert.deepEqual([r.status, r.headers.get('retry-after'), JSON.parse(r.body).error], [503, '1', 'not_leader']);
-      assert.match((await get(ca.address('admin'), '/metrics')).body, /^rpa_control_leader 1$/m);
-      assert.match((await get(cb.address('admin'), '/metrics')).body, /^rpa_control_leader 0$/m);
+      assert.match((await getMetrics(ca.address('admin'))).body, /^rpa_control_leader 1$/m);
+      assert.match((await getMetrics(cb.address('admin'))).body, /^rpa_control_leader 0$/m);
 
       // A machine leg on the leader (connected, not yet signed in), then the leader fences.
       const { conn } = await openWebSocket(`${ca.address('service')}/v1/machine`);

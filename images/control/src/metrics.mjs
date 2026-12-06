@@ -1,6 +1,9 @@
 // GET /metrics on the admin listener: Prometheus text (format 0.0.4), gauges and three counters (opens not answered,
 // audit events delivered, audit deliveries failed).
 //
+// Only with a metrics token of METRICS_TOKEN_FILE (endpoint-tokens.mjs, config.mjs): without one, with a wrong one, and
+// always when the setting is not set, the answer is 401 unauthorized before anything is read.
+//
 // Fixed metric names with the image's prefix (role.mjs: rpa_queue_ in RPA Queue, rpa_control_ in RPA Control; written
 // below with rpa_control_), label names pool and status, and in RPA Queue queue and feeds, counts only. Never a machine name, a
 // client key's name, a token, a hash, a payload or a reference, and never an error text: a scrape that cannot reach the
@@ -371,9 +374,15 @@ export function createMetrics({
   };
 }
 
-/** The route handler for GET and HEAD /metrics. */
-export function metricsRoute(metrics) {
+/**
+ * The route handler for GET and HEAD /metrics.
+ * @param {(req: any, res: any) => boolean} gate the metrics token's check (endpoint-tokens.mjs tokenGate): false when it
+ *   has answered 401
+ */
+export function metricsRoute(metrics, gate) {
+  if (typeof gate !== 'function') throw new TypeError('/metrics needs the check of its token');
   return async (req, res) => {
+    if (!gate(req, res)) return undefined;
     let text;
     try {
       text = await metrics.render();

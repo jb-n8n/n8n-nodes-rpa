@@ -479,7 +479,7 @@ test('RPA Control starts with the files as init made them: the settings take the
   try {
     const { port } = new URL(control.address('service'));
     const status = await new Promise((resolve, reject) => {
-      const req = request({ host: '127.0.0.1', port, path: '/healthz', ca: readFileSync(f.ca), servername: 'rpa-control', agent: false }, (res) => {
+      const req = request({ host: '127.0.0.1', port, path: '/healthz', headers: { authorization: `Bearer ${control.healthToken}` }, ca: readFileSync(f.ca), servername: 'rpa-control', agent: false }, (res) => {
         res.resume();
         res.on('end', () => resolve(res.statusCode));
       });

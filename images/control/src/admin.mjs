@@ -173,6 +173,28 @@ export async function inTransaction(pool, fn) {
   }
 }
 
+/**
+ * The admin key's check: check(req) is the fingerprint of the key line the request used (adminKeyFingerprint), or
+ * undefined when it is not authorized (no key configured, none sent, a wrong one, two Authorization headers, or the key
+ * expired). The admin API runs it first on every route, and a replica that does not lead runs it before it passes an
+ * admin request on (server.mjs), with the same key file.
+ * @param {{ hashes: readonly string[], expiresAt: string } | undefined} keyConfig config.adminKey
+ * @param {() => number} [now]
+ */
+export function adminKeyCheck(keyConfig, now = Date.now) {
+  return function check(req) {
+    if (keyConfig === undefined) return undefined;
+    const m = /^Bearer ([^ ]+)$/.exec(authorization(req) ?? '');
+    if (!m || !isSecret('adminKey', m[1])) return undefined;
+    const presented = secretHash(m[1]);
+    // Compared with every configured value, each in constant time, whichever matches.
+    const matches = keyConfig.hashes.map((h) => sameHash(presented, h));
+    const line = matches.indexOf(true);
+    if (line < 0 || now() >= Date.parse(keyConfig.expiresAt)) return undefined;
+    return adminKeyFingerprint(keyConfig.hashes[line]);
+  };
+}
+
 /** The one Authorization header of a request (undefined when there is none or more than one). */
 function authorization(req) {
   let value;
@@ -355,17 +377,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   }
 
   /** The fingerprint of the key line the request used (adminKeyFingerprint), or undefined when it is not authorized. */
-  function authorized(req) {
-    if (keyConfig === undefined) return undefined;
-    const m = /^Bearer ([^ ]+)$/.exec(authorization(req) ?? '');
-    if (!m || !isSecret('adminKey', m[1])) return undefined;
-    const presented = secretHash(m[1]);
-    // Compared with every configured value, each in constant time, whichever matches.
-    const matches = keyConfig.hashes.map((h) => sameHash(presented, h));
-    const line = matches.indexOf(true);
-    if (line < 0 || now() >= Date.parse(keyConfig.expiresAt)) return undefined;
-    return adminKeyFingerprint(keyConfig.hashes[line]);
-  }
+  const authorized = adminKeyCheck(keyConfig, now);
 
   /**
    * The route behind the admin key: 401 first; then a key.use event naming the action (a string, or a function of the

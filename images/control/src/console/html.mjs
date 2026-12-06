@@ -1,8 +1,11 @@
 // The console's HTML: escaping, the page frame and the one stylesheet. Every value written into a page goes through
 // html`` (or escapeHtml), which escapes it for an element or a quoted attribute and shows control and bidirectional
 // formatting characters as U+FFFD, so a machine, pool, bot or user name can neither add markup nor reorder the text
-// around it. Pages have no script and no inline style (the Content-Security-Policy allows neither): the look is the
-// stylesheet's alone, and a state is always written as a word, never shown by a colour only.
+// around it. Pages have no script and no style attribute: the look is the one stylesheet's alone, which every page
+// carries in its head (there is no stylesheet route, so nothing of the console answers without a session but its
+// sign-in). The Content-Security-Policy allows that one stylesheet by its SHA-256 (STYLE_SOURCE) and no other style and
+// no script, and a state is always written as a word, never shown by a colour only.
+import { createHash } from 'node:crypto';
 import { IMAGE_ROLE } from '../role.mjs';
 
 const RAW = Symbol('html');
@@ -65,7 +68,7 @@ export function renderPage(title, body, { session, current, machines = true, que
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} - ${product}</title>
-<link rel="stylesheet" href="/console/console.css">
+<style>${safe(STYLESHEET)}</style>
 </head>
 <body>
 <header><a class="home" href="/console">${product}</a>${nav}</header>
@@ -78,7 +81,7 @@ ${body}
 `);
 }
 
-/** The one stylesheet (served by the console at /console/console.css). */
+/** The one stylesheet, in the head of every page (renderPage). */
 export const STYLESHEET = `body{font-family:system-ui,sans-serif;margin:0;color:#1d1d1f;background:#f6f6f7;line-height:1.4}
 header{background:#1d1d1f;color:#fff;padding:.5rem 1.5rem;display:flex;flex-wrap:wrap;align-items:center;gap:1rem 2rem}
 header a{color:#fff}
@@ -124,3 +127,6 @@ ul.values{margin:0;padding-left:1.1rem}ul.values li{margin:.15rem 0}
 ul.choices{list-style:none;margin:1rem 0;padding:0}ul.choices li{display:flex;flex-wrap:wrap;align-items:baseline;gap:.5rem 1rem;margin:0 0 1rem}ul.choices form{flex:0 0 11rem}ul.choices form button{width:100%}ul.choices span{flex:1 1 20rem}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 `;
+
+/** The stylesheet as the Content-Security-Policy's style-src names it: its SHA-256, the only style a page may have. */
+export const STYLE_SOURCE = `'sha256-${createHash('sha256').update(STYLESHEET, 'utf8').digest('base64')}'`;

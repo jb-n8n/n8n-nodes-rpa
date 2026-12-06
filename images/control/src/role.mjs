@@ -6,7 +6,8 @@
 //
 // Everything that names the service follows the role from here, in one place: the product name in texts, the prefix of
 // the settings (config.mjs reads only names with it), the prefix of the metrics, the audit source, the folders and
-// the default host name of `init`, and what the service runs (the machine side or the work queues).
+// the default host name of `init`, where the health token file is unless a setting says otherwise (server.mjs writes it,
+// healthcheck.mjs reads it), and what the service runs (the machine side or the work queues).
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -25,6 +26,7 @@ export const ROLES = Object.freeze({
     home: '/opt/rpa-queue',
     dataRoot: '/var/lib/rpa-queue',
     defaultHost: 'rpa-queue',
+    healthTokenFile: '/tmp/rpa-queue/health-token',
     machines: false,
     workQueues: true,
   }),
@@ -37,6 +39,7 @@ export const ROLES = Object.freeze({
     home: '/opt/rpa-control',
     dataRoot: '/var/lib/rpa-control',
     defaultHost: 'rpa-control',
+    healthTokenFile: '/tmp/rpa-control/health-token',
     machines: true,
     workQueues: false,
   }),

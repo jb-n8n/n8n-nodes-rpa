@@ -17,7 +17,7 @@ import { createRegistry } from '../src/registry.mjs';
 import { issueSecret, lookupClientKey } from '../src/secrets.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
-import { fakePool, get, LOOPBACK, memoryLog, raw, TEST_PASSWORD, testConfig } from './service-helpers.js';
+import { fakePool, get, getMetrics, LOOPBACK, memoryLog, METRICS_TOKEN_PATH, raw, TEST_METRICS_TOKEN, TEST_PASSWORD, testConfig } from './service-helpers.js';
 
 const POLICY_HASH = 'c'.repeat(64);
 const row = (name, pool, extra = {}) => ({
@@ -343,11 +343,12 @@ async function withLive(fn) {
     await migrate(pool, { log: () => {} });
     const port = await freePort();
     const mem = memoryLog();
-    const files = { '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`, '/run/secrets/admin-key': ADMIN_KEY };
+    const files = { '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`, '/run/secrets/admin-key': ADMIN_KEY, [METRICS_TOKEN_PATH]: TEST_METRICS_TOKEN };
     const config = loadConfig(
       {
         RPA_CONTROL_PUBLIC_HOSTS: `127.0.0.1:${port}`, RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url',
         RPA_CONTROL_ADMIN_KEY_FILE: '/run/secrets/admin-key', RPA_CONTROL_ADMIN_KEY_EXPIRES: '2999-01-01T00:00:00Z',
+        RPA_CONTROL_METRICS_TOKEN_FILE: METRICS_TOKEN_PATH,
       },
       { readFile: (path) => files[path] },
     );
@@ -465,7 +466,9 @@ test('a read-only key through the admin API: it reads the machines and capacity 
 
       // No log line names a pool. The scrape names one only as the pool label of two series, and never a key.
       assert.doesNotMatch(mem.text(), /finance|claims/i);
-      const scrape = await (await fetch(`${admin}/metrics`)).text();
+      const scraped = await getMetrics(admin);
+      assert.equal(scraped.status, 200);
+      const scrape = scraped.body;
       for (const line of scrape.split('\n').filter((l) => /finance|claims/i.test(l))) assert.match(line, /^rpa_control_(runs_waiting|machines)\{pool="[^"]*"/, line);
       assert.doesNotMatch(scrape, /rpa_ck_|win-0|\bk1\b/);
 

@@ -26,7 +26,7 @@ import { issueSecret } from '../src/secrets.mjs';
 import { createControl, createPool } from '../src/server.mjs';
 import { TARGET_COUNTS_SQL } from '../src/targets.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
-import { get, LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
+import { get, getMetrics, LOOPBACK, memoryLog, METRICS_TOKEN_PATH, TEST_METRICS_TOKEN, TEST_PASSWORD } from './service-helpers.js';
 import { issuedCertificate, testCa } from './tls-helpers.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -692,6 +692,7 @@ function settings(controlUrl) {
     '/run/secrets/admin-key': ADMIN_KEY,
     '/run/secrets/control-key': `${KEY}@${controlUrl.slice('https://'.length)}\n`,
     '/run/secrets/control-ca.pem': CA.cert,
+    [METRICS_TOKEN_PATH]: TEST_METRICS_TOKEN,
   };
   return loadConfig(
     {
@@ -699,6 +700,7 @@ function settings(controlUrl) {
       RPA_QUEUE_DATABASE_URL_FILE: '/run/secrets/db-url',
       RPA_QUEUE_ADMIN_KEY_FILE: '/run/secrets/admin-key',
       RPA_QUEUE_ADMIN_KEY_EXPIRES: '2999-01-01T00:00:00Z',
+      RPA_QUEUE_METRICS_TOKEN_FILE: METRICS_TOKEN_PATH,
       RPA_QUEUE_CONTROL_URL: controlUrl,
       RPA_QUEUE_CONTROL_KEY_FILE: '/run/secrets/control-key',
       RPA_QUEUE_CONTROL_CA_FILE: '/run/secrets/control-ca.pem',
@@ -768,7 +770,7 @@ test('through the service: nothing handed out and nothing spent while the pool\'
       assert.deepEqual([browser.limit, browser.inProgress, browser.ready, browser.queues, browser.followed, browser.machinesOnline, browser.mayRunNow, 'state' in browser], [2, 1, 0, ['web'], false, null, 2, false]);
       assert.deepEqual([finance.limit, finance.inProgress, finance.ready, finance.queues, finance.followed, finance.machinesOnline, finance.mayRunNow, finance.state, 'stateText' in finance],
         [3, 0, 2, ['payroll'], true, 0, 0, 'answered', false]);
-      let metrics = (await get(admin, '/metrics')).body;
+      let metrics = (await getMetrics(admin)).body;
       assert.match(metrics, /^rpa_queue_feeds_may_run\{feeds="pool:finance"\} 0$/m);
       assert.match(metrics, /^rpa_queue_feeds_read_up\{feeds="pool:finance"\} 1$/m);
       assert.match(metrics, /^rpa_queue_feeds_may_run\{feeds="browser"\} 2$/m);
@@ -785,7 +787,7 @@ test('through the service: nothing handed out and nothing spent while the pool\'
       pools = [entry('finance', 1, 0)];
       await sleep(200);
       assert.deepEqual(await claim('payroll', { watcher: 'w3' }), []);
-      metrics = (await get(admin, '/metrics')).body;
+      metrics = (await getMetrics(admin)).body;
       assert.match(metrics, /^rpa_queue_feeds_may_run\{feeds="pool:finance"\} 1$/m);
       assert.match(metrics, /^rpa_queue_feeds_read_up\{feeds="pool:finance"\} 1$/m, 'the reads that reached the replica that does not lead changed nothing');
       assert.ok(n >= 4, `${n} requests`);
@@ -796,7 +798,7 @@ test('through the service: nothing handed out and nothing spent while the pool\'
       await until(() => control.poolRead.view('pool:finance', 3, 1).state === 'refused', 5_000, 'refused');
       const refused = (await call(admin, 'GET', '/v1/admin/feeds')).json.feeds.find((f) => f.feeds === 'pool:finance');
       assert.deepEqual([refused.followed, refused.machinesOnline, refused.mayRunNow, refused.state, refused.stateText], [true, null, 0, 'refused', STATE_TEXTS.refused]);
-      metrics = (await get(admin, '/metrics')).body;
+      metrics = (await getMetrics(admin)).body;
       assert.match(metrics, /^rpa_queue_feeds_read_up\{feeds="pool:finance"\} 0$/m);
       const done = await call(service, 'POST', `/v1/items/${got[0].id}/complete`, { auth: key, body: { lockToken: got[0].lockToken, outcome: 'done' } });
       assert.equal(done.status, 200, 'a lower number stops no run');

@@ -39,7 +39,7 @@ FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d
 # 127.0.0.1:8081 unless ADMIN_LISTEN says otherwise, and is not exposed here.
 EXPOSE 8080
 
-# /tmp is the only place anything is written. Declared a volume so that a read-only root file system still has a
+# /tmp is the only place anything is written (the health token file among it). Declared a volume so that a read-only root file system still has a
 # writable /tmp (as the rpa-browser image does): on ECS a bind mount at a VOLUME path gets the image's owner and mode.
 # Root-owned 1777, like a normal /tmp. Kubernetes ignores VOLUME; the chart mounts an emptyDir there.
 RUN chown root:root /tmp && chmod 1777 /tmp
@@ -57,7 +57,9 @@ RUN printf 'queue\n' > /opt/rpa-queue/role && chmod 0444 /opt/rpa-queue/role
 RUN mkdir -p /var/lib/rpa-queue/tls /var/lib/rpa-queue/database /var/lib/rpa-queue/ca \
   && chown node:node /var/lib/rpa-queue/tls /var/lib/rpa-queue/database /var/lib/rpa-queue/ca \
   && chmod 0700 /var/lib/rpa-queue/tls && chmod 0755 /var/lib/rpa-queue /var/lib/rpa-queue/database /var/lib/rpa-queue/ca
-# Healthy when /healthz on the service listener answers 200: the process runs and has a database connection.
+# Healthy when /healthz on the service listener answers 200 to the health token: the process runs and has a database
+# connection. The service writes the token at every start to /tmp/rpa-queue/health-token (0600, in a folder 0700 of
+# `node`), before its listeners take connections; healthcheck.mjs reads it and exits 1 at once while it is not there.
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=3 CMD ["node", "/opt/rpa-queue/healthcheck.mjs"]
 USER node
 WORKDIR /tmp
@@ -71,6 +73,7 @@ RUN printf 'control\n' > /opt/rpa-control/role && chmod 0444 /opt/rpa-control/ro
 RUN mkdir -p /var/lib/rpa-control/tls /var/lib/rpa-control/database /var/lib/rpa-control/ca \
   && chown node:node /var/lib/rpa-control/tls /var/lib/rpa-control/database /var/lib/rpa-control/ca \
   && chmod 0700 /var/lib/rpa-control/tls && chmod 0755 /var/lib/rpa-control /var/lib/rpa-control/database /var/lib/rpa-control/ca
+# The same health check, with the token of /tmp/rpa-control/health-token.
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=3 CMD ["node", "/opt/rpa-control/healthcheck.mjs"]
 USER node
 WORKDIR /tmp

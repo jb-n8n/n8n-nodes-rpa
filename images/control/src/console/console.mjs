@@ -10,7 +10,10 @@
 //   GET  /console/callback     the redirect URI: completes the sign-in, makes the session, returns to the path
 //   POST /console/logout       ends the session (CSRF token required)
 //   GET  /console/signed-out   the page after sign-out (it does not sign in again by itself)
-//   GET  /console/console.css  the stylesheet
+//
+// The three sign-in routes (SIGN_IN_PATHS) are the only paths of the console that answer without a session. Every page
+// carries the stylesheet in its head (html.mjs), so there is no stylesheet route, and an unknown console path without a
+// session goes to sign-in like a known one (signed in, it is a page that says there is no such page).
 //
 // RPA Queue has no machine side: there is no Machines or Enrollment tokens page, no link to them and no line about
 // machines waiting for approval; their paths are answered as any other unknown console path.
@@ -25,8 +28,8 @@
 // anything; the callback is the one GET that makes something (the session), and only for the browser that started
 // the sign-in (oidc.mjs).
 //
-// Every answer of the console carries CONSOLE_HEADERS: a Content-Security-Policy that allows no script at all and
-// nothing from another origin, no framing, Cache-Control: no-store, no Referer. Every value written into a page is
+// Every answer of the console carries CONSOLE_HEADERS: a Content-Security-Policy that allows no script at all, no style
+// but the one stylesheet (by its hash) and nothing from another origin, no framing, Cache-Control: no-store, no Referer. Every value written into a page is
 // escaped (html.mjs). Audit events: console.sign-in, console.sign-in-refused, console.sign-out, console.refused (and
 // the pages' actions write the admin API's events, via: console, and console.sessions-end). A
 // refused sign-in without a verified user (everything but no_role and claim_overage, which come after a checked ID
@@ -37,7 +40,8 @@
 // a verified user in SIGN_IN_FAILURE_WINDOW_MS, the address is answered 429 for the rest of the window before anything
 // is checked or sent to the identity provider, so nobody can make RPA Control hammer the provider's token endpoint
 // (a provider that throttles the client would lock real admins out). The counts are this replica's own (only the
-// replica that leads serves the console) and are not sign-in state: losing them on a restart loses nothing.
+// replica that leads serves the console) and are not sign-in state: losing them on a restart loses nothing. A
+// discovery of the provider that failed is not tried again for a few seconds (oidc.mjs DISCOVERY_RETRY_MS).
 //
 // Writes (the session, sign-out, the audit events in a transaction) go through the database handle the console is
 // given: in the service, the leader's checked writes (leader.mjs fenced), so a replica that stopped leading meanwhile
@@ -45,18 +49,19 @@
 import { recordEvent } from '../audit.mjs';
 import { readBody, utf8 } from '../enroll.mjs';
 import { addressBucket } from '../http.mjs';
+import { isSecret } from '../secrets.mjs';
 import { SAFE_METHODS, csrfAllowed, csrfToken } from './csrf.mjs';
-import { STYLESHEET, html, renderPage } from './html.mjs';
+import { STYLE_SOURCE, html, renderPage } from './html.mjs';
 import { SIGN_IN_COOKIE, SIGN_IN_MS, SignInRefused, VERIFIED_REASONS, createOidc, localReturnPath } from './oidc.mjs';
 import { waitingLine } from './pages/machines.mjs';
 import { consolePages } from './pages/pages.mjs';
 import { ABSOLUTE_MS, CONSOLE_RIGHTS, SESSION_COOKIE, cookieValue, createSession, deleteSession, hasRole, hostCookie, loadSession } from './session.mjs';
 import { IMAGE_ROLE } from '../role.mjs';
 
-/** The page of an unknown console path, in the frame of the service named product. */
-const notFoundPage = (product) => renderPage('Not found', html`<p>There is no such page. Go to the <a href="/console">console</a>.</p>`, { product });
-
 export { escapeHtml, html, htmlText, renderPage } from './html.mjs';
+
+/** The console's sign-in: the only paths of the console that answer without a session. */
+export const SIGN_IN_PATHS = Object.freeze(['/console/login', '/console/callback', '/console/signed-out']);
 
 /**
  * The headers of every console answer. Referrer-Policy is same-origin, not no-referrer: under no-referrer a browser
@@ -65,7 +70,7 @@ export { escapeHtml, html, htmlText, renderPage } from './html.mjs';
  * any other site.
  */
 export const CONSOLE_HEADERS = Object.freeze({
-  'Content-Security-Policy': "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  'Content-Security-Policy': `default-src 'none'; style-src ${STYLE_SOURCE}; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'same-origin',
   'Cache-Control': 'no-store',
@@ -101,6 +106,25 @@ function redirect(res, location, cookies = []) {
   if (cookies.length > 0) headers['Set-Cookie'] = cookies;
   res.writeHead(303, headers);
   res.end();
+}
+
+/**
+ * The answer of a console page to a request without a session (none, a malformed or unknown one, one that ended): a
+ * GET, HEAD or OPTIONS goes to sign-in and comes back to the path; anything else is 401 with a page that says so. A
+ * session cookie it sent is removed. The same answer on every replica: a replica that does not lead gives it itself
+ * for a request it does not pass on (server.mjs).
+ * @param {string} product the service's name (role.product)
+ */
+export function answerWithoutSession(req, res, product) {
+  const cookies = cookieValue(req, SESSION_COOKIE) === undefined ? [] : [hostCookie(SESSION_COOKIE, '', 0)];
+  if (SAFE_METHODS.includes(req.method)) return redirect(res, `/console/login?return=${encodeURIComponent(localReturnPath(req.url))}`, cookies);
+  return send(res, 401, renderPage('Signed out', html`<p>Your session has ended. <a href="/console/login">Sign in again</a>.</p>`, { product }), { cookies });
+}
+
+/** Whether a request carries one session cookie of the form the console makes (not whether its session exists). */
+export function hasSessionCookie(req) {
+  const value = cookieValue(req, SESSION_COOKIE);
+  return value !== undefined && isSecret('sessionCookie', value);
 }
 
 /** The raw query of a request target ('' when none). */
@@ -252,11 +276,7 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
       const presented = cookieValue(req, SESSION_COOKIE);
       const found = await loadSession(pool, presented);
       const safeMethod = SAFE_METHODS.includes(req.method);
-      if (found === undefined || found.ended) {
-        const cookies = presented === undefined ? [] : [clearSession];
-        if (safeMethod) return redirect(res, `/console/login?return=${encodeURIComponent(localReturnPath(req.url))}`, cookies);
-        return send(res, 401, page('Signed out', html`<p>Your session has ended. <a href="/console/login">Sign in again</a>.</p>`), { cookies });
-      }
+      if (found === undefined || found.ended) return answerWithoutSession(req, res, PRODUCT);
       const session = found;
       const shown = { ...userOf(session), csrf: csrfToken(session.secret) };
       const framed = (title, body) => page(title, body, { session: shown, machines, queues: withQueues });
@@ -369,10 +389,9 @@ ${!withQueues ? '' : html`<li><a href="/console/queues">Queues</a>: the work que
 
   consolePages({ route, pool, config, log, registry, workerLeg, queues, now });
 
-  admin.route('GET', '/console/console.css', (req, res) => send(res, 200, STYLESHEET, { type: 'text/css; charset=utf-8' }));
-
-  // Any other GET under /console: a page of its own, with the console's headers (other methods get the listener's 405).
-  admin.route('GET', { prefix: '/console/' }, (req, res) => send(res, 404, notFoundPage(PRODUCT)));
+  // Any other GET under /console: behind sign-in like every page (no session: to sign-in), then a page of its own that
+  // says there is no such page, with the console's headers (other methods get the listener's 405).
+  route('GET', { prefix: '/console/' }, { role: CONSOLE_RIGHTS.view }, (req, res, ctx) => ctx.page(404, 'Not found', html`<p>There is no such page. Go to the <a href="/console">console</a>.</p>`));
 
   return {
     route,

@@ -18,7 +18,9 @@
 #                         refuses it.
 # Every setting is an environment variable with the image's prefix, RPA_QUEUE_ or RPA_CONTROL_ (README.md); secrets
 # only as files (*_FILE). Nothing here reads or prints one. The root file system may be read-only: nothing is written
-# outside /tmp, except by init into the volumes mounted at /var/lib/rpa-queue or /var/lib/rpa-control (tls, database, ca).
+# outside /tmp (where serve writes its health token file, /tmp/rpa-queue/health-token or /tmp/rpa-control/health-token
+# unless HEALTH_TOKEN_FILE says otherwise), except by init into the volumes mounted at /var/lib/rpa-queue or
+# /var/lib/rpa-control (tls, database, ca).
 set -eu
 APP=$(dirname "$0")
 case "${1:-serve}" in
