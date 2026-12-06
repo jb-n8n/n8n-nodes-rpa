@@ -398,7 +398,9 @@ $line | & dotnet $Scenario --describe-input
   $env:RPA_CONTROL_CLIENT_KEY = $null
   Get-Content (Join-Path $data 'supervisor\supervisor.log') -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host "  log | $_" }
   Assert ($code -eq 0) "three runs back to back on $OutboundName are done, none answered runner_busy, each began within seconds of the one before (exit code $code)"
+  # The last run's stop is logged after its close wait (3 seconds), so it can come after the scenario has ended.
   $stops = (Get-NotepadStops) - $stopsBefore
+  for ($i = 0; $i -lt 15 -and $stops -lt 3; $i++) { Start-Sleep -Seconds 1; $stops = (Get-NotepadStops) - $stopsBefore }
   Assert ($stops -ge 3) "the runner's log shows Notepad stopped after the close wait in each run ($stops times), so each hand-over came during a close-down"
 
   # ---- 7. Taking the machine out of work: RpaSupervisor.exe drain, then drain --cancel
