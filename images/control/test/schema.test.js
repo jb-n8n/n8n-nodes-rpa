@@ -5,11 +5,11 @@ import { QUEUE_LIMITS } from '../protocol/limits.mjs';
 import { parseQueueAddAnswer, parseQueueClaimAnswer } from '../protocol/messages.mjs';
 import { ADMIN_KEY_ACTOR } from '../src/admin.mjs';
 import { createClientKey } from '../src/client-keys.mjs';
-import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
+import { ROLES } from '../src/role.mjs';
 import { createControl } from '../src/server.mjs';
-import { dbSkip, appSkip, withDatabase, withSchema, inSchema, newAppPool } from './helpers.js';
-import { LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
+import { dbSkip, appSkip, withDatabase, withSchema, inSchema, newAppPool, makeQueues } from './helpers.js';
+import { LOOPBACK, memoryLog, queueConfig } from './service-helpers.js';
 
 const HEX = 'a'.repeat(64);
 const UUID = '11111111-1111-4111-8111-111111111111';
@@ -332,12 +332,14 @@ test('audit outbox: delivery and retention indexes are partial on the outcome co
 
 test('queues and items: statuses, defaults, lock rule, unique reference, queue keys never change', { skip: dbSkip }, async () => {
   await fresh(async (q) => {
-    await q("INSERT INTO queues (name) VALUES ('invoices')");
+    // Every queue names what it feeds (0018): a queue without a target is refused before any CHECK is looked at.
+    await assert.rejects(q("INSERT INTO queues (name) VALUES ('invoices')"), (e) => e.code === '23502' && e.column === 'target');
+    await makeQueues({ query: q }, ['invoices']);
     assert.deepEqual((await q('SELECT max_attempts, visibility_s, retention_days FROM queues')).rows[0], { max_attempts: 3, visibility_s: 3600, retention_days: 30 });
-    await refuses(q, "INSERT INTO queues (name, max_attempts) VALUES ('x', 0)", [], 'queues_max_attempts_positive');
+    await refuses(q, "INSERT INTO queues (name, target, max_attempts) VALUES ('x', 'browser', 0)", [], 'queues_max_attempts_positive');
     // A queue's lock is in the protocol's lock range, 30 to 3,600 seconds.
-    await refuses(q, "INSERT INTO queues (name, visibility_s) VALUES ('x', 29)", [], 'queues_visibility_range');
-    await refuses(q, "INSERT INTO queues (name, visibility_s) VALUES ('x', 3601)", [], 'queues_visibility_range');
+    await refuses(q, "INSERT INTO queues (name, target, visibility_s) VALUES ('x', 'browser', 29)", [], 'queues_visibility_range');
+    await refuses(q, "INSERT INTO queues (name, target, visibility_s) VALUES ('x', 'browser', 3601)", [], 'queues_visibility_range');
 
     const statuses = (await q("SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'items_status_valid' AND connamespace = current_schema()::regnamespace")).rows[0].def;
     assert.deepEqual([...statuses.matchAll(/'([a-z_]+)'::text/g)].map((m) => m[1]).sort(), ['deferred', 'done', 'failed', 'in_progress', 'new', 'review']);
@@ -358,7 +360,7 @@ test('queues and items: statuses, defaults, lock rule, unique reference, queue k
              VALUES ('invoices', 'r-ip', 'in_progress', gen_random_uuid(), now() + interval '10 minutes', gen_random_uuid(), 'w1')`);
     await refuses(q, "UPDATE items SET outcome = 'failed' WHERE reference = 'r-ip'", [], 'items_outcome_valid');
     await refuses(q, 'UPDATE items SET attempts = -1', [], 'items_attempts_nonnegative');
-    await q("INSERT INTO queues (name) VALUES ('other')");
+    await q("INSERT INTO queues (name, target) VALUES ('other', 'browser')");
     await q(ins, ['other', 'r-new', 'new', null]);
     await q("INSERT INTO items (queue) VALUES ('invoices'), ('invoices')");
     // Neither a delete nor a rename of a queue that has items (names never change: access is held by name).
@@ -369,7 +371,7 @@ test('queues and items: statuses, defaults, lock rule, unique reference, queue k
 
 test('items: a new item has no time; the sweeper update passes and uses the deferred index', { skip: dbSkip }, async () => {
   await fresh(async (q, pool, schema) => {
-    await q("INSERT INTO queues (name) VALUES ('q')");
+    await makeQueues({ query: q }, ['q']);
     await refuses(q, "INSERT INTO items (queue, status, defer_until) VALUES ('q', 'new', now() + interval '1 hour')", [], 'items_new_has_no_time');
     await refuses(q, "INSERT INTO items (queue, status, defer_until) VALUES ('q', 'new', now() - interval '1 hour')", [], 'items_new_has_no_time');
     await q("INSERT INTO items (queue, status, defer_until) VALUES ('q', 'deferred', now() + interval '1 hour')");
@@ -392,7 +394,7 @@ test('items: a new item has no time; the sweeper update passes and uses the defe
 
 test('items: failure_kind values and the statuses that may carry one', { skip: dbSkip }, async () => {
   await fresh(async (q) => {
-    await q("INSERT INTO queues (name) VALUES ('q')");
+    await makeQueues({ query: q }, ['q']);
     const ins = "INSERT INTO items (queue, status, failure_kind) VALUES ('q', $1, $2)";
     for (const s of ['failed', 'review']) for (const k of ['business', 'system', null]) await q(ins, [s, k]);
     await refuses(q, ins, ['failed', 'other'], 'items_failure_kind_valid');
@@ -403,7 +405,7 @@ test('items: failure_kind values and the statuses that may carry one', { skip: d
 
 test('items: payload and result within the compact limit are stored however long their text form; the backstop past it; the length of error', { skip: dbSkip }, async () => {
   await fresh(async (q) => {
-    await q("INSERT INTO queues (name) VALUES ('q')");
+    await makeQueues({ query: q }, ['q']);
     const ins = (column, value) => q(`INSERT INTO items (queue, ${column}) VALUES ('q', $1) RETURNING octet_length(${column}::text) AS n`, [value]).then((r) => r.rows[0].n);
     // The worst case a compact payload of at most 262,144 bytes can be (migration 0013): 37,448 times 5e-324, which
     // PostgreSQL writes as "0." and 324 digits, each after ", ".
@@ -457,7 +459,7 @@ test('the claim query takes the highest priority, oldest first, and skips locked
   await withSchema(async (pool, schema) => {
     await migrate(pool, { schema });
     await inSchema(pool, schema, async (c) => {
-      await c.query("INSERT INTO queues (name) VALUES ('q')");
+      await makeQueues(c, ['q']);
       await c.query("INSERT INTO items (queue, reference, priority) VALUES ('q', 'low-old', 0), ('q', 'high-old', 5), ('q', 'high-new', 5), ('q', 'low-new', 0)");
       await c.query("INSERT INTO items (queue, reference, priority, status, defer_until) VALUES ('q', 'future', 99, 'deferred', now() + interval '1 hour')");
     });
@@ -484,7 +486,7 @@ test('the claim reads a few blocks however many deferred items wait in the queue
   await withSchema(async (pool, schema) => {
     await migrate(pool, { schema });
     await inSchema(pool, schema, async (c) => {
-      await c.query("INSERT INTO queues (name) VALUES ('q')");
+      await makeQueues(c, ['q']);
       await c.query("INSERT INTO items (queue, priority, status, defer_until) SELECT 'q', g % 10, 'deferred', now() + interval '1 day' + g * interval '1 second' FROM generate_series(1, 10000) g");
       await c.query("INSERT INTO items (queue, priority, reference) VALUES ('q', 0, 'the-one')");
       await c.query('ANALYZE items');
@@ -506,7 +508,7 @@ test('the sweeper index serves deferred items by time', { skip: dbSkip }, async 
   await withSchema(async (pool, schema) => {
     await migrate(pool, { schema });
     await inSchema(pool, schema, async (c) => {
-      await c.query("INSERT INTO queues (name) VALUES ('q')");
+      await makeQueues(c, ['q']);
       await c.query("INSERT INTO items (queue, status, defer_until) SELECT 'q', 'deferred', now() + g * interval '1 second' FROM generate_series(1, 5000) g");
       await c.query("INSERT INTO items (queue) SELECT 'q' FROM generate_series(1, 5000)");
       await c.query('ANALYZE items');
@@ -523,7 +525,8 @@ test('the runtime role can work with rows but cannot change the schema or delete
     const app = newAppPool();
     const as = (sql, params) => inSchema(app, schema, (c) => c.query(sql, params));
     try {
-      await as("INSERT INTO queues (name) VALUES ('q')");
+      // What a queue feeds, and the queue: both written at run time by the service.
+      await makeQueues({ query: as }, ['q']);
       const id = (await as("INSERT INTO items (queue, reference) VALUES ('q', 'r') RETURNING id")).rows[0].id;
       await as("UPDATE items SET status = 'done' WHERE id = $1", [id]);
       assert.equal((await as('DELETE FROM items WHERE id = $1', [id])).rowCount, 1);
@@ -562,22 +565,18 @@ test('the runtime role can work with rows but cannot change the schema or delete
   });
 });
 
-// The size of a work queue item's payload and result through the service: the protocol's rule (262,144 bytes as compact
-// JSON, as JSON.stringify writes it) is the rule, whatever the database's text form of the value is (migration 0013).
-const DB_URL = `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`;
-const config = () => loadConfig(
-  { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url' },
-  { readFile: (path) => ({ '/run/secrets/db-url': DB_URL })[path] },
-);
+// The size of a work queue item's payload and result through RPA Queue's service: the protocol's rule (262,144 bytes as
+// compact JSON, as JSON.stringify writes it) is the rule, whatever the database's text form of the value is (migration
+// 0013). The work queues run only in RPA Queue (role.mjs), so these run with its role and its RPA_QUEUE_ settings.
 const compact = (value) => Buffer.byteLength(JSON.stringify(value), 'utf8');
 
-/** RPA Control's service on a fresh database with the queue `invoices` and a client key for it: post(path, body). */
+/** RPA Queue's service on a fresh database with the queue `invoices` (feeding the browser) and a client key for it: post(path, body). */
 async function withQueue(fn) {
   await withDatabase(async (pool) => {
-    await migrate(pool, { log: () => {} });
-    await pool.query("INSERT INTO queues (name) VALUES ('invoices')");
+    await migrate(pool, { log: () => {}, role: ROLES.queue });
+    await makeQueues(pool, ['invoices']);
     const key = (await createClientKey(pool, { name: 'n8n', queues: ['invoices'], by: ADMIN_KEY_ACTOR })).secret;
-    const control = createControl({ config: config(), pool, log: memoryLog().log });
+    const control = createControl({ config: queueConfig(), pool, log: memoryLog().log });
     await control.listen(LOOPBACK);
     const post = async (path, body) => {
       const res = await fetch(`${control.address('service')}${path}`, {

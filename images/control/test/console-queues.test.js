@@ -1,4 +1,4 @@
-// The console's Queues page (src/console/pages/queues.mjs). Without a database: hostile queue names and references
+// The console's Queues page (src/console/pages/queues.mjs), RPA Queue's (RPA Control has none). Without a database: hostile queue names and references
 // escaped, the reasons and the choices in words (with the warning where running an item again may repeat a write),
 // what each role sees, the counts' cap. With a database (skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL
 // is not set; CI's control-db job sets it), through the service as it runs (createControl, items added and claimed on
@@ -14,6 +14,7 @@ import { ADMIN_KEY_ACTOR } from '../src/admin.mjs';
 import { createClientKey } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
+import { ROLES } from '../src/role.mjs';
 import { NotLeaderError, soleReplica } from '../src/leader.mjs';
 import { createControl } from '../src/server.mjs';
 import { CONSOLE_HEADERS } from '../src/console/console.mjs';
@@ -25,7 +26,7 @@ import {
 import { PAGE_SIZE } from '../src/console/pages/ui.mjs';
 import { STATE_TEXTS } from '../src/pool-read.mjs';
 import { CONSOLE_RIGHTS, createSession, SESSION_COOKIE } from '../src/console/session.mjs';
-import { dbSkip, withDatabase } from './helpers.js';
+import { dbSkip, makeQueues, withDatabase } from './helpers.js';
 import { get, LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
 
 const CONSOLE_URL = 'https://rpa-admin.example.com';
@@ -43,14 +44,14 @@ function config() {
   };
   return loadConfig(
     {
-      RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com',
-      RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url',
-      RPA_CONTROL_OIDC_ISSUER: 'https://idp.example.com/realm',
-      RPA_CONTROL_OIDC_CLIENT_ID: 'rpa-console',
-      RPA_CONTROL_OIDC_CLIENT_SECRET_FILE: '/run/secrets/oidc-client-secret',
-      RPA_CONTROL_CONSOLE_URL: CONSOLE_URL,
+      RPA_QUEUE_PUBLIC_HOSTS: 'rpa.example.com',
+      RPA_QUEUE_DATABASE_URL_FILE: '/run/secrets/db-url',
+      RPA_QUEUE_OIDC_ISSUER: 'https://idp.example.com/realm',
+      RPA_QUEUE_OIDC_CLIENT_ID: 'rpa-console',
+      RPA_QUEUE_OIDC_CLIENT_SECRET_FILE: '/run/secrets/oidc-client-secret',
+      RPA_QUEUE_CONSOLE_URL: CONSOLE_URL,
     },
-    { readFile: (path) => files[path] },
+    { readFile: (path) => files[path], role: ROLES.queue },
   );
 }
 
@@ -71,8 +72,8 @@ function assertEscaped(text, where) {
 // ---- Without a database
 
 test('the queue pages write hostile queue names and references escaped, with no script and no inline style', () => {
-  const queue = { name: HOSTILE, counts: { new: 2, review: 1 }, oldestReady: '2026-12-03T09:00:00.000Z' };
-  const list = htmlText(queuesBody({ queues: [queue], total: 1, query: firstPage, nowMs: NOW }));
+  const queue = { name: HOSTILE, feeds: 'browser', counts: { new: 2, review: 1 }, oldestReady: '2026-12-03T09:00:00.000Z' };
+  const list = htmlText(queuesBody({ queues: [queue], total: 1, query: firstPage, nowMs: NOW, feeds: [], session: viewer }));
   assertEscaped(list, 'queues');
   assert.ok(list.includes(`href="/console/queues/review?queue=${new URLSearchParams({ queue: HOSTILE }).toString().slice('queue='.length).replace(/'/g, '&#39;')}"`), 'the name goes into the link encoded');
   const item = { id: '42', reference: HOSTILE, attempt: 1, deferrals: 0, reason: 'submitted', since: '2026-12-03T10:00:00.000Z' };
@@ -88,24 +89,25 @@ test('the list: each status counted up to 10,000, the oldest ready item\'s age i
   assert.deepEqual([ago(30_000), ago(5 * 60_000), ago(3 * 3_600_000), ago(3 * 3_600_000 + 12 * 60_000), ago(86_400_000), ago(2 * 86_400_000 + 4 * 3_600_000)],
     ['under a minute', '5 min', '3 h', '3 h 12 min', '1 day', '2 days 4 h']);
   const queues = [
-    { name: 'invoices', counts: { new: 3, deferred: 1, in_progress: 2, review: 2, done: 10_001, failed: 0 }, oldestReady: new Date(NOW - 3_600_000).toISOString() },
-    { name: 'orders', counts: { new: 0, deferred: 0, in_progress: 0, review: 0, done: 0, failed: 0 }, oldestReady: null },
+    { name: 'invoices', feeds: 'browser', counts: { new: 3, deferred: 1, in_progress: 2, review: 2, done: 10_001, failed: 0 }, oldestReady: new Date(NOW - 3_600_000).toISOString() },
+    { name: 'orders', feeds: 'browser', counts: { new: 0, deferred: 0, in_progress: 0, review: 0, done: 0, failed: 0 }, oldestReady: null },
   ];
-  const text = htmlText(queuesBody({ queues, total: 2, query: firstPage, nowMs: NOW }));
+  const listed = (data) => htmlText(queuesBody({ feeds: [], session: viewer, ...data }));
+  const text = listed({ queues, total: 2, query: firstPage, nowMs: NOW });
   assert.match(text, /<th scope="col">Queue<\/th><th scope="col">Ready<\/th><th scope="col">Oldest ready<\/th><th scope="col">Deferred<\/th><th scope="col">In progress<\/th><th scope="col">In review<\/th><th scope="col">Done<\/th><th scope="col">Failed<\/th>/);
   assert.match(text, /<th scope="row">invoices<\/th><td>3<\/td><td>1 h ago<br>.*<\/td><td>1<\/td><td>2<\/td><td><a href="\/console\/queues\/review\?queue=invoices">2<span class="visually-hidden"> in review in invoices<\/span><\/a><\/td><td>10,000\+<\/td><td>0<\/td>/);
   assert.match(text, /<th scope="row">orders<\/th><td>0<\/td><td><span class="muted">none ready<\/span><\/td>(<td>0<\/td>){5}/, 'none in review: no link');
   assert.match(text, /An item's payload is never shown here/);
-  assert.match(htmlText(queuesBody({ queues: [], total: 0, query: firstPage })), /There are no work queues yet/);
-  assert.match(htmlText(queuesBody({ queues: [], total: 0, query: { ...firstPage, prefix: 'x' } })), /No queue matches this search/);
+  assert.match(listed({ queues: [], total: 0, query: firstPage }), /There are no work queues yet/);
+  assert.match(listed({ queues: [], total: 0, query: { ...firstPage, prefix: 'x' } }), /No queue matches this search/);
 });
 
-test('what the queues feed (RPA Queue): a Feeds column, and per thing fed the runs at once, in progress and ready; only an admin gets the forms', () => {
+test('what the queues feed: a Feeds column, and per thing fed the runs at once, in progress and ready; only an admin gets the forms', () => {
   assert.equal(CONSOLE_RIGHTS['feeds.set'], 'admin');
   assert.equal(CONSOLE_RIGHTS['queues.create'], 'admin');
   const queues = [
     { name: 'invoices', feeds: 'browser', counts: { new: 3 }, oldestReady: null },
-    { name: 'old', feeds: null, counts: {}, oldestReady: null },
+    { name: 'payroll', feeds: 'pool:finance', counts: {}, oldestReady: null },
   ];
   const feeds = [
     { feeds: 'browser', limit: 4, inProgress: 3, ready: 12, queues: ['invoices', 'orders'], followed: false, machinesOnline: null, mayRunNow: 4 },
@@ -115,7 +117,7 @@ test('what the queues feed (RPA Queue): a Feeds column, and per thing fed the ru
   const a = body(admin);
   assert.match(a, /<th scope="col">Failed<\/th><th scope="col">Feeds<\/th><\/tr>/, 'the Feeds column comes last');
   assert.match(a, /<th scope="row">invoices<\/th>.*<td><code>browser<\/code><br><span class="muted">the browser service<\/span><\/td>/s);
-  assert.match(a, /<th scope="row">old<\/th>.*<td><span class="muted">nothing<\/span><\/td>/s, 'a queue made before feeds nothing');
+  assert.match(a, /<th scope="row">payroll<\/th>.*<td><code>pool:finance<\/code><br><span class="muted">Windows pool finance<\/span><\/td>/s);
   assert.match(a, /<th scope="col">Feeds<\/th><th scope="col">Runs at once<\/th><th scope="col">May run now<\/th><th scope="col">Machines online<\/th><th scope="col">In progress<\/th><th scope="col">Ready<\/th><th scope="col">Queues<\/th><th scope="col">Change<\/th>/);
   assert.match(a, /<th scope="row"><code>browser<\/code><br><span class="muted">the browser service<\/span><\/th><td>4<\/td><td>4<\/td><td><span class="muted">not a pool<\/span><\/td><td>3<\/td><td>12<\/td><td>invoices, orders<\/td>/);
   assert.match(a, /<\/th><td>2<\/td><td>2<\/td><td><span class="muted">not followed<\/span><\/td><td>0<\/td><td>0<\/td>/, 'a pool not followed: its limit alone');
@@ -144,9 +146,6 @@ test('what the queues feed (RPA Queue): a Feeds column, and per thing fed the ru
   assert.match(followed, /<\/th><td>3<\/td><td>0<br><span class="muted">RPA Control cannot be reached or did not answer in time: nothing is handed out to this pool until it answers\.<\/span><\/td><td><span class="muted">unknown<\/span><\/td>/);
   assert.match(followed, /For a Windows pool whose machines are followed, what may run now is the smaller of the runs at once and what its machines online can take now/);
   assertEscaped(followed, 'what the queues feed, followed');
-  // RPA Control: no Feeds column and no form.
-  const control = htmlText(queuesBody({ queues, total: 2, query: firstPage, nowMs: NOW }));
-  assert.doesNotMatch(control, /Feeds|method="post"/);
   const form = htmlText(queueForm({ csrf: admin.csrf, values: { name: HOSTILE, feeds: 'browser', limit: '4' }, product: 'RPA Queue' }));
   assert.match(form, /<input id="limit" name="limit" type="number" min="1" max="10000" step="1" value="4"/);
   assertEscaped(form, 'the queue form after a refusal');
@@ -248,7 +247,7 @@ function switchableLeader(pool, state) {
 async function withQueuePages(fn) {
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });
-    await pool.query('INSERT INTO queues (name) VALUES ($1), ($2)', ['invoices', HOSTILE]);
+    await makeQueues(pool, ['invoices', HOSTILE]);
     const key = (await createClientKey(pool, { name: 'n8n', queues: ['invoices'], by: ADMIN_KEY_ACTOR })).secret;
     const mem = memoryLog();
     const state = { fenced: false };
@@ -332,12 +331,13 @@ test('queues: the counts per status and the oldest ready item, 100 to a page by 
     assert.match(list.body, /<a href="\/console\/queues" aria-current="page">Queues<\/a>/, 'in the navigation');
     assert.match((await page(base, '/console', v)).body, /<a href="\/console\/queues">Queues<\/a>: the work queues/, 'on the first page');
     // 150 more queues: two pages; a search by the start of the name, without regard to case.
-    await pool.query("INSERT INTO queues (name) SELECT 'q-' || lpad(g::text, 3, '0') FROM generate_series(1, 150) g");
+    await pool.query("INSERT INTO queues (name, target) SELECT 'q-' || lpad(g::text, 3, '0'), 'browser' FROM generate_series(1, 150) g");
     const first = await page(base, '/console/queues', v);
     assert.match(first.body, /<h1>Queues \(152\)<\/h1>/);
-    assert.equal((first.body.match(/<tr>\n<th scope="row">/g) ?? []).length, PAGE_SIZE);
+    // Each page has the one row of what the queues feed (browser) above its queues.
+    assert.equal((first.body.match(/<tr>\n<th scope="row">/g) ?? []).length, PAGE_SIZE + 1);
     assert.match(first.body, /Showing 1 to 100 of 152\. Page 1 of 2\./);
-    assert.equal(((await page(base, '/console/queues?page=2', v)).body.match(/<tr>\n<th scope="row">/g) ?? []).length, 52);
+    assert.equal(((await page(base, '/console/queues?page=2', v)).body.match(/<tr>\n<th scope="row">/g) ?? []).length, 52 + 1);
     assert.match((await page(base, '/console/queues?q=Q-1', v)).body, /<h1>Queues \(51\)<\/h1>/);
     assert.match((await page(base, '/console/queues?q=q_', v)).body, /<h1>Queues \(0\)<\/h1>/, '_ is no wildcard');
     const past = await page(base, '/console/queues?page=9', v);

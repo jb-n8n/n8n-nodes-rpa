@@ -3,6 +3,7 @@
 // missing URL is a failure, so CI cannot pass by skipping.
 import { randomBytes } from 'node:crypto';
 import pg from 'pg';
+import { QUEUE_TARGETS } from '../protocol/limits.mjs';
 
 const url = process.env.RPA_CONTROL_TEST_DATABASE_URL;
 const required = process.env.RPA_CONTROL_REQUIRE_DB === '1';
@@ -139,6 +140,24 @@ export async function withSchema(fn) {
     } finally {
       await pool.end();
     }
+  }
+}
+
+/**
+ * Makes work queues as RPA Queue has them: each feeds a target (migration 0018), which is made first when it is not
+ * there, with `limit` runs at once (the most there is, unless given, so that the limit never holds a claim back).
+ * queues: names, or [name, feeds] pairs (feeds: browser or pool:<name>; browser unless given). db: anything with
+ * query(text, values): a pool, a client in a transaction, or { query: q } around a test's own function.
+ */
+export async function makeQueues(db, queues, { limit = QUEUE_TARGETS.maxRunsAtOnce } = {}) {
+  for (const entry of queues) {
+    const [name, feeds = 'browser'] = Array.isArray(entry) ? entry : [entry];
+    const pool = feeds === 'browser' ? null : feeds.slice('pool:'.length);
+    await db.query(
+      "INSERT INTO queue_targets (name, kind, pool, run_limit, set_by) VALUES ($1, $2, $3, $4, 'test') ON CONFLICT DO NOTHING",
+      [feeds, pool === null ? 'browser' : 'pool', pool, limit],
+    );
+    await db.query('INSERT INTO queues (name, target) VALUES ($1, $2)', [name, feeds]);
   }
 }
 

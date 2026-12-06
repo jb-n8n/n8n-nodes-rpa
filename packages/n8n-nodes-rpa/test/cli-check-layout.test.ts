@@ -1,20 +1,15 @@
 // `npx n8n-nodes-rpa check layout [--fix]` (setup/check-layout.mts): whether this n8n is laid out so that the people
 // who edit bots cannot approve them, and whether each bot can get its approved steps from RPA: Approved steps. A stand-in for n8n's public API (in memory, on 127.0.0.1) answers as n8n
-// 2.45 does; each finding has its own fixture. The fix's write is compared with the workflow before it, and the workflow
-// it leaves behind runs a 0.2 HMAC approval on a version 2 node through the Legacy HMAC Key alone.
+// 2.45 does; each finding has its own fixture. The fix's write is compared with the workflow before it.
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { checkTrust, signScript, type Script, type TaskInput } from 'n8n-rpa-engine';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APPROVED_STEPS_WORKFLOW as NODE_APPROVED_STEPS_WORKFLOW, FROM_APPROVED_BOT as NODE_FROM_APPROVED_BOT, STEPS_FROM } from '../nodes/Playwright/operations/approvedBot.js';
-import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { SHIPPED_WORKFLOWS, withStamp } from '../nodes/Playwright/shipped-workflows.js';
+import { SIGNING_SHARED_KEY } from '../nodes/Playwright/step-credentials.js';
 import { APPROVED_STEPS_WORKFLOW, calledIds, FROM_APPROVED_BOT } from '../setup/callers.mjs';
 import { runCli } from '../setup/cli.mjs';
-import { fakeEngine, scriptOk, taskFail } from './fake-engine.js';
-import { APPROVER } from './fixtures.js';
-import { harness } from './harness.js';
 
 type Json = Record<string, any>;
 const N8N_KEY = `n8n_api_${randomBytes(24).toString('hex')}`;
@@ -165,11 +160,17 @@ function handle(req: IncomingMessage, res: ServerResponse, text: string) {
   return json(res, 405, { message: 'no' });
 }
 
+// RPA Step Signing holds a key pair: n8n's two tests name the fingerprints, the signing one its own, the verify one each
+// This Instance key's (as credential-tests.ts words them).
+const FP = 'ab'.repeat(32);
+const PAIR = { status: 'OK', message: `Ed25519 private key accepted. In RPA Step Verification, add Key ID approvals-2026-12-03 with this public key: -----BEGIN PUBLIC KEY-----MCowBQYDK2VwAyEAmadeupmadeupmadeupmadeupmadeupmadeupmadeu=-----END PUBLIC KEY----- Its fingerprint, for the instance policy: ${FP}` };
+const HOLDS_PAIR = { status: 'OK', message: `Valid. Public keys: approvals-2026-12-03 (this instance) ${FP}. Revoked versions: none.` };
+
 const ON = (what: string) => ({ status: 'OK', message: `Valid: ${what}. Require Instance Policy: on.` });
 const OFF = (what: string) => ({ status: 'OK', message: `Valid: ${what}. Require Instance Policy: off.` });
 
 beforeEach(async () => {
-  state = { ...goodLayout(), requests: [], tests: { site1: ON('1 site(s) the browser may open, 1 password page(s), 0 form(s) it may submit'), sv1: ON('1 secret variable(s): pw'), s1: { status: 'OK', message: 'Signing key accepted' }, v1: { status: 'OK', message: 'Valid. Public keys: none. Revoked versions: none. A Legacy HMAC Key is set: it can also approve steps in the 0.2 format, so empty it once no 0.2 approval remains.' } } };
+  state = { ...goodLayout(), requests: [], tests: { site1: ON('1 site(s) the browser may open, 1 password page(s), 0 form(s) it may submit'), sv1: ON('1 secret variable(s): pw'), s1: PAIR, v1: HOLDS_PAIR } };
   server = createServer((req, res) => {
     let text = '';
     req.on('data', (c) => (text += c));
@@ -543,7 +544,6 @@ describe('check layout --fix: Run Steps', () => {
     expect(r.asked).toHaveLength(1);
     expect(r.all).toContain('"Orders bot" (id w-bot), node "Run steps": RPA Step Signing "RPA Step Signing" -> RPA Step Verification "RPA Step Verification"');
     expect(r.all).toContain('Each published workflow gets a new version and is published again, as Publish in n8n does (its triggers are registered again; running executions are not stopped).');
-    expect(r.all).toContain('n8n never gives a key back, so this cannot compare the two keys');
     expect(puts().map((q) => `${q.path}${q.query}`)).toEqual(['/workflows/w-bot?publishIfActive=true']);
     const after = wf('w-bot');
     // The workflow: name, connections, settings, active state as they were; every other node byte for byte.
@@ -562,33 +562,6 @@ describe('check layout --fix: Run Steps', () => {
     expect(r.code).toBe(0);
   });
 
-  it('the node it leaves runs a 0.2 HMAC approval on a version 2 node with only RPA Step Verification (its Legacy HMAC Key)', async () => {
-    await check(['--fix'], 'CHANGE');
-    const fixed = wf('w-bot').nodes[1];
-    expect(fixed.typeVersion).toBe(2);
-    expect(Object.keys(fixed.credentials).sort()).toEqual([SITE, VERIFY]);
-    const KEY = 'zero-two-hmac-signing-key-0123456789ab';
-    const STEPS: Script = { name: 'orders', version: 3, startUrl: 'https://example.com/list', steps: [{ intent: 'Open the list', goto: 'https://example.com/list' }] };
-    const signature = signScript(STEPS, KEY, { approvedBy: APPROVER, siteLoginId: SITE1.id }).signature;
-    const engine = fakeEngine((input: TaskInput) => {
-      const gate = checkTrust(input.script, input.trust, { policy: input.policy, firstRun: false });
-      return gate.ok ? scriptOk({ name: 'orders', version: 3 }) : taskFail('script_untrusted', gate.message);
-    });
-    const run = (legacySecretKey: string) => harness({
-      params: { operation: 'runSteps', steps: STEPS, startUrl: '', requireSignedSteps: true, signature, approvedBy: APPROVER, aiRepair: false, goal: '', options: { saveTrace: 'never' } },
-      typeVersion: 2, continueOnFail: true,
-      // Exactly the slots the fix left: the Site Login and RPA Step Verification, by the ids on the node; no RPA Step Signing.
-      credentials: { playwrightBrowserApi: { mode: 'playwright', wsUrl: 'wss://browser.example.net/pw', token: 'tok-5d8e3a71' }, [SITE]: { loginUrl: 'https://example.com/login', username: 'u', password: 'p' }, [VERIFY]: { legacySecretKey } },
-      credentialIds: { playwrightBrowserApi: 'browser-1', [SITE]: fixed.credentials[SITE].id, [VERIFY]: fixed.credentials[VERIFY].id },
-    });
-    const [ran] = await executeRunSteps(run(KEY), engine);
-    expect(ran[0].json.error).toBeUndefined();
-    expect(engine.calls[0].trust).toMatchObject({ key: KEY });
-    // Another key in Legacy HMAC Key stops the bot: why the confirmation says the two keys must be the same.
-    const [stopped] = await executeRunSteps(run('another-hmac-signing-key-0123456789ab'), engine);
-    expect(String(stopped[0].json.error)).toMatch(/^script_untrusted/);
-  });
-
   it('without a terminal it lists and changes nothing (exit 2); another answer changes nothing', async () => {
     const r = await check(['--fix']);
     expect(r.code).toBe(2);
@@ -600,29 +573,29 @@ describe('check layout --fix: Run Steps', () => {
     expect(no.all).toContain('Nothing was changed.');
   });
 
-  it('refuses a workflow whose signing key its test does not name, whose verify credential has no Legacy HMAC Key, or whose project has none or two', async () => {
+  it('refuses a workflow whose signing key its test does not name by a fingerprint (also a shared key of release 0.2, which n8n\'s test refuses), or whose project has none or two', async () => {
+    const NO_FINGERPRINT = 'NOT CHANGED: n8n\'s test of RPA Step Signing "RPA Step Signing" names no key pair\'s fingerprint, so this cannot tell which RPA Step Verification checks its bots: pick RPA Step Verification and clear RPA Step Signing on it by hand.';
     state.tests.s1 = { status: 'OK', message: 'Ed25519 private key accepted. In RPA Step Verification, add Key ID k with this public key: x' };
-    expect((await check(['--fix'], 'CHANGE')).all).toContain('NOT CHANGED: n8n\'s test of RPA Step Signing "RPA Step Signing" names neither an HMAC (0.2) key nor a key pair\'s fingerprint, so this cannot tell which RPA Step Verification checks its bots: pick RPA Step Verification and clear RPA Step Signing on it by hand.');
-    state.tests.s1 = { status: 'OK', message: 'Signing key accepted' };
-    state.tests.v1 = { status: 'OK', message: 'Valid. Public keys: none. Revoked versions: none. No Legacy HMAC Key.' };
-    expect((await check(['--fix'], 'CHANGE')).all).toContain('NOT CHANGED: RPA Step Verification "RPA Step Verification" has no Legacy HMAC Key: paste the 0.2 Signing Key there first');
+    expect((await check(['--fix'], 'CHANGE')).all).toContain(NO_FINGERPRINT);
+    // A credential that still holds the shared key of release 0.2: n8n's test of it fails with the node's own message.
+    state.tests.s1 = { status: 'Error', message: SIGNING_SHARED_KEY };
+    const shared = await check(['--fix'], 'CHANGE');
+    expect(shared.all).toContain(NO_FINGERPRINT);
+    expect(shared.asked).toEqual([]);
+    state.tests.s1 = PAIR;
     state.credentials = state.credentials.filter((c) => c.id !== 'v1');
-    expect((await check(['--fix'], 'CHANGE')).all).toContain('NOT CHANGED: the project "RPA bots" has no RPA Step Verification');
+    expect((await check(['--fix'], 'CHANGE')).all).toContain('NOT CHANGED: the project "RPA bots" has no RPA Step Verification: make one there (with the public key of your RPA Step Signing) or share one with it, then run this again.');
     state.credentials.push(cred('v1', 'RPA Step Verification', VERIFY, 'p-bots'), cred('v2', 'Second verify', VERIFY, 'p-bots'));
     expect((await check(['--fix'], 'CHANGE')).all).toContain('NOT CHANGED: the project "RPA bots" has 2 RPA Step Verification credentials');
     expect(puts()).toEqual([]);
   });
 
-  // A key pair in RPA Step Signing (step 1 of the upgrade run before it moved nodes, or a key changed by hand): n8n's two
-  // tests name the fingerprints, the signing one its own, the verify one each This Instance key's.
-  const FP = 'ab'.repeat(32);
-  const PAIR = { status: 'OK', message: `Ed25519 private key accepted. In RPA Step Verification, add Key ID approvals-2026-12-03 with this public key: -----BEGIN PUBLIC KEY-----MCowBQYDK2VwAyEAmadeupmadeupmadeupmadeupmadeupmadeupmadeu=-----END PUBLIC KEY----- Its fingerprint, for the instance policy: ${FP}` };
-  it('a key-pair signing key: moved when RPA Step Verification holds its public key as a This Instance key, with no Legacy HMAC Key asked for', async () => {
+  it('a key-pair signing key: moved when RPA Step Verification holds its public key as a This Instance key', async () => {
     state.tests.s1 = PAIR;
-    state.tests.v1 = { status: 'OK', message: `Valid. Public keys: approvals-2026-12-03 (this instance) ${FP}. Revoked versions: none. No Legacy HMAC Key.` };
+    state.tests.v1 = HOLDS_PAIR;
     const r = await check(['--fix'], 'CHANGE');
     expect(r.all).toContain('"Orders bot" (id w-bot), node "Run steps": RPA Step Signing "RPA Step Signing" -> RPA Step Verification "RPA Step Verification"');
-    // The two HMAC keys need not be the same here: no word about them.
+    // Both fingerprints come from n8n's tests: no word about keys that cannot be compared.
     expect(r.all).not.toContain('n8n never gives a key back');
     expect(wf('w-bot').nodes[1].credentials).toEqual({ [SITE]: SITE1, [VERIFY]: V1 });
     expect(r.all).toContain('Changed 1, saved as a draft 0, refused 0, failed 0.');
@@ -632,7 +605,7 @@ describe('check layout --fix: Run Steps', () => {
   it('refuses a key-pair signing key whose public key RPA Step Verification does not hold as a This Instance key', async () => {
     state.tests.s1 = PAIR;
     // Held as a Re-Bind Source only, beside another This Instance key: not held for runs.
-    state.tests.v1 = { status: 'OK', message: `Valid. Public keys: other (this instance) ${'cd'.repeat(32)}; approvals-2026-12-03 (re-bind source) ${FP}. Revoked versions: none. A Legacy HMAC Key is set: it can also approve steps in the 0.2 format, so empty it once no 0.2 approval remains.` };
+    state.tests.v1 = { status: 'OK', message: `Valid. Public keys: other (this instance) ${'cd'.repeat(32)}; approvals-2026-12-03 (re-bind source) ${FP}. Revoked versions: none.` };
     const r = await check(['--fix'], 'CHANGE');
     expect(r.all).toContain(`NOT CHANGED: RPA Step Signing "RPA Step Signing" is a key pair (fingerprint ${FP.slice(0, 16)}...) whose public key RPA Step Verification "RPA Step Verification" does not hold as a This Instance key: add it there (Use This Instance), then run this again, or the bots approved with it stop.`);
     expect(r.asked).toEqual([]);

@@ -18,7 +18,8 @@ import { openWebSocket, UpgradeRefusedError } from '../protocol/ws.mjs';
 import { createHealth, healthRoute } from '../src/health.mjs';
 import { connectionShares, createListener, MESSAGES, proxyList } from '../src/http.mjs';
 import { createMachineLeg } from '../src/machine-leg.mjs';
-import { createQueues, QUEUE_MESSAGES } from '../src/queues.mjs';
+import { createQueues, queueMessages } from '../src/queues.mjs';
+import { ROLES } from '../src/role.mjs';
 import { createRegistry } from '../src/registry.mjs';
 import { createControl } from '../src/server.mjs';
 import { createWorkerLeg } from '../src/worker-leg.mjs';
@@ -31,7 +32,7 @@ const MACHINES_FULL =
 /** The refusal of an upgrade while the listener keeps its last connections for short requests. */
 const KEPT = 'RPA Control keeps its last connections (RPA_CONTROL_SERVICE_MAX_CONNECTIONS) for short requests, and the others are in use; try again.';
 /** The answer to a claim that would wait meanwhile. */
-const CLAIM_KEPT = 'No item is ready, and RPA Control keeps its last connections for short requests, so this claim does not wait; try again.';
+const CLAIM_KEPT = 'No item is ready, and RPA Queue keeps its last connections for short requests, so this claim does not wait; try again.';
 
 const KEY = newSecret('clientKey');
 const RUN = encodeRunMetadata({ workflowId: 'wf1', executionId: 'ex1', mode: 'run', hash: 'a'.repeat(64) });
@@ -79,9 +80,10 @@ function memoryStore(rows) {
 }
 
 /**
- * A stand-in database for the queue routes: one queue, invoices; an add inserts items that a claim then takes in
- * order, and a complete finishes the item it names. Every statement the routes send that is not one of these (BEGIN,
- * COMMIT, the advisory lock) answers no rows.
+ * A stand-in database for the queue routes: one queue, invoices, feeding the browser service with room to spare; an add
+ * inserts items that a claim then takes in order (the target's share-out reads them as the next items), and a complete
+ * finishes the item it names. Every statement the routes send that is not one of these (BEGIN, COMMIT, the advisory
+ * locks) answers no rows.
  */
 function standInDatabase() {
   const ready = [];
@@ -91,10 +93,14 @@ function standInDatabase() {
     async query(text, params = []) {
       if (/^INSERT INTO items/.test(text)) {
         const id = nextId++;
-        ready.push({ id, payload: JSON.parse(params[2]) });
+        ready.push({ id, payload: JSON.parse(params[2]), readyAt: new Date() });
         return { rows: [{ id }] };
       }
       if (/^SELECT count\(\*\)::int AS n FROM items/.test(text)) return { rows: [{ n: 0 }] };
+      if (/FROM queue_targets t WHERE t\.name = \$1/.test(text)) return { rows: [{ name: 'browser', run_limit: 10_000, queues: ['invoices'] }] };
+      if (/^SELECT p\.queue, h\.id, h\.priority, h\.ready_at/.test(text)) {
+        return { rows: ready.slice(0, params[1]).map((r) => ({ queue: 'invoices', id: String(r.id), priority: 0, ready_at: r.readyAt })) };
+      }
       if (/^UPDATE items i SET status = 'in_progress'/.test(text)) {
         const rows = ready.splice(0, params[1]).map((r) => ({
           id: r.id, reference: null, payload: r.payload, priority: 0, attempts: 1, lock_token: randomUUID(), locked_until: new Date(Date.now() + 60_000),
@@ -119,7 +125,7 @@ function standInDatabase() {
     release() {},
   };
   return {
-    pool: { query: async () => ({ rows: [{ name: 'invoices', max_attempts: 3, visibility_s: 3600 }] }) },
+    pool: { query: async () => ({ rows: [{ name: 'invoices', max_attempts: 3, visibility_s: 3600, target: 'browser' }] }) },
     writes: { query: async () => ({ rows: [] }), connect: async () => client },
   };
 }
@@ -185,8 +191,10 @@ async function withRoom(fn, { rows = [] } = {}) {
   const lookupClientKey = async (presented) => (presented === KEY ? { id: 'key-1', name: 'n8n', pools: ['finance', 'hr'], queues: ['invoices'] } : undefined);
   const workerLeg = createWorkerLeg({ registry, log: memory.log, publicHosts, requirePolicy: false, lookupClientKey });
   const db = standInDatabase();
+  // The work queues are RPA Queue's (role.mjs); one listener holds both sides here, so that the room each kind of
+  // connection keeps is tested against the other's.
   const queues = createQueues({
-    pool: db.pool, writes: db.writes, log: memory.log, audit: { emit: () => {} }, sweepMs: 0, lookupClientKey, crowded: service.crowded,
+    pool: db.pool, writes: db.writes, log: memory.log, audit: { emit: () => {} }, sweepMs: 0, lookupClientKey, crowded: service.crowded, role: ROLES.queue,
   });
   service.route('GET', '/healthz', healthRoute(createHealth({ pool: fakePool(), cacheMs: 0 })));
   service.upgrade('/v1/machine', machineLeg.upgrade);
@@ -236,7 +244,7 @@ test('the shares: machines hold three quarters (rounded down), the last 64 or an
   assert.deepEqual(connectionShares(100), { machines: 75, reserve: 12 });
   assert.deepEqual(connectionShares(65_536), { machines: 49_152, reserve: 64 });
   assert.equal(MESSAGES.too_many_connections, KEPT);
-  assert.equal(QUEUE_MESSAGES.crowded, CLAIM_KEPT);
+  assert.equal(queueMessages(ROLES.queue).crowded, CLAIM_KEPT);
 });
 
 test('a listener without maxConnections has no shares and is never crowded', async () => {

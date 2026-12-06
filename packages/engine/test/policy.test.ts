@@ -10,7 +10,7 @@ import { SIGNIN_NEEDS_SITE_LOGIN, varInWriteLocator, WINDOW_STEP_NOT_CLICK } fro
 import { loginBlockEnd, MAX_LITERAL_LOAD, MAX_LITERAL_PROPOSAL, MAX_SELECT_VALUES, MAX_SELECT_TOTAL, validateScript } from '../src/policy/validate.js';
 import { parseScript } from '../src/steps/parse.js';
 import type { Script, Step } from '../src/types.js';
-import { baselineScript, policyFor, reportScript, SECRETS } from './helpers.js';
+import { baselineScript, policyFor, reportScript, SECRETS, TEST_KEY } from './helpers.js';
 
 /** A window's title or static text: a Japanese word counts only used as an action. */
 const inWindow = (text: string): boolean => findWriteWord(text, true) !== undefined;
@@ -618,7 +618,7 @@ describe('language word lists', () => {
     const sign = (flags: (f: string[]) => string[]) => {
       const p = desktopProposal(script);
       p.safetyFlags = flags(p.safetyFlags);
-      return signDesktopSteps({ proposal: p, key: 'k'.repeat(32), approverId: 'o', reviewedDigest: proposalDigest(p), writeSteps: [] });
+      return signDesktopSteps({ proposal: p, key: TEST_KEY, approverId: 'o', reviewedDigest: proposalDigest(p), writeSteps: [] });
     };
     const reasons = (r: ReturnType<typeof sign>) => (r.ok ? [] : r.reasons);
     it('has its own message when only candidate-write lines are missing (import or repair it again)', () => {

@@ -43,9 +43,9 @@
 // workflow must match the template (node names and types, credentials of its project) before it is
 // published. Only a flag made for it changes one: --new-form-password (the form's login) and --replace-signing-key,
 // which also asks for the word REPLACE at a terminal, because every bot signed with the old key stops until it is
-// approved again, unless RPA Step Verification still holds the old key (a key pair's public key, or an HMAC key as its
-// Legacy HMAC Key); before the new key is written, the Run Steps nodes that hold the old one get RPA Step Verification
-// (replace-key.mts). That flag is for an HMAC (0.2) key or a lost one: a key pair is rotated with the keys commands.
+// approved again, unless RPA Step Verification still holds the old key pair's public key; before the new key is
+// written, the Run Steps nodes that hold the old one get RPA Step Verification (replace-key.mts). That flag is for a lost
+// key, or a shared key of release 0.2, which no longer signs: a key pair is rotated with the keys commands.
 // n8n's API never returns a secret, so a second run cannot show a password made earlier. One exception is a name: a form still named as up to 0.2.0 (template.mts renamedForm) is found as its own and gets this version's
 // name, and the run says so in one line.
 import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
@@ -289,11 +289,11 @@ async function checkCli(inputs: Inputs, types: { type: string; fields: string[] 
 }
 
 /**
- * Says what a new signing key means (for a key the project has: what replacing it loses, and the Run Steps nodes it
- * moves first, planReplace) and goes on only when the person types REPLACE at a terminal.
+ * Says what a new signing key means (for a key the project has: the Run Steps nodes it moves first, planReplace) and
+ * goes on only when the person types REPLACE at a terminal.
  */
 async function confirmReplace(plan: () => Promise<{ lines: string[]; plan?: ReplacePlan }>): Promise<ReplacePlan | undefined> {
-  const what = `A new signing key stops every bot signed with the old one (script_untrusted) until it is approved again, unless RPA Step Verification still holds the old key: a key pair's public key, or an HMAC (0.2) key as its Legacy HMAC Key. This option is for an HMAC (0.2) key or a lost one: ${LOST_KEY_DOC} To rotate a key pair you still have, use npx n8n-nodes-rpa keys rotate instead: ${ROTATE_DOC}`;
+  const what = `A new signing key stops every bot signed with the old one (script_untrusted) until it is approved again, unless RPA Step Verification still holds the old key pair's public key. This option is for a lost key, or a shared key of release 0.2, which no longer signs: ${LOST_KEY_DOC} To rotate a key pair you still have, use npx n8n-nodes-rpa keys rotate instead: ${ROTATE_DOC}`;
   if (!interactive()) throw new Stop(`--replace-signing-key needs you at a terminal, to type REPLACE. ${what} Run it by hand. Nothing was changed.`, 2);
   const planned = await plan();
   say(what);

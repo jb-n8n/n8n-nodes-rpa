@@ -10,14 +10,13 @@ import { needsRunner03, rowTargetWords } from '../src/desktop/rows.js';
 import { checkDesktopTrust, runDesktopTask, type DesktopTaskInput, type DesktopTaskResult } from '../src/desktop/task.js';
 import { describeDesktopStep, desktopStepChanges } from '../src/proposal/desktop.js';
 import { createMasker } from '../src/secrets/mask.js';
-import { signScript, verifyScript } from '../src/sign.js';
 import { parseDesktopScript, ScriptShapeError } from '../src/steps/parse.js';
 import { renderLocators } from '../src/steps/render-locators.js';
 import type { DesktopLocator, DesktopScript, DesktopStep, UiaCond } from '../src/types.js';
 import { DEMO_PASSWORD, DEMO_USER, FakeRunner, type FakeRunnerOptions } from './fake-runner.js';
 import { gridText } from './runner-text.js';
+import { signedTrust, testSignature, verifiesWithTestKey } from './helpers.js';
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const WHO = 'ops@example.com';
 const uia = (automationId: string, controlType = 'Edit'): DesktopLocator => ({ uia: { path: [{ controlType, automationId }] } });
 const doc = (steps: unknown[]) => ({ surface: 'desktop', name: 'erp-orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps });
@@ -52,7 +51,7 @@ afterEach(async () => {
   runner = undefined;
 });
 
-const signed = (d: unknown) => ({ required: true, signature: signScript(d, KEY, { approvedBy: WHO }).signature, approvedBy: WHO, key: KEY });
+const signed = (d: unknown) => signedTrust(d, {}, { approvedBy: WHO });
 async function run(d: unknown, vars: Record<string, string> = VARS, opts: FakeRunnerOptions = {}, more: Partial<DesktopTaskInput> = {}): Promise<DesktopTaskResult> {
   runner ??= await FakeRunner.start(opts);
   return runDesktopTask({ script: d, trust: signed(d), runner: runner.endpoint, vars, secretVars: ['password'], defaultStepTimeoutMs: 1000, ...more });
@@ -86,11 +85,11 @@ describe('row targets: the step format', () => {
     ];
     const d = doc([...SIGN_IN, ...steps]);
     expect(parseDesktopScript(d).steps.slice(3)).toEqual(steps);
-    const { signature } = signScript(d, KEY, { approvedBy: WHO });
+    const signature = testSignature(d, { approvedBy: WHO });
     expect(checkDesktopTrust(d, signed(d))).toEqual({ ok: true, signed: true });
     // The column, the value's template and the cell are each signed.
     for (const changed of [row('Customer', '{{var.order}}'), row('Order', '{{var.other}}'), row('Order', 'ORD-1003'), row('Order', '{{var.order}}', 'Status')]) {
-      expect(verifyScript(doc([...SIGN_IN, { ...steps[0], click: changed }, ...steps.slice(1)]), KEY, { approvedBy: WHO, signature })).toBe(false);
+      expect(verifiesWithTestKey(doc([...SIGN_IN, { ...steps[0], click: changed }, ...steps.slice(1)]), signature, { approvedBy: WHO })).toBe(false);
     }
   });
 

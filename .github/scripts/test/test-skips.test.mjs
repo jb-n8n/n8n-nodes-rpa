@@ -79,7 +79,6 @@ const SKIPS = [
   ['images/control/test/review-route.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/server.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/queue-role.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
-  ['images/control/test/queues-moved.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/owner.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/queue-key.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/queue-targets.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],

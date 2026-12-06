@@ -1,7 +1,7 @@
 // What a run may send to a chat model, decided in one place. Three parties choose, and the strictest wins:
 // - the node: AI Repair, and for desktop steps Show the Model Screenshots;
 // - the approval: a key-pair approval (pw-steps/3) signs the approver's AI Repair and Pictures (the statement's `ai`);
-//   an HMAC approval (pw-steps/2) allows AI repair and never pictures (approvalAi); unsigned steps limit nothing here;
+//   unsigned steps limit nothing here;
 // - the instance policy: `ai` is "off" (no AI repair at all), "text" (repair from the text view, never a picture) or
 //   "on" (no limit beyond the other two); left out, it is "on".
 // No picture leaves when any of them says no, and AI repair does not run when any says no. Every caller that would

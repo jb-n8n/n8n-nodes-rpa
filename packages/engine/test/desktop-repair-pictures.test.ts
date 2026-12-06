@@ -23,7 +23,6 @@ import { call, V2_TURNS } from './erp-v2-turns.js';
 import { ERP_PASSWORD, ERP_POLICY, FAKE_PNG, FakeRunner, type FakeRunnerOptions } from './fake-runner.js';
 import { EXPECTED, VARS } from './fixtures/erp-steps.js';
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const OWNER = 'owner@example.com';
 const PICTURE_TOKENS = imageTokenEstimate({ width: 800, height: 600 });
 
@@ -38,14 +37,6 @@ const CLICK_SIGN_IN: DesktopScript = (() => {
   d.steps[3] = { intent: 'Click Sign in', click: { uia: { window: { exe: 'erpdemo.exe', title: 'ERP Demo - Sign in' }, path: [{ controlType: 'Button', automationId: 'btnSignIn', name: 'Sign in' }] } } };
   return d;
 })();
-
-/** An HMAC (0.2) approval of the steps: it allows AI repair and never pictures. */
-function hmacSigned(): { script: unknown; trust: DesktopTaskInput['trust'] } {
-  const p = desktopProposal(CLICK_SIGN_IN);
-  const s = signDesktopSteps({ proposal: p, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16] });
-  if (!s.ok) throw new Error(s.reasons.join('; '));
-  return { script: JSON.parse(JSON.stringify(s.row.steps)) as unknown, trust: { required: true, signature: s.row.signature, approvedBy: OWNER, key: KEY } };
-}
 
 // A key-pair approval (pw-steps/3) of the same steps with the approver's AI choices. The key pair is made at run time.
 const PAIR = generateKeyPairSync('ed25519');
@@ -124,10 +115,8 @@ describe('desktop repair with screenshots', () => {
     const masks = looks.at(-1)!.params.mask as string[];
     expect(masks).toEqual(expect.arrayContaining([VARS.username, VARS.in_DateFrom, VARS.in_DateTo]));
     expect(masks.every((t) => t.length >= 4)).toBe(true);
-    // The same values the text view masks: the secret variable and the runner's own token too, but never the
-    // step-signing key (the runner never gets it).
+    // The same values the text view masks: the secret variable and the runner's own token too.
     expect(masks).toEqual(expect.arrayContaining([ERP_PASSWORD, fr.token]));
-    expect(looks.some((q) => (q.params.mask as string[]).includes(KEY))).toBe(false);
     expect(looks.every((q) => Number.isInteger(q.params.labelStart))).toBe(true);
     // Labels match the refs: labelStart is the first ref number of the view it comes with.
     const firstRef = /\[e(\d+)\]/.exec(modelMessageText(first))![1];
@@ -315,16 +304,16 @@ describe('who allows pictures and AI repair: the strictest of the node, the appr
     expect(message).not.toContain('Show the Model Screenshots');
   });
 
-  it('an HMAC (0.2) approval, with the node on: AI repair runs and no picture goes; a failed repair says the approval held them back', async () => {
+  it('an approval with AI Repair and without Pictures, with the node on: AI repair runs and no picture goes; a failed repair says the approval held them back', async () => {
     const model = fakeModel(V2_TURNS);
-    const done = await runWith(hmacSigned(), { pictures: true }, model);
+    const done = await runWith(keyPairSigned({ repair: true, pictures: false }), { pictures: true }, model);
     const out = repaired(done.r);
     expect(done.looks).toEqual([]);
     for (const sent of model.invocations) expect(imageParts(sent)).toEqual([]);
     expect(out.pictures).toBeUndefined();
     await runner?.close();
     const giveUp = GIVE_UP();
-    const failed = await runWith(hmacSigned(), { pictures: true }, giveUp);
+    const failed = await runWith(keyPairSigned({ repair: true, pictures: false }), { pictures: true }, giveUp);
     expect(failed.looks).toEqual([]);
     for (const sent of giveUp.invocations) expect(imageParts(sent)).toEqual([]);
     const message = failedWith(failed.r);
@@ -389,9 +378,9 @@ describe('picture plumbing', () => {
     expect(latestPictureOnly(msgs, true, 2).every((m) => !m.images)).toBe(true);
   });
 
-  it('asks the runner to cover every value the text view masks, except the signing key, and never a partial list', () => {
-    const secrets = ['runner-token-0123456789', 'signing-key-abcdef', 'Secr3t!'];
-    expect(pictureMaskTexts(secrets, ['clerk', 'abc', '2026-01-01'], ['copied text'], ['signing-key-abcdef'])).toEqual({
+  it('asks the runner to cover every value the text view masks, except RPA Control\'s client key, and never a partial list', () => {
+    const secrets = ['runner-token-0123456789', 'client-key-abcdef', 'Secr3t!'];
+    expect(pictureMaskTexts(secrets, ['clerk', 'abc', '2026-01-01'], ['copied text'], ['client-key-abcdef'])).toEqual({
       texts: ['runner-token-0123456789', 'Secr3t!', 'clerk', '2026-01-01', 'copied text'],
     });
     // A typed value under 4 characters is not masked in the text view either; a secret that short is a refusal.

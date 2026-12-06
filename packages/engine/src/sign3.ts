@@ -19,8 +19,6 @@ import { parseStatement, statementBytes, text } from './sign3-statement.js';
  * Signed bytes: `pw-steps/3\n` followed by the statement as canonical JSON (sign.ts `canonicalize`: object keys sorted
  * by UTF-16 code unit, no whitespace, strings and integers as JSON.stringify writes them; for the values a statement
  * may hold this is RFC 8785 JCS). The statement also names its domain (`d`), so the bytes say what they are twice.
- * A pw-steps/2 MAC is HMAC-SHA-256 over newline-joined fields under another domain and is stored as 64 hex digits; the
- * envelope below is neither, so neither scheme verifies the other's signatures.
  *
  * Envelope (the value of the `signature` column): `pw3.<kid>.<base64url statement>.<base64url signature>`, unpadded
  * base64url in its one canonical form. The kid is a label for people and is never used to pick a key: verification

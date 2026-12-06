@@ -26,7 +26,7 @@
 import { matchesFormat, nameKey } from '../protocol/messages.mjs';
 import { recordEvent } from './audit.mjs';
 import { foldSql, prefixPattern } from './names.mjs';
-import { QUEUES_MOVED, ROLES } from './role.mjs';
+import { ROLES } from './role.mjs';
 import { issueSecret } from './secrets.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -52,7 +52,7 @@ export const CLIENT_KEY_ERRORS = Object.freeze({
   last_value: { status: 409, message: 'This is the only value of the client key: to turn the key off, revoke the key itself.' },
   form_used: { status: 409, message: 'This form was sent already: nothing else was made.' },
   machines_off: { status: 409, message: `${ROLES.queue.product} holds the work queues only, so a client key here names queues or is an audit key: pools and read-only keys are in ${ROLES.control.product}.` },
-  queues_moved: { status: 409, message: QUEUES_MOVED },
+  queues_off: { status: 409, message: `${ROLES.control.product} connects Windows machines only, so a client key here names pools, or is an audit key or a read-only key: keys for work queues are in ${ROLES.queue.product}.` },
 });
 
 /** A change refused for a reason of CLIENT_KEY_ERRORS (`code`, `status`). */
@@ -201,17 +201,17 @@ export async function findClientKey(db, id) {
  * a read-only key (readOnly: true) names pools and no queue, and only reads their machines and capacity (GET
  * /v1/machines, GET /v1/pools, machines-route.mjs). Its pools are stored in read_pools (migration 0015). Without the
  * machine side (machines: false, RPA Queue) a key that names pools or is read-only is refused with ClientKeyError
- * machines_off; where no new queue is made (newQueues: false, RPA Control) a key that names queues is refused with
- * ClientKeyError queues_moved; both after the request's own checks (a request wrong in itself is a
+ * machines_off; without the work queues (workQueues: false, RPA Control) a key that names queues is refused with
+ * ClientKeyError queues_off; both after the request's own checks (a request wrong in itself is a
  * ClientKeyRequestError in either role) and before anything is written. The callers pass their role's (role.mjs); the defaults
  * allow both, for the tests that make keys directly.
  * @param {{ connect: Function }} pool
  * @param {{ name: unknown, pools?: unknown, queues?: unknown, audit?: unknown, readOnly?: unknown, expiresAt?: unknown,
  *   by?: { fields: object, createdBy: string }, actor?: string, guard?: (client: { query: Function }) => Promise<string | undefined>, now?: number,
- *   machines?: boolean, newQueues?: boolean }} request
+ *   machines?: boolean, workQueues?: boolean }} request
  * @returns {Promise<ReturnType<typeof keyOf> & { secret: string }>} secret: not enumerable
  */
-export async function createClientKey(pool, { name, pools: poolList, queues: queueList, audit = false, readOnly = false, expiresAt, by, actor, guard, now = Date.now(), machines = true, newQueues = true }) {
+export async function createClientKey(pool, { name, pools: poolList, queues: queueList, audit = false, readOnly = false, expiresAt, by, actor, guard, now = Date.now(), machines = true, workQueues = true }) {
   const maker = who({ by, actor });
   if (!matchesFormat('name', name)) throw new ClientKeyRequestError('name', 'name must be 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.');
   const pools = names(poolList, 'pools');
@@ -226,7 +226,7 @@ export async function createClientKey(pool, { name, pools: poolList, queues: que
   const expires = expiry(expiresAt, now);
   // The role's refusals come after the request's own rules: a request that is wrong in itself is 400 in either image.
   if (!machines && (pools.length > 0 || readOnly)) throw new ClientKeyError('machines_off');
-  if (!newQueues && queues.length > 0) throw new ClientKeyError('queues_moved');
+  if (!workQueues && queues.length > 0) throw new ClientKeyError('queues_off');
   const { secret, hash } = issueSecret('clientKey');
   const key = await inTransaction(pool, async (client) => {
     await guarded(guard, client);

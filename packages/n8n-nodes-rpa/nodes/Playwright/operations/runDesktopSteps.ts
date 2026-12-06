@@ -34,8 +34,8 @@ export const DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL =
  * (the client key goes only to the address it belongs to, and the engine gets the bare key), the pool or machine and the
  * wait, what the run declares about itself (the workflow and the execution), and the hash of the instance policy it
  * runs under (X-RPA-Policy-Hash) when one is set. The instance policy must allow the credential's address
- * (services.control) before anything connects. The run metadata's keyFingerprint stays out: it names the public key
- * that signed the steps, and the steps a run verifies are signed with a shared key (pw-steps/2), which has none.
+ * (services.control) before anything connects. The run metadata's keyFingerprint stays out (the trail's start event
+ * carries it).
  */
 async function controlInput(ctx: NodeContext, i: number, connection: Extract<DesktopConnection, { kind: 'control' }>): Promise<ControlEndpoint> {
   const data = await ctx.getCredentials(RPA_CONTROL_CREDENTIAL, i);
@@ -186,12 +186,12 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     if (found) held = 'unreadable' in found ? repairUnchecked(found.unreadable) : repairHeld(id.version, false);
   }
 
-  approvalHints(ctx, engine, p, keys);
+  approvalHints(ctx, p);
   const trust = trustInput(p, keys);
   // The audit event of the start (Run Steps sends the end): under audit.required runs, not accepted means not run.
   if (trail) {
     const fp = raw === undefined ? undefined : verifiedKeyFingerprint(engine, raw, trust);
-    const secrets = [keys.key, ...p.secretVars.map((n) => p.vars[n])];
+    const secrets = p.secretVars.map((n) => p.vars[n]);
     const refused = await trail.start({ bot: { ...id, ...(fp ? { keyFingerprint: fp } : {}) }, surface: 'desktop', secrets });
     if (refused) return configError(refused);
   }
@@ -384,7 +384,7 @@ export async function runDesktopSession(ctx: NodeContext, engine: Engine, count:
 
   const first = ready[0];
   const trust = trustInput(first.p, first.keys);
-  approvalHints(ctx, engine, first.p, first.keys);
+  approvalHints(ctx, first.p);
   const fp = verifiedKeyFingerprint(engine, first.raw, trust);
   // Random, never from item data: it only ties the items' events together.
   const id = randomUUID();
@@ -392,7 +392,7 @@ export async function runDesktopSession(ctx: NodeContext, engine: Engine, count:
   const run: number[] = [];
   for (let i = 0; i < count; i++) {
     const r = ready[i];
-    const secrets = [r.keys.key, ...r.p.secretVars.map((n) => r.p.vars[n])];
+    const secrets = r.p.secretVars.map((n) => r.p.vars[n]);
     const refused = await trails[i].start({ bot: { ...r.id, ...(fp ? { keyFingerprint: fp } : {}) }, surface: 'desktop', secrets, session: { id, items: count, item: i + 1 } });
     if (refused) outcomes[i] = sessionConfigError(ctx, i, refused, r.id.name);
     else run.push(i);

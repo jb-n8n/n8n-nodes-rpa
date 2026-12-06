@@ -141,28 +141,21 @@ contacted, so item data cannot choose where the token goes.
 
 ## Signing and approval
 
-**Signing.** A signature is one of two kinds, and the `signature` column of the `playwright_steps` Data Table holds
-either:
-- **A key-pair approval** (`pw-steps/3`), made by Sign Steps with an RPA Step Signing credential of Key Type
-  **Ed25519**: the value starts with `pw3.` and is a signed statement of the steps, their name, version and start
-  site, the RPA Site Login's credential ID, the id of the n8n instance it is for, the approver, when they approved,
-  when the approval ends, and the approver's **AI Repair** and **Pictures** choices. It ends after the instance
-  policy's `maxApprovalDays`, or 3,660 days without one. Run Steps checks it with the public keys of the **RPA Step
-  Verification** credential (its This Instance keys), only those listed in `signing.trustedKeys` of the
-  [instance policy](instance-policy.md) when it lists any, and n8n's instance id. Run Steps needs no RPA Step Signing
-  for it and never reads one. When one is attached and a run did not use it, the run shows a hint to take it off,
-  after moving any HMAC key that older rows still need to the Legacy HMAC Key of RPA Step Verification.
-- **An HMAC approval** (`pw-steps/2`, the 0.2 kind), made with an HMAC RPA Step Signing key over the steps, their
-  name, version and start site, the RPA Site Login's credential ID, and the approver. Run Steps checks it with the
-  Legacy HMAC Key of the RPA Step Verification credential, or else with an HMAC RPA Step Signing credential on the
-  node, and then shows a hint to move that key to the verify credential. It runs with a hint that names its last day
-  until `acceptHmacUntil` of the instance policy, or 2027-06-30 at the latest, and from the next day (UTC) it is
-  refused: approve such bots again with a key pair before then.
+**Signing.** An approval is a key-pair approval (`pw-steps/3`), held in the `signature` column of the
+`playwright_steps` Data Table. Sign Steps makes it with the private key of the RPA Step Signing credential. The value
+starts with `pw3.` and is a signed statement of the steps, their name, version and start site, the RPA Site Login's
+credential ID, the id of the n8n instance it is for, the approver, when they approved, when the approval ends, and the
+approver's **AI Repair** and **Pictures** choices. It ends after the instance policy's `maxApprovalDays`, or 3,660 days
+without one. Run Steps checks it with the public keys of the **RPA Step Verification** credential (its This Instance
+keys), only those listed in `signing.trustedKeys` of the [instance policy](instance-policy.md) when it lists any, and
+n8n's instance id. Run Steps needs no RPA Step Signing for it and never reads one. When one is attached, the run shows
+a hint to take it off.
 
-A key-pair approval is never checked as an HMAC approval, and an HMAC approval never as a key-pair one: a check that
-fails is not tried the other way. A value that cannot be read, an unknown kind, a missing field or a key that is not
-trusted refuses the run before any step runs. Revoked Versions on the RPA Step Verification credential refuses the
-versions of a bot below the one it names, whichever kind approved them (`version_revoked`). Run Steps with **Require
+A signature that does not start with `pw3.` is not a key-pair approval: the run is refused with `script_untrusted`
+(`not_key_pair`) before any step runs, and no setting, date or key makes it run. Approve such a bot again on the
+import form, or sign its steps with Sign Steps. A value that cannot be read, a missing field or a key that is not
+trusted also refuses the run before any step runs. Revoked Versions on the RPA Step Verification credential refuses the
+versions of a bot below the one it names (`version_revoked`). Run Steps with **Require
 Signed Steps** on (the default) runs a step list only when its signature verifies and, when **Expected Version** is
 set, its version equals it. Left empty, any signed version runs. An edited row in the `playwright_steps` Data Table
 fails `script_untrusted` and nothing runs; the message names the reason ([Errors](errors.md#messages)). Desktop
@@ -173,8 +166,7 @@ without a node before it: once per run it calls the workflow picked in **Approve
 steps**) with the typed **Bot Name**, through n8n as an Execute Workflow node does, so n8n applies that workflow's
 **This workflow can be called by** and runs only a published one. The node never reads `playwright_steps` itself. The
 check is the same as for mapped steps, and signed steps are always required. The node has no RPA Step Signing slot in
-this mode and never reads one, also when a stored node holds one: an HMAC (0.2) approval is checked only with the Legacy
-HMAC Key of RPA Step Verification. The steps, the signature, the approver
+this mode and never reads one, also when a stored node holds one. The steps, the signature, the approver
 and the expected version now come from the same row, and the expected name is the Bot Name typed on the node, so no
 mapping can point at another node. Nothing in the row is believed before the check passes: an answer that is not one
 row of this bot stops the run with a configuration error that names what is wrong, never the row's content. As with
@@ -451,12 +443,9 @@ self-approval, by accident or on purpose, harder and visible:
 
 **A stricter layout (an option).** For approval that the agent cannot get around, its n8n user must not be able to use
 the RPA Step Signing credential. Connect the MCP as a separate n8n member instead of the owner, and keep RPA Step
-Signing, the import form and **RPA: Approve by email** in the owner's project, not shared with that member. The key
-both signs and checks signatures, so the member's workflows cannot hold a Run Steps node with it either: put Run Steps
-in a sub-workflow the owner owns, and let the member's workflows call it (its settings → **This workflow can be called
-by**). The agent then builds and tests workflows, and only a person who can use the key approves. With key pairs the
-sub-workflow is not needed: Run Steps needs only RPA Step Verification, which cannot approve, as long as its Legacy
-HMAC Key is empty. The member's bots then get their approved steps from **RPA: Approved steps** in the approvals
+Signing, the import form and **RPA: Approve by email** in the owner's project, not shared with that member. The agent
+then builds and tests workflows, and only a person who can use the key approves. The member's workflows can hold Run
+Steps: it needs only RPA Step Verification, which cannot approve. The member's bots then get their approved steps from **RPA: Approved steps** in the approvals
 project, which lets in only the workflows on its list of callers ([Who may read approved steps](#who-may-read-approved-steps)):
 `npx n8n-nodes-rpa check layout --fix` puts each one that calls it there, after you read the list. On a new n8n with
 projects, `npx n8n-nodes-rpa setup --profile enterprise` sets this layout up in two projects and lists what is left
@@ -491,23 +480,9 @@ for you":
    (once **RPA: Approve by email** there has its mail account) cleans up old step rows. Each run of
    `setup --profile enterprise` keeps both up to date.
 
-**Key pairs and the Legacy HMAC Key.** With Key Type **Ed25519**, RPA Step Signing holds the private key and signs,
-and the **RPA Step Verification** credential holds only public keys, which cannot approve anything: a workflow that has
-it runs approved steps but cannot approve any. Its **Legacy HMAC Key** field is the exception. It holds the shared key
-of a 0.2 RPA Step Signing credential so that bots approved with it keep running until they are approved again with a
-key pair, and a key that checks those approvals can also make them. Whoever can use a verify credential whose Legacy
-HMAC Key is filled can approve steps in the 0.2 format, and runs accept them while the key is set. Approving and
-running are separate only when that field is empty: approve every 0.2 bot again with a key pair, then empty it.
-**While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.** The **Re-sign approvals** page of **RPA: Approve by email** re-signs every active 0.2 approval that
-verifies in one confirmation, steps unchanged ([Templates](templates.md#re-sign-approvals)). Until the key is
-removed, an earlier `acceptHmacUntil` in the [instance policy](instance-policy.md), or **Revoked Versions**, limits
-what it can approve. **Re-signing carries the trust of the 0.2 key over: whoever held that HMAC key could have made
-any of the listed approvals, with any approver's name.** Read the list, and approve again from the steps whatever you
-do not recognise instead of re-signing it (put it in Revoked Versions first, so that it stops running and is not
-listed). A re-signed approval allows AI Repair and never Pictures, whatever the node says: it grants nothing the 0.2
-one did not. Who confirmed a re-signing is shown on the last page and is not stored in the row. The signed statement
-carries `migratedFrom: "pw-steps/2"`, the original approver and the time of the re-signing; the row keeps the original
-approval time.
+**Key pairs.** RPA Step Signing holds a Key ID and the private key of a key pair, and signs. The **RPA Step
+Verification** credential holds only public keys, which cannot approve anything: a workflow that has it runs approved
+steps but cannot approve any.
 
 **Key commands.** `npx n8n-nodes-rpa keys` works on files only; n8n's API never gives a key back, so each command
 says what is left to do by hand in n8n:
@@ -600,10 +575,8 @@ reads, a usage error). `--json` prints the findings, what could not be checked a
 - On every Run Steps node that holds RPA Step Signing, it puts RPA Step Verification in its place, and changes nothing
   else. It picks the RPA Step Verification of the workflow's own project (owned by or shared with it), and refuses a
   workflow, with the reason, when the project has none or several, or when that RPA Step Verification would not check
-  the bots the key approved: for an HMAC key (0.2), when it has no Legacy HMAC Key; for a key pair, when it does not
-  hold that key's public key as a This Instance key. n8n's test of each credential tells (the fingerprints it names,
-  never a credential's data). Run Steps checks a 0.2 approval with the Legacy HMAC Key first, so the bots keep running,
-  but n8n never gives a key back: making sure the Legacy HMAC Key is the 0.2 signing key is yours.
+  the bots the key approved: when it does not hold that key pair's public key as a This Instance key. n8n's test of
+  each credential tells (the fingerprints it names, never a credential's data).
 - On the list of callers of **RPA: Approved steps**, it adds each workflow that calls it and is not let in. A workflow
   calls it with an Execute Workflow node that picks it, or with a Run Steps node whose **Steps From** is **An Approved
   Bot** and whose **Approved Steps Workflow** picks it (a node turned off, or a workflow given by an expression, does not
@@ -618,50 +591,6 @@ again; running executions are not stopped). Each workflow is read again right be
 one that n8n did not keep as written is counted as not changed. An API key that may not publish a workflow leaves it
 saved as a draft, still live with the old version: publish it in n8n. It goes on after a workflow that fails and ends
 with the counts (changed, saved as a draft, refused, failed); it exits 1 unless every listed change was made.
-
-### From 0.2 to key-pair approvals
-
-0. Have the 0.2 signing key at hand. Step 1 overwrites it in RPA Step Signing, and nothing can show it again
-   afterwards. Use the copy 0.2.0's `setup --show-signing-key` printed (in 0.3 that option prints only the public key
-   of a key pair the run makes); on a self-hosted n8n without one, n8n's own command line
-   gives it where n8n runs, as n8n's user, as `secretKey` in the file it writes:
-   `n8n export:credentials --id=<the id of RPA Step Signing> --decrypted --output=<file>`. Delete that file once step 1
-   is done: it holds the credential in clear text. Without the key, the bots approved in 0.2 are approved again; an
-   HMAC approval cannot be re-signed.
-1. Replace the signing key, with an API key, at a terminal: `npx n8n-nodes-rpa setup --replace-signing-key`. Before
-   you type `REPLACE`, it says what the replacement loses and lists every Run Steps node that holds RPA Step Signing.
-   Then it asks for the 0.2 signing key (not shown as you paste it; Enter goes on without it) and checks it against
-   the 0.2 approvals in `playwright_steps` when the API key may read them (scopes `dataTable:list` and
-   `dataTableRow:read`; without them it says the key was not checked and uses it as pasted), asking once more for a
-   key that checks none. Only then does it write, in this order: RPA Step Verification with the new public key and
-   that key as its **Legacy HMAC Key**; RPA Step Verification in place of RPA Step Signing on each of those nodes, as
-   `check layout --fix` does it; the key pair in RPA Step Signing. So no Run Steps node of a workflow that is not
-   archived holds the new private key, and the bots approved in 0.2 keep running. Archived workflows are not looked
-   at: a Run Steps node in one keeps RPA Step Signing, which then holds the new private key, and `check layout`
-   reports it once the workflow is unarchived. When RPA Step
-   Verification cannot be made, nothing is moved and the key is not replaced. When a node cannot be moved, or the
-   workflows listed again right before the last write show a Run Steps node that holds the key, the key is not
-   replaced either: the run stops and names each such node with the reason, and what it changed already. The nodes
-   it moved stay on RPA Step Verification. An RPA Step Verification it made keeps only the Legacy HMAC Key you gave
-   (or nothing), as the public key of the key pair it did not write is taken out again. Fix those nodes and run the
-   same command again: that run finds RPA Step Verification, does not change it, and prints the public key of its own
-   key pair to add there (Use This Instance). Step 1 also makes **RPA: Approved steps** and picks it on the import
-   form. Through n8n's command line, without an API key, it cannot change a workflow it did not make: when a Run Steps
-   node holds the key, it names it and stops before anything changes; run it with `--api-key`.
-2. Only when you went on without the key at step 1, or RPA Step Verification was there already (step 1 never changes
-   one it finds): paste the 0.2 signing key as the **Legacy HMAC Key** of RPA Step Verification, so that the bots
-   approved with it keep running.
-3. Run `npx n8n-nodes-rpa check layout --fix`, so that no Run Steps node holds RPA Step Signing and every bot that
-   calls **RPA: Approved steps** may call it, and act on what else it finds. A 0.2 bot reads `playwright_steps`
-   itself, which works only in the project of the approvals: before you move it to another project, hand it over
-   again from the import form.
-4. When the instance policy lists trusted keys (`signing.trustedKeys`), add the new key:
-   `npx n8n-nodes-rpa keys trust <fingerprint> --policy-file <the policy file>` (or with `RPA_POLICY_FILE` set as n8n
-   has it), with the fingerprint setup printed.
-5. Set up **RPA: Approve by email** ([Templates](templates.md#rpa-approve-by-email)).
-6. Re-sign the 0.2 approvals on its **Re-sign approvals** page, after reading the list.
-7. Empty the Legacy HMAC Key of RPA Step Verification. Bots approved only in the 0.2 format then stop until they are
-   approved again.
 
 ## Secret variables
 
@@ -792,8 +721,8 @@ rely on them.
 Rotate the key pair of **RPA Step Signing** with the `keys` commands, for example on a schedule or when someone who
 could use the key leaves. The bots approved with the old key keep running until you take it out (steps 6 and 7), so
 nothing stops while you approve them again. The commands work on files only and say what is left to do in n8n
-([Key commands](#signing-and-approval)). `setup --replace-signing-key` is not the way to rotate: it is for an HMAC key
-made by 0.2 ([From 0.2 to key-pair approvals](#from-02-to-key-pair-approvals)) and for a key that is lost
+([Key commands](#signing-and-approval)). `setup --replace-signing-key` is not the way to rotate: it is for a key that
+is lost, or a shared key of release 0.2, which no longer signs
 ([If the signing key is lost or changed](#if-the-signing-key-is-lost-or-changed)).
 
 1. Make the new key pair: `npx n8n-nodes-rpa@<version> keys rotate --out <new file>`, with
@@ -808,7 +737,7 @@ made by 0.2 ([From 0.2 to key-pair approvals](#from-02-to-key-pair-approvals)) a
    `npx n8n-nodes-rpa keys trust <new fingerprint> --policy-file <the policy file>` (or with `RPA_POLICY_FILE` set as
    n8n has it). n8n reads the policy again on the next run. Without such a list, every key RPA Step Verification holds
    is trusted already.
-4. In n8n, open **RPA Step Signing**: **Key Type** **Ed25519**, the new **Key ID**, and as **Private Key** the text of
+4. In n8n, open **RPA Step Signing**: the new **Key ID**, and as **Private Key** the text of
    the new file. Save it, then delete the file. Every **Sign steps** that uses this credential approves with the new
    key from then on.
 5. Approve each bot again with the new key, on the import form (a browser bot on the form of its Site Login):
@@ -825,8 +754,8 @@ made by 0.2 ([From 0.2 to key-pair approvals](#from-02-to-key-pair-approvals)) a
       the new number.
 
    Sign Steps' **Re-Sign an Approval** (the **Re-sign approvals** page of **RPA: Approve by email**) does not move
-   approvals to a new key: it re-signs only 0.2 approvals and approvals made on another n8n instance with the same key
-   pair. The form cannot tell a row signed with the old key from a row changed in the Data Table since it was approved
+   approvals to a new key: it re-signs only approvals made on another n8n instance with the same key pair. The form
+   cannot tell a row signed with the old key from a row changed in the Data Table since it was approved
    (see [An old key or an edit](#signing-and-approval)). Approve only steps you have read.
 6. Once every bot runs on an approval of the new key, retire the old key where the policy lists trusted keys:
    `npx n8n-nodes-rpa keys retire <old fingerprint> --policy-file <the policy file>`. A bot still approved only with it
@@ -840,17 +769,16 @@ reading their steps.
 
 ## If the signing key is lost or changed
 
-Every signed step list is bound to the key it was signed with. Run Steps checks it with the keys of RPA Step
-Verification (a key pair's public key under **Public Keys**, an HMAC key as its **Legacy HMAC Key**), so a new signing
-key alone stops no bot while RPA Step Verification still holds the old key. Every signed row stops when RPA Step
-Verification no longer holds that key, or when n8n's credentials are lost (for example with n8n's encryption key): Run
+Every signed step list is bound to the key it was signed with. Run Steps checks it with the public keys of RPA Step
+Verification (under **Public Keys**), so a new signing key alone stops no bot while RPA Step Verification still holds
+the old key's public key. Every signed row stops when RPA Step Verification no longer holds that key, or when n8n's credentials are lost (for example with n8n's encryption key): Run
 Steps fails `script_untrusted` and runs nothing. The same happens when workflows move to another n8n, because the Site
 Login's credential ID changes.
 
 To change a key pair you still have, follow [Rotate the signing key](#rotate-the-signing-key). The setup command's
-`--replace-signing-key` is for two other cases only: an HMAC key made by 0.2
-([From 0.2 to key-pair approvals](#from-02-to-key-pair-approvals)), and a key that is lost, alone or with n8n's
-credentials. For a lost key:
+`--replace-signing-key` is for two other cases only: a key that is lost, alone or with n8n's credentials, and an RPA
+Step Signing credential that still holds a shared key of release 0.2, which no longer signs (Sign Steps refuses it
+with a configuration error that names this command). Bots approved with such a key are approved again. For either:
 
 1. Make a new key: run the setup command again with `--replace-signing-key`, the way you ran it first, and type
    `REPLACE` when it asks. In the compose stack that needs no API key:
@@ -858,9 +786,11 @@ credentials. For a lost key:
    ([desktop bot guide](../guides/desktop-bot.md#2-set-up-n8n-with-one-command)). With an API key, at a terminal:
    `npx n8n-nodes-rpa@<version> setup --replace-signing-key`, with the version of the RPA node in your n8n. It puts a new key pair in the **RPA Step Signing** credential and never prints its private key. When
    **RPA Step Verification** exists already, it prints the new public key to add there (it never changes that
-   credential's public keys). When a **Run steps** node still holds RPA Step Signing (a 0.2 layout), follow
-   [From 0.2 to key-pair approvals](#from-02-to-key-pair-approvals) instead: without an API key the command stops
-   there before it changes anything. By hand instead, do steps 1 to 4 of
+   credential's public keys). When a **Run steps** node still holds RPA Step Signing, it lists those nodes before you
+   type `REPLACE` and, with an API key, puts RPA Step Verification in place of RPA Step Signing on each of them before
+   the new key is written, as `check layout --fix` does, so no workflow that runs bots holds the new private key.
+   Without an API key it names those nodes and stops before it changes anything: run it with `--api-key`. By hand
+   instead, do steps 1 to 4 of
    [Rotate the signing key](#rotate-the-signing-key): `keys rotate` does not need the old key.
 2. When the instance policy lists trusted keys, trust the new key with the `keys trust` line the command printed.
 3. Approve each bot again with the new key, on the import form, as step 5 of
@@ -898,7 +828,7 @@ the gated keys and the export folder. n8n cannot switch it off.
     one machine.
   - **The RPA Control credential's client key** (`rpa_ck_…`): every machine of the pools it names. On RPA Control,
     `control key create` gives it pools (`--pools`) and an optional expiry (`--expires`). On RPA Queue, `--queues` makes a
-    key for work queues instead, for the RPA Queue credential. A key made on 0.3.0 may name both. A
+    key for work queues instead, for the RPA Queue credential. A
     key reaches no pool and no queue it does not name; a key with queues only reaches no machine. `--audit` makes an
     audit key instead: it reaches no pool or queue and only posts the RPA node's audit events (`POST /v1/audit`), and
     each service refuses a key for pools or queues there. `--read-only --pools …` makes a read-only key: it opens no
@@ -925,10 +855,10 @@ the gated keys and the export folder. n8n cannot switch it off.
     the other's, so a setting meant for one never reaches the other. Give each its own admin key, database, secrets and
     console application: each refuses a database the other migrated first, since on one database the client keys and
     console sessions of one would be valid at the other.
-  - **RPA Control makes no new work queue** and no client key that reaches one, even for the admin key or a command in
-    its container: a key made on RPA Control reaches machines, and a key made on RPA Queue reaches queues
-    ([Two images](../../images/control/README.md#two-images)). It serves the queues it made on 0.3.0 for this release,
-    the last that does.
+  - **RPA Control has no work queues** and makes no client key that reaches one, even for the admin key or a command
+    in its container: a key made on RPA Control reaches machines, and a key made on RPA Queue reaches queues
+    ([Two images](../../images/control/README.md#two-images)). Its service listener answers the queue paths as paths
+    that do not exist, before it reads the request or looks a key up.
 - The installer adds the browser beside the runner only with `-WithBrowser`. With it, whoever holds the browser token
   acts as the bot user through the browser, which the runner's policy does not limit. Add it only when your bots need a
   browser on that machine. The [Windows guide](../install/windows.md#who-can-reach-the-ports) says more.
@@ -950,8 +880,7 @@ the gated keys and the export folder. n8n cannot switch it off.
   `desktop.evidence: "off"` turns it off for every bot ([Instance policy](instance-policy.md)).
 - **AI repair of desktop steps** looks at the app through UI Automation (names, types, ids; typed values, secrets
   and clipboard texts masked) and, only when someone turned screenshots on, through screenshots. A screenshot goes only
-  when the node's **Show the Model Screenshots** is on (off by default), the approval allows **Pictures** (only a
-  key-pair approval can; with an HMAC (0.2) approval no screenshot goes) and the instance policy's `ai` is not
+  when the node's **Show the Model Screenshots** is on (off by default), the approval allows **Pictures** and the instance policy's `ai` is not
   `"text"` or `"off"`. Ordinary app data on the window, such as grid values, goes to the chat model's provider in
   both. What a screenshot holds and what the runner does before it leaves the Windows machine:
   - Only the windows of the app the run started (and of the processes it started), each drawn from its own content,
@@ -1064,7 +993,7 @@ A quantum computer makes a search for a key or for a hash's input at most quadra
 
 - **AES-256-GCM between two replicas** (the admin requests one passes to the other): a 256-bit key. The key comes from
   RPA Control's database, so it is as safe as the connection to the database (above) and the database's backups.
-- **HMAC-SHA256** (audit delivery's `X-RPA-Signature`, HMAC (0.2) approvals) **and HKDF-SHA256** (the derivation of
+- **HMAC-SHA256** (audit delivery's `X-RPA-Signature`) **and HKDF-SHA256** (the derivation of
   the replicas' keys): keyed hashes, safe as long as the key is long and random (`openssl rand -hex 32`).
 - **SHA-256 hashes of 256-bit random secrets** (RPA Control keeps client keys, enrollment tokens, console sessions and
   the admin key only as these): finding a secret from its hash stays a search of about 2^128 steps.
@@ -1090,12 +1019,6 @@ a version (`pw-steps/3`, `rpa-control/1`), so a new signature algorithm is a new
 
 ## Accepted risks
 
-- **A 0.2 shared key, while it is kept.** With key pairs, RPA Step Verification holds public keys only and cannot
-  approve, so the workflows that run bots never hold a key that signs. A 0.2 HMAC key both checks and signs: whoever
-  can use an RPA Step Signing credential of Key Type **HMAC (0.2)**, or an RPA Step Verification whose **Legacy HMAC
-  Key** is filled, can approve steps in the 0.2 format, and runs accept them until `acceptHmacUntil`. Re-sign the 0.2
-  approvals and empty that field ([Key pairs and the Legacy HMAC Key](#signing-and-approval)). Share RPA Step Signing
-  only with the people who approve.
 - **An agent connected as the owner can sign.** An agent connected through n8n's MCP as the owner can use the Step
   Signing credential, as the owner can: approval by a person is a rule it is told to keep. The guards above make a
   self-approval harder and visible, nothing more. For a layout where the agent cannot use the key, see
@@ -1147,8 +1070,7 @@ a version (`pw-steps/3`, `rpa-control/1`), so a new signature algorithm is a new
   (`429 rate_limited`). Keep **Wait for a Free Machine** as short as your runs allow, give each team a client key of
   its own, and size n8n's workers for the runs that wait as well as those that run ([Capacity](capacity.md)).
 - **The break-glass admin key.** Whoever holds RPA Control's admin key can make enrollment tokens and client keys,
-  approve, release and revoke machines, read the payload and result of every item of the queues RPA Control made on
-  0.3.0, resolve those items in review, and read the state of audit delivery. RPA Queue's admin key makes work queues
+  approve, release and revoke machines, and read the state of audit delivery. RPA Queue's admin key makes work queues
   and client keys for them, reads their items' payloads and results, and resolves their items in review. A machine enrolled with a token they
   made receives the runs of its pool. Its events name the key, not a person (`actor: "admin-key"`). It is off unless
   set, always expires, is taken only on the admin listener (the loopback by default), and every use is a `key.use`

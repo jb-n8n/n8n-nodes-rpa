@@ -52,9 +52,9 @@ an official n8n product.
 | **RPA Browser** | Where the browser runs: a browser server, a Chrome DevTools Protocol endpoint, or a local Chromium for development, with its address and token |
 | **RPA Site Login** | A site's username, password and TOTP secret, and the sites, pages and forms a run may use with them |
 | **RPA Secret Variables** | Passwords and other secrets the steps type as `{{var.name}}`, masked in every output, and the apps or sites they may be typed into |
-| **RPA Step Signing** | The Ed25519 private key that signs approved steps (or a 0.2 HMAC key). Keep it with the approvals |
-| **RPA Step Verification** | The public keys Run Steps checks approvals with, the versions that are revoked, and an optional 0.2 HMAC key |
-| **RPA Control** | RPA Control's address, a client key for some of its pools (and of the queues RPA Control made on 0.3.0), and an optional CA certificate |
+| **RPA Step Signing** | The Ed25519 private key that signs approved steps, with its Key ID. Keep it with the approvals |
+| **RPA Step Verification** | The public keys Run Steps checks approvals with, and the versions that are revoked |
+| **RPA Control** | RPA Control's address, a client key for some of its pools, and an optional CA certificate |
 | **RPA Queue** | RPA Queue's address, a client key for some of its work queues, and an optional CA certificate |
 | **RPA Desktop Runner** | The direct connection to one Windows machine: the Connection Line (address, token and certificate fingerprint) |
 | **RPA Redis** | Redis or Redis Sentinel, for the login breaker and the run lock in queue mode |

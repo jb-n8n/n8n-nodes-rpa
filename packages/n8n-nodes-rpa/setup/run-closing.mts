@@ -153,8 +153,8 @@ function closingLines(inputs: Inputs, closing: Closing) {
     if (showKey || addPublicKey) for (const line of madeKey.publicKey.trim().split('\n')) say(`    ${line}`);
   } else {
     // Made earlier: bots may be approved with it by now.
-    say(`  Signing key: in ${nameAndId(signingRef)}, made earlier and kept in n8n, which does not show it again. A new key stops every bot signed with this one until it is approved again, unless RPA Step Verification still holds this one: a key pair's public key, or an HMAC (0.2) key as its Legacy HMAC Key. To rotate a key pair, use npx n8n-nodes-rpa keys rotate. --replace-signing-key is only for an HMAC (0.2) key or a lost one.`);
-    if (!verifyRef) say(`  No RPA Step Verification: this run makes one only beside a key pair it makes, as n8n never gives a key back. In n8n, make an "${VERIFY.name}" credential with your signing key's public key (npx n8n-nodes-rpa keys rotate makes a key pair; an HMAC (0.2) key goes in its Legacy HMAC Key), then pick it on "${NODE.importSteps}" so the workflows the form hands over check approvals without the signing key.`);
+    say(`  Signing key: in ${nameAndId(signingRef)}, made earlier and kept in n8n, which does not show it again. A new key stops every bot signed with this one until it is approved again, unless RPA Step Verification still holds its public key. To rotate a key pair, use npx n8n-nodes-rpa keys rotate. --replace-signing-key is only for a lost key, or a shared key of release 0.2, which no longer signs.`);
+    if (!verifyRef) say(`  No RPA Step Verification: this run makes one only beside a key pair it makes, as n8n never gives a key back. In n8n, make an "${VERIFY.name}" credential with your signing key's public key (npx n8n-nodes-rpa keys rotate makes a key pair), then pick it on "${NODE.importSteps}" so the workflows the form hands over check approvals without the signing key.`);
   }
   // What the workflow the form hands over carries for a desktop bot: the runner on Import steps, by id and name.
   const handed = workflow.nodes?.find((n: any) => n.name === NODE.importSteps)?.credentials?.[RUNNER.type];

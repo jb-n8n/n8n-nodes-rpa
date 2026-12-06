@@ -1,7 +1,7 @@
 // What a work queue in RPA Queue feeds, and the limit on runs at once (targets.mjs, the claim in queues.mjs, migration
 // 0017). Without a database: the share-out of free places (placesFor), the forms of feeds and limit, the refusal texts,
-// the migration's range against QUEUE_TARGETS, and RPA Control's refusal of the feeds routes (400 for a body wrong in
-// itself first). With a database (skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is not set; CI's
+// the migration's range against QUEUE_TARGETS, and RPA Control's refusal of the feeds routes (409 queues_off, the body
+// not read). With a database (skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is not set; CI's
 // control-db jobs set it), through the service as it runs (createControl, items added, claimed and completed on the
 // service listener): a limit shared by the queues that feed one thing, and not by those of another; claims at once on
 // two replicas never hand out more than the limit; a free place goes to the queue whose next item has been ready
@@ -139,7 +139,7 @@ test('what a queue feeds and the limit: their forms, the refusals in one sentenc
   assert.ok(doc('docs/reference/monitoring.md').includes('`rpa_queue_feeds_limit`, the limit on runs at once'));
 });
 
-test('RPA Control refuses the feeds routes with 409 queues_moved, after a body wrong in itself is answered 400', async () => {
+test('RPA Control refuses the feeds routes with 409 queues_off, whatever the body, after the key.use event', async () => {
   const pool = {
     events: [],
     async query(text, values) {
@@ -158,19 +158,20 @@ test('RPA Control refuses the feeds routes with 409 queues_moved, after a body w
   await control.listen(LOOPBACK);
   try {
     const admin = control.address('admin');
-    for (const [body, status, error] of [
-      [{ feeds: 'browser', limit: 2 }, 409, 'queues_moved'],
-      [{ feeds: 'windows', limit: 2 }, 400, 'invalid_message'],
-      [{ feeds: 'browser', limit: 0 }, 400, 'invalid_message'],
-      [{ feeds: 'browser', limit: '2' }, 400, 'invalid_message'],
+    const refused = { error: 'queues_off', message: ADMIN_MESSAGES.queues_off };
+    // The body is not read: one wrong in itself is refused the same way.
+    for (const [method, path, body, action] of [
+      ['POST', '/v1/admin/feeds', { feeds: 'browser', limit: 2 }, 'feeds.set'],
+      ['POST', '/v1/admin/feeds', { feeds: 'windows', limit: 2 }, 'feeds.set'],
+      ['POST', '/v1/admin/feeds', { feeds: 'browser', limit: 0 }, 'feeds.set'],
+      ['GET', '/v1/admin/feeds', undefined, 'feeds.list'],
+      ['POST', '/v1/admin/queues', { name: 'invoices', feeds: 'browser', limit: 2 }, 'queues.create'],
     ]) {
-      const r = await call(admin, 'POST', '/v1/admin/feeds', { body });
-      assert.deepEqual([r.status, r.json.error], [status, error], JSON.stringify(body));
+      const before = pool.events.length;
+      const r = await call(admin, method, path, { body });
+      assert.deepEqual([r.status, r.json], [409, refused], `${method} ${path} ${JSON.stringify(body)}`);
+      assert.deepEqual(pool.events.slice(before).map((e) => [e.event, e.action]), [['key.use', action]], `${method} ${path}: its key.use event`);
     }
-    const list = await call(admin, 'GET', '/v1/admin/feeds');
-    assert.deepEqual([list.status, list.json.error, list.json.message], [409, 'queues_moved', ADMIN_MESSAGES.queues_moved]);
-    // The queue create of RPA Control is refused as before.
-    assert.equal((await call(admin, 'POST', '/v1/admin/queues', { body: { name: 'invoices', feeds: 'browser', limit: 2 } })).json.error, 'queues_moved');
   } finally {
     await control.close(0);
   }

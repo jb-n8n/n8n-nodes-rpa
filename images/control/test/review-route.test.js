@@ -1,5 +1,5 @@
-// GET /v1/review on the service listener: the work queue items in review of the queues a client key names. First with a
-// stand-in key lookup and pool (who is refused, and before what), then on a database through the queue routes
+// GET /v1/review on RPA Queue's service listener: the work queue items in review of the queues a client key names. First
+// with a stand-in key lookup and pool (who is refused, and before what), then on a database through the queue routes
 // themselves (the three reasons, the scope, the cap and what an item never shows).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,8 +13,9 @@ import { createListener, proxyList } from '../src/http.mjs';
 import { QUEUE_MESSAGES } from '../src/queues.mjs';
 import { reviewRoute } from '../src/review-route.mjs';
 import { issueSecret } from '../src/secrets.mjs';
+import { ROLES } from '../src/role.mjs';
 import { createControl } from '../src/server.mjs';
-import { dbSkip, withDatabase } from './helpers.js';
+import { dbSkip, makeQueues, withDatabase } from './helpers.js';
 import { LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
 
 const FORBIDDEN = { error: 'forbidden', message: 'This client key is an audit key: it only posts audit events.' };
@@ -99,22 +100,22 @@ const ADMIN_KEY = issueSecret('adminKey').secret;
 const DB_URL = `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`;
 const config = () => loadConfig(
   {
-    RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com',
-    RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url',
-    RPA_CONTROL_ADMIN_KEY_FILE: '/run/secrets/admin-key',
-    RPA_CONTROL_ADMIN_KEY_EXPIRES: '2999-01-01T00:00:00Z',
+    RPA_QUEUE_PUBLIC_HOSTS: 'rpa.example.com',
+    RPA_QUEUE_DATABASE_URL_FILE: '/run/secrets/db-url',
+    RPA_QUEUE_ADMIN_KEY_FILE: '/run/secrets/admin-key',
+    RPA_QUEUE_ADMIN_KEY_EXPIRES: '2999-01-01T00:00:00Z',
   },
-  { readFile: (path) => ({ '/run/secrets/db-url': DB_URL, '/run/secrets/admin-key': ADMIN_KEY })[path] },
+  { readFile: (path) => ({ '/run/secrets/db-url': DB_URL, '/run/secrets/admin-key': ADMIN_KEY })[path], role: ROLES.queue },
 );
 
 /**
- * A control on a fresh database with the queues `invoices`, `orders` and `hr`; a client key for `Invoices` and `ORDERS`
+ * RPA Queue on a fresh database with the queues `invoices`, `orders` and `hr`, each feeding a target of its own; a client key for `Invoices` and `ORDERS`
  * (other case), one for `hr` only, one that names pools only and an audit key.
  */
 async function withReview(fn) {
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });
-    await pool.query("INSERT INTO queues (name) VALUES ('invoices'), ('orders'), ('hr')");
+    await makeQueues(pool, ['invoices', ['orders', 'pool:orders'], ['hr', 'pool:hr']]);
     const make = async (name, over) => (await createClientKey(pool, { name, by: ADMIN_KEY_ACTOR, ...over })).secret;
     const key = await make('n8n', { queues: ['Invoices', 'ORDERS'] });
     const hr = await make('hr', { queues: ['hr'] });

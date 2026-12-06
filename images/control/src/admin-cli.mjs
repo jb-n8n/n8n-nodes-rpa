@@ -21,7 +21,8 @@
 //   item resolve <id> --to new|done|failed
 //   audit
 // RPA Queue refuses token, machines, pools, approve, release, revoke, key create --pools and key create --read-only;
-// RPA Control refuses queue create, feeds and key create --queues. The command prints the service's one sentence (exit 2).
+// RPA Control refuses queue create, feeds, item resolve and key create --queues. The command prints the service's one
+// sentence (exit 2).
 // --json prints the service's answer as it came. `help`, --help or -h prints the usage on stdout. Exit codes (as npx
 // n8n-nodes-rpa control): 0 done (and the usage asked for), 1 usage (a command that is not one, or none), 2 refused or
 // unreachable.
@@ -67,7 +68,7 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
 A machine, pool, queue or key name is 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.
 The admin key is read from ${setting('ADMIN_KEY_FILE')}; the admin listener from ${setting('ADMIN_LISTEN')}.
 ${ROLES.queue.product} refuses token, machines, pools, approve, release, revoke and keys for pools; ${ROLES.control.product} refuses
-queue create, feeds and keys for queues.
+queue create, feeds, item resolve and keys for queues.
 help, --help or -h prints this.`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -444,8 +445,8 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
     err(NOT_LEADER_TEXT);
     return EXIT.refused;
   }
-  // A refusal of the role (RPA Queue: no machine side; RPA Control: no new queues): the service's one sentence says so.
-  if (res.status === 409 && (answer?.error === 'machines_off' || answer?.error === 'queues_moved') && typeof answer.message === 'string') {
+  // A refusal of the role (RPA Queue: no machine side; RPA Control: no work queues): the service's one sentence says so.
+  if (res.status === 409 && (answer?.error === 'machines_off' || answer?.error === 'queues_off') && typeof answer.message === 'string') {
     err(answer.message);
     return EXIT.refused;
   }

@@ -22,11 +22,11 @@ const TIMEOUT = 60_000;
 const TARGETS = [
   {
     target: 'queue', product: 'RPA Queue', prefix: 'RPA_QUEUE_', other: 'RPA_CONTROL_', home: '/opt/rpa-queue', data: '/var/lib/rpa-queue',
-    host: 'rpa-queue', metrics: 'rpa_queue_', audit: 'rpa-queue', machines: false, newQueues: true, variable: 'RPA_QUEUE_IMAGE',
+    host: 'rpa-queue', metrics: 'rpa_queue_', audit: 'rpa-queue', machines: false, workQueues: true, variable: 'RPA_QUEUE_IMAGE',
   },
   {
     target: 'control', product: 'RPA Control', prefix: 'RPA_CONTROL_', other: 'RPA_QUEUE_', home: '/opt/rpa-control', data: '/var/lib/rpa-control',
-    host: 'rpa-control', metrics: 'rpa_control_', audit: 'rpa-control', machines: true, newQueues: false, variable: 'RPA_CONTROL_IMAGE',
+    host: 'rpa-control', metrics: 'rpa_control_', audit: 'rpa-control', machines: true, workQueues: false, variable: 'RPA_CONTROL_IMAGE',
   },
 ];
 
@@ -181,7 +181,7 @@ for (const t of TARGETS) {
       `const a = await import('${t.home}/src/audit.mjs');`,
       `const m = await import('${t.home}/src/metrics.mjs');`,
       `const c = await import('${t.home}/src/certificates.mjs');`,
-      'console.log(JSON.stringify({ role: r.IMAGE_ROLE.name, product: r.PRODUCT, prefix: r.setting(""), machines: r.IMAGE_ROLE.machines, newQueues: r.IMAGE_ROLE.newQueues,',
+      'console.log(JSON.stringify({ role: r.IMAGE_ROLE.name, product: r.PRODUCT, prefix: r.setting(""), machines: r.IMAGE_ROLE.machines, workQueues: r.IMAGE_ROLE.workQueues,',
       '  audit: a.AUDIT_SOURCE, metrics: m.METRIC_NAMES, ca: c.CA_COMMON_NAME, server: c.SERVER_COMMON_NAME }));',
     ].join(' ');
     // Names that might look like a switch change nothing: no setting is read for the role.
@@ -192,11 +192,13 @@ for (const t of TARGETS) {
     const got = JSON.parse(r.stdout);
     assert.deepEqual(
       { ...got, metrics: undefined },
-      { role: t.target, product: t.product, prefix: t.prefix, machines: t.machines, newQueues: t.newQueues, audit: t.audit, metrics: undefined, ca: `${t.product} CA`, server: t.product },
+      { role: t.target, product: t.product, prefix: t.prefix, machines: t.machines, workQueues: t.workQueues, audit: t.audit, metrics: undefined, ca: `${t.product} CA`, server: t.product },
     );
     assert.ok(got.metrics.every((n) => n.startsWith(t.metrics)), got.metrics.join(' '));
     assert.ok(got.metrics.includes(`${t.metrics}leader`));
-    assert.ok(got.metrics.includes(t.target === 'queue' ? 'rpa_queue_items' : 'rpa_control_queue_items'));
+    // The work queues' series are RPA Queue's alone: RPA Control has none.
+    assert.equal(got.metrics.includes('rpa_queue_items'), t.workQueues);
+    assert.ok(!got.metrics.includes('rpa_control_queue_items'));
   });
 
   test(`${name}: declares a health check on /healthz`, { skip, timeout: TIMEOUT }, () => {
@@ -283,14 +285,14 @@ for (const t of TARGETS) {
     assert.ok(!r.stdout.includes(value) && !r.stderr.includes(value));
   });
 
-  test(`${name}: queue-key ${t.newQueues ? 'reads the ' + t.prefix + ' settings' : 'is refused before it reads a setting'}`, { skip, timeout: TIMEOUT }, () => {
+  test(`${name}: queue-key ${t.workQueues ? 'reads the ' + t.prefix + ' settings' : 'is refused before it reads a setting'}`, { skip, timeout: TIMEOUT }, () => {
     const r = run(['queue-key', 'invoices']);
     assert.equal(r.status, 2, r.stderr);
     assert.equal(r.stdout, '', 'nothing on stdout');
-    if (t.newQueues) {
+    if (t.workQueues) {
       assert.match(r.stderr, new RegExp(`${t.prefix}(PUBLIC_HOSTS|DATABASE_URL_FILE)`));
     } else {
-      assert.equal(r.stderr.trim(), 'Work queues live in RPA Queue now: RPA Control makes no new queue and no client key that reaches one, and serves the queues made before for this release only.');
+      assert.equal(r.stderr.trim(), 'RPA Control connects Windows machines only, so it has no work queues: those are in RPA Queue.');
     }
   });
 

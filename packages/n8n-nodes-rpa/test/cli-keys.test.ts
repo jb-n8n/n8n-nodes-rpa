@@ -18,7 +18,6 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 let n = 0;
 const fresh = (name: string) => join(dir, `${++n}-${name}`);
 const NOW = new Date('2026-12-03T09:00:00.000Z');
-const LEGACY = 'While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that';
 
 // Made here, PEM text at run time: no file holds a key block (the secret scan reads every literal).
 const publicKey = () => generateKeyPairSync('ed25519').publicKey.export({ format: 'pem', type: 'spki' }) as string;
@@ -63,8 +62,10 @@ describe('keys rotate', () => {
     expect(r.out).toContain(`Still to do:\n  1. In n8n, RPA Step Verification → Public Keys: add Key ID ${keyId}, Use This Instance, and this public key:`);
     expect(r.out).toContain(pub.trim());
     expect(r.out).toContain(`keys trust ${fp(pub)} --policy-file <the policy file>`);
-    expect(r.out).toContain(`In n8n, RPA Step Signing: Key Type Ed25519, Key ID ${keyId}, and as Private Key the text of ${out}. Then delete that file.`);
-    expect(r.out).toContain(LEGACY);
+    expect(r.out).toContain(`  3. In n8n, RPA Step Signing: Key ID ${keyId}, and as Private Key the text of ${out}. Then delete that file. Approvals made from then on use the new key.\n`);
+    // The last step: approve again with the new key, then retire the old one. Nothing after it.
+    expect(r.out).toContain('  4. Approve the bots again with the new key (the import form), then retire the old key: npx n8n-nodes-rpa keys retire <its fingerprint>.');
+    expect(r.out.trimEnd().endsWith('npx n8n-nodes-rpa keys retire <its fingerprint>.')).toBe(true);
     for (const part of privateKeyParts(pem)) expect(r.out + r.err).not.toContain(part);
     // With --json: the same, as data; never the private key.
     const json = await keys(['rotate', '--out', fresh('approvals.pem'), '--json']);
@@ -106,7 +107,6 @@ describe('keys trust, retire and revoke: signing.trustedKeys of the instance pol
     expect(r.code, r.err).toBe(EXIT.ok);
     expect(r.out).toContain(`Changed: added the key ${fp(B)} to signing.trustedKeys in ${file} (2 trusted keys now). n8n reads the policy again on the next RPA node run: no restart.`);
     expect(r.out).toContain('Still to do:\n  1. Make sure RPA Step Verification → Public Keys in n8n holds this key');
-    expect(r.out).toContain(LEGACY);
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, signing: { trustedKeys: [fp(A), fp(B)] }, maxApprovalDays: 90 });
     expect(statSync(file).mode & 0o777).toBe(0o640);
     const again = await keys(['trust', fp(B).toUpperCase(), '--policy-file', file, '--json']);
@@ -185,7 +185,6 @@ describe('keys trust, retire and revoke: signing.trustedKeys of the instance pol
     expect(r.out).toContain('Every bot approved with it stops with script_untrusted from now on, until it is approved again with a trusted key.');
     expect(r.out).toContain('1. In n8n, remove the key from RPA Step Verification → Public Keys now, also on every other n8n that trusts it.');
     expect(r.out).toContain('2. If RPA Step Signing holds this key, replace it at once: npx n8n-nodes-rpa keys rotate, then keys trust the new key.');
-    expect(r.out).toContain(LEGACY);
     expect(trusted(file)).toEqual([fp(B)]);
   });
 
@@ -216,13 +215,11 @@ describe('keys trust, retire and revoke: signing.trustedKeys of the instance pol
     expect(trusted(file)).toEqual([fp(A)]);
   });
 
-  it('help names every command, and the Legacy HMAC Key in plain words', async () => {
+  it('help names every command', async () => {
     const r = await keys(['--help']);
     expect(r.code).toBe(EXIT.ok);
     for (const line of ['keys rotate --out <file>', 'keys trust <fingerprint>', 'keys retire <fingerprint>', 'keys revoke <fingerprint>']) expect(r.out).toContain(line);
-    expect(r.out.replace(/\n/g, ' ')).toContain(LEGACY);
-    // Re-signing carries the 0.2 key's trust over: said where the operator decides.
-    expect(r.out.replace(/\n/g, ' ')).toContain("Re-signing carries the trust of that key over: whoever held it could have made any 0.2 approval, with any approver's name.");
+    expect(r.out.replace(/\n/g, ' ')).toContain('A private key is never printed, and never taken on the command line. The last trusted key is never taken out.');
     expect((await keys(['nope'])).env.error?.code).toBe('USAGE');
   });
 });

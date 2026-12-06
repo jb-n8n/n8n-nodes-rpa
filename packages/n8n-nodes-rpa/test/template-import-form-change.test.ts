@@ -2,19 +2,49 @@
 // signing again.
 import { describe, expect, it } from 'vitest';
 import { reviewSteps } from '../nodes/Playwright/format.js';
-import { signScript } from 'n8n-rpa-engine';
 import { APPROVER } from './fixtures.js';
+import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Expression, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
-import { checkDesktopTrust, DESKTOP_VERBS, parseScript, STEP_VERBS } from 'n8n-rpa-engine';
+import { checkDesktopTrust, DESKTOP_VERBS, parseScript, parseStepPrivateKey, signApproval, STEP_VERBS } from 'n8n-rpa-engine';
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { siteLoginData } from './feed-fixtures.js';
 import { harness } from './harness.js';
-import { template5 as t, CHROME, COLOUR, COMPARED, COMPLETION, DATA_TABLE, NOT_ADOPTABLE, REVIEW, SITE, type TemplateNode, byName, changePath, changedUpload, changedUploadOf, compared, completion, escapeHtml, evaluate, expectChecklist, form, formItem, imp, importEngine, importedRecording, jsonFormFields, load, nodesRan, render, resolved, review, reviewFields, reviewHead, runImport, settingsJson, signAfterReview, signedIn, sticky, table, targets, withoutEditor } from './template-harness.js';
+import { STEP_INSTANCE, STEP_PUBLIC_KEY, STEP_SIGNING_DATA } from './step-keys.js';
+import { SIGNED_AT, template5 as t, CHROME, COLOUR, COMPARED, COMPLETION, DATA_TABLE, NOT_ADOPTABLE, REVIEW, SITE, type TemplateNode, byName, changePath, changedUpload, changedUploadOf, compared, completion, escapeHtml, evaluate, expectChecklist, form, formItem, imp, importEngine, importedRecording, jsonFormFields, load, nodesRan, render, resolved, review, reviewFields, reviewHead, runImport, settingsJson, signAfterReview, signedIn, sticky, table, targets, withoutEditor } from './template-harness.js';
 
 /** The engine's sentence for a document nested deeper than 64 levels (document-limits.ts); the snippets say the same. */
 const TOO_DEEP = 'A step document may nest objects and lists at most 64 levels deep.';
+
+/** A key pair as an RPA Step Signing credential holds it (`signing`), with its public key. */
+interface KeyPair { signing: { keyId: string; privateKey: string }; publicKey: string }
+/** The test key pair (step-keys.ts): the key of the form's Sign steps unless a test says otherwise. */
+const TEST_PAIR: KeyPair = { signing: STEP_SIGNING_DATA, publicKey: STEP_PUBLIC_KEY };
+/** Another key pair, made at run time with its PEM text (no file holds a key block): a signing key before or after a new one. */
+const OTHER_PAIR: KeyPair = (() => {
+  const pair = generateKeyPairSync('ed25519');
+  return {
+    signing: { keyId: 'approvals-other', privateKey: pair.privateKey.export({ format: 'pem', type: 'pkcs8' }) as string },
+    publicKey: pair.publicKey.export({ format: 'pem', type: 'spki' }) as string,
+  };
+})();
+/** When Sign steps checks the approved version before the review page: after SIGNED_AT, within the 30 days its approvals last. */
+const CHECKED_AT = new Date(SIGNED_AT.getTime() + 60_000);
+/**
+ * The signature column of a key-pair approval of `doc` by APPROVER with `pair`, as Sign Steps makes it on the harness's
+ * instance at SIGNED_AT, for the Site Login `siteLoginId` (none when not given).
+ */
+function approvalOf(doc: unknown, pair: KeyPair, siteLoginId?: string): string {
+  const signer = { kid: pair.signing.keyId, key: parseStepPrivateKey(pair.signing.privateKey, 'Private Key'), instance: STEP_INSTANCE, days: 30, ai: { repair: true, pictures: false } };
+  return signApproval(doc, signer, { approvedBy: APPROVER, at: SIGNED_AT, ...(siteLoginId ? { siteLoginId } : {}) }).signature;
+}
+/** The desktop trust gate for the steps column `steps` and its `signature`, checked with `pair`'s public key at CHECKED_AT. */
+const desktopTrust = (steps: unknown, signature: unknown, pair: KeyPair) => checkDesktopTrust(
+  JSON.parse(String(steps)),
+  { required: true, signature: String(signature), approvedBy: APPROVER, verify: { keys: [pair.publicKey], trusted: 'any-candidate', instance: STEP_INSTANCE } },
+  CHECKED_AT,
+);
 
 describe('import-and-approve-a-bot.json (the first-day import)', () => {
   const SIGN_AGAIN = 'Sign the approved steps again, unchanged';
@@ -24,9 +54,10 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
    * Sign steps' first run, before the review page: The approved version (from `ran`), its rows one item each (Rows to
    * check, a Split Out), then Sign steps with the parameters
    * it reads then resolved as n8n resolves them (Check Only on: the review page has not run; the parameters that read the
-   * review page are never read), the key `key` and the Site Login `siteLogin` (none when not given). Returns `ran` with both.
+   * review page are never read), the key pair `key` and the Site Login `siteLogin` (none when not given), at CHECKED_AT.
+   * Returns `ran` with both.
    */
-  async function checkBeforeReview(ran_: Record<string, INodeExecutionData[][]>, key: string, siteLogin?: { id: string; name: string }) {
+  async function checkBeforeReview(ran_: Record<string, INodeExecutionData[][]>, key: KeyPair, siteLogin?: { id: string; name: string }) {
     // Compared with the running version runs first on every path to the review page (its line only for an upload).
     const ran = { ...ran_, [RUNNING]: [[{ json: evaluate(String(byName(t, RUNNING).parameters.jsonOutput), { $: nodesRan(ran_) }) as IDataObject }]] };
     const $ = nodesRan(ran);
@@ -43,9 +74,9 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(params.checkOnly).toBe(true);
     const out = await executeSignSteps(harness({
       params, rawParameters: sign, items: (item.rows as IDataObject[]).map((json) => ({ json })), continueOnFail: true,
-      credentials: { playwrightScriptSigningApi: { secretKey: key }, ...(siteLogin ? { playwrightSiteLoginApi: siteLoginData(SITE) } : {}) },
+      credentials: { playwrightScriptSigningApi: key.signing, ...(siteLogin ? { playwrightSiteLoginApi: siteLoginData(SITE) } : {}) },
       ...(siteLogin ? { credentialIds: { playwrightSiteLoginApi: siteLogin.id }, credentialNames: { playwrightSiteLoginApi: siteLogin.name } } : {}),
-    }), importEngine(() => NOT_ADOPTABLE));
+    }), importEngine(() => NOT_ADOPTABLE), () => CHECKED_AT);
     expect(out[0]).toHaveLength((item.rows as IDataObject[]).length);
     for (const o of out[0]) expect(o.json.checkOnly).toBe(true);
     return { ...ran, 'The approved version': [[{ json: item }]], 'Rows to check': [(item.rows as IDataObject[]).map((json) => ({ json }))], 'Sign steps': [out[0], []] } as Record<string, INodeExecutionData[][]>;
@@ -770,10 +801,10 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
   });
 
   it('change values on a desktop bot: imported, reviewed with the changed step\'s write mark from the rule (and said so), signed; nothing new after the values page', async () => {
-    const KEY = 'k'.repeat(32);
+    const KEY = TEST_PAIR;
     const { ran: first } = await importedRecording();
     // Approved with step 6 (choose the company code) typed as a write and Save (16) ticked.
-    const approved = await signAfterReview(first, { writes_0: ['Step 16: Click Save'], moreWrites_0: '6', decision_0: 'Approve and sign' }, {}, false, signedIn(APPROVER), undefined, KEY);
+    const approved = await signAfterReview(first, { writes_0: ['Step 16: Click Save'], moreWrites_0: '6', decision_0: 'Approve and sign' }, {}, false, signedIn(APPROVER), undefined, KEY.signing);
     expect(approved.errors).toEqual([]);
     const old = approved.signed[0];
     const row: IDataObject = { id: 7, name: old.name, version: old.version, steps: old.steps, hash: old.hash, signature: old.signature, approvedBy: old.approvedBy, status: 'active' };
@@ -805,13 +836,13 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(fieldsAfter.find((f) => f.fieldName === 'moreWrites_0')).not.toHaveProperty('defaultValue');
     expect(String(fieldsAfter.find((f) => /<p><em>The ticks start/.test(String(f.html)))?.html)).toMatch(/^<p><em>The ticks start as the approved version had them\. Step 6 changed since the approved version, so whether it may save or send starts from the rule: check it\. Ticked steps are/);
     expect(String(fieldsAfter[0].html)).toContain('<li>Choose &quot;3000&quot; in Company code</li>');
-    const signed = await signAfterReview(after, { writes_0: ['Step 16: Click Save'], moreWrites_0: '6', decision_0: 'Approve and sign' }, {}, false, signedIn(APPROVER), undefined, KEY);
+    const signed = await signAfterReview(after, { writes_0: ['Step 16: Click Save'], moreWrites_0: '6', decision_0: 'Approve and sign' }, {}, false, signedIn(APPROVER), undefined, KEY.signing);
     expect(signed.errors).toEqual([]);
     expect(signed.signed[0]).toMatchObject({ status: 'active', name: old.name, version: 2 });
     const steps = (JSON.parse(String(signed.signed[0].steps)) as { steps: IDataObject[] }).steps;
     expect((steps[5].select as IDataObject).option).toBe('3000');
     expect(steps.map((s, i) => (s.write === true ? i + 1 : 0)).filter((n) => n)).toEqual([6, 16]);
-    expect(checkDesktopTrust(JSON.parse(String(signed.signed[0].steps)), { required: true, signature: String(signed.signed[0].signature), approvedBy: APPROVER, key: KEY })).toEqual({ ok: true, signed: true });
+    expect(desktopTrust(signed.signed[0].steps, signed.signed[0].signature, KEY)).toEqual({ ok: true, signed: true });
     // All left as they were: the row's own steps byte for byte, signed again; the last page says so.
     const same = valuesAnswered(ran, Object.fromEntries(values.filter((v) => v.offered).map((v) => [v.name, v.value])));
     expect(same.line).toMatchObject({ steps: String(old.steps), unchanged: true });
@@ -1066,13 +1097,13 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
   });
 
   it('sign again: the same steps are reviewed and become a new row under the current key that supersedes the old one; a change is signed as changed; a rejected change leaves the old version running', async () => {
-    const OLD_KEY = 'o'.repeat(32);
-    const NEW_KEY = 'n'.repeat(32);
+    const OLD_KEY = OTHER_PAIR;
+    const NEW_KEY = TEST_PAIR;
     // The bot as it was approved and saved, under the old key.
     const { ran: first } = await importedRecording();
-    const old = (await signAfterReview(first, { writes_0: ['Step 16: Click Save'], decision_0: 'Approve and sign' }, {}, false, signedIn(APPROVER), undefined, OLD_KEY)).signed[0];
+    const old = (await signAfterReview(first, { writes_0: ['Step 16: Click Save'], decision_0: 'Approve and sign' }, {}, false, signedIn(APPROVER), undefined, OLD_KEY.signing)).signed[0];
     const oldRow: IDataObject = { id: 7, name: old.name, version: old.version, steps: old.steps, hash: old.hash, signature: old.signature, approvedBy: old.approvedBy, approvedAt: old.approvedAt, status: 'active' };
-    const trust = (steps: unknown, signature: unknown, key: string) => checkDesktopTrust(JSON.parse(String(steps)), { required: true, signature: String(signature), approvedBy: APPROVER, key });
+    const trust = desktopTrust;
     expect(trust(oldRow.steps, oldRow.signature, OLD_KEY)).toEqual({ ok: true, signed: true });
     // The key changed: the row no longer runs. To the new key it looks exactly like a row changed in the table.
     expect(trust(oldRow.steps, oldRow.signature, NEW_KEY)).toMatchObject({ ok: false });
@@ -1124,7 +1155,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       expect(fields[4].html).toBe('<p><strong>⚠ Version 1 does not fit this form: it was signed with another signing key, or its row was changed after it was approved. The warning at the top says what to do.</strong></p>');
       // Every step list is the same without the line: an ordinary import shows none.
       expect(withoutEditor(jsonFormFields(String(byName(t, REVIEW).parameters.jsonOutput), { $: nodesRan({ ...after, [COMPARED]: undefined as never }) })).slice(1)).toEqual(fields);
-      const signed = await signAfterReview(after, answer, {}, false, by, undefined, NEW_KEY);
+      const signed = await signAfterReview(after, answer, {}, false, by, undefined, NEW_KEY.signing);
       return { after, fields, ...signed };
     };
 
@@ -1218,7 +1249,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
   });
 
   it('browser steps: the requests the test run blocked to tick, and the boxes for other requests and groups, start from the approved version only when its signature fits and the step is unchanged', async () => {
-    const KEY = 'k'.repeat(32);
+    const KEY = TEST_PAIR;
     const SHOP = { id: 'site-a', name: 'Shop' };
     const host = new URL(SITE.url).host;
     const POSTED = { method: 'POST', host, path: '/export' };
@@ -1233,8 +1264,8 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       startUrl: `${SITE.url}/list`, name: 'feed', version: 4,
       steps: steps.map((st, i) => (i === 1 || i === 2 ? { ...st, runIf: 'exportSales' } : i === 3 ? { ...st, allow: [POSTED, { ...POSTED, path: '/later' }] } : st)),
     };
-    const row = (key: string, siteLoginId: string, doc: IDataObject = approved): IDataObject => ({
-      id: 9, name: 'feed', version: 4, steps: JSON.stringify(doc), signature: signScript(doc, key, { approvedBy: APPROVER, siteLoginId }).signature, approvedBy: APPROVER, status: 'active',
+    const row = (key: KeyPair, siteLoginId: string, doc: IDataObject = approved): IDataObject => ({
+      id: 9, name: 'feed', version: 4, steps: JSON.stringify(doc), signature: approvalOf(doc, key, siteLoginId), approvedBy: APPROVER, status: 'active',
     });
     // What Import steps hands the page: the steps without the choices, and the request its test run blocked at step 4.
     const next = (now = steps) => ({
@@ -1280,22 +1311,22 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
   });
 
   it('the review page names the Site Login Sign steps signs for; on a change or sign again, a warning when the approved version does not fit its key and Site Login', async () => {
-    const KEY = 'k'.repeat(32);
+    const KEY = TEST_PAIR;
     const doc = { startUrl: `${SITE.url}/list`, name: 'feed', version: 4, steps: [{ intent: 'Open the list', goto: `${SITE.url}/list` }] };
     /** The active row of `doc` as Sign Steps saved it: signed with `key` for the Site Login id `siteLoginId` (none when not given). */
-    const row = (key: string, siteLoginId?: string): IDataObject => ({
-      id: 9, name: 'feed', version: 4, steps: JSON.stringify(doc), signature: signScript(doc, key, { approvedBy: APPROVER, ...(siteLoginId ? { siteLoginId } : {}) }).signature,
+    const row = (key: KeyPair, siteLoginId?: string): IDataObject => ({
+      id: 9, name: 'feed', version: 4, steps: JSON.stringify(doc), signature: approvalOf(doc, key, siteLoginId),
       approvedBy: APPROVER, status: 'active',
     });
     /** The Repaired steps item of the next version, as the review page lists it. */
     const next = (surface?: string) => ({ json: { name: 'feed', version: 5, baseVersion: null, steps: { ...doc, version: 5, ...(surface ? { surface } : {}) }, reviewSteps: [], safetyFlags: [] } });
-    const checked = async (r: IDataObject, key: string, siteLogin?: { id: string; name: string }) => {
+    const checked = async (r: IDataObject, key: KeyPair, siteLogin?: { id: string; name: string }) => {
       const { ran } = changePath('feed', [r]);
       return checkBeforeReview({ ...ran, 'Change or sign again': [[{ json: { changedSteps: '' } }]], [COMPARED]: [[{ json: compared(ran, '') }]], 'Import steps': [[{ json: {} }], [next()]] }, key, siteLogin);
     };
-    const head = async (r: IDataObject, key: string, siteLogin?: { id: string; name: string }) => reviewHead({ $: nodesRan(await checked(r, key, siteLogin)) });
+    const head = async (r: IDataObject, key: KeyPair, siteLogin?: { id: string; name: string }) => reviewHead({ $: nodesRan(await checked(r, key, siteLogin)) });
     /** The page's fields after its opening lines. */
-    const fieldsOf = async (r: IDataObject, key: string, siteLogin?: { id: string; name: string }) => reviewFields({ $: nodesRan(await checked(r, key, siteLogin)) });
+    const fieldsOf = async (r: IDataObject, key: KeyPair, siteLogin?: { id: string; name: string }) => reviewFields({ $: nodesRan(await checked(r, key, siteLogin)) });
     const SHOP = { id: 'site-a', name: 'Shop <login>' };
     const UNCHANGED = '<p><b>feed: unchanged from the approved version 4.</b></p>';
     // The name in quotes: n8n's default credential name, "RPA Site Login account", does not read doubled. These steps
@@ -1320,7 +1351,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // It fits: no line above the Decision either.
     expect((await fieldsOf(row(KEY, SHOP.id), KEY, SHOP)).map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'html', 'moreAllow_0', 'groups_0', 'aiRepair_0', 'pictures_0', 'decision_0']);
     // Signed with another key: the same warning (the row alone cannot tell the two apart), and it does not refuse.
-    expect(await head(row('o'.repeat(32), SHOP.id), KEY, SHOP)).toBe(STORED + NAMED + WARNING);
+    expect(await head(row(OTHER_PAIR, SHOP.id), KEY, SHOP)).toBe(STORED + NAMED + WARNING);
     // The row edited in the Data Table after it was approved (a value changed, the signature kept): the same.
     const edited = { ...row(KEY, SHOP.id), steps: JSON.stringify({ ...doc, steps: [{ intent: 'Open the list', goto: `${SITE.url}/other` }] }) };
     expect(await head(edited, KEY, SHOP)).toBe(STORED + NAMED + WARNING);
@@ -1330,7 +1361,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(await head(row(KEY, SHOP.id), KEY)).toBe(STORED + NONE + `<p><strong>⚠ Version 4 does not fit this form: it was signed for a Site Login, which this form does not have, or with another signing key, or its row was changed after it was approved. This page cannot tell which. If the bot was approved on the import form of a Site Login, change it on that form: approved here, it would run only without a Site Login. Otherwise read ${READ}</strong></p>`);
     // No key, signature or Site Login data is shown.
     const shown = await head(row(KEY, 'site-b'), KEY, SHOP);
-    for (const secret of [KEY, String(row(KEY, 'site-b').signature), 'site-a', 'site-b']) expect(shown).not.toContain(secret);
+    for (const secret of [KEY.signing.privateKey, String(row(KEY, 'site-b').signature), 'site-a', 'site-b']) expect(shown).not.toContain(secret);
     // The upload path: a file uploaded under the name of a running bot. Its step list's line follows the same rule.
     const uploaded = async (r: IDataObject) => {
       const base: Record<string, INodeExecutionData[][]> = { Settings: [[{ json: { name: 'feed', ...settingsJson() } }]], 'Running versions': [[{ json: r }]] };
@@ -1341,7 +1372,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(await uploaded(row(KEY, SHOP.id))).toBe('feed: unchanged from the approved version 4.');
     // The file holds the steps as approved; the edited row differs from them, and the line says so without "approved".
     expect(await uploaded(edited)).toBe('feed: changed from the stored version 4, whose signature does not fit this form: step 1: address &quot;https://erp.example.com/other&quot; → &quot;https://erp.example.com/list&quot;.');
-    expect(await uploaded(row('o'.repeat(32), SHOP.id))).toBe('feed: these are the steps of the stored version 4, whose signature does not fit this form (the warning says what that can mean).');
+    expect(await uploaded(row(OTHER_PAIR, SHOP.id))).toBe('feed: these are the steps of the stored version 4, whose signature does not fit this form (the warning says what that can mean).');
 
     // A new bot: no approved version to check, only the line. Sign steps' check gets an empty item.
     const fresh = await checkBeforeReview({ Settings: [[{ json: { name: 'feed', ...settingsJson() } }]], 'Import steps': [[{ json: {} }], [next()]] }, KEY, SHOP);
@@ -1365,12 +1396,12 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
   });
 
   describe('an upload under running names: every list\'s stored row is checked', () => {
-    const KEY = 'k'.repeat(32);
+    const KEY = TEST_PAIR;
     const SHOP = { id: 'site-a', name: 'Shop <login>' };
     const docOf = (name: string, version: number, steps: object[], more: object = {}) => ({ startUrl: `${SITE.url}/list`, name, version, steps, ...more });
     /** An active row as Sign Steps saved it, signed with KEY for SHOP; `edit` changes its steps after (signature kept). */
     const signedRow = (id: number, d: ReturnType<typeof docOf>, edit?: object[]): IDataObject => ({
-      id, name: d.name, version: d.version, signature: signScript(d, KEY, { approvedBy: APPROVER, siteLoginId: SHOP.id }).signature, approvedBy: APPROVER, status: 'active',
+      id, name: d.name, version: d.version, signature: approvalOf(d, KEY, SHOP.id), approvedBy: APPROVER, status: 'active',
       steps: JSON.stringify(edit ? { ...d, steps: edit } : d),
     });
     const listOf = (d: object, name: string, version: number) => ({ json: { name, version, baseVersion: null, steps: { ...d, name, version }, reviewSteps: [], safetyFlags: [] } });
@@ -1408,7 +1439,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     it('with a signature that does not fit, no line of the review page says approved or unchanged', async () => {
       const three = [...OPEN, { intent: 'Click Next', click: { role: 'button', name: 'Next' } }, { intent: 'Click Save', click: { role: 'button', name: 'Save' } }];
       const stored = docOf('feed', 4, three);
-      const misfit = { ...signedRow(9, stored), signature: signScript(stored, 'o'.repeat(32), { approvedBy: APPROVER, siteLoginId: SHOP.id }).signature };
+      const misfit = { ...signedRow(9, stored), signature: approvalOf(stored, OTHER_PAIR, SHOP.id) };
       const desk = (write: boolean) => ({ surface: 'desktop', name: 'feed', version: 4, app: { exe: 'App.exe' }, steps: [{ intent: 'Click Save', click: { uia: { path: [{ name: 'Save' }] }, ...(write ? { write: true } : {}) } }] });
       const deskRow = { ...misfit, steps: JSON.stringify(desk(true)) };
       const outcomes: [string, IDataObject, { json: IDataObject }[]][] = [
@@ -1430,10 +1461,10 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
   });
 
   it('a bot whose approved version does not fit this form: before any step is shown, the person says why, and only a new key or a changed row goes on', async () => {
-    const KEY = 'k'.repeat(32);
+    const KEY = TEST_PAIR;
     const doc = { startUrl: `${SITE.url}/list`, name: 'feed', version: 4, steps: [{ intent: 'Open the list', goto: `${SITE.url}/list` }] };
-    const row = (key: string, siteLoginId?: string): IDataObject => ({
-      id: 9, name: 'feed', version: 4, steps: JSON.stringify(doc), signature: signScript(doc, key, { approvedBy: APPROVER, ...(siteLoginId ? { siteLoginId } : {}) }).signature,
+    const row = (key: KeyPair, siteLoginId?: string): IDataObject => ({
+      id: 9, name: 'feed', version: 4, steps: JSON.stringify(doc), signature: approvalOf(doc, key, siteLoginId),
       approvedBy: APPROVER, status: 'active',
     });
     const SHOP = { id: 'site-a', name: 'Shop <login>' };
@@ -1441,7 +1472,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const AGAIN = 'I changed the signing key or the row was changed: show me the steps to read and sign again';
     const cond = (node: string) => (byName(t, node).parameters as { conditions: { conditions: { leftValue: string }[] } }).conditions.conditions[0].leftValue;
     /** The change path up to Sign steps' check before the change page: The bot to change, The approved version, Sign steps. */
-    const before = async (r: IDataObject, key: string, siteLogin?: { id: string; name: string }) => {
+    const before = async (r: IDataObject, key: KeyPair, siteLogin?: { id: string; name: string }) => {
       const { ran } = changePath('feed', [r]);
       const { 'Import steps': _i, [RUNNING]: _r, ...after } = await checkBeforeReview({ ...ran, 'Import steps': [[], []] }, key, siteLogin);
       return after;
@@ -1455,14 +1486,14 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(await fitsForm(row(KEY, SHOP.id))).toBe(true);
     // Another Site Login, another key, a row changed in the table: the question, not the steps.
     const edited = { ...row(KEY, SHOP.id), steps: JSON.stringify({ ...doc, steps: [{ intent: 'Open the list', goto: `${SITE.url}/other` }] }) };
-    for (const r of [row(KEY, 'site-b'), row('o'.repeat(32), SHOP.id), edited]) expect(await fitsForm(r)).toBe(false);
+    for (const r of [row(KEY, 'site-b'), row(OTHER_PAIR, SHOP.id), edited]) expect(await fitsForm(r)).toBe(false);
     // A row whose version column was changed (or a signed row copied under a higher version): its steps verify, but a
     // run expects the column's version and refuses it, so it does not fit either (found live).
     expect(await fitsForm({ ...row(KEY, SHOP.id), version: 7 })).toBe(false);
     expect(await fitsForm({ ...row(KEY, SHOP.id), version: '4' })).toBe(true);
     // The same for steps signed under another name, put in a row of this name.
     const other = { ...doc, name: 'other' };
-    expect(await fitsForm({ ...row(KEY, SHOP.id), steps: JSON.stringify(other), signature: signScript(other, KEY, { approvedBy: APPROVER, siteLoginId: SHOP.id }).signature })).toBe(false);
+    expect(await fitsForm({ ...row(KEY, SHOP.id), steps: JSON.stringify(other), signature: approvalOf(other, KEY, SHOP.id) })).toBe(false);
     // No signature, or not checked (no key on Sign steps): on to the change page, as before; its review page warns then.
     expect([{ approvedVersion: { version: 4, desktop: false, signatureFits: null } }, { approvedVersion: null }, {}].map(($json) => evaluate(cond('Fits this form?'), { $json }))).toEqual([true, true, true]);
     // The question names what the form cannot tell apart and shows no step: two answers, none chosen, one required.
@@ -1480,7 +1511,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       { fieldLabel: 'Which is it?', fieldName: 'answer', fieldType: 'radio', fieldOptions: { values: [{ option: BACK }, { option: AGAIN }] }, requiredField: true },
     ]);
     expect(JSON.stringify(asked)).not.toContain('/list');
-    for (const secret of [KEY, String(row(KEY, 'site-b').signature), 'site-a', 'site-b']) expect(JSON.stringify(asked)).not.toContain(secret);
+    for (const secret of [KEY.signing.privateKey, String(row(KEY, 'site-b').signature), 'site-a', 'site-b']) expect(JSON.stringify(asked)).not.toContain(secret);
     // Desktop steps bind no Site Login: the question leaves it out.
     const desk = { ...misfit, 'Sign steps': [[{ json: { checkOnly: true, siteLogin: SHOP.name, approvedVersion: { version: 4, desktop: true, signatureFits: false } } }]] };
     expect(String(jsonFormFields(String(page.parameters.jsonOutput), { $: nodesRan(desk) })[0].html))
@@ -1562,10 +1593,10 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
   });
 
   it('the write ticks start from the approved version\'s marks only when its signature fits; otherwise, and for a changed step, from the rule', async () => {
-    const KEY = 'k'.repeat(32);
+    const KEY = TEST_PAIR;
     const { ran: first } = await importedRecording();
     // Approved with Save (step 16) not ticked, and step 7 typed as a write in the box.
-    const firstSigned = await signAfterReview(first, { writes_0: [], moreWrites_0: '7', decision_0: 'Approve and sign' }, {}, false, signedIn(APPROVER), undefined, KEY);
+    const firstSigned = await signAfterReview(first, { writes_0: [], moreWrites_0: '7', decision_0: 'Approve and sign' }, {}, false, signedIn(APPROVER), undefined, KEY.signing);
     expect(firstSigned.errors).toEqual([]);
     const old = firstSigned.signed[0];
     const marked = (JSON.parse(String(old.steps)) as { steps: IDataObject[] }).steps.map((x, i) => (x.write === true ? i + 1 : 0)).filter((n) => n);
@@ -1597,7 +1628,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const head = String(jsonFormFields(String(byName(t, REVIEW).parameters.jsonOutput), { $: nodesRan(fits.after) })[0].html);
     expect(head).toMatch(new RegExp(`^<p><b>${String(old.name)}: the steps are unchanged from the approved version 1\\. Which of them save, send or submit is what you tick below\\.</b></p>`));
     const signAgain = async (answer: IDataObject) => {
-      const r = await signAfterReview(fits.after, { ...answer, decision_0: 'Approve and sign' }, {}, false, signedIn(APPROVER), undefined, KEY);
+      const r = await signAfterReview(fits.after, { ...answer, decision_0: 'Approve and sign' }, {}, false, signedIn(APPROVER), undefined, KEY.signing);
       expect(r.errors).toEqual([]);
       const $ = nodesRan({ ...fits.after, [REVIEW]: [[{ json: { ...answer, decision_0: 'Approve and sign' } }]], 'Sign steps#0': fits.after['Sign steps'], 'Sign steps': [r.signed.map((json) => ({ json })), []] });
       return { title: render(completion('Imported').completionTitle, { $ }), text: render(completion('Imported').completionMessage, { $ }) };
@@ -1618,7 +1649,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(changed.note).toMatch(/^<p><em>The ticks start as the approved version had them\. Step 16 changed since the approved version, so whether it may save or send starts from the rule: check it\. Ticked steps are/);
     expect(fits.note).not.toContain('changed since');
     // Does not fit (another key): the rule, an empty box, and the sentence.
-    const misfit = await page(oldRow, '', 'n'.repeat(32));
+    const misfit = await page(oldRow, '', OTHER_PAIR);
     expect(misfit.ticks?.defaultValue).toBe(RULE);
     expect(misfit.more).not.toHaveProperty('defaultValue');
     // Step 7, marked in the stored version, is listed but starts unticked: a mark from a row whose signature does not fit
@@ -1646,7 +1677,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const uploaded = reviewFields({ $: nodesRan(await checkBeforeReview(upload, KEY)) });
     expect(uploaded.find((f) => f.fieldName === 'writes_0')?.defaultValue).toBe('');
     expect(uploaded.find((f) => f.fieldName === 'moreWrites_0')?.defaultValue).toBe('7');
-    const uploadedMisfit = reviewFields({ $: nodesRan(await checkBeforeReview(upload, 'n'.repeat(32))) });
+    const uploadedMisfit = reviewFields({ $: nodesRan(await checkBeforeReview(upload, OTHER_PAIR)) });
     expect(uploadedMisfit.find((f) => f.fieldName === 'writes_0')?.defaultValue).toBe(RULE);
     expect(uploadedMisfit.find((f) => f.fieldName === 'moreWrites_0')).not.toHaveProperty('defaultValue');
     // A new bot (no approved version): the rule, as before, and no sentence about marks.

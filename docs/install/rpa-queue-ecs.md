@@ -210,11 +210,6 @@ claimed item stays claimed under its lock. With two tasks they are replaced one 
 To roll back by one release, apply the previous `image` with `allow_newer_schema = true`. Set it back to `false` when
 you roll forward.
 
-Back to 0.3.0 there is no previous `rpa-queue` image: RPA Queue is new in this release. Leave this module as it is. Its
-items stay in its database until you upgrade again, and no 0.3.0 node reaches it. RPA Control goes back with the
-0.3.0 image and `allow_newer_schema = true` on `aws-ecs-control`, so that it starts on the database this release
-migrated. Do the steps in n8n first: [Go back to 0.3.0](rpa-queue.md#go-back-to-030), steps 1 to 3.
-
 RPA Queue reads its certificate and admin key at start. After you put a new value in one of their secrets, start new
 tasks: `aws ecs update-service --cluster automation --service rpa-queue --force-new-deployment`.
 
@@ -275,18 +270,3 @@ online, or why the pool cannot be followed.
 
 To turn it off, remove the inputs and apply. Then delete the secret, and revoke the key on RPA Control:
 `control key list` shows its id, and `control key revoke <id>` ends it.
-
-## Move the work queues from RPA Control
-
-RPA Control still serves the queues it made on 0.3.0, for this release only. It makes no new queue. Move the queues
-to RPA Queue in the three steps of
-[Moving work queues to RPA Queue](rpa-control.md#moving-work-queues-to-rpa-queue):
-
-1. Make every queue you move in RPA Queue, and one key for all of them, the queues named with commas (step 5). Then
-   make the credential in n8n (step 6). A credential holds one key, and the key reaches only the queues it was made
-   for.
-2. Point the new work at RPA Queue. A node saved on 0.3.0 shows no RPA Queue credential and cannot be switched: add the
-   node again from the node panel (it is then version 2.1, or 1.1 for the RPA Queue Trigger), pick the RPA Queue
-   credential, and delete the old node. Do this first for the nodes that add items. For the workflow that works the
-   items, duplicate it, replace its nodes in the copy the same way, and turn the copy on.
-3. Let the old queue in RPA Control run empty, none in review included. Then turn off the workflow that works it.

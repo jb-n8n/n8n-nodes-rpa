@@ -2,9 +2,8 @@ import { generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { AI_OFF_FIRST_RUN, AI_POLICY_VALUES, effectiveAi, type AiChoice, type AiPolicy } from '../src/ai-setting.js';
 import { approvalAi, type TrustInput } from '../src/lane/trust.js';
-import { signScript } from '../src/sign.js';
 import { signStatement, statementFor, type StatementFields } from '../src/sign3.js';
-import { APPROVER, TEST_KEY as HMAC_KEY } from './helpers.js';
+import { APPROVER } from './helpers.js';
 
 const BOOLS = [false, true];
 const choices: AiChoice[] = BOOLS.flatMap((repair) => BOOLS.map((pictures) => ({ repair, pictures })));
@@ -90,14 +89,14 @@ describe("the approval's AI choices", () => {
     expect(approvalAi({ ...DOC, version: 2 }, keyPairTrust({ repair: true, pictures: true }))).toEqual({ repair: false, pictures: false });
     expect(approvalAi(DOC, { ...keyPairTrust({ repair: true, pictures: true }), verify: undefined })).toEqual({ repair: false, pictures: false });
   });
-  it('an HMAC (0.2) approval allows AI repair and never pictures, as the same approval re-signed does', () => {
-    const { signature } = signScript(DOC, HMAC_KEY, { approvedBy: APPROVER });
-    expect(approvalAi(DOC, { required: true, signature, approvedBy: APPROVER, key: HMAC_KEY })).toEqual({ repair: true, pictures: false });
-    // Not required, or with no key on the node: the approval still allows no pictures (the trust gate decides whether it runs).
-    expect(approvalAi(DOC, { required: false, signature, approvedBy: APPROVER, key: HMAC_KEY })).toEqual({ repair: true, pictures: false });
-    expect(approvalAi(DOC, { required: true, signature, approvedBy: APPROVER })).toEqual({ repair: true, pictures: false });
-    // With the node's Show the Model Screenshots on and no policy, the approval is who keeps the pictures back.
-    const ai = effectiveAi({ node: { repair: true, pictures: true }, approval: approvalAi(DOC, { required: true, signature, approvedBy: APPROVER, key: HMAC_KEY }) });
+  it('a signature that is not a key-pair approval allows nothing (the trust gate refuses it anyway)', () => {
+    for (const signature of ['a'.repeat(64), 'null', 'pw2.x']) {
+      expect(approvalAi(DOC, { required: true, signature, approvedBy: APPROVER })).toEqual({ repair: false, pictures: false });
+      expect(approvalAi(DOC, { ...keyPairTrust({ repair: true, pictures: true }), signature })).toEqual({ repair: false, pictures: false });
+    }
+  });
+  it('with the node\'s Show the Model Screenshots on and no policy, an approval without pictures keeps them back', () => {
+    const ai = effectiveAi({ node: { repair: true, pictures: true }, approval: approvalAi(DOC, keyPairTrust({ repair: true, pictures: false })) });
     expect(ai).toMatchObject({ repair: true, pictures: false, repairOffBy: [], picturesOffBy: ['approval'] });
     expect(ai.picturesOff).toBe(
       'pictures were off, so the model had the text view only: the approval of this version does not allow pictures; an approver can allow them (Pictures) when signing a new version with a key pair',

@@ -69,12 +69,8 @@ const OWN_NAMES = [FORM.name, SIGNING.name, VERIFY.name, RUNNER.name, BROWSER.na
 export const WHERE_LINE = 'The installer offers the Connection Line at its end. Or, on the Windows machine, in an administrator PowerShell: & "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens';
 
 export const WHERE_KEYS = 'Make an API key in n8n: Settings → n8n API → Create API key (as the owner or an admin), with Scopes All and the shortest expiry, and revoke it when the setup is done.';
-/**
- * The stricter key: only the scopes this command uses, as n8n names them under Scopes → Custom. The two Data Table
- * scopes: --replace-signing-key checks a 0.2 key against the stored approvals (replace-key.mts: GET /data-tables and
- * GET /data-tables/{id}/rows); without them it says so and uses the key as pasted.
- */
-const SCOPES = 'workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read, dataTable:list, dataTableRow:read';
+/** The stricter key: only the scopes this command uses, as n8n names them under Scopes → Custom. */
+const SCOPES = 'workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read';
 /** The options a run with --queue may have beside it and still do only the RPA Queue credential (setup.mts queueOnly). */
 export const WITH_QUEUE_ONLY = ['queue', 'queue-key-file', 'queue-ca-file', 'url', 'api-key', 'no-api-key', 'allow-http', 'project-id', 'reuse-project-credentials', 'verbose'];
 /**
@@ -160,14 +156,12 @@ export const USAGE = [
   '                         default, every day at 3:00 (Retention days in the workflow). Makes it or sets its address, and',
   '                         publishes it. Asks nothing else; give it with --url, --api-key, --no-api-key, --allow-http,',
   '                         --project-id and --verbose only.',
-  '  --replace-signing-key  for an HMAC (0.2) signing key, or one that is lost: make a new key pair in place of the signing',
-  '                         key. To rotate a key pair you still have, use the keys commands instead (npx n8n-nodes-rpa',
-  '                         keys --help). A bot signed with the old key runs only while RPA Step Verification still holds',
-  '                         the old key (a key pair\'s public key, or an HMAC key as its Legacy HMAC Key); else approve it',
-  '                         again. It asks you to type REPLACE, at a terminal only. Before the new key is written, every',
-  '                         Run Steps node that holds the old one gets RPA Step Verification in its place (with an API key',
-  '                         only), and an HMAC (0.2) key is asked for, hidden, as the Legacy HMAC Key of the RPA Step',
-  '                         Verification the run makes.',
+  '  --replace-signing-key  for a signing key that is lost, or a shared key of release 0.2, which no longer signs: make a',
+  '                         new key pair in place of the signing key. To rotate a key pair you still have, use the keys',
+  '                         commands instead (npx n8n-nodes-rpa keys --help). A bot signed with the old key pair runs only',
+  '                         while RPA Step Verification still holds its public key; else approve it again. It asks you to',
+  '                         type REPLACE, at a terminal only. Before the new key is written, every Run Steps node that',
+  '                         holds the old one gets RPA Step Verification in its place (with an API key only).',
   '  --new-form-password    with --form-login basic: give the form a new password and print it (n8n never shows the old one again).',
   `  --new-workflow         leave a "${WORKFLOW_NAME}" that differs from the template alone and make a fresh one, with the date in its name.`,
   '                         With --site-login: a second form for that Site Login (see --site-login).',
@@ -429,11 +423,6 @@ export const KEYS_USAGE = [
   'whether it was audited; it never refuses a change for it.',
   '',
   'A private key is never printed, and never taken on the command line. The last trusted key is never taken out.',
-  'While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it',
-  'after re-signing ends that (RPA: Approve by email, Re-sign approvals); so does an earlier acceptHmacUntil in the',
-  'policy, or Revoked Versions. Re-signing carries the trust of that key over: whoever held it could have made any 0.2',
-  "approval, with any approver's name. Approve again from the steps whatever you do not recognise, instead of",
-  're-signing it.',
 ].join('\n');
 
 export const CHECK_LAYOUT_USAGE = [
@@ -457,8 +446,8 @@ export const CHECK_LAYOUT_USAGE = [
   '  --fix                  lists every change, asks once, at a terminal (type CHANGE), then makes them, each read again',
   '                         just before and read back after: on every Run Steps node that holds RPA Step Signing, the RPA',
   "                         Step Verification of the workflow's project in its place (refused when the project has no or",
-  '                         several RPA Step Verification, or it has no Legacy HMAC Key for an HMAC (0.2) signing key, or',
-  "                         does not hold a key pair's public key as a This Instance key);",
+  "                         several RPA Step Verification, or it does not hold the signing key pair's public key as a",
+  '                         This Instance key);',
   '                         and each workflow that calls RPA: Approved steps and is not let in, on its list of callers',
   '                         (This workflow can be called by: the workflows in a list, with every workflow that calls it and',
   '                         was let in before). It never chooses any workflow, never takes a caller off, adds only',

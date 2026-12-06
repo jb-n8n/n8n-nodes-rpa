@@ -83,15 +83,13 @@ and `rpa_control_database_up` is `0`.
 | `rpa_control_service_connections` | Connections open on the service listener of this replica, at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` |
 | `rpa_control_data_channel_open_timeouts_total` | Counter: opens a machine did not answer with its data channel within 10 seconds, on this replica since it started |
 | `rpa_control_machines{status}` | Enrolled machines by status (`pending`, `active`, `revoked`, `released`) |
-| `rpa_control_queue_items{queue,status}` | Work queue items not finished, by queue and status (`new`, `deferred`, `in_progress`, `review`) |
 | `rpa_control_audit_outbox_pending` | Audit events waiting for delivery to the audit address (`0` when no audit address is set) |
 | `rpa_control_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery, and kept |
 | `rpa_control_audit_outbox_lag_seconds` | Age of the oldest audit event waiting for delivery (`0` when none waits, or when no audit address is set) |
 | `rpa_control_audit_delivered_total` | Counter: audit events this replica delivered since it started |
 | `rpa_control_audit_delivery_failures_total` | Counter: audit deliveries of this replica that failed since it started |
 
-RPA Control still reports `rpa_control_queue_items` for the work queues made on 0.3.0, which it serves for this
-release. New queues are in RPA Queue.
+RPA Control has no work queues, so it reports no work queue items: those are RPA Queue's.
 
 ### RPA Queue
 
@@ -192,7 +190,7 @@ kubectl -n monitoring label configmap rpa-dashboard grafana_dashboard=1
 The row **Browser service** shows sessions in use against capacity, runs waiting, the demand the autoscaler holds (the
 chart's KEDA query for each install), replicas serving and draining, and refusals by reason. The row **RPA Control**
 shows the leader and the database, machines connected and by status, runs waiting for a machine, data channels open,
-the items of the work queues made on 0.3.0 by queue and status, and the audit events waiting, abandoned and their lag.
+and the audit events waiting, abandoned and their lag.
 The row **RPA Queue** shows the leader and the database, the limit, in progress and demand of each thing the queues
 feed on one panel, work queue items by queue and status, the audit events waiting, abandoned and their lag, and what
 each thing fed may run now against its limit.

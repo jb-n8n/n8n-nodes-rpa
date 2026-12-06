@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { open, LINE, NEW_TOKEN, NEW_LINE, BROWSER_TOKEN, RUNNER_CONNECTED, RUNNER_UNREACHABLE, Cred, Wf, HOME, n8n, run, runAtTerminal } from './fixtures/fake-n8n-api.js';
 import { ENV, setup, Fake, besideForm, formsOf, credsOf, cliForms, cliCreds, signingKeyOf, keyParts, publicOf, fingerprintOf, keyIdOf, count, expectNoSecrets, DESKTOP_HAND, REPLACE_QUESTION, lineIn, trials, template, cliRoots, cleanCliRoots, cliN8n, CliFake, imports, WAIT_LINE, callsSinceLastPublish, expectFilesGone, plain, lines } from './setup-helpers.js';
+import { STEP_SIGNING_DATA } from './step-keys.js';
 
 afterEach(cleanCliRoots);
 
@@ -83,7 +84,7 @@ describe("setup through n8n's own command line, with no API key", () => {
     const s = f.state();
     const signing = s.credentials.find((c) => c.type === 'playwrightScriptSigningApi')!;
     const browser = s.credentials.find((c) => c.type === 'playwrightBrowserApi')!;
-    expect(signing.data).toMatchObject({ keyType: 'ed25519', keyId: keyIdOf(signing.data.privateKey) });
+    expect(signing.data).toEqual({ keyId: keyIdOf(signing.data.privateKey), privateKey: signing.data.privateKey });
     const verify = s.credentials.find((c) => c.type === 'rpaStepVerifyApi')!;
     expect(verify.data).toEqual({ keys: { values: [{ keyId: keyIdOf(signing.data.privateKey), publicKey: publicOf(signing.data.privateKey), use: 'instance' }] } });
     expect(browser.data).toEqual({ mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN, privateNetwork: true });
@@ -109,7 +110,7 @@ describe("setup through n8n's own command line, with no API key", () => {
     }
     expect(s.inputs.length).toBeGreaterThanOrEqual(3);
     expectFilesGone(f);
-    expectNoSecrets(r.out, [signing.data.secretKey, 'made-up-site-pw']);
+    expectNoSecrets(r.out, [...keyParts(signing.data.privateKey), 'made-up-site-pw']);
   });
 
   it('a run that publishes waits once, until 30 s after its last publish, before its closing lines; a run that publishes nothing does not wait', async () => {
@@ -189,7 +190,7 @@ describe("setup through n8n's own command line, with no API key", () => {
     expect(again.code, again.out).toBe(0);
     expect(imports(f).length, 'nothing imported, nothing published').toBe(before);
     const after = cliCreds(f).find((c) => c.id === key.id)!;
-    expect(after.data.secretKey).toBe(key.data.secretKey);
+    expect(after.data).toEqual(key.data);
     expect(after.updatedAt).toBe(key.updatedAt);
     expect(again.out).toMatch(/reused +credential "RPA Step Signing" .*its key stays as it is/);
     expect(again.out).toMatch(/reused +workflow "RPA: Import and approve a bot"/);
@@ -203,7 +204,7 @@ describe("setup through n8n's own command line, with no API key", () => {
 
   it('ownership from n8n\'s tables: a credential only shared into the owner\'s project, and a form another user owns, are never taken; --reuse-project-credentials does not widen that', async () => {
     // Another user's "RPA Step Signing", shared into the owner's project; another user's form of the template's name.
-    const THEIRS: Cred & { sharedWith: string[] } = { id: 'c-theirs', name: 'RPA Step Signing', type: 'playwrightScriptSigningApi', data: { secretKey: 'made-up-key-of-another-user-0123456789' }, projectId: 'P-other', sharedWith: ['P-owner'] };
+    const THEIRS: Cred & { sharedWith: string[] } = { id: 'c-theirs', name: 'RPA Step Signing', type: 'playwrightScriptSigningApi', data: { ...STEP_SIGNING_DATA }, projectId: 'P-other', sharedWith: ['P-owner'] };
     const tpl = template();
     const FORM = { id: 'w-theirs', name: 'RPA: Import and approve a bot', nodes: tpl.nodes, connections: tpl.connections, settings: {}, versionId: 'v0', activeVersionId: null, projectId: 'P-other' };
     for (const extra of [[], ['--reuse-project-credentials']]) {
@@ -218,14 +219,14 @@ describe("setup through n8n's own command line, with no API key", () => {
       const made = s.workflows.filter(besideForm).find((w) => w.id !== 'w-theirs');
       expect(made.projectId).toBe('P-owner');
       expect(made.nodes.find((n: any) => n.name === 'Sign steps').credentials.playwrightScriptSigningApi.id).toBe(mine.id);
-      expect(s.credentials.find((c) => c.id === 'c-theirs')!.data.secretKey).toBe(THEIRS.data.secretKey);
+      expect(s.credentials.find((c) => c.id === 'c-theirs')!.data).toEqual(STEP_SIGNING_DATA);
       expect(s.workflows.find((w) => w.id === 'w-theirs').activeVersionId).toBeNull();
       expect(r.out).not.toMatch(/Is that your|Use these\?/);
     }
   });
 
   it("--project-id names another project: what it holds goes through the shared project's question, as on the API key way", async () => {
-    const OTHERS: Cred = { id: 'c-o', name: 'RPA Step Signing', type: 'playwrightScriptSigningApi', data: { secretKey: 'made-up-other-key-0123456789abcdef' }, projectId: 'P-other' };
+    const OTHERS: Cred = { id: 'c-o', name: 'RPA Step Signing', type: 'playwrightScriptSigningApi', data: { ...STEP_SIGNING_DATA }, projectId: 'P-other' };
     const f = await cliN8n({ credentials: [OTHERS] });
     const no = await run(guide(f, '--project-id', 'P-other'), f.env);
     expect(no.code, no.out).toBe(0);
@@ -476,14 +477,15 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     const no = await run(setup(fake.url, '--replace-signing-key'), ENV);
     expect(no.code).toBe(2);
     expect(no.out).toContain('--replace-signing-key needs you at a terminal, to type REPLACE.');
-    // Enter at the question for the 0.2 key: none goes into the new RPA Step Verification.
-    const yes = await runAtTerminal(setup(fake.url, '--replace-signing-key'), ENV, [[/Type REPLACE/, 'REPLACE'], [/The 0\.2 signing key, for the Legacy HMAC Key/, '']]);
+    // REPLACE is the only question: nothing asks for the shared key it replaces.
+    const yes = await runAtTerminal(setup(fake.url, '--replace-signing-key'), ENV, [[/Type REPLACE/, 'REPLACE']]);
     expect(yes.code, yes.out).toBe(0);
-    // The key pair replaces the HMAC key in place; its public key goes into a new RPA Step Verification.
+    expect(yes.out).not.toMatch(/0\.2 signing key|not shown; Enter/);
+    // The key pair replaces the shared key in place; its public key goes into a new RPA Step Verification.
     expect(credsOf(fake).map((c) => c.type)).toEqual(['playwrightScriptSigningApi', 'rpaStepVerifyApi']);
     const [key, verify] = credsOf(fake);
-    expect(key).toMatchObject({ id: 'c-010', name: 'RPA Step Signing account', data: { keyType: 'ed25519', keyId: keyIdOf(key.data.privateKey) } });
-    expect(key.data).not.toHaveProperty('secretKey');
+    expect(key).toMatchObject({ id: 'c-010', name: 'RPA Step Signing account' });
+    expect(key.data).toEqual({ keyId: keyIdOf(key.data.privateKey), privateKey: key.data.privateKey });
     expect(verify.data).toEqual({ keys: { values: [{ keyId: keyIdOf(key.data.privateKey), publicKey: publicOf(key.data.privateKey), use: 'instance' }] } });
     expect(JSON.parse(fake.state.requests.find((q) => q.method === 'PATCH')!.body).name).toBe('RPA Step Signing account');
     for (const part of keyParts(key.data.privateKey)) expect(yes.out).not.toContain(part);

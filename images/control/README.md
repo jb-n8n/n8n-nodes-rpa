@@ -18,7 +18,7 @@ docker build -t rpa-control images/control        # --target control, the defaul
 
 | | RPA Queue | RPA Control |
 |---|---|---|
-| Runs | the work queues, the review list, the audit intake | the machine side (enrollment, machines, pools, the worker leg) and the work queues made before |
+| Runs | the work queues, the review list, the audit intake | the machine side (enrollment, machines, pools, the worker leg), the audit intake |
 | Settings | `RPA_QUEUE_*` | `RPA_CONTROL_*` |
 | Files | `/opt/rpa-queue`, `/var/lib/rpa-queue/{tls,database,ca}` | `/opt/rpa-control`, `/var/lib/rpa-control/{tls,database,ca}` |
 | Metrics | `rpa_queue_*` (`rpa_queue_items`, `rpa_queue_leader`) | `rpa_control_*` |
@@ -40,24 +40,27 @@ settings of its own ([Following a pool's machines](#following-a-pools-machines))
 RPA Control refuses to start with `RPA_CONTROL_MACHINES` set, whatever its value: the switch of 0.3.0 is gone, RPA
 Control always runs its machine side, and work queues without machines are the RPA Queue image.
 
-A database belongs to one of the two: the first image to migrate an empty database records itself as its owner (a
-database 0.3.0 migrated is RPA Control's), in a `settings` row a trigger keeps from being changed or deleted
-(`0016_service_owner.sql`), and `migrate`, the service and `queue-key` of the other image refuse it before anything
-else with `the database belongs to RPA Control, and this is RPA Queue: RPA Queue and RPA Control each need a database
-of their own` (or the other way round).
+A database belongs to one of the two: the first image to migrate an empty database records itself as its owner, in a
+`settings` row a trigger keeps from being changed or deleted (`0016_service_owner.sql`), and `migrate`, the service
+and `queue-key` of the other image refuse it before anything else with `the database belongs to RPA Control, and this
+is RPA Queue: RPA Queue and RPA Control each need a database of their own` (or the other way round). A database of an
+earlier release, with migrations applied and no owner row, is not upgraded: both images refuse it the same way, with
+`the database is from an earlier release that this one does not upgrade: start RPA Control on an empty database` (RPA
+Queue names itself).
 
 **What RPA Queue refuses:** every path and command of the machine side ([Machine side off](#machine-side-off)).
 
-**What RPA Control refuses:** a new work queue and a client key that reaches one. `control queue create` and
-`control feeds` (and `POST /v1/admin/queues`, `/v1/admin/feeds`), `control key create --queues` (and a `queues` list in `POST /v1/admin/client-keys`), the
-console's key form with queues, and `entrypoint.sh queue-key` get `409` `queues_moved` (`queue-key`: exit 2, before it
-reads a setting) and the sentence `Work queues live in RPA Queue now: RPA Control makes no new queue and no client key
-that reaches one, and serves the queues made before for this release only.` The admin API refuses after the admin key
-check. Everything else about the queues RPA Control already holds keeps working: add, claim, peek, extend, complete,
-defer, the review list, the sweeper, `item resolve`, the metrics, and the keys made for them (list, rotate, revoke).
-While it holds at least one queue, its console shows the Queues page with the line `Work queues inside RPA Control
-are deprecated: new queues are made in RPA Queue, and this release is the last that serves them.`, and the start log
-says the same once at warning level. Without a queue the page and its link are not there.
+**What RPA Control refuses:** every path and command of the work queues, the mirror image of RPA Queue. Its service
+listener has no queue, item or review route: `POST /v1/queues/…`, `POST /v1/items/…` and `GET /v1/review` get exactly
+the answer of a path that never existed (`404` `not_found`), and RPA Control reads nothing of the request and looks no
+key up. Its admin API keeps the routes of the queues behind the admin key (`/v1/admin/queues`, `/v1/admin/items/…`,
+`/v1/admin/feeds`) and answers them `409` `queues_off` with the sentence `RPA Control connects Windows machines only,
+so it has no work queues: those are in RPA Queue.` `control queue create`, `control feeds`, `control item resolve`,
+`control key create --queues` (and a `queues` list in `POST /v1/admin/client-keys`) get `409` `queues_off` too, and
+`entrypoint.sh queue-key` prints the sentence and exits 2 before it reads a setting. A client key of RPA Control names
+pools, or is an audit key or a read-only key. Its console has no Queues page and no Queues field or column on Client
+keys, and its `/metrics` has no work queue series. Nothing of the work queues runs in the background: no long poll and
+no sweeper.
 
 ## Running the service
 
@@ -291,15 +294,15 @@ online and free, runs waiting, the longest wait) are on the admin API and the co
 | `rpa_control_service_connections` | Connections open on the service listener of this replica, at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS`; left out of a scrape when the count cannot be read |
 | `rpa_control_data_channel_open_timeouts_total` | Counter: opens a machine did not answer with its data channel within 10 seconds, on this replica since it started; each one is also logged as `machine did not open its data channel` with the machine id |
 | `rpa_control_machines{status}` | Enrolled machines by status (`pending`, `active`, `revoked`, `released`) |
-| `rpa_control_queue_items{queue,status}` | Work queue items by queue and status (`new`, `deferred`, `in_progress`, `review`) |
 | `rpa_control_audit_outbox_pending` | Audit events waiting for delivery to the audit address (`0` when no audit address is set: nothing is delivered then) |
 | `rpa_control_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery (kept) |
 | `rpa_control_audit_outbox_lag_seconds` | Age of the oldest audit event waiting for delivery (`0` when none waits, or when no audit address is set) |
 | `rpa_control_audit_delivered_total` | Counter: audit events this replica delivered since it started |
 | `rpa_control_audit_delivery_failures_total` | Counter: audit deliveries (requests) of this replica that failed since it started |
 
-RPA Queue names the same series with `rpa_queue_`, and a name that starts with the word `queue` does not repeat it:
-`rpa_queue_items{queue,status}`, `rpa_queue_leader`, `rpa_queue_audit_outbox_pending`. It has no
+RPA Queue names the same series with `rpa_queue_`: `rpa_queue_leader`, `rpa_queue_audit_outbox_pending`. It adds
+`rpa_queue_items{queue,status}`, the work queue items not finished by queue and status (`new`, `deferred`,
+`in_progress`, `review`), which RPA Control does not have. It has no
 `rpa_queue_machines_connected`, `rpa_queue_channels_open`, `rpa_queue_runs_waiting`,
 `rpa_queue_data_channel_open_timeouts_total` or `rpa_queue_machines`: the series are absent, not `0`
 ([Machine side off](#machine-side-off)). It has three series of its own, per thing its queues feed, label `feeds`
@@ -395,10 +398,10 @@ deferred that often already goes to `review` instead (reason `deferred`, audit e
 its attempt given back. The service sets no limit of its own: the caller names it, and the work queue patterns name 30.
 `src/queues.mjs`.
 
-`control queue create <name> --feeds browser|pool:<name> [--limit <n>]` makes a queue (POST `/v1/admin/queues`), in RPA Queue only: RPA Control refuses it
-with `409` `queues_moved` and serves the queues made before for this release ([Two images](#two-images)). `control
-item resolve <id> --to new|done|failed` decides an item in `review` (POST `/v1/admin/items/<id>/resolve`), in either
-image: `new` runs it again, so a write that went out may be made twice; `done` and `failed` end it.
+`control queue create <name> --feeds browser|pool:<name> [--limit <n>]` makes a queue (POST `/v1/admin/queues`). `control
+item resolve <id> --to new|done|failed` decides an item in `review` (POST `/v1/admin/items/<id>/resolve`). Both are
+RPA Queue's: RPA Control refuses them with `409` `queues_off` ([Two images](#two-images)). For `item resolve`, `new`
+runs it again, so a write that went out may be made twice; `done` and `failed` end it.
 
 **Runs at once.** Every queue RPA Queue makes feeds one thing, named when the queue is made and never changed: the
 browser service (`--feeds browser`) or one Windows pool (`--feeds pool:<name>`, the pool's name in RPA Control). Each
@@ -412,7 +415,7 @@ its own Items at Once. When places are scarce, a free place goes to the queue wh
 among the queues with a claim waiting that has room; a queue keeps its turn for 3 seconds after its last poll, so a
 workflow that is switched off holds no place back. A lower limit stops no run: claims hand out nothing more until fewer
 are in progress. A complete, a defer, a lock that runs out, a resolve or a raised limit wakes the waiting claims of
-every queue of that thing. The queues RPA Control made on 0.3.0 feed nothing and are claimed as before.
+every queue of that thing.
 
 #### Following a pool's machines
 
@@ -471,7 +474,7 @@ text or the answer.
 `GET /v1/review` on the service listener, with a client key: the items in `review` of the queues that key names, the
 oldest first and at most 100, each with its queue, id, reference, attempt, deferrals, reason (`submitted`, `deferred`
 or `lock_expired`) and since when, and how many are in review in all; never a payload, a result or an error text. An audit key or a read-only key is refused
-403 `forbidden`, as on the queue routes. It is how the RPA node's List Review Items reads RPA Control, and through it
+403 `forbidden`, as on the queue routes. It is how the RPA node's List Review Items reads RPA Queue, and through it
 RPA: Operations mails each item once when it goes to review. `src/review-route.mjs`; the protocol document has the
 answer.
 
@@ -495,9 +498,6 @@ RPA Queue is the image without the machine side, for example for browser bots wi
 - **The console** has no Machines and no Enrollment tokens page, and its Client keys form makes keys for queues, or
   audit keys, only.
 - **`/metrics`** leaves the machine side's series out ([Metrics](#metrics)).
-
-Rows of machines, enrollment tokens and the pools of client keys in its database (a database that RPA Control 0.3.0
-used) stay and do nothing. A client key made for pools and queues keeps its queues.
 
 ### First-run files: `init`
 
@@ -565,13 +565,14 @@ out; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
 `machines/<name>/approve`, `release` or `revoke`), `pools` (GET, below), `client-keys` (GET: each key with its values and each value's open
 connections; POST `{name, pools, queues, audit?, readOnly?, expiresAt?}` (`audit: true` with no pools or queues: an audit key; `readOnly: true` with pools and no queues: a read-only key); POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
 `client-keys/<id>/values/<value id>/revoke`, POST `client-keys/<id>/revoke`),
-`queues` (GET, each with what it feeds; POST `{name}`, in RPA Queue `{name, feeds, limit?}`; GET `queues/<queue>/items?status=<status>[&after=<id>]`: a queue's items of one status,
+`queues` (RPA Queue: GET, each with what it feeds; POST `{name, feeds, limit?}`; GET `queues/<queue>/items?status=<status>[&after=<id>]`: a queue's items of one status,
 100 at a time by id, with `next` when there are more, each with its reference, attempts, deferrals, failure kind,
 error text and times but never its payload or result), `feeds` (RPA Queue: GET, each thing the queues feed with its
 limit, queues, items in progress and ready, what may run now and, for a pool, whether its machines are followed, the
 machines online and its state; POST `{feeds, limit}` sets a limit on runs at once), `items` (GET `items/<id>`: one item with its payload and result; POST
 `items/<id>/resolve` `{to}`: an item in `review` becomes `new`, `done` or `failed`, with the audit event
-`queue.item.resolve`; any other status is `409` `invalid_state`) and `audit` (GET: the audit outbox, [Audit delivery](#audit-delivery)). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
+`queue.item.resolve`; any other status is `409` `invalid_state`; RPA Control answers `queues`, `feeds` and `items`
+with `409` `queues_off`, and a `queues` list in `client-keys` too) and `audit` (GET: the audit outbox, [Audit delivery](#audit-delivery)). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
 off unless `RPA_CONTROL_ADMIN_KEY_FILE` is set, always expires, and every use is an audit event `key.use`. A token or
 client key is shown once, in the answer that makes it. A client key is handed out as `rpa_ck_…@<host>[:<port>]`, bound
 to the first of `RPA_CONTROL_PUBLIC_HOSTS`, the form the RPA Control credential in n8n takes. Revoke and release mark
@@ -691,8 +692,7 @@ flow and PKCE; there are no local users. A user's role (`admin`, `operator` or `
 the ID token; a user with none gets "no access" and no session. Sessions are database rows (only the SHA-256 of the
 cookie's value is stored) that end after 30 minutes without a request or 8 hours after sign-in; every request that
 changes something needs the session's CSRF token. The pages are Machines, Enrollment tokens, Client keys, Queues and
-Sessions (`src/console/pages/`; no Machines or Enrollment tokens page in RPA Queue, and in RPA Control a Queues page
-only while it holds a queue); their actions call the same functions as the admin API (`src/admin.mjs`) and write the same
+Sessions (`src/console/pages/`; no Machines or Enrollment tokens page in RPA Queue, and no Queues page in RPA Control); their actions call the same functions as the admin API (`src/admin.mjs`) and write the same
 audit events, with the console user as the actor and `via: "console"`. Setting it up with Entra ID or Keycloak, and
 what each role may do: [The RPA Control console with single sign-on](../../docs/install/rpa-control-console.md). The
 source is `src/console/`; the console's own audit events are `console.sign-in`, `console.sign-in-refused`,

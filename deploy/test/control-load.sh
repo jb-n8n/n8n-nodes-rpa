@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # RPA Control under load (deploy/test/control-load.mjs measures; this starts and ends the stack). The stack is the RPA
 # Control end-to-end test's (deploy/test/control-e2e.sh): docker-compose.yml, docker-compose.queue.yml and
-# deploy/test/control-e2e.compose.yml, profile desktop, with only RPA Control as two replicas, its PostgreSQL and the
+# deploy/test/control-e2e.compose.yml, profile control, with only RPA Control as two replicas, its PostgreSQL and the
 # round-robin balancer in front (no n8n, none of the three fake machines: the load script brings its own machines and
 # runs). The secrets, the private CA and RPA Control's certificate are made here as that test makes them.
 #
@@ -39,7 +39,7 @@ mkdir -p "$out" "$work/ca" "$work/machine" "$work/exports" "$work/secrets"
 env_file="$work/env"
 
 compose() {
-  docker compose --project-directory "$root" -p "$project" --env-file "$env_file" --profile desktop \
+  docker compose --project-directory "$root" -p "$project" --env-file "$env_file" --profile control \
     -f "$root/docker-compose.yml" -f "$root/docker-compose.queue.yml" -f "$here/control-e2e.compose.yml" "$@"
 }
 mask() { if [ -n "${GITHUB_ACTIONS:-}" ] && [ -n "$1" ]; then printf '::add-mask::%s\n' "$1"; fi; }

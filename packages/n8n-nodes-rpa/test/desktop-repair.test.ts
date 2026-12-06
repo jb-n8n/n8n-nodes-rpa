@@ -1,7 +1,6 @@
 // AI Repair of desktop steps through the node: Run Steps on ERP Demo v2 with signed v1 steps and a chat model (the
 // engine's fake model playing the live model's turns) → Repaired Steps → Sign Steps with Write Steps → the next run on
 // version 2 calls no model. Then the failed-repair hold, the cost and the not-again sentence, and no model connected.
-import { generateKeyPairSync } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ICredentialDataDecryptedObject, IDataObject, INodeExecutionData } from 'n8n-workflow';
 import * as engine from 'n8n-rpa-engine';
@@ -18,8 +17,11 @@ import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { APPROVER } from './fixtures.js';
 import { fakeEngine, scriptOk } from './fake-engine.js';
 import { harness } from './harness.js';
+import { STEP_INSTANCE, STEP_SIGNING_DATA, STEP_VERIFY_DATA, stepSigner } from './step-keys.js';
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
+/** When every approval here is made: one time for the file, so Sign Steps gives the same steps the same signature. */
+const SIGNED_AT = new Date();
+const signedNow = () => SIGNED_AT;
 const GOAL = 'Export the line items of company 1000 for 2026 as a CSV file';
 let runner: FakeRunner | undefined;
 afterEach(async () => {
@@ -28,28 +30,19 @@ afterEach(async () => {
   runner = undefined;
 });
 
-/** Version 1 as the owner approved it: Save (step 16) a write. */
-function signedV1(): { steps: unknown; signature: string } {
+/**
+ * Version 1 as the owner approved it with the test key pair (pw-steps/3) for this instance: Save (step 16) a write, and
+ * the approver's AI choices `ai` (AI repair allowed, pictures not, unless a test says otherwise).
+ */
+function signedV1(ai = { repair: true, pictures: false }): { steps: unknown; signature: string } {
   const p = engine.desktopProposal(EXPECTED);
-  const signed = engine.signDesktopSteps({ proposal: p, key: KEY, approverId: APPROVER, reviewedDigest: engine.proposalDigest(p), writeSteps: [16] });
+  const signed = engine.signDesktopSteps({ proposal: p, key: stepSigner(STEP_INSTANCE, ai), approverId: APPROVER, reviewedDigest: engine.proposalDigest(p), writeSteps: [16], now: SIGNED_AT });
   if (!signed.ok) throw new Error(signed.reasons.join('; '));
   return { steps: signed.row.steps, signature: signed.row.signature };
 }
-// The same version 1 approved with a key pair (pw-steps/3) for this instance, with the approver's AI choices. The key
-// pair is made at run time: no file holds a key block.
-const PAIR = generateKeyPairSync('ed25519');
-const PUBLIC_PEM = PAIR.publicKey.export({ format: 'pem', type: 'spki' }) as string;
-function keyPairV1(ai: { repair: boolean; pictures: boolean }): { steps: unknown; signature: string } {
-  const p = engine.desktopProposal(EXPECTED);
-  const key = { kid: 'approvals', key: engine.parseStepPrivateKey(PAIR.privateKey.export({ format: 'pem', type: 'pkcs8' }) as string, 'Private Key'), instance: 'instance-1', days: 30, ai };
-  const signed = engine.signDesktopSteps({ proposal: p, key, approverId: APPROVER, reviewedDigest: engine.proposalDigest(p), writeSteps: [16] });
-  if (!signed.ok) throw new Error(signed.reasons.join('; '));
-  return { steps: signed.row.steps, signature: signed.row.signature };
-}
-const VERIFY: Record<string, ICredentialDataDecryptedObject> = { rpaStepVerifyApi: { keys: { values: [{ keyId: 'approvals', publicKey: PUBLIC_PEM, use: 'instance' }] } } };
 const plainVars = Object.entries(VARS).filter(([k]) => k !== 'password').map(([name, value]) => ({ name, value }));
 const creds = (endpoint: object) => ({
-  rpaDesktopRunnerApi: { ...endpoint }, playwrightScriptSigningApi: { secretKey: KEY },
+  rpaDesktopRunnerApi: { ...endpoint }, rpaStepVerifyApi: STEP_VERIFY_DATA,
   rpaSecretVariablesApi: { variables: { values: [{ name: 'password', value: ERP_PASSWORD }] } },
 });
 function runParams(row: { steps: unknown; signature: string }, over: Record<string, unknown> = {}): Record<string, unknown> {
@@ -120,7 +113,7 @@ describe('AI Repair of desktop steps through the node', () => {
     expect(String(item.stopLine)).toContain('The proof stopped at the same step because it looks like a write');
     expect(item.llmCalls).toBe(4);
     expect(item.llmTokens).toBe(4 * 110);
-    // Show the Model Screenshots turned on, but an HMAC (0.2) approval allows no pictures: the model got the text view
+    // Show the Model Screenshots turned on, but the approval of version 1 allows no pictures: the model got the text view
     // only, and the cost sentence has no share for screenshots.
     expect(item.costLine).toBe('It used 4 chat model calls and 440 tokens.');
     expect(model.invocations.flat().some((m) => Array.isArray(m.content))).toBe(false);
@@ -129,7 +122,7 @@ describe('AI Repair of desktop steps through the node', () => {
 
     // Sign Steps: Continue (14) and Save (17) ticked as writes.
     const signP = { operation: 'signSteps', approved: true, approverId: APPROVER, approverAllowlist: APPROVER, writeSteps: '14, 17' };
-    const [signed] = await executeSignSteps(harness({ params: signP, items: [{ json: item }], credentials: { playwrightScriptSigningApi: { secretKey: KEY } }, continueOnFail: true }), engine);
+    const [signed] = await executeSignSteps(harness({ params: signP, items: [{ json: item }], credentials: { playwrightScriptSigningApi: STEP_SIGNING_DATA }, continueOnFail: true }), engine, signedNow);
     const row = signed[0]!.json;
     expect(row.error).toBeUndefined();
     expect(row).toMatchObject({ name: 'erp-1', version: 2, status: 'active', writeLine: 'Signed as writes: step 14 (Click Continue), step 17 (Click Save)' });
@@ -137,7 +130,7 @@ describe('AI Repair of desktop steps through the node', () => {
     // The cost fields are shown only: Sign Steps signs the same row without them or with other numbers.
     const { llmCalls: _c, llmTokens: _t, costLine: _l, ...noCost } = item;
     for (const other of [noCost, { ...item, llmCalls: 99, llmTokens: 1, costLine: 'It used 99 chat model calls and 1 tokens.' }]) {
-      const [again] = await executeSignSteps(harness({ params: signP, items: [{ json: other }], credentials: { playwrightScriptSigningApi: { secretKey: KEY } }, continueOnFail: true }), engine);
+      const [again] = await executeSignSteps(harness({ params: signP, items: [{ json: other }], credentials: { playwrightScriptSigningApi: STEP_SIGNING_DATA }, continueOnFail: true }), engine, signedNow);
       const j = again[0]!.json;
       expect(j.error).toBeUndefined();
       expect([j.hash, j.signature, j.steps]).toEqual([row.hash, row.signature, row.steps]);
@@ -145,11 +138,11 @@ describe('AI Repair of desktop steps through the node', () => {
     }
 
     // A base version given as text is refused on a repair item (the approval-by-email workflow compares numbers).
-    const [textBase] = await executeSignSteps(harness({ params: signP, items: [{ json: { ...item, baseVersion: '1' } }], credentials: { playwrightScriptSigningApi: { secretKey: KEY } }, continueOnFail: true }), engine);
+    const [textBase] = await executeSignSteps(harness({ params: signP, items: [{ json: { ...item, baseVersion: '1' } }], credentials: { playwrightScriptSigningApi: STEP_SIGNING_DATA }, continueOnFail: true }), engine, signedNow);
     expect(String(textBase[0]!.json.error)).toContain('the base version of repaired desktop steps must be a number');
     // An import's evidence line on a repair item is refused: the line is rebuilt from the proof.
     const swapped = { ...item, evidenceLine: 'Not replayed: desktop steps imported from a recording are reviewed as written (there is no desktop proof yet). Check every step, and mark each step that saves, posts or submits as a write.' };
-    const [refused] = await executeSignSteps(harness({ params: signP, items: [{ json: swapped }], credentials: { playwrightScriptSigningApi: { secretKey: KEY } }, continueOnFail: true }), engine);
+    const [refused] = await executeSignSteps(harness({ params: signP, items: [{ json: swapped }], credentials: { playwrightScriptSigningApi: STEP_SIGNING_DATA }, continueOnFail: true }), engine, signedNow);
     expect(String(refused[0]!.json.error)).toContain('the evidence, change list or safety line changed after it was reviewed');
 
     // The next run: version 2 on v2, no model call, the file comes back.
@@ -173,8 +166,8 @@ describe('AI Repair of desktop steps through the node', () => {
     const err = first.out[0]![0]!.json;
     expect(details(err)).toMatchObject({ code: 'drift_detected', lane: 'agent', llmCalls: 1 });
     expect(String(err.message)).toContain('AI repair did not fix it: the repair gave up: the Search button is gone');
-    // An HMAC approval allows no pictures, and Show the Model Screenshots was never added: the failed repair says the
-    // model had text only, and who can change each.
+    // The approval allows no pictures, and Show the Model Screenshots was never added: the failed repair says the model
+    // had text only, and who can change each.
     expect(String(err.message)).toContain(
       "(pictures were off, so the model had the text view only: the approval of this version does not allow pictures; an approver can allow them (Pictures) when signing a new version with a key pair; and Show the Model Screenshots is off in this node's Options; the workflow's editor can turn it on)",
     );
@@ -195,7 +188,7 @@ describe('AI Repair of desktop steps through the node', () => {
   it('a key-pair approval that allows Pictures, with Show the Model Screenshots on: the screenshots go, and the cost line says their share', async () => {
     runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
     const model = fakeModel(V2_TURNS);
-    const { out } = await run(keyPairV1({ repair: true, pictures: true }), model, { options: { showModelScreenshots: true }, credentials: VERIFY });
+    const { out } = await run(signedV1({ repair: true, pictures: true }), model, { options: { showModelScreenshots: true } });
     const item = (out[1] as INodeExecutionData[])[0]!.json;
     expect(item).toMatchObject({ name: 'erp-1', baseVersion: 1, version: 2 });
     // The cost sentence says the share of the screenshots (an estimate, never more than the tokens reported).
@@ -209,7 +202,8 @@ describe('AI Repair of desktop steps through the node', () => {
     for (const options of [{}, { showModelScreenshots: false }]) {
       runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
       const model = fakeModel(V2_TURNS);
-      const { out } = await run(signedV1(), model, { options });
+      // An approval that allows pictures: only the node's option keeps them from the model.
+      const { out } = await run(signedV1({ repair: true, pictures: true }), model, { options });
       const item = (out[1] as INodeExecutionData[])[0]!.json;
       expect(item.costLine).toBe('It used 4 chat model calls and 440 tokens.');
       // One look only: the failure evidence's, for the failed item if the repair had failed; the model got no picture.

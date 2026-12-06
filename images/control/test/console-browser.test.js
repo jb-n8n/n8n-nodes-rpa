@@ -4,7 +4,7 @@
 // own OpenID provider (oidc-issuer.js) and sends one form of each kind against the console's real answers, behind a
 // TLS front at the console's address: a button form (Approve), a form whose answer shows a secret once (Make token,
 // and its reload, which the browser sends again and the console answers 409), and Sign out. Then the same with two
-// replicas, through the one that does not lead (below).
+// replicas, through the one that does not lead (below), and RPA Queue's Queues page with two replicas of RPA Queue.
 //
 // Needs Postgres (RPA_CONTROL_TEST_DATABASE_URL) and a playwright-core (RPA_CONTROL_TEST_PLAYWRIGHT_CORE, the folder of
 // the package), and is skipped, with a message, without either. RPA Control never depends on playwright-core: CI's
@@ -24,11 +24,12 @@ import { HOP_PATH } from '../src/admin-forward.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
 import { createLeader } from '../src/leader.mjs';
+import { ROLES } from '../src/role.mjs';
 import { createControl, createPool } from '../src/server.mjs';
 import { CONSOLE_HEADERS } from '../src/console/console.mjs';
 import { SESSION_COOKIE } from '../src/console/session.mjs';
 import { issueSecret } from '../src/secrets.mjs';
-import { dbSkip, withDatabase } from './helpers.js';
+import { dbSkip, makeQueues, withDatabase } from './helpers.js';
 import { LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
 import { startIssuer } from './oidc-issuer.js';
 import { testCertificate } from './tls-helpers.js';
@@ -80,20 +81,21 @@ async function startFront() {
   };
 }
 
-/** RPA Control's settings with the console at the front's address and the test's provider. */
-function consoleConfig(issuer, front) {
+/** A role's settings (RPA Control's unless given) with the console at the front's address and the test's provider. */
+function consoleConfig(issuer, front, role = ROLES.control) {
   const files = { '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`, [SECRET_PATH]: issuer.clientSecret, [CA_PATH]: issuer.ca };
+  const P = role.settingsPrefix;
   return loadConfig(
     {
-      RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com',
-      RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url',
-      RPA_CONTROL_OIDC_ISSUER: issuer.issuer,
-      RPA_CONTROL_OIDC_CLIENT_ID: issuer.clientId,
-      RPA_CONTROL_OIDC_CLIENT_SECRET_FILE: SECRET_PATH,
-      RPA_CONTROL_OIDC_CA_FILE: CA_PATH,
-      RPA_CONTROL_CONSOLE_URL: front.origin,
+      [`${P}PUBLIC_HOSTS`]: 'rpa.example.com',
+      [`${P}DATABASE_URL_FILE`]: '/run/secrets/db-url',
+      [`${P}OIDC_ISSUER`]: issuer.issuer,
+      [`${P}OIDC_CLIENT_ID`]: issuer.clientId,
+      [`${P}OIDC_CLIENT_SECRET_FILE`]: SECRET_PATH,
+      [`${P}OIDC_CA_FILE`]: CA_PATH,
+      [`${P}CONSOLE_URL`]: front.origin,
     },
-    { readFile: (path) => (Object.hasOwn(files, path) ? files[path] : assert.fail(`no file ${path}`)) },
+    { readFile: (path) => (Object.hasOwn(files, path) ? files[path] : assert.fail(`no file ${path}`)), role },
   );
 }
 
@@ -226,19 +228,20 @@ async function shot(page, name) {
 }
 
 /**
- * Runs fn({ browser, pool, a, b, front }) with two replicas on a fresh database, A leading and B not, the forward key
- * made, and the front (the console's address) at B's admin listener. a and b: { leader, control, mem, admin }.
+ * Runs fn({ browser, pool, a, b, front }) with two replicas of a role (RPA Control unless given) on a fresh database, A
+ * leading and B not, the forward key made, and the front (the console's address) at B's admin listener. a and b:
+ * { leader, control, mem, admin }.
  */
-async function withReplicas(fn) {
+async function withReplicas(fn, role = ROLES.control) {
   const { chromium } = await import(pathToFileURL(join(resolve(CORE), 'index.mjs')).href);
   const issuer = await startIssuer();
   after(() => issuer.close());
   const front = await startFront();
   after(() => front.close());
-  const config = consoleConfig(issuer, front);
+  const config = consoleConfig(issuer, front, role);
   issuer.user = ADA;
   await withDatabase(async (pool, name) => {
-    await migrate(pool, { log: () => {} });
+    await migrate(pool, { log: () => {}, role });
     const url = new URL(process.env.RPA_CONTROL_TEST_DATABASE_URL);
     url.pathname = `/${name}`;
     const made = [];
@@ -286,7 +289,7 @@ async function asksToSignIn(context, url) {
   return r.status() === 303 && r.headers().location?.startsWith('/console/login?');
 }
 
-test('in Chromium, through the replica that does not lead: sign in, open the pages, make a token, end a session after its confirm page, resolve a queue item, sign out', { skip: browserSkip, timeout: 120_000 }, async () => {
+test('in Chromium, through the replica that does not lead: sign in, open the pages, make a token, end a session after its confirm page, sign out', { skip: browserSkip, timeout: 120_000 }, async () => {
   await withReplicas(async ({ browser, pool, a, b, front, issuer }) => {
     await pool.query(`INSERT INTO machines (name, pool, public_key, status) VALUES ('PC-DEMO-01', 'finance', 'key-of-PC-DEMO-01', 'pending'),
       ('PC-DEMO-02', 'finance', 'key-of-PC-DEMO-02', 'active'), ('PC-DEMO-03', 'claims', 'key-of-PC-DEMO-03', 'active')`);
@@ -388,9 +391,52 @@ test('in Chromium, through the replica that does not lead: sign in, open the pag
     assert.ok(await asksToSignIn(other, `${front.origin}/console`), 'her next page asks to sign in');
     await other.close();
 
+    // RPA Control has no Queues page: its address is an unknown console page.
+    assert.equal((await page.goto(`${front.origin}/console/queues`)).status(), 404);
+    await page.goto(`${front.origin}/console`);
+    assert.doesNotMatch(await page.locator('nav').innerText(), /Queues/, 'and no link to one');
+
+    // Sign out: the session row is gone, and the next page asks to sign in.
+    const out = await submit(page.locator('form[action="/console/logout"] button'));
+    assert.equal(out.status(), 303);
+    assert.equal(page.url(), `${front.origin}/console/signed-out`);
+    await shot(page, '12-signed-out');
+    assert.equal(await count(pool, 'SELECT count(*)::int AS n FROM sessions'), 0);
+    assert.ok(!(await context.cookies()).some((c) => c.name === SESSION_COOKIE), 'no session cookie');
+    assert.ok(await asksToSignIn(context, `${front.origin}/console/machines`), 'the next page asks to sign in');
+
+    // A answered all of it over the hop, with the console's headers on every page; B still does not lead.
+    assert.deepEqual([a.leader.isLeader(), b.leader.isLeader()], [true, false]);
+    const ran = (r, path, status) => r.mem.entries().some((e) => e.msg === 'request' && e.path === path && e.status === status);
+    assert.ok(ran(a, HOP_PATH, 200) && ran(a, '/console/callback', 303) && ran(a, '/console/logout', 303), 'A ran the sign-in and the sign-out, passed on by B');
+    for (const r of seen) {
+      const headers = await r.allHeaders();
+      for (const [header, value] of Object.entries(CONSOLE_HEADERS)) assert.equal(headers[header.toLowerCase()], value, `${new URL(r.url()).pathname}: ${header}`);
+    }
+    await context.close();
+  });
+});
+
+test('in Chromium, through the replica of RPA Queue that does not lead: the Queues page, a queue\'s items in review, the page that says what each choice does, Mark it done', { skip: browserSkip, timeout: 120_000 }, async () => {
+  await withReplicas(async ({ browser, pool, a, b, front }) => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    const sent = [];
+    page.on('request', (r) => {
+      if (r.method() === 'POST') sent.push(`${new URL(r.url()).pathname}: Origin ${r.headers().origin ?? '(none)'}`);
+    });
+    const submit = async (button) => {
+      const [r] = await Promise.all([page.waitForResponse((x) => x.request().method() === 'POST'), page.waitForNavigation({ waitUntil: 'load' }), button.click()]);
+      assert.notEqual(r.status(), 403, `the console refused the form; the browser sent ${sent.at(-1)}. The page says: ${await page.locator('main').innerText()}`);
+      return r;
+    };
+    const main = () => page.locator('main').innerText();
+    await page.goto(`${front.origin}/console`);
+    assert.match(await main(), /Signed in as\s+Ada Browser/);
+
     // The Queues page, a queue's items in review (one with a reference made of markup, shown as text), the page that
     // says what each choice does, and Mark it done.
-    await pool.query("INSERT INTO queues (name) VALUES ('invoices'), ('orders')");
+    await makeQueues(pool, ['invoices', 'orders']);
     await pool.query(`INSERT INTO items (queue, reference, status, attempts, outcome, failure_kind, payload, created_at) VALUES
       ('invoices', 'INV-1001', 'review', 1, 'system', 'system', '{"demo":"payload"}', now() - interval '2 hours'),
       ('invoices', '<img src=x onerror=alert(1)>', 'review', 2, NULL, NULL, '{}', now() - interval '90 minutes'),
@@ -429,25 +475,11 @@ test('in Chromium, through the replica that does not lead: sign in, open the pag
     const [resolve] = (await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'queue.item.resolve'")).rows.map((r) => r.event);
     assert.deepEqual([resolve.actor, resolve.via, resolve.reason, resolve.to], [`user:${ADA.sub}`, 'console', 'console', 'done']);
 
-    // Sign out: the session row is gone, and the next page asks to sign in.
-    const out = await submit(page.locator('form[action="/console/logout"] button'));
-    assert.equal(out.status(), 303);
-    assert.equal(page.url(), `${front.origin}/console/signed-out`);
-    await shot(page, '12-signed-out');
-    assert.equal(await count(pool, 'SELECT count(*)::int AS n FROM sessions'), 0);
-    assert.ok(!(await context.cookies()).some((c) => c.name === SESSION_COOKIE), 'no session cookie');
-    assert.ok(await asksToSignIn(context, `${front.origin}/console/machines`), 'the next page asks to sign in');
-
-    // A answered all of it over the hop, with the console's headers on every page; B still does not lead.
+    // A answered all of it over the hop; B still does not lead.
     assert.deepEqual([a.leader.isLeader(), b.leader.isLeader()], [true, false]);
-    const ran = (r, path, status) => r.mem.entries().some((e) => e.msg === 'request' && e.path === path && e.status === status);
-    assert.ok(ran(a, HOP_PATH, 200) && ran(a, '/console/callback', 303) && ran(a, '/console/logout', 303), 'A ran the sign-in and the sign-out, passed on by B');
-    for (const r of seen) {
-      const headers = await r.allHeaders();
-      for (const [header, value] of Object.entries(CONSOLE_HEADERS)) assert.equal(headers[header.toLowerCase()], value, `${new URL(r.url()).pathname}: ${header}`);
-    }
+    assert.ok(a.mem.entries().some((e) => e.msg === 'request' && e.path === HOP_PATH && e.status === 200), 'A ran it, passed on by B');
     await context.close();
-  });
+  }, ROLES.queue);
 });
 
 test('in Chromium: a session made through the replica that does not lead holds when the other replica takes over, with no new sign-in', { skip: browserSkip, timeout: 120_000 }, async () => {

@@ -1,7 +1,8 @@
 // deploy/monitoring: the alert rules and the dashboard name only metrics the three services expose, with the labels they
 // write, and the monitoring page documents each metric and each alert. The metric names come from the services' own
-// sources (the gate's exposition text; RPA Control's HELP table; for RPA Queue the same table with its prefix from
-// role.mjs, less the machine side, and its FEEDS_HELP table), so a metric renamed there fails here.
+// sources (the gate's exposition text; RPA Control's HELP table less the work queues' series, QUEUE_SERIES; for RPA
+// Queue the same table with its prefix from role.mjs, less the machine side, and its FEEDS_HELP table), so a metric
+// renamed there fails here.
 // promtool check rules and promtool test rules (the deploy job of ci.yml) check the rules as Prometheus reads them.
 // Run with: node --test "deploy/scripts/test/*.test.mjs"
 import { test } from 'node:test';
@@ -38,6 +39,9 @@ const MACHINE_SIDE = new Set([
 for (const name of written.filter((n) => !MACHINE_SIDE.has(n))) METRICS.set(queueName(name.slice('rpa_control_'.length)), METRICS.get(name));
 const feedsHelp = /const FEEDS_HELP = \{([\s\S]*?)\n\};/.exec(control)?.[1] ?? '';
 for (const m of feedsHelp.matchAll(/^\s+([a-z0-9_]+):/gm)) METRICS.set(queueName(m[1]), 'gauge');
+// RPA Control has no work queues: the queue items are RPA Queue's series alone.
+const QUEUE_SERIES = /const QUEUE_SERIES = '(rpa_control_[a-z0-9_]+)'/.exec(control)?.[1] ?? '';
+METRICS.delete(QUEUE_SERIES);
 /** The metric prefix of each alert group's service. */
 const GROUP_PREFIX = { 'rpa-browser': 'rpa_browser_', 'rpa-control': 'rpa_control_', 'rpa-queue': QUEUE_PREFIX };
 const REASONS = (/const REFUSAL_REASONS = Object\.freeze\(\[([^\]]*)\]\)/.exec(gate)?.[1] ?? '').match(/[a-z_]+/g) ?? [];
@@ -47,7 +51,7 @@ const WORDS = new Set(['sum', 'min', 'max', 'count', 'by', 'rate', 'increase', '
 
 test('the sources still expose the metrics this test reads', () => {
   assert.ok([...METRICS.keys()].filter((n) => n.startsWith('rpa_browser_')).length >= 5, 'the gate exposes fewer metrics than expected');
-  assert.ok([...METRICS.keys()].filter((n) => n.startsWith('rpa_control_')).length >= 14, "RPA Control's HELP table has fewer metrics than expected");
+  assert.ok([...METRICS.keys()].filter((n) => n.startsWith('rpa_control_')).length >= 13, "RPA Control's HELP table has fewer metrics than expected");
   assert.equal(METRICS.get('rpa_browser_refused_total'), 'counter');
   assert.equal(METRICS.get('rpa_control_data_channel_open_timeouts_total'), 'counter');
   assert.equal(METRICS.get('rpa_control_audit_outbox_abandoned'), 'gauge');
@@ -57,6 +61,8 @@ test('the sources still expose the metrics this test reads', () => {
   assert.equal(METRICS.get('rpa_queue_items'), 'gauge');
   assert.equal(METRICS.get('rpa_queue_audit_delivered_total'), 'counter');
   assert.equal(METRICS.get('rpa_queue_feeds_demand'), 'gauge');
+  assert.equal(QUEUE_SERIES, 'rpa_control_queue_items');
+  assert.ok(!METRICS.has('rpa_control_queue_items'), 'RPA Control has no work queues');
   for (const absent of ['rpa_queue_queue_items', 'rpa_queue_machines', 'rpa_queue_machines_connected', 'rpa_queue_runs_waiting']) assert.ok(!METRICS.has(absent), absent);
   assert.ok(REASONS.includes('capacity') && REASONS.includes('unauthorized'), `refusal reasons: ${REASONS.join(', ')}`);
   for (const label of ['reason', 'status', 'queue', 'feeds']) assert.ok(LABELS.has(label), label);

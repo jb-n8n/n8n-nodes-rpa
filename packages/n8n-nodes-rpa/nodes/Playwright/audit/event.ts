@@ -37,7 +37,6 @@ export const NODE_AUDIT_EVENTS = Object.freeze({
   'bot.import': 'Import Steps imported steps (outcome ok) or could not (failed, refused): one per input item, Try Only included',
   'bot.approve': 'Sign Steps signed an approval (ok), or refused to (refused)',
   'bot.reject': 'Sign Steps recorded a rejection (ok), or refused to (refused)',
-  'bot.sign': 'Sign Steps re-signed a 0.2 approval with the key pair, no new decision (ok), or refused to (refused)',
   'bot.rebind': 'Sign Steps re-signed for this n8n an approval made on another n8n instance with the same key pair, no new decision (ok), or refused to (refused)',
   'bot.run': 'Run Steps started a run (phase start) and the run ended (phase end), browser and desktop steps alike',
   'bot.refuse': 'Run Steps refused an item before its run started',

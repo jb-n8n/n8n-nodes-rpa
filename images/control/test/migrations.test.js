@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { foldName, sameName, foldSql } from '../src/names.mjs';
 import { migrate, migrationsDir, MigrationError, loadMigrations } from '../src/db.mjs';
-import { dbSkip, dbMissing, appMissing, withSchema, withDatabase, inSchema, newPool, schemaName } from './helpers.js';
+import { dbSkip, dbMissing, appMissing, withSchema, withDatabase, inSchema, makeQueues, newPool, schemaName } from './helpers.js';
 
 test('the database tests have a database when one is required', () => {
   assert.equal(dbMissing, false, 'RPA_CONTROL_REQUIRE_DB=1 but RPA_CONTROL_TEST_DATABASE_URL is not set');
@@ -437,10 +437,20 @@ async function releaseUpTo(last) {
   return tempDir(files);
 }
 
-/** The versions of this build's migrations after `last`: what a database of that release gets applied. */
-async function versionsAfter(last) {
-  return (await loadMigrations(migrationsDir)).map((m) => m.version).filter((v) => v > last);
+/** The versions of this build's migrations after `last` (up to `upTo`): what a database of that release gets applied. */
+async function versionsAfter(last, upTo = Infinity) {
+  return (await loadMigrations(migrationsDir)).map((m) => m.version).filter((v) => v > last && v <= upTo);
 }
+
+/**
+ * The last migration with which a work queue may feed nothing: 0018 makes queues.target required. The tests of earlier
+ * migrations whose data holds a queue made before 0017 (which feeds nothing) migrate up to this one.
+ */
+const QUEUES_MAY_FEED_NOTHING = 17;
+/** A queue as this build makes one, for the tests on the latest schema: it feeds the browser service (0017, 0018). */
+const QUEUE_INSERT = "INSERT INTO queues (name, target) VALUES ($1, 'browser')";
+/** The target the queues of QUEUE_INSERT feed. */
+const BROWSER_TARGET = "INSERT INTO queue_targets (name, kind, run_limit, set_by) VALUES ('browser', 'browser', 1, 'test')";
 
 test('the case rule is the third migration and spells out the same expression the helper builds', async () => {
   const list = await loadMigrations(migrationsDir);
@@ -493,14 +503,15 @@ test('names differing only in ASCII case are refused for machines and queues; na
     }
     // The case rule itself, not only the exact UNIQUE: the index is named in the refusal.
     await assert.rejects(q(M, ['finance-bot']), (e) => e.constraint === 'machines_name_ascii_ci_key');
-    await q('INSERT INTO queues (name) VALUES ($1)', ['Invoices']);
+    await q(BROWSER_TARGET);
+    await q(QUEUE_INSERT, ['Invoices']);
     for (const dup of ['invoices', 'INVOICES', 'iNvOiCeS']) {
-      await assert.rejects(q('INSERT INTO queues (name) VALUES ($1)', [dup]), (e) => e.code === '23505', `queue ${dup}`);
+      await assert.rejects(q(QUEUE_INSERT, [dup]), (e) => e.code === '23505', `queue ${dup}`);
     }
-    await assert.rejects(q('INSERT INTO queues (name) VALUES ($1)', ['invoices']), (e) => e.constraint === 'queues_name_ascii_ci_key');
+    await assert.rejects(q(QUEUE_INSERT, ['invoices']), (e) => e.constraint === 'queues_name_ascii_ci_key');
     // ON CONFLICT (name) arbitrates on the exact name only: a case variant is refused by the case index, not skipped.
-    await q("INSERT INTO queues (name) VALUES ('Orders')");
-    await assert.rejects(q("INSERT INTO queues (name) VALUES ('orders') ON CONFLICT (name) DO NOTHING"), (e) => e.code === '23505' && e.constraint === 'queues_name_ascii_ci_key');
+    await q(QUEUE_INSERT, ['Orders']);
+    await assert.rejects(q(`${QUEUE_INSERT} ON CONFLICT (name) DO NOTHING`, ['orders']), (e) => e.code === '23505' && e.constraint === 'queues_name_ascii_ci_key');
     await assert.rejects(q("INSERT INTO machines (name, pool, public_key, status) VALUES ('finance-bot', 'p', 'k', 'active') ON CONFLICT ON CONSTRAINT machines_name_unique DO NOTHING"), (e) => e.code === '23505' && e.constraint === 'machines_name_ascii_ci_key');
     // Renaming a machine onto another's name in a different case is refused too; a case-only change of its own is not.
     await q(M, ['Other-Bot']);
@@ -520,14 +531,15 @@ test('only A to Z fold: other letters differing in case stay distinct whatever t
     const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
     // lower() would merge several of these pairs under a UTF-8 locale (and 'I' with a dotless i under a Turkish one).
     const pairs = [['É', 'é'], ['Σ', 'σ'], ['Ä', 'ä'], ['ı', 'I'], ['\u212A', 'k'], ['ǅ', 'ǆ'], ['Straße', 'STRASSE']];
+    await q(BROWSER_TARGET);
     for (const [a, b] of pairs) {
-      await q('INSERT INTO queues (name) VALUES ($1)', [`q-${a}`]);
-      await q('INSERT INTO queues (name) VALUES ($1)', [`q-${b}`]);
+      await q(QUEUE_INSERT, [`q-${a}`]);
+      await q(QUEUE_INSERT, [`q-${b}`]);
       await q("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k-' || $1, 'active')", [`m-${a}`]);
       await q("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k-' || $1, 'active')", [`m-${b}`]);
     }
     // ... while the ASCII letters around them still fold: 'q-É' clashes with 'Q-É', not with 'q-é'.
-    await assert.rejects(q('INSERT INTO queues (name) VALUES ($1)', ['Q-É']), (e) => e.code === '23505');
+    await assert.rejects(q(QUEUE_INSERT, ['Q-É']), (e) => e.code === '23505');
     await assert.rejects(q("INSERT INTO machines (name, pool, public_key, status) VALUES ('M-é', 'p', 'k', 'active')"), (e) => e.code === '23505');
     // The database's function and the JavaScript one agree on every one of these.
     const samples = ['Finance-01', 'ÉÀÜ', 'İI', 'K', 'ß', 'áB', 'ＡＢＣ', 'Zz-Aa-0'];
@@ -570,8 +582,9 @@ test('statements and data of the previous release work on the migrated schema', 
       await old.query("UPDATE machines SET last_seen = now() WHERE name = 'Alpha-Bot'");
       await old.query('COMMIT');
 
-      const r = await migrate(pool, { schema });
-      assert.deepEqual(r.applied.map((m) => m.version), await versionsAfter(2));
+      // Up to the last migration with which its queue, which feeds nothing, is still a queue (QUEUES_MAY_FEED_NOTHING).
+      const r = await migrate(pool, { schema, dir: await releaseUpTo(QUEUES_MAY_FEED_NOTHING) });
+      assert.deepEqual(r.applied.map((m) => m.version), await versionsAfter(2, QUEUES_MAY_FEED_NOTHING));
 
       // Data survived as written, and the old statements run unchanged on the new schema.
       assert.deepEqual((await q('SELECT name, pool FROM machines')).rows, [{ name: 'Alpha-Bot', pool: 'Finance' }]);
@@ -597,7 +610,7 @@ test('statements and data of the previous release work on the migrated schema', 
     // and then it applies nothing.
     await assert.rejects(migrate(pool, { schema, dir: previous }), { code: 'ahead' });
     const quiet = await migrate(pool, { schema, dir: previous, allowAhead: true, log: () => {} });
-    assert.deepEqual([quiet.applied, quiet.ahead], [[], await versionsAfter(2)]);
+    assert.deepEqual([quiet.applied, quiet.ahead], [[], await versionsAfter(2, QUEUES_MAY_FEED_NOTHING)]);
   });
 });
 
@@ -633,7 +646,8 @@ test('a database that already holds names differing only in case stops the migra
     // The operator resolves it (move the items, delete the empty queue) and the next start succeeds.
     await q("UPDATE items SET queue = 'Invoices'");
     await q("DELETE FROM queues WHERE name = 'INVOICES'");
-    assert.deepEqual((await migrate(pool, { schema })).applied.map((m) => m.version), await versionsAfter(2));
+    const fixed = await migrate(pool, { schema, dir: await releaseUpTo(QUEUES_MAY_FEED_NOTHING) });
+    assert.deepEqual(fixed.applied.map((m) => m.version), await versionsAfter(2, QUEUES_MAY_FEED_NOTHING));
     await assert.rejects(q('INSERT INTO queues (name) VALUES ($1)', ['invoices']), { code: '23505' });
   });
 });
@@ -756,7 +770,8 @@ test('while the migration holds its lock, item inserts and claims go through and
     await migrate(pool, { schema });
     const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
     await addMachine(q, 'Alpha');
-    await q("INSERT INTO queues (name) VALUES ('Invoices')");
+    await q(BROWSER_TARGET);
+    await q(QUEUE_INSERT, ['Invoices']);
     await q("INSERT INTO items (queue, reference) VALUES ('Invoices', 'r0')");
     const holder = await pool.connect();
     try {
@@ -798,10 +813,11 @@ test('the case rule is the same in a database with a Turkish ICU locale', { skip
       const lowered = (await pool.query("SELECT lower('I') AS l")).rows[0].l;
       if (lowered !== 'ı') return t.skip(`this server did not apply the Turkish locale (lower('I') is '${lowered}')`);
       await migrate(pool);
-      await pool.query("INSERT INTO queues (name) VALUES ('I')");
-      await assert.rejects(pool.query("INSERT INTO queues (name) VALUES ('i')"), { code: '23505' });
-      await pool.query("INSERT INTO queues (name) VALUES ('ı')"); // the dotless i is another letter
-      await pool.query("INSERT INTO queues (name) VALUES ('İ')"); // and so is the dotted capital
+      await pool.query(BROWSER_TARGET);
+      await pool.query(QUEUE_INSERT, ['I']);
+      await assert.rejects(pool.query(QUEUE_INSERT, ['i']), { code: '23505' });
+      await pool.query(QUEUE_INSERT, ['ı']); // the dotless i is another letter
+      await pool.query(QUEUE_INSERT, ['İ']); // and so is the dotted capital
       assert.deepEqual((await pool.query('SELECT name FROM queues ORDER BY name COLLATE "C"')).rows.map((r) => r.name), ['I', 'İ', 'ı']);
     },
     undefined,
@@ -822,8 +838,9 @@ test('0014: every item of the previous release counts 0 deferrals and keeps its 
     await q(`INSERT INTO items (queue, reference, status, attempts, lock_token, locked_until, claimed_by, watcher)
              VALUES ('invoices', 'r-held', 'in_progress', 1, gen_random_uuid(), now() + interval '10 minutes', gen_random_uuid(), 'w1')`);
 
-    const r = await migrate(pool, { schema });
-    assert.deepEqual(r.applied.map((m) => m.version), await versionsAfter(13));
+    // Its queue feeds nothing (made before 0017): up to QUEUES_MAY_FEED_NOTHING.
+    const r = await migrate(pool, { schema, dir: await releaseUpTo(QUEUES_MAY_FEED_NOTHING) });
+    assert.deepEqual(r.applied.map((m) => m.version), await versionsAfter(13, QUEUES_MAY_FEED_NOTHING));
     const counts = async () => (await q('SELECT reference, deferrals FROM items ORDER BY id')).rows.map((x) => [x.reference, x.deferrals]);
     assert.deepEqual(await counts(), [['r-new', 0], ['r-deferred', 0], ['r-review', 0], ['r-held', 0]]);
 
@@ -878,5 +895,25 @@ test('0015: every client key of the previous release keeps its pools, queues and
     await assert.rejects(q("INSERT INTO client_keys (hash, name, audit, read_pools, created_by) VALUES ($1, 'both', true, '{finance}', 'admin')", ['f'.repeat(64)]), (e) => e.code === '23514' && e.constraint === 'client_keys_read_only_alone');
     // Its revoke runs as for any key.
     await q("UPDATE client_keys SET revoked_at = now() WHERE name = 'scaler'");
+  });
+});
+
+// ---- 0018: every work queue feeds a target ---------------------------------------------------------------------
+
+test('0018: a queue must feed a target; queues that all feed one are kept; a queue that feeds nothing stops the migration as one unit', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema, dir: await releaseUpTo(17) });
+    const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
+    await makeQueues({ query: q }, ['invoices', ['orders', 'pool:finance']]);
+    await q("INSERT INTO queues (name) VALUES ('nothing')");
+    await assert.rejects(migrate(pool, { schema }), (e) => e.code === '23502' && e.column === 'target');
+    assert.deepEqual((await q('SELECT version FROM schema_migrations ORDER BY 1')).rows.map((x) => x.version), await versionsAfter(0, 17), 'nothing recorded');
+    await q("DELETE FROM queues WHERE name = 'nothing'");
+    assert.deepEqual((await migrate(pool, { schema })).applied.map((m) => m.version), await versionsAfter(17));
+    assert.deepEqual((await q('SELECT name, target FROM queues ORDER BY name')).rows, [{ name: 'invoices', target: 'browser' }, { name: 'orders', target: 'pool:finance' }]);
+    const column = (await q("SELECT is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'queues' AND column_name = 'target'")).rows;
+    assert.deepEqual(column, [{ is_nullable: 'NO' }]);
+    await assert.rejects(q("INSERT INTO queues (name) VALUES ('x')"), (e) => e.code === '23502' && e.column === 'target');
+    await assert.rejects(q("UPDATE queues SET target = NULL WHERE name = 'invoices'"), { code: '23502' });
   });
 });

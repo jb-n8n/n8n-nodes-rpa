@@ -30,7 +30,7 @@ import {
   RPA_CONTROL_KEY_ADDRESS_REFUSED, RPA_CONTROL_KEY_MISSING, RPA_CONTROL_KEY_UNBOUND, RPA_CONTROL_URL_MISSING, RPA_CONTROL_URL_REFUSED, rpaControlConfig,
   RPA_CONTROL_LEADER_WAIT_MS, rpaControlKeyElsewhere, rpaControlReplicasChanging, RPA_QUEUE, RPA_QUEUE_CREDENTIAL,
 } from '../nodes/Playwright/control.js';
-import { STEP_VERIFY_CREDENTIAL, stepSigningConfig } from '../nodes/Playwright/step-credentials.js';
+import { SIGNING_SHARED_KEY, STEP_VERIFY_CREDENTIAL, stepSigningConfig } from '../nodes/Playwright/step-credentials.js';
 
 // The Local Browser test needs playwright-core to find no Chromium. vi.hoisted runs before the imports above, so
 // playwright-core reads this path when it loads. Vitest runs each test file in its own process (pool: 'forks'), so
@@ -39,7 +39,7 @@ vi.hoisted(() => {
   process.env.PLAYWRIGHT_BROWSERS_PATH = '/nonexistent-playwright-browsers';
 });
 
-const SECRET_FIELDS = ['password', 'sentinelPassword', 'totpSecret', 'token', 'secretKey', 'connectionLine', 'clientKey', 'privateKey', 'legacySecretKey'];
+const SECRET_FIELDS = ['password', 'sentinelPassword', 'totpSecret', 'token', 'connectionLine', 'clientKey', 'privateKey'];
 
 const V2 = [
   new PlaywrightBrowserApi(), new PlaywrightSiteLoginApi(), new PlaywrightScriptSigningApi(), new PlaywrightRedisApi(), new RpaDesktopRunnerApi(), new RpaSecretVariablesApi(),
@@ -357,68 +357,52 @@ describe('credential types', () => {
       expect(() => siteLoginConfig(read as never), field).toThrow(new RegExp(`^${label} `));
     }
   });
-  it('RPA Step Signing: Signing Key with a hint that needs no terminal', () => {
-    const key = new PlaywrightScriptSigningApi().properties.find((p) => p.name === 'secretKey');
-    expect(key).toMatchObject({
-      displayName: 'Signing Key', hint: 'Let your password manager generate a password of 32 or more characters, and paste it here', typeOptions: { password: true }, required: true,
-    });
-    // n8n has no way to generate a credential value (n8n-workflow ICredentialType and INodePropertyTypeOptions): no terminal command either.
-    expect(JSON.stringify(new PlaywrightScriptSigningApi().properties)).not.toMatch(/openssl|terminal/);
-  });
-  it('RPA Step Signing: Key Type first, Ed25519 or HMAC (0.2), and one notice for the type chosen', () => {
+  it('RPA Step Signing: a notice, the Key ID and the Private Key of a key pair, and nothing else', () => {
     const props = new PlaywrightScriptSigningApi().properties;
-    expect(props.map((p) => [p.name, p.type, p.displayOptions?.show?.keyType])).toEqual([
-      ['keyType', 'options', undefined], ['ed25519Notice', 'notice', ['ed25519']], ['notice', 'notice', ['hmac']],
-      ['keyId', 'string', ['ed25519']], ['privateKey', 'string', ['ed25519']], ['secretKey', 'string', ['hmac']],
-    ]);
-    const keyType = props[0];
-    expect(keyType).toMatchObject({ displayName: 'Key Type', default: 'hmac', noDataExpression: true });
-    expect(keyType.description).toBe('Choose Ed25519 for a new key. HMAC (0.2) keeps the shared key of an existing credential working.');
-    expect((keyType.options as OptionLike[]).map((o) => [o.value, o.name, o.description])).toEqual([
-      ['ed25519', 'Ed25519', 'A key pair: this credential signs with the private key, and Run Steps checks with the public key in RPA Step Verification, which cannot sign'],
-      ['hmac', 'HMAC (0.2)', 'One shared key that both signs and checks, as credentials made before key pairs use'],
-    ]);
-    expect(props[1].displayName).toBe(
+    expect(props.map((p) => [p.name, p.type])).toEqual([['ed25519Notice', 'notice'], ['keyId', 'string'], ['privateKey', 'string']]);
+    // No Key Type and no shared Signing Key: the credential holds a key pair only, and nothing is shown or hidden by a value.
+    for (const p of props) expect(p.displayOptions, p.name).toBeUndefined();
+    expect(JSON.stringify(props)).not.toMatch(/hmac|secretKey|keyType|0\.2/i);
+    expect(props[0].displayName).toBe(
       'Sign Steps signs approved steps with this private key. Runs check them with its public key in the RPA Step Verification credential, so the workflows that run bots never hold this one.',
     );
-    expect(props[2].displayName).toBe(
-      'Sign Steps signs Repaired steps with this key, and Run Steps refuses steps whose signature does not match it. Use 32 or more random characters, for example a password your password manager generates.',
-    );
-    expect(props[3]).toMatchObject({
+    expect(props[1]).toMatchObject({
       displayName: 'Key ID', default: '', required: true, noDataExpression: true, placeholder: 'approvals-2026',
       description: 'A name for this key pair, signed into every approval: 1 to 64 letters, digits, - or _. Give its public key the same Key ID in RPA Step Verification.',
     });
-    expect(props[4]).toMatchObject({
+    expect(props[2]).toMatchObject({
       displayName: 'Private Key', default: '', required: true, typeOptions: { password: true }, placeholder: '-----BEGIN PRIVATE KEY-----…',
       description: 'The Ed25519 private key in PKCS#8 PEM form: the whole block, from its BEGIN PRIVATE KEY line to its END PRIVATE KEY line. Share it with no one: the workflows that run bots get RPA Step Verification instead.',
     });
-    // External Secrets fill a secret field with an expression: the private key takes one, as the Signing Key does.
-    expect(props[4].noDataExpression).toBeUndefined();
-    expect(props[5].noDataExpression).toBeUndefined();
+    // External Secrets fill a secret field with an expression: the private key takes one.
+    expect(props[2].noDataExpression).toBeUndefined();
+    // n8n has no way to generate a credential value (n8n-workflow ICredentialType and INodePropertyTypeOptions): no terminal command either.
+    expect(JSON.stringify(props)).not.toMatch(/openssl|terminal/);
   });
-  it('RPA Step Signing: a credential saved before Key Type reads as HMAC (0.2) with its Signing Key, through what n8n does on save and on read', () => {
+  it('RPA Step Signing: a credential saved with the shared key of release 0.2 is refused through what n8n does on save and on read; a key pair is kept', () => {
     const props = new PlaywrightScriptSigningApi().properties;
     const saved = (data: INodeParameters) => NodeHelpers.getNodeParameters(props, data, false, false, null, null) ?? {};
     const read = (data: INodeParameters) => NodeHelpers.getNodeParameters(props, saved(data), true, false, null, null) ?? {};
-    const old = { secretKey: 'hmac-signing-key-0123456789abcdef' };
-    expect(read(old)).toMatchObject({ keyType: 'hmac', secretKey: old.secretKey });
-    expect(stepSigningConfig(read(old), engine)).toEqual({ keyType: 'hmac', secretKey: old.secretKey });
-    expect(scriptSigningResult(read(old), engine)).toEqual({ status: 'OK', message: 'Signing key accepted' });
-    // An Ed25519 credential stores its type and keeps its key; the hidden Signing Key is dropped.
-    const ed = { keyType: 'ed25519', keyId: 'approvals-2026', privateKey: 'p', secretKey: old.secretKey };
-    expect(saved(ed)).toEqual({ keyType: 'ed25519', keyId: 'approvals-2026', privateKey: 'p' });
-    expect(read(ed)).toMatchObject({ keyType: 'ed25519', keyId: 'approvals-2026', privateKey: 'p' });
-    expect(read(ed).secretKey).toBeUndefined();
+    for (const old of [{ secretKey: 'hmac-signing-key-0123456789abcdef' }, { keyType: 'hmac', secretKey: 'hmac-signing-key-0123456789abcdef' }]) {
+      expect(() => stepSigningConfig(old, engine)).toThrow(SIGNING_SHARED_KEY);
+      expect(scriptSigningResult(old, engine)).toEqual({ status: 'Error', message: SIGNING_SHARED_KEY });
+      // Saved again in n8n, the fields this version does not have are dropped: no key pair, so it signs nothing either.
+      expect(read(old).secretKey).toBeUndefined();
+      expect(() => stepSigningConfig(read(old), engine)).toThrow();
+    }
+    const pair = { keyId: 'approvals-2026', privateKey: 'p' };
+    expect(saved(pair)).toEqual(pair);
+    expect(read(pair)).toMatchObject(pair);
   });
-  it('RPA Step Verification: public keys with a Key ID and a use, Revoked Versions and a Legacy HMAC Key, in order', () => {
+  it('RPA Step Verification: public keys with a Key ID and a use, then Revoked Versions, in order', () => {
     const c = new RpaStepVerifyApi();
     expect(c.name).toBe(STEP_VERIFY_CREDENTIAL);
     expect(c.properties.map((p) => [p.name, p.type])).toEqual([
-      ['about', 'notice'], ['keys', 'fixedCollection'], ['revokedVersions', 'string'], ['legacySecretKey', 'string'], ['legacyNotice', 'notice'],
+      ['about', 'notice'], ['keys', 'fixedCollection'], ['revokedVersions', 'string'],
     ]);
-    const [about, keys, revoked, legacy] = c.properties;
+    const [about, keys, revoked] = c.properties;
     expect(about.displayName).toBe(
-      'Run Steps checks signed steps with the public keys listed here. A public key cannot approve anything: while Legacy HMAC Key is empty, a workflow that has this credential can run approved steps but cannot approve any. Each public key comes from an RPA Step Signing credential with Key Type Ed25519.',
+      'Run Steps checks signed steps with the public keys listed here. A public key cannot approve anything: a workflow that has this credential can run approved steps but cannot approve any. Each public key comes from an RPA Step Signing credential.',
     );
     expect(keys).toMatchObject({ displayName: 'Public Keys', typeOptions: { multipleValues: true }, placeholder: 'Add Public Key' });
     const row = (keys.options as { name: string; displayName: string; values: INodeProperties[] }[])[0];
@@ -438,24 +422,9 @@ describe('credential types', () => {
     expect(revoked.description).toBe(
       'One bot per line, as <bot name>: below <version>. Run Steps refuses the versions of that bot below the number, even with a valid signature. Use it when an approved version must never run again.',
     );
-    expect(legacy).toMatchObject({ displayName: 'Legacy HMAC Key', default: '', noDataExpression: true, typeOptions: { password: true } });
-    expect(legacy.description).toBe(
-      'The Signing Key of an HMAC (0.2) RPA Step Signing credential, so that bots approved with it keep running until they are approved again with a key pair. A key that checks these approvals can also make them: whoever can use this credential can approve steps in the 0.2 format, and runs accept them while the key is set. Leave it empty once no 0.2 approval remains.',
-    );
-    // It has no private key field, and no field that holds a value is hidden (n8n would drop a hidden field's value).
-    expect(JSON.stringify(c.properties)).not.toMatch(/privateKey/);
-    for (const p of c.properties.filter((x) => x.type !== 'notice')) expect(p.displayOptions, p.name).toBeUndefined();
-  });
-  it('RPA Step Verification: a filled Legacy HMAC Key shows a notice that the credential can then approve 0.2 steps', () => {
-    const c = new RpaStepVerifyApi();
-    const notice = c.properties.find((p) => p.name === 'legacyNotice')!;
-    expect(notice.displayName).toBe(
-      'This credential holds a Legacy HMAC Key, which can approve steps as well as check them: anyone who can use this credential can approve steps in the 0.2 format, and runs accept them while the key is set. Approving and running are separate only when this field is empty: approve each 0.2 bot again with a key pair, then empty it.',
-    );
-    const shown = (legacySecretKey?: string) => NodeHelpers.displayParameter(legacySecretKey === undefined ? {} : { legacySecretKey }, notice, null, null);
-    expect([shown(), shown(''), shown('hmac-signing-key-0123456789abcdef')]).toEqual([false, false, true]);
-    // The notices are the only properties shown or hidden by a value, and they store nothing.
-    expect(c.properties.filter((p) => p.displayOptions).map((p) => [p.name, p.type])).toEqual([['legacyNotice', 'notice']]);
+    // It has no private key field and no shared key field, and nothing is shown or hidden by a value.
+    expect(JSON.stringify(c.properties)).not.toMatch(/privateKey|legacy|hmac/i);
+    for (const p of c.properties) expect(p.displayOptions, p.name).toBeUndefined();
   });
   it('package.json registers exactly the credential types', () => {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { n8n: { credentials: string[] }; homepage?: string };
@@ -601,12 +570,6 @@ describe('credential tests', () => {
     for (const v of ['={{ $json.hosts }}', '{{ $json.hosts }}', ['erp.example.com'], 42]) {
       expect(refused(v), String(v)).toEqual({ status: 'Error', message: 'May Be Typed Into in the RPA Secret Variables credential must be typed in, not set with an expression.' });
     }
-  });
-  it('Step Signing: an HMAC key of 31 characters is refused, 32 accepted', () => {
-    expect(scriptSigningResult({ secretKey: 'k'.repeat(31) }, engine)).toEqual({
-      status: 'Error', message: 'The Step Signing key must be at least 32 characters (let your password manager generate a password of 32 or more characters)',
-    });
-    expect(scriptSigningResult({ secretKey: 'k'.repeat(32) }, engine)).toEqual({ status: 'OK', message: 'Signing key accepted' });
   });
 });
 

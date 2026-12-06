@@ -148,8 +148,7 @@ the queue. Set it to at most the smallest of these:
 
 **Items at Once** on the trigger is one workflow's share: the most items this workflow has in progress, 1 to 100. The
 work queue patterns set it to 100, so the limit decides. Lower it only to keep one workflow below the limit, for
-example to the Site Login accounts its items use, since a second run of one account at the same time fails `busy`. A
-queue RPA Control made on 0.3.0 feeds nothing and has no limit: there Items at Once alone decides.
+example to the Site Login accounts its items use, since a second run of one account at the same time fails `busy`.
 
 Above the machines, the sessions or the accounts, a run that finds nothing free is refused `busy`, and nothing runs
 for its item. Desktop steps wait up to **Wait for a Free Machine** first, browser steps up to **Wait for a Free Browser

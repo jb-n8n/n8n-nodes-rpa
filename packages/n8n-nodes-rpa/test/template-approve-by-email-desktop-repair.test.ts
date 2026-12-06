@@ -10,9 +10,9 @@ import { repairStopReport } from '../../engine/src/desktop/repair/stop-report.js
 import { approvedStepTexts, desktopRepairEvidenceLine } from '../nodes/Playwright/format.js';
 import { readSnippets } from '../scripts/build-templates.mjs';
 import { desktopRepairedStepsJson } from '../nodes/Playwright/output.js';
+import { stepSigner } from './step-keys.js';
 import { byName, evaluate, jsonFormFields, load, render } from './template-harness.js';
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const count = (text: string, part: string) => text.split(part).length - 1;
 const t = load('approve-by-email.json');
 const ask = byName(t, 'Ask for approval (desktop steps)').parameters as Record<string, unknown>;
@@ -20,7 +20,7 @@ const ask = byName(t, 'Ask for approval (desktop steps)').parameters as Record<s
 /** Version 1 as approved (Save, step 16, a write) and its row as the steps table holds it. */
 const v1Row = (() => {
   const p = engine.desktopProposal(EXPECTED);
-  const s = engine.signDesktopSteps({ proposal: p, key: KEY, approverId: 'owner@example.com', reviewedDigest: engine.proposalDigest(p), writeSteps: [16] });
+  const s = engine.signDesktopSteps({ proposal: p, key: stepSigner(), approverId: 'owner@example.com', reviewedDigest: engine.proposalDigest(p), writeSteps: [16] });
   if (!s.ok) throw new Error(s.reasons.join('; '));
   return { name: 'erp-1', version: 1, status: 'active', steps: JSON.stringify(s.row.steps), signature: s.row.signature, approvedBy: 'owner@example.com', hash: s.row.hash };
 })();

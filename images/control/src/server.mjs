@@ -6,9 +6,10 @@
 //   the admin listener (console, admin API): /healthz, /metrics, and the admin API as it is added.
 // RPA Queue (role queue) makes no machine side (createMachineSide): its service listener has /healthz, the work queue
 // routes, the review list and the audit intake only, and answers every other path as one that never existed; its admin
-// API and console refuse what is about enrollment tokens, machines and pools. RPA Control (role control) always has
-// its machine side; it serves the work queues an install made before (on 0.3.0) and refuses to make a queue or a
-// client key for queues (admin.mjs, client-keys.mjs), and its start log says once that those queues are deprecated.
+// API and console refuse what is about enrollment tokens, machines and pools. RPA Control (role control) is the mirror
+// image: it makes no work queues (createWorkQueues), so its service listener answers the queue, item and review paths
+// as ones that never existed, and its admin API and console refuse what is about work queues (admin.mjs,
+// client-keys.mjs).
 // A setting that is missing or wrong, a database that does not answer, or a schema that does not match this build stops
 // it at start with one log line and exit code 1.
 //
@@ -67,7 +68,7 @@ import { CONTROL_PATHS } from '../protocol/limits.mjs';
 import { createMetrics, metricsRoute } from './metrics.mjs';
 import { createPoolRead } from './pool-read.mjs';
 import { createQueues, SWEEP } from './queues.mjs';
-import { QUEUES_DEPRECATED, setting } from './role.mjs';
+import { setting } from './role.mjs';
 import { reviewRoute } from './review-route.mjs';
 import { createRegistry } from './registry.mjs';
 import { lookupClientKey } from './secrets.mjs';
@@ -236,6 +237,24 @@ function createMachineSide({ config, pool, writes, log, audit, leader, service, 
 }
 
 /**
+ * The work queues of RPA Queue (role.workQueues, queues.mjs): the queue and item routes, the review list, the long poll
+ * and the sweeper on the replica that leads, and the admin API's review routes and routes of what queues feed.
+ * queueOptions: the sweeper's interval (start() runs it; without one only sweep() does) and, in tests, the clock.
+ */
+function createWorkQueues({ config, pool, writes, log, audit, leader, service, admin, adminApi, poolRead, closers, queueOptions }) {
+  const queues = createQueues({
+    pool, writes, log, audit, leading: leader.isLeader, actor: () => `replica:${leader.holder ?? replicaName()}`,
+    lookupClientKey: (key) => lookupClientKey(pool, key), sweepMs: 0, crowded: service.crowded, role: config.role, follow: poolRead, ...queueOptions,
+  });
+  service.route('POST', { prefix: CONTROL_PATHS.queues }, queues.queueRoute);
+  service.route('POST', { prefix: CONTROL_PATHS.items }, queues.itemRoute);
+  service.route('GET', CONTROL_PATHS.review, reviewRoute({ pool, lookupClientKey: (key) => lookupClientKey(pool, key), log, role: config.role }));
+  queues.adminRoutes(admin, { ...adminApi, db: writes });
+  closers.push(() => queues.close());
+  return queues;
+}
+
+/**
  * The listeners and their routes, without starting them.
  * @param {{ config: ReturnType<typeof loadConfig>, pool: any, healthPool?: any, log: ReturnType<typeof createLogger>,
  *   health?: { timeoutMs?: number, cacheMs?: number }, metrics?: { timeoutMs?: number, cacheMs?: number },
@@ -281,12 +300,12 @@ export function createControl({
   const health = createHealth({ pool: healthPool, ...healthOptions });
   // RPA Queue follows the machines of the Windows pools its queues feed, when it has RPA Control's address
   // (config.poolRead): the replica that leads reads them (pool-read.mjs), the claims and the views read its memory.
-  const poolRead = config.role.newQueues ? createPoolRead({ settings: config.poolRead, db: pool, log, leader, ...poolReadOptions }) : undefined;
+  const poolRead = config.role.workQueues ? createPoolRead({ settings: config.poolRead, db: pool, log, leader, ...poolReadOptions }) : undefined;
   // With no audit address nothing waits for delivery: the outbox's pending and lag gauges are 0 and not read. Without the
   // machine side its series are left out (metrics.mjs); RPA Queue adds its series per thing its queues feed. The names
   // have the role's prefix.
   const metrics = createMetrics({
-    pool, audit: config.audit, machines: config.role.machines, feeds: config.role.newQueues, prefix: config.role.metricsPrefix, follow: poolRead, ...metricsOptions,
+    pool, audit: config.audit, machines: config.role.machines, feeds: config.role.workQueues, prefix: config.role.metricsPrefix, follow: poolRead, ...metricsOptions,
   });
   // On every replica: the service listener's open connections, read at each scrape (SERVICE_MAX_CONNECTIONS).
   metrics.provide({ leader: () => leader.isLeader(), serviceConnections: () => service.connections() });
@@ -306,17 +325,10 @@ export function createControl({
   const machineSide = !config.role.machines ? undefined : createMachineSide({ config, pool, writes, log, audit, leader, service, metrics, closers });
   service.route('POST', CONTROL_PATHS.audit, auditIntakeRoute({ writes, lookupClientKey: (key) => lookupClientKey(pool, key), log, role: config.role }));
   const adminApi = adminRoutes(admin, { pool: writes, config, log, registry: machineSide?.registry, workerLeg: machineSide?.workerLeg, audit });
-  // Work queues (queues.mjs): the routes, the long poll and the sweeper on the replica that leads, the review routes.
-  // queueOptions: the sweeper's interval (start() runs it; without one only sweep() does) and, in tests, the clock.
-  const queues = createQueues({
-    pool, writes, log, audit, leading: leader.isLeader, actor: () => `replica:${leader.holder ?? replicaName()}`,
-    lookupClientKey: (key) => lookupClientKey(pool, key), sweepMs: 0, crowded: service.crowded, role: config.role, follow: poolRead, ...queueOptions,
-  });
-  service.route('POST', { prefix: CONTROL_PATHS.queues }, queues.queueRoute);
-  service.route('POST', { prefix: CONTROL_PATHS.items }, queues.itemRoute);
-  service.route('GET', CONTROL_PATHS.review, reviewRoute({ pool, lookupClientKey: (key) => lookupClientKey(pool, key), log, role: config.role }));
-  queues.adminRoutes(admin, { ...adminApi, db: writes });
-  closers.push(() => queues.close());
+  // The work queues. In RPA Control none of it is made: its paths are not registered, so the service listener answers
+  // them as a path that never existed (http.mjs) without reading a body or looking a key up, the admin API refuses
+  // their routes (admin.mjs), and no sweeper runs.
+  const queues = !config.role.workQueues ? undefined : createWorkQueues({ config, pool, writes, log, audit, leader, service, admin, adminApi, poolRead, closers, queueOptions });
   if (poolRead) closers.push(() => poolRead.close());
   // The console, only with single sign-on configured; its writes go through the leader's check, as the admin API's.
   const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit, registry: machineSide?.registry, workerLeg: machineSide?.workerLeg, queues });
@@ -331,7 +343,7 @@ export function createControl({
       return;
     }
     machineSide?.workerLeg.endAll();
-    queues.endAll();
+    queues?.endAll();
     machineSide?.closeMachineLegs();
   });
   const servers = { service: service.server, admin: admin.server };
@@ -388,6 +400,7 @@ export function createControl({
     registry: machineSide?.registry,
     audit,
     leader,
+    /** The work queues (queues.mjs createQueues); undefined in RPA Control. */
     queues,
     /** RPA Queue's read of the pools' machines (pool-read.mjs); undefined in RPA Control. */
     poolRead,
@@ -435,8 +448,7 @@ export function createControl({
 /**
  * Starts the service: a pool, the schema check (refuses a schema behind this build, or ahead of it unless
  * ALLOW_NEWER_SCHEMA=1; at most startTimeoutMs), then both listeners. Resolves to the control; rejects when it cannot
- * start, without waiting for the pool to close. RPA Control then says once, at warn level, that the work queues it still
- * holds are deprecated (QUEUES_DEPRECATED), when it holds one.
+ * start, without waiting for the pool to close.
  * @param {ReturnType<typeof loadConfig>} config
  * @param {{ log?: ReturnType<typeof createLogger>, listen?: { service: { host?: string, port: number }, admin: { host?: string, port: number } },
  *   startTimeoutMs?: number, timeouts?: Partial<typeof DATABASE_TIMEOUTS> }} [options]
@@ -483,26 +495,12 @@ export async function start(config, { log = createLogger(), listen, startTimeout
       replica: leader.holder,
       adminAddress,
     });
-    if (!config.role.newQueues) await sayQueuesDeprecated(pool, log);
     return control;
   } catch (err) {
     pool.end(); // bounded, and not awaited: the caller logs and exits now
     healthPool.end();
     leasePool?.end();
     throw err;
-  }
-}
-
-/**
- * RPA Control's one line about the work queues it still holds (made on 0.3.0, before RPA Queue): logged once at start
- * when at least one exists. A failed read is logged and changes nothing.
- */
-export async function sayQueuesDeprecated(pool, log) {
-  try {
-    const { rows } = await pool.query('SELECT count(*)::int AS n FROM queues');
-    if (rows[0]?.n > 0) log.warn(QUEUES_DEPRECATED, { queues: rows[0].n });
-  } catch (err) {
-    log.warn('could not count the work queues', { error: err });
   }
 }
 

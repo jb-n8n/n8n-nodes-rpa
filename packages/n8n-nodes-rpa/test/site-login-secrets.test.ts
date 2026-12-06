@@ -13,6 +13,7 @@ import { APPROVER } from './fixtures.js';
 import { fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { harness, type HarnessOptions } from './harness.js';
 import { ENGINES, resolveForNode, resolveForTest, useEngine, type Store } from './n8n-credential-resolver.js';
+import { STEP_PRIVATE_KEY, STEP_SIGNING_DATA, STEP_VERIFY_DATA, stepSignature, verifiesWithStepKey } from './step-keys.js';
 
 afterEach(() => resetGuardsForTests());
 
@@ -28,20 +29,20 @@ const PASSWORD = 'portal-password-for-tests';
 const ROTATED = 'portal-password-rotated-for-tests';
 const TOTP = 'JBSWY3DPEHPK3PXP';
 const TOTP_ROTATED = 'JBSWY3DPEHPK3PXQ';
-const KEY = 'secrets-signing-key-0123456789abcdef';
 const TOKEN = 'tok-5d8e3a71';
-const SIGNATURE = 'ab'.repeat(32);
 const LOGIN_URL = 'https://example.com/login';
 const BROWSER = { mode: 'playwright', wsUrl: 'wss://browser.example.net/pw', token: TOKEN };
 const REFERENCES = {
   loginUrl: LOGIN_URL, username: '={{ $secrets.vault.portal_user }}', password: '={{ $secrets.vault.portal_password }}', totpSecret: '={{ $secrets.vault.portal_totp }}',
 };
 const LITERALS = { loginUrl: LOGIN_URL, username: USER, password: PASSWORD, totpSecret: TOTP };
-const IDS = { playwrightBrowserApi: 'browser-1', playwrightSiteLoginApi: 'site-a', playwrightScriptSigningApi: 'sign-1' };
+const IDS = { playwrightBrowserApi: 'browser-1', playwrightSiteLoginApi: 'site-a', playwrightScriptSigningApi: 'sign-1', rpaStepVerifyApi: 'verify-1' };
 const STEPS = {
   name: 'items', version: 3, startUrl: 'https://example.com/list',
   steps: [{ intent: 'Open the list', goto: 'https://example.com/list' }, { intent: 'Read the items', extract: { scope: { css: 'main' }, idPattern: 'SKU-\\d{4}' } }],
 };
+/** A key-pair approval of STEPS for the Site Login 'site-a' on the harness's instance. */
+const SIGNATURE = stepSignature(STEPS, { approvedBy: APPROVER, siteLoginId: 'site-a' });
 const UNREAD = /secret could not be read/;
 const NOT_REACHABLE = 'the credential in use pulls secrets from an external store that is not reachable';
 const NOT_FOUND = 'the credential in use tries to use secret from an external store that could not be found';
@@ -50,10 +51,14 @@ const vaultOf = (over: Record<string, unknown> = {}): Store => ({ vault: { porta
 const errorOf = (item: INodeExecutionData) => item.json.error as string | undefined;
 
 type Read = (item: number) => Promise<ICredentialDataDecryptedObject>;
-/** A node context whose Site Login is read through `read` at every call, so a rotated secret shows on the next run. */
+/**
+ * A node context whose Site Login is read through `read` at every call, so a rotated secret shows on the next run. It
+ * holds RPA Step Signing for Sign Steps and RPA Step Verification for Run Steps.
+ */
 function node(read: Read, over: Pick<HarnessOptions, 'params'> & Partial<HarnessOptions>) {
   const h = harness({
-    credentials: { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: LITERALS, playwrightScriptSigningApi: { secretKey: KEY } }, credentialIds: IDS, continueOnFail: true, ...over,
+    credentials: { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: LITERALS, playwrightScriptSigningApi: STEP_SIGNING_DATA, rpaStepVerifyApi: STEP_VERIFY_DATA },
+    credentialIds: IDS, continueOnFail: true, ...over,
   });
   const original = h.getCredentials.bind(h);
   h.getCredentials = async (type: string, i?: number) => (type === CREDENTIALS.siteLogin ? await read(i ?? 0) : await original(type, i));
@@ -68,7 +73,7 @@ const signedParams = (over: Record<string, unknown> = {}) => ({
   options: { saveTrace: 'never', name: 'items', expectedVersion: 3 }, ...over,
 });
 const typed = () => harness({
-  params: signedParams(), credentials: { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: LITERALS, playwrightScriptSigningApi: { secretKey: KEY } }, credentialIds: IDS,
+  params: signedParams(), credentials: { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: LITERALS, rpaStepVerifyApi: STEP_VERIFY_DATA }, credentialIds: IDS,
 });
 
 // n8n's vm engine runs in isolated-vm 7, which has no build for Node 22 (it needs Node 24 or later), so its block is
@@ -221,7 +226,7 @@ describe('a secret that cannot be read never reaches the browser: text n8n left 
         const engine = fakeEngine(() => scriptOk());
         const h = harness({
           params: signedParams(), credentialIds: IDS, continueOnFail: true,
-          credentials: { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: { ...LITERALS, [field]: shape }, playwrightScriptSigningApi: { secretKey: KEY } },
+          credentials: { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: { ...LITERALS, [field]: shape }, rpaStepVerifyApi: STEP_VERIFY_DATA },
         });
         const out = await executeRunSteps(h, engine);
         expect(engine.calls, `${field} ${shape}`).toHaveLength(0);
@@ -364,7 +369,7 @@ describe('Sign Steps and the credential test with $secrets', () => {
       signatures.push(out[0][0].json.signature as string);
     }
     expect(signatures[0]).toBe(signatures[1]);
-    expect(engineModule.verifyScript({ ...STEPS, version: 2 }, KEY, { approvedBy: APPROVER, siteLoginId: 'site-a', signature: signatures[0] })).toBe(true);
+    expect(verifiesWithStepKey({ ...STEPS, version: 2 }, signatures[0], { approvedBy: APPROVER, siteLoginId: 'site-a', now: NOW() })).toBe(true);
   });
 
   it('refuses to sign when n8n cannot read a secret, with the unread message', async () => {
@@ -381,7 +386,7 @@ describe('Sign Steps and the credential test with $secrets', () => {
     expect(out[0][0].json.status).toBe('active');
     const text: string[] = [];
     for (const shape of ['{{ $secrets.vault.pw }}', '=$secrets.vault.pw']) {
-      const h = harness({ params: signParams, items: [item()], credentials: { playwrightScriptSigningApi: { secretKey: KEY }, playwrightSiteLoginApi: { ...LITERALS, password: shape } }, credentialIds: IDS, continueOnFail: true });
+      const h = harness({ params: signParams, items: [item()], credentials: { playwrightScriptSigningApi: STEP_SIGNING_DATA, playwrightSiteLoginApi: { ...LITERALS, password: shape } }, credentialIds: IDS, continueOnFail: true });
       const refused = await executeSignSteps(h, sign, NOW);
       text.push(String(refused[0][0].json.message));
       expect(refused[0][0].json.signature).toBeUndefined();
@@ -395,7 +400,7 @@ describe('Sign Steps and the credential test with $secrets', () => {
     const out = await executeSignSteps(nodeWith(REFERENCES, () => vaultOf(), { params: signParams, items: [typedItem] }), sign, NOW);
     expect(out[0][0].json.signature).toBeUndefined();
     expect(String(out[0][0].json.message)).toMatch(/^Sign Steps refused: /);
-    for (const secret of [PASSWORD, TOTP, KEY]) expect(JSON.stringify(out)).not.toContain(secret);
+    for (const secret of [PASSWORD, TOTP, STEP_PRIVATE_KEY]) expect(JSON.stringify(out)).not.toContain(secret);
   });
 
   it("Test connection: the values n8n resolved are checked and shown nowhere; an unread secret is n8n's own message", async () => {

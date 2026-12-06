@@ -26,7 +26,7 @@ export interface NodeContext {
   getExecutionId(): string;
   /** n8n's instance id: a key-pair approval is bound to it (Sign Steps signs it, Run Steps checks it). */
   getInstanceId(): string;
-  /** Hints n8n shows with the node's output in the execution (Run Steps: an HMAC approval's last day). */
+  /** Hints n8n shows with the node's output in the execution (Run Steps: an RPA Step Signing credential it does not use). */
   addExecutionHints(...hints: NodeExecutionHint[]): void;
   /** The workflow's id (n8n always has it; optional so small test stubs may leave it out). Keys a failed repair's record. */
   getWorkflow?(): { id?: string };

@@ -47,7 +47,7 @@
 // two replicas from ever handing out more than the limit together. Whatever frees a place or changes the share-out (a
 // complete, a defer, a claim given back, a lock that ran out, a resolve, a raised limit, a queue that stops taking part)
 // wakes the waiting claims of every queue of the target. A lowered limit cancels nothing: nothing is handed out until
-// the count has fallen under it. A queue that feeds nothing (RPA Control's) is claimed as before. For a Windows pool
+// the count has fallen under it. For a Windows pool
 // whose machines RPA Queue follows (pool-read.mjs), what is handed out is held under the smaller of the limit and what
 // the pool's machines can take now, read from memory under the target's lock (0 while the pool cannot be followed:
 // nothing is handed out and nothing is spent); when that may have risen, the claims of the pool's queues are woken.
@@ -71,7 +71,7 @@
 // resolve to new (a person's "run it again") sets it back to 0, so the item gets its whole number of deferrals again.
 // The claimed item and every view of an item that shows its attempts show it. A defer may name maxDeferrals: when the
 // item was deferred that often already, it is not deferred again but goes to review (outcome deferred, reason
-// deferred), its attempt given back as a defer gives it, since nothing ran. The caller names the number; RPA Control
+// deferred), its attempt given back as a defer gives it, since nothing ran. The caller names the number; RPA Queue
 // sets no limit of its own, and a defer without it defers as before.
 //
 // What is recorded. Audit events (written in the transaction of the change, as its last statement): queue.item.failed,
@@ -89,7 +89,7 @@ import {
 import { recordEvent } from './audit.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { foldName, foldSql } from './names.mjs';
-import { IMAGE_ROLE, QUEUES_MOVED } from './role.mjs';
+import { IMAGE_ROLE } from './role.mjs';
 import { FeedsRefusal, listTargets, parseFeeds, parseLimit, setTargetLimit, TARGET_TEXTS } from './targets.mjs';
 
 /**
@@ -375,7 +375,7 @@ export function createQueues({
   claimGraceMs = QUEUE_TARGETS.claimGraceMs, follow,
 }) {
   const texts = queueMessages(role);
-  /** Waiting claims: { queue (folded name), target (its name as stored, or undefined), wake(reason) }. */
+  /** Waiting claims: { queue (folded name), target (its name as stored), wake(reason) }. */
   const waiters = new Set();
   /** Waiting claims per client key id. */
   const waitingByKey = new Map();
@@ -602,11 +602,10 @@ export function createQueues({
   // ---- claiming
 
   /**
-   * One try at a claim: the items handed out (none when nothing is ready, the watcher holds its limit, or, for a queue
-   * that feeds a target, no place of the target falls to this queue). seat: the claim's seat in its target's share-out.
+   * One try at a claim: the items handed out (none when nothing is ready, the watcher holds its limit, or no place of
+   * the queue's target falls to this queue). seat: the claim's seat in its target's share-out.
    */
   async function claimOnce(client, queue, request, granted, seat) {
-    if (queue.target == null) return inTransaction(writes, (c) => claimIn(c, client, queue, request, granted));
     return oneAtATime(queue.target, () => inTransaction(writes, (c) => claimIn(c, client, queue, request, granted, seat)));
   }
 
@@ -618,31 +617,29 @@ export function createQueues({
       [client.id, request.watcher],
     );
     let room = Math.min(request.max, request.limit - held.rows[0].n);
-    if (seat !== undefined) seatRoom(queue.target, seat, room);
+    seatRoom(queue.target, seat, room);
     if (room <= 0) return [];
-    if (seat !== undefined) {
-      // The target's lock, always after the watcher's: its count and share-out are one at a time on every replica.
-      await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`rpa-queue target\n${queue.target}`]);
-      const target = (await c.query(
-        'SELECT t.name, t.run_limit, (SELECT array_agg(q.name) FROM queues q WHERE q.target = t.name) AS queues FROM queue_targets t WHERE t.name = $1',
-        [queue.target],
-      )).rows[0];
-      if (target === undefined) return [];
-      const busy = (await c.query(TARGET_IN_PROGRESS_SQL, [target.queues ?? []])).rows[0].n;
-      const free = placesOf(target, busy) - busy;
-      if (free <= 0) return [];
-      const rooms = roomsOf(queue.target);
-      // This claim's own queue takes part with its room (its seat has it), whatever else holds.
-      rooms.set(queue.name, Math.max(rooms.get(queue.name) ?? 0, room));
-      for (const q of rooms.keys()) if (!(target.queues ?? []).includes(q)) rooms.delete(q);
-      const most = Math.min(free, Math.max(...rooms.values()));
-      const next = (await c.query(TARGET_NEXT_SQL, [[...rooms.keys()], most])).rows;
-      room = placesFor(queue.name, room, free, rooms, next);
-      if (room <= 0) {
-        // The free places fall to other queues: their claims may have waited for another reason, so they look again.
-        for (const q of rooms.keys()) if (q !== queue.name) notify(q);
-        return [];
-      }
+    // The target's lock, always after the watcher's: its count and share-out are one at a time on every replica.
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`rpa-queue target\n${queue.target}`]);
+    const target = (await c.query(
+      'SELECT t.name, t.run_limit, (SELECT array_agg(q.name) FROM queues q WHERE q.target = t.name) AS queues FROM queue_targets t WHERE t.name = $1',
+      [queue.target],
+    )).rows[0];
+    if (target === undefined) return [];
+    const busy = (await c.query(TARGET_IN_PROGRESS_SQL, [target.queues ?? []])).rows[0].n;
+    const free = placesOf(target, busy) - busy;
+    if (free <= 0) return [];
+    const rooms = roomsOf(queue.target);
+    // This claim's own queue takes part with its room (its seat has it), whatever else holds.
+    rooms.set(queue.name, Math.max(rooms.get(queue.name) ?? 0, room));
+    for (const q of rooms.keys()) if (!(target.queues ?? []).includes(q)) rooms.delete(q);
+    const most = Math.min(free, Math.max(...rooms.values()));
+    const next = (await c.query(TARGET_NEXT_SQL, [[...rooms.keys()], most])).rows;
+    room = placesFor(queue.name, room, free, rooms, next);
+    if (room <= 0) {
+      // The free places fall to other queues: their claims may have waited for another reason, so they look again.
+      for (const q of rooms.keys()) if (q !== queue.name) notify(q);
+      return [];
     }
     const { rows } = await c.query(
       `UPDATE items i SET status = 'in_progress', attempts = i.attempts + 1, lock_token = gen_random_uuid(),
@@ -701,7 +698,7 @@ export function createQueues({
     let wakeUp = () => {};
     const waiter = {
       queue: foldName(queue.name),
-      target: queue.target ?? undefined,
+      target: queue.target,
       wake(reason) {
         signalled = true;
         if (reason !== 'ready') ended ??= reason;
@@ -711,9 +708,9 @@ export function createQueues({
     const gone = () => waiter.wake('gone');
     res.once('close', gone);
     waiters.add(waiter);
-    // A queue that feeds a target takes part in its share-out while this claim waits with room; keep: the room it still
-    // has when it ends as answered (none when its caller went away, or on a stop), for its queue's turn after it.
-    const seat = queue.target == null ? undefined : sit(queue.target, queue.name, `${foldName(queue.name)}\n${client.id}\n${request.watcher}`, waiter);
+    // The queue takes part in its target's share-out while this claim waits with room; keep: the room it still has when
+    // it ends as answered (none when its caller went away, or on a stop), for its queue's turn after it.
+    const seat = sit(queue.target, queue.name, `${foldName(queue.name)}\n${client.id}\n${request.watcher}`, waiter);
     let keep = 0;
     let taken = 0;
     try {
@@ -735,7 +732,7 @@ export function createQueues({
         const left = deadline - performance.now();
         if (items.length > 0 || left <= 0 || ended !== undefined || closed) {
           taken = items.length;
-          if (seat !== undefined && ended === undefined && !closed) keep = seat.room - items.length;
+          if (ended === undefined && !closed) keep = seat.room - items.length;
           return items;
         }
         // Before the first wait: a waiting claim holds its connection, and the listener's last ones are kept for short
@@ -758,7 +755,7 @@ export function createQueues({
     } finally {
       waiters.delete(waiter);
       res.removeListener('close', gone);
-      if (seat !== undefined) stand(queue.target, seat, Math.max(0, keep), taken);
+      stand(queue.target, seat, Math.max(0, keep), taken);
       const n = (waitingByKey.get(client.id) ?? 1) - 1;
       if (n > 0) waitingByKey.set(client.id, n);
       else waitingByKey.delete(client.id);
@@ -1101,7 +1098,6 @@ export function createQueues({
    *   GET  /v1/admin/feeds                      each target: its limit, queues, items in progress and ready (targets.mjs),
    *                                             and what it may run now, with a pool's machines online and state (feedsNow)
    *   POST /v1/admin/feeds  { feeds, limit }    sets a target's limit (setLimit)
-   * In RPA Control (no new queues) both are refused 409 queues_moved, after a body that is wrong in itself is refused 400.
    * @param {any} admin the admin listener
    * @param {{ guarded: Function, withBody: Function, db: { query: Function, connect: Function } }} api db: the writes the admin API uses
    */
@@ -1150,7 +1146,6 @@ export function createQueues({
       return ctx.json(200, { ...listed(result.item), queue: result.item.queue });
     })));
     admin.route('GET', '/v1/admin/feeds', guarded('feeds.list', async (req, res, ctx) => {
-      if (!role.newQueues) return ctx.error(409, 'queues_moved', QUEUES_MOVED);
       return ctx.json(200, { feeds: feedsNow(await listTargets(pool)) });
     }));
     admin.route('POST', '/v1/admin/feeds', guarded('feeds.set', withBody(async (body, ctx) => {
@@ -1158,7 +1153,6 @@ export function createQueues({
       if (feeds === undefined) return ctx.error(400, 'invalid_message', TARGET_TEXTS.feeds(role.product));
       const limit = typeof body.limit === 'number' ? parseLimit(body.limit) : undefined;
       if (limit === undefined) return ctx.error(400, 'invalid_message', TARGET_TEXTS.limit);
-      if (!role.newQueues) return ctx.error(409, 'queues_moved', QUEUES_MOVED);
       try {
         return ctx.json(200, await setLimit(db, feeds, limit, ADMIN_LIMIT));
       } catch (err) {
