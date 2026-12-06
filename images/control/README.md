@@ -82,7 +82,7 @@ step first, see below) and opens two listeners:
   plain HTTP for a TLS proxy or load balancer in front otherwise, and
 - the **admin listener** (console, admin API and `/metrics`), on another port. It listens on `127.0.0.1` unless
   `RPA_CONTROL_ADMIN_LISTEN` names another address: `/metrics` there has no authentication and its labels carry queue
-  names. When you open it to the network (to scrape metrics, or for the console), your network rules must keep n8n,
+  and pool names. When you open it to the network (to scrape metrics, or for the console), your network rules must keep n8n,
   its workers and everything else that is not an administrator or the metrics scraper off that port: n8n runs user
   code (Code nodes) and shares the network with the service.
 
@@ -279,7 +279,7 @@ cryptography](../../docs/reference/security.md#post-quantum-cryptography)).
 ### Metrics
 
 `GET /metrics` on the admin listener, Prometheus text, gauges and three counters. Counts and fixed names: never a machine name, a
-pool (but in RPA Queue's `feeds` label, below), a key's name, a token, a hash or a payload. Database numbers are read at most once per 5 seconds; when the
+key's name, a token, a hash or a payload. The `pool` label of `rpa_control_runs_waiting` and `rpa_control_machines` holds the pool's name, and nothing else of RPA Control's metrics names a pool (RPA Queue's `feeds` label names the pool a queue feeds, below). Database numbers are read at most once per 5 seconds; when the
 database cannot be read they are left out and `rpa_control_database_up` is `0`. The numbers of each pool (machines
 online and free, runs waiting, the longest wait) are on the admin API and the console instead
 ([Admin API](#admin-api)), for the people and keys that may list machines.
@@ -290,10 +290,10 @@ online and free, runs waiting, the longest wait) are on the admin API and the co
 | `rpa_control_leader` | `1` while this replica leads |
 | `rpa_control_machines_connected` | Machines with an authenticated connection to this replica |
 | `rpa_control_channels_open` | Data channels open on this replica |
-| `rpa_control_runs_waiting` | Workers waiting for a free machine on this replica |
+| `rpa_control_runs_waiting{pool}` | Workers waiting for a free machine, by pool: one sample for each pool that has a machine row, `0` when none waits, on the replica that leads (the others show `0`) |
 | `rpa_control_service_connections` | Connections open on the service listener of this replica, at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS`; left out of a scrape when the count cannot be read |
 | `rpa_control_data_channel_open_timeouts_total` | Counter: opens a machine did not answer with its data channel within 10 seconds, on this replica since it started; each one is also logged as `machine did not open its data channel` with the machine id |
-| `rpa_control_machines{status}` | Enrolled machines by status (`pending`, `active`, `revoked`, `released`) |
+| `rpa_control_machines{pool,status}` | Enrolled machines by pool and status (`pending`, `active`, `revoked`, `released`). A pool has one spelling here, whatever the letter case of its machines' pool names |
 | `rpa_control_audit_outbox_pending` | Audit events waiting for delivery to the audit address (`0` when no audit address is set: nothing is delivered then) |
 | `rpa_control_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery (kept) |
 | `rpa_control_audit_outbox_lag_seconds` | Age of the oldest audit event waiting for delivery (`0` when none waits, or when no audit address is set) |
@@ -373,8 +373,8 @@ key or address. `src/machines-route.mjs`; the protocol document has the answer.
 that powers machines on and off. Give such a tool a read-only key (`control key create --read-only --pools <a,b>`, or
 **Read-only key** in the console): it reads these two lists of its pools and is refused `403` `forbidden` on every other
 route. Its pools are kept apart from the pools a key reaches (`client_keys.read_pools`, migration 0015), so a route
-that does not know it, and the previous release after a rollback, see a key that reaches nothing. No log line or
-metric names a pool. [Pool capacity](../../docs/reference/rpa-control-protocol.md#pool-capacity) in the protocol
+that does not know it, and the previous release after a rollback, see a key that reaches nothing. No log line names a pool, and the metrics
+name a pool only in the `pool` label of two series. [Pool capacity](../../docs/reference/rpa-control-protocol.md#pool-capacity) in the protocol
 document has the answer.
 
 ### Work queues
@@ -590,8 +590,8 @@ asked for one machine by name), and how long the longest of them has waited in m
 A run whose machine is opening its data channel, and a resume, are not counted. The list has one entry per pool of the
 machines table at most, so it is never longer than the machine list. It is for the same readers as the machine list
 (the admin key, and every console role on the Machines page), and the replica that does not lead passes it on as every
-admin request. RPA Control's `/metrics` never holds a pool's name. RPA Queue's holds the name of each pool its queues
-feed, in the `feeds` label ([Metrics](#metrics)).
+admin request. RPA Control's `/metrics` holds a pool's name only in the `pool` label of `rpa_control_runs_waiting` and
+`rpa_control_machines`. RPA Queue's holds the name of each pool its queues feed, in the `feeds` label ([Metrics](#metrics)).
 
 To end an enrollment token that leaked, `control token list` shows the tokens (id, pool, uses left, expiry, never the
 token itself): every token that can still be used, then the newest ended ones, 200 lines in all at least, and a last

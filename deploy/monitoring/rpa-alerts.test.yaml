@@ -210,13 +210,18 @@ tests:
         alertname: RPAControlDatabaseDown
         exp_alerts: []
 
-  # Two runs wait from minute 5 to 18: the alert fires at 15 and clears at 19.
+  # Two runs wait in the pool finance from minute 5 to 18: the alert fires for that pool at 15 and clears at 19. The pool
+  # hr, and the replica that does not lead, show 0 all along and raise nothing.
   - name: control runs waiting
     interval: 1m
     input_series:
-      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-a"}'
+      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-a", pool="finance"}'
         values: '0x4 2x13 0x11'
-      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-b"}'
+      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-b", pool="finance"}'
+        values: '0x29'
+      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-a", pool="hr"}'
+        values: '0x29'
+      - series: 'rpa_control_runs_waiting{namespace="rpa", job="rpa-browser-control-admin", pod="control-b", pool="hr"}'
         values: '0x29'
     alert_rule_test:
       - eval_time: 14m
@@ -229,12 +234,13 @@ tests:
               severity: ticket
               namespace: rpa
               job: rpa-browser-control-admin
+              pool: finance
             exp_annotations:
               summary: "Runs have waited for a free machine for 10 minutes"
               description: >-
-                For 10 minutes runs waited in RPA Control for a machine of their pool. A pool has too few machines for
-                its work, or its machines are offline or busy with long runs. First find the pool that is short: the
-                Pools table on the console's Machines page, or control pools. See
+                For 10 minutes runs waited in RPA Control for a machine of the pool in this alert's pool label. The pool
+                has too few machines for its work, or its machines are offline or busy with long runs. First look at that
+                pool in the Pools table on the console's Machines page, or in control pools. See
                 https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolrunswaiting
       - eval_time: 20m
         alertname: RPAControlRunsWaiting
