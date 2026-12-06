@@ -17,9 +17,14 @@
 // lead answers 503, so about half of the reads can fail while the pool's numbers are known. Every other outcome replaces
 // the answer at once. Each other state has its own sentence for a person (STATE_TEXTS): waiting (this replica has led
 // for less than one answer), unreachable (no answer, or none in time, or a 429 or 5xx, and no good answer that fresh),
-// refused (401 or 403: the key), not_in_answer (the key does not name the pool, or no machine is enrolled in it) and
-// unreadable (a redirect, another status, or an answer that is not what RPA Control sends). A lower number never stops
-// a run in progress: the claim only hands out nothing more.
+// refused (401 or 403, or an answer for a key that is not read-only: the key), not_in_answer (the key does not name the
+// pool, or no machine is enrolled in it) and unreadable (a redirect, another status, or an answer that is not what RPA
+// Control sends). A lower number never stops a run in progress: the claim only hands out nothing more.
+//
+// Least privilege: RPA Queue takes a read-only key only. RPA Control answers GET /v1/pools for a full client key of the
+// pool too (a tool of the operator's may read capacity with either), and says in the answer whether the key that asked
+// is read-only (readOnly). An answer for any other key is refused (key_not_read_only), with its own sentence
+// (KEY_NOT_READ_ONLY_TEXT), so RPA Queue never holds a key that could open runs on the pool's machines without saying so.
 //
 // The read: only on the replica that leads (leader.mjs subscribe), from when it starts to lead until it stops, and not
 // after the stop (close). One request at a time, every intervalMs after the last one ended (retryMs after one that
@@ -55,6 +60,8 @@ export const STATE_TEXTS = Object.freeze({
   not_in_answer: `${CONTROL}'s answer has no such pool: the key does not name it, or no machine is enrolled in it. Nothing is handed out to this pool.`,
   unreadable: `${CONTROL}'s answer cannot be read: nothing is handed out to this pool until it can.`,
 });
+/** The sentence for refused when the answer was for a key that is not read-only (reason key_not_read_only). */
+export const KEY_NOT_READ_ONLY_TEXT = `The key in ${P}CONTROL_KEY_FILE is not a read-only key, and ${QUEUE} takes a read-only key only: nothing is handed out to this pool until that file holds one made with control key create --read-only --pools <names>.`;
 /** The states a followed pool can be in. */
 export const POOL_STATES = Object.freeze(['answered', 'waiting', 'unreachable', 'refused', 'not_in_answer', 'unreadable']);
 
@@ -75,13 +82,17 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
 /** The outcome of an answer that is not what RPA Control sends. */
 const UNREADABLE = Object.freeze({ state: 'unreadable', reason: 'invalid_answer' });
+/** The outcome of a well-formed answer for a key that is not read-only, and its log line. */
+const NOT_READ_ONLY = Object.freeze({ state: 'refused', reason: 'key_not_read_only' });
+const NOT_READ_ONLY_LINE = `the machines of a pool the work queues feed cannot be followed: the key in ${P}CONTROL_KEY_FILE is not a read-only key (control key create --read-only --pools <names> makes one), and nothing is handed out to it`;
 
 /**
- * The strict read of GET /v1/pools' answer ({"pools": [{ pool, online, free, runsWaiting, ... }]}): { state: answered,
- * pools: folded pool name -> { pool, online, free, runsWaiting } }, or the unreadable outcome. Unreadable as a whole:
- * text that is not UTF-8 JSON, no pools list, an entry that is not an object, a pool name not of the protocol's name
- * format or given twice (without ASCII case), a count that is not a whole number from 0 up, more free machines than
- * online ones. Other fields are not read.
+ * The strict read of GET /v1/pools' answer ({"readOnly": true, "pools": [{ pool, online, free, runsWaiting, ... }]}):
+ * { state: answered, pools: folded pool name -> { pool, online, free, runsWaiting } }, the unreadable outcome, or
+ * refused (key_not_read_only) for a well-formed answer whose readOnly is not true. Unreadable as a whole: text that is
+ * not UTF-8 JSON, no pools list, an entry that is not an object, a pool name not of the protocol's name format or given
+ * twice (without ASCII case), a count that is not a whole number from 0 up, more free machines than online ones. Other
+ * fields are not read.
  * @param {Uint8Array} bytes
  */
 export function parseAnswer(bytes) {
@@ -100,6 +111,8 @@ export function parseAnswer(bytes) {
     if (pools.has(key)) return UNREADABLE;
     pools.set(key, Object.freeze({ pool: p.pool, online: p.online, free: p.free, runsWaiting: p.runsWaiting }));
   }
+  // Both services are built from one source, so an RPA Control without the field is refused like any other key.
+  if (body.readOnly !== true) return NOT_READ_ONLY;
   return { state: 'answered', pools };
 }
 
@@ -209,11 +222,11 @@ export function createPoolRead({ settings, db, log, leader, now = () => performa
   /** What each target was at the last read, for the state lines and the wakes: name -> { state, online, spare }. */
   const shown = new Map();
 
-  /** A pool's state now, and its entry when answered. */
+  /** A pool's state now, and its entry when answered (or the reason of a failure that has its own sentence). */
   function liveOf(pool) {
     if (!following) return { state: 'not_followed' };
     if (!running || !leader.isLeader() || last === undefined) return { state: 'waiting' };
-    if (last.state !== 'answered') return { state: last.state };
+    if (last.state !== 'answered') return { state: last.state, reason: last.reason };
     if (now() - last.at > times.freshMs) return { state: 'unreachable' };
     const entry = last.pools.get(foldName(pool));
     return entry === undefined ? { state: 'not_in_answer' } : { state: 'answered', entry };
@@ -243,7 +256,7 @@ export function createPoolRead({ settings, db, log, leader, now = () => performa
       if (before?.state !== next.state) {
         const fields = { feeds: name, state: next.state, from: before?.state ?? null };
         if (next.state === 'answered') log.info('the machines of a pool the work queues feed are followed', { ...fields, online: next.online });
-        else log.warn('the machines of a pool the work queues feed cannot be followed: nothing is handed out to it', { ...fields, ...(reason !== undefined && next.state !== 'not_in_answer' ? { reason } : {}) });
+        else log.warn(next.state === 'refused' && reason === NOT_READ_ONLY.reason ? NOT_READ_ONLY_LINE : 'the machines of a pool the work queues feed cannot be followed: nothing is handed out to it', { ...fields, ...(reason !== undefined && next.state !== 'not_in_answer' ? { reason } : {}) });
       }
       const rose = next.state === 'answered' && (before?.state !== 'answered' || next.online > before.online || next.spare > before.spare);
       if (rose) {
@@ -341,7 +354,7 @@ export function createPoolRead({ settings, db, log, leader, now = () => performa
      * What `feeds list`, the admin API, the console and the metrics show of a thing fed, besides its own fields:
      * followed (its machines are read), machinesOnline (null unless answered), mayRunNow (the most runs at once now:
      * the limit, or the smaller of the limit and what the machines can take; 0 for a followed pool not answered), and
-     * for a pool its state, with its sentence (stateText) unless answered.
+     * for a pool its state, with its sentence (stateText) unless answered: for a key that is not read-only, its own.
      */
     view(target, limit, inProgress) {
       const pool = poolOf(target);
@@ -354,7 +367,7 @@ export function createPoolRead({ settings, db, log, leader, now = () => performa
         machinesOnline: answered ? live.entry.online : null,
         mayRunNow: answered ? Math.min(limit, placesBy(live.entry, inProgress)) : 0,
         state: live.state,
-        ...(answered ? {} : { stateText: STATE_TEXTS[live.state] }),
+        ...(answered ? {} : { stateText: live.reason === NOT_READ_ONLY.reason ? KEY_NOT_READ_ONLY_TEXT : STATE_TEXTS[live.state] }),
       };
     },
     /** fn(target) when what a pool can take may have risen (queues.mjs wakes the claims of that target). */
