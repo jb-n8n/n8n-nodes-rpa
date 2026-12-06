@@ -11,7 +11,12 @@ setting raises it ([n8n operator reference](../reference/operator.md)).
 |---|---|---|
 | A few items, each a short run, browser or desktop steps | A plain loop: **Run Steps** with one input item per piece of work | Each item is its own run: its own sign-in, its own start of the app, its own time limit and result. |
 | Many items in one Windows app that fit in 10 minutes together, where signing in and starting the app takes long | **One Session for All Items** on **Run Steps** | One sign-in and one start of the app for all items. It stops at the first failed item. No steps that return a file, no AI Repair. |
-| More work than one execution fits, work that arrives over time, or work where a failed item must not run again blind | A work queue in RPA Queue | Each item is claimed under a lock and tried again by failure kind. An item that failed after a write may have gone out goes to review and is never tried again by itself. An item whose lock runs out goes to review too. |
+| More work than one execution fits, work that arrives over time or in bursts, bots that do not scale up by themselves, or work where a failed item must not run again blind | A work queue in RPA Queue | Each item is claimed under a lock and tried again by failure kind. An item that failed after a write may have gone out goes to review and is never tried again by itself. An item whose lock runs out goes to review too. |
+
+Bots that do not scale up by themselves, and work that arrives in bursts, go through a work queue. A run that waits
+for a free machine or browser session holds an n8n execution and the caller's connection while it waits. A queue
+keeps the work in RPA Queue instead, and the bots take it as they become free. The workflow that adds the work can
+answer at once, and **Get Queue Item** tells later what happened to it.
 
 ## A plain loop of items
 
@@ -119,6 +124,11 @@ The queue operations and the trigger use the RPA Queue credential, and no browse
 add whose answer was lost is not sent again by the node, and its items fail `outcome_unknown`. Run them again: the
 items the queue holds already are skipped by their reference, and come out with `added: false`. Without a reference,
 an item can be added twice.
+
+**Get Queue Item** tells what happened to an item, by its reference or by the id the add gave: its `status`, whether
+it is `final` (RPA Queue does nothing more with it by itself), and the `result` or error text its bot gave. A workflow
+that answers a status request uses it, and keeps no record of its own
+([Get Queue Item](../reference/operations.md#get-queue-item)).
 
 Never put a secret in a payload. RPA Queue stores it as given, hands it to every claimer and shows it to its
 admins. Put the name of an n8n credential in it instead.

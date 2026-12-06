@@ -7,15 +7,15 @@ import { configNodeError, errorJson } from '../errors.js';
 import { configErrorItem } from '../output.js';
 import { allowedControl } from '../policy-gate.js';
 import {
-  addQueueItems, checkQueueAddItem, claimQueueItems, completeQueueItem, deferQueueItem, extendQueueItem, lockLostQueueGuidance, QUEUE_NODE_CODES,
-  QueueError, queueItemJson, watcherOf, type QueueAddItem, type QueueClient, type QueueComplete,
+  addQueueItems, checkQueueAddItem, claimQueueItems, completeQueueItem, deferQueueItem, extendQueueItem, getQueueItem, lockLostQueueGuidance, QUEUE_NODE_CODES,
+  QueueError, queueItemJson, watcherOf, type QueueAddItem, type QueueClient, type QueueComplete, type QueueItemLookup,
 } from '../queue-client.js';
 import { asBoolean, asNumber, asString, credentialId, errorMessage, isObject } from './common.js';
 
-// The work queue operations of the RPA node (Add Queue Items, Get Next Queue Item, Complete Queue Item, Extend Queue
-// Item Lock, Defer Queue Item): RPA Queue's work queue API with the RPA Queue credential, after the instance policy
-// allowed its address (services.queue). Nothing of a payload, a result or an error text is logged; a failure names the
-// queue, the item's id and the service's code.
+// The work queue operations of the RPA node (Add Queue Items, Get Next Queue Item, Complete Queue Item, Get Queue Item,
+// Extend Queue Item Lock, Defer Queue Item): RPA Queue's work queue API with the RPA Queue credential, after the instance
+// policy allowed its address (services.queue). Nothing of a payload, a result or an error text is logged; a failure
+// names the queue, the item's id and the service's code.
 
 export const QUEUES_NEED_CREDENTIAL = 'Work queues live in RPA Queue: attach an RPA Queue credential.';
 /** Complete, Extend or Defer of an item without a lock token: a test run's item, or a field mapped from the wrong place. */
@@ -23,6 +23,10 @@ export const NO_LOCK_TOKEN =
   "This item has no lock token, so it cannot be completed, extended or deferred: a test run of the RPA Queue Trigger only shows the next item and claims nothing. Publish the workflow to claim items, or map Lock Token from the item's lockToken.";
 export const NO_ITEM_ID = "Item ID is empty: map it from the claimed item's id (the RPA Queue Trigger's or Get Next Queue Item's).";
 export const NO_QUEUE = 'Queue is empty: give the name of the work queue in RPA Queue.';
+/** Get Queue Item by id with no id: it usually follows Add Queue Items or a webhook, so nothing is mapped by default. */
+export const NO_LOOKUP_ITEM_ID = "Item ID is empty: map the id RPA Queue gave the item, such as Add Queue Items' id.";
+/** Get Queue Item by reference with no reference. */
+export const NO_LOOKUP_REFERENCE = 'Reference is empty: give the reference the item was added with.';
 /** What to do when the outcome of a request is not known. */
 export const OUTCOME_UNKNOWN_QUEUE_GUIDANCE =
   "Do not run this item's work again from this execution: check the item in RPA Queue. An item whose outcome was not recorded goes to review when its lock runs out, and a person decides it.";
@@ -194,9 +198,38 @@ async function complete(ctx: NodeContext, c: QueueClient, i: number, id: string,
   return { ...(await completeQueueItem(c, id, body)) };
 }
 
-/** One input item of Get Next, Complete, Extend or Defer. */
-async function oneItem(ctx: NodeContext, c: QueueClient, operation: QueueOperation, i: number, about: { itemId?: string }): Promise<INodeExecutionData[]> {
+/**
+ * Get Queue Item: one item as RPA Queue has it now, by its id or by its reference in a queue, out as RPA Queue answered
+ * it (paired with its input item). Its payload only with Include Payload. What RPA Queue would refuse is refused here,
+ * before anything is sent. No field of the answer is logged.
+ */
+async function getItem(ctx: NodeContext, c: QueueClient, i: number, about: { queue?: string; itemId?: string }): Promise<INodeExecutionData[]> {
+  const findBy = text(ctx, 'findBy', i) || 'reference';
+  let by: QueueItemLookup;
+  if (findBy === 'reference') {
+    const queue = text(ctx, 'queue', i);
+    about.queue = queue;
+    if (!queue) throw new ConfigError(NO_QUEUE);
+    const reference = text(ctx, 'reference', i);
+    if (!reference) throw new ConfigError(NO_LOOKUP_REFERENCE);
+    by = { queue, reference };
+  } else if (findBy === 'id') {
+    const id = text(ctx, 'itemId', i);
+    if (!id) throw new ConfigError(NO_LOOKUP_ITEM_ID);
+    about.itemId = id;
+    by = { id };
+  } else {
+    throw new ConfigError('Find By must be Item ID or Reference.');
+  }
+  const options = ctx.getNodeParameter('queueOptions', i, {}) as IDataObject;
+  const record = await getQueueItem(c, by, { payload: asBoolean(options.includePayload, false) });
+  return [{ json: { ...record } as IDataObject, pairedItem: [{ item: i }] }];
+}
+
+/** One input item of Get Next, Complete, Get, Extend or Defer. */
+async function oneItem(ctx: NodeContext, c: QueueClient, operation: QueueOperation, i: number, about: { queue?: string; itemId?: string }): Promise<INodeExecutionData[]> {
   if (operation === 'getNextQueueItem') return await getNext(ctx, c, i);
+  if (operation === 'getQueueItem') return await getItem(ctx, c, i, about);
   const { id, lockToken } = heldItem(ctx, i);
   about.itemId = id;
   let state: IDataObject;

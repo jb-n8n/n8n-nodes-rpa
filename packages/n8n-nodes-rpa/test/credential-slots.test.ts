@@ -141,9 +141,9 @@ describe("n8n's rule for which credentials a node uses agrees with what the node
 
   it('RPA node: for every operation and every value of the fields its credential entries name, (a) every entry that shows is counted, (b) every type counted shows, (c) no type shows twice, (d) the type the node reads shows through its first entry', () => {
     const nodes = stored(node, NODE_VERSION, OPERATIONS);
-    // 16 operations x Runs On (4) x Desktop Connection (3) x Steps From (3) x Share Login Breaker Across Workers (3).
+    // 17 operations x Runs On (4) x Desktop Connection (3) x Steps From (3) x Share Login Breaker Across Workers (3).
     expect(nodes).toHaveLength(OPERATIONS.length * 4 * 3 * 3 * 3);
-    expect(OPERATIONS).toHaveLength(16);
+    expect(OPERATIONS).toHaveLength(17);
     expect(nodes.flatMap((n) => disagreements(node, n))).toEqual([]);
   });
 

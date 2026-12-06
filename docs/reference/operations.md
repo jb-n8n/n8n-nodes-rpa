@@ -1,8 +1,8 @@
 # Operations reference
 
-The **RPA** node has sixteen operations. The six quick ones take a URL and one or two fields, open a public page and
+The **RPA** node has seventeen operations. The six quick ones take a URL and one or two fields, open a public page and
 need no login. Three advanced ones run, sign and import step lists, **List Machines** reads the Windows machines of RPA
-Control, and six work with the [work queues](#work-queues) of RPA Queue, beside a trigger node of their own, the
+Control, and seven work with the [work queues](#work-queues) of RPA Queue, beside a trigger node of their own, the
 [RPA Queue Trigger](#rpa-queue-trigger).
 
 | Operation | What it does | Credentials |
@@ -20,6 +20,7 @@ Control, and six work with the [work queues](#work-queues) of RPA Queue, beside 
 | **Add Queue Items** | Add items to a work queue | RPA Queue |
 | **Get Next Queue Item** | Claim the next items of a work queue | RPA Queue |
 | **Complete Queue Item** | Complete a claimed queue item | RPA Queue |
+| **Get Queue Item** | Get a queue item as it is now | RPA Queue |
 | **Extend Queue Item Lock** | Extend the lock of a claimed queue item | RPA Queue |
 | **Defer Queue Item** | Give a claimed queue item back until a later time | RPA Queue |
 | **List Review Items** | List the work queue items waiting for a person | RPA Queue |
@@ -43,7 +44,7 @@ Items use the RPA Queue credential.
 | **Wait for Element** | none | An element waited for before acting. |
 | **Timeout (Seconds)** | 30 | Per step. |
 | **Max Seconds** | 180 | The whole run, at most 600. It starts once the run has a browser session. |
-| **Wait for a Free Browser Session (Seconds)** | 300 | How long the run waits when every session of the browser service is in use, 0 to 600. 0 means one try and no waiting. The wait does not count against **Max Seconds**. If no session is free by then, nothing runs and the item fails `busy` with `(no_free_session)`. Cancelling the execution stops the wait at once. A browser service that scales counts the runs waiting and starts new replicas meanwhile. On Amazon ECS that takes several minutes, so set 600 for runs that should wait for it ([Amazon ECS](../deploy/aws-ecs.md)). |
+| **Wait for a Free Browser Session (Seconds)** | 300 | How long the run waits when every session of the browser service is in use, 0 to 600. 0 means one try and no waiting. The wait does not count against **Max Seconds**. If no session is free by then, nothing runs and the item fails `busy` with `(no_free_session)`. Cancelling the execution stops the wait at once. A browser service that scales counts the runs waiting and starts new replicas meanwhile. On Amazon ECS that takes several minutes, so set 600 for runs that should wait for it ([Amazon ECS](../deploy/aws-ecs.md)). Work that arrives in bursts, or more work than the bots can take at once, belongs in a work queue: a waiting run holds an n8n execution and the caller's connection. |
 | **Viewport** | 1280 x 800 | Width 320 to 3840, height 240 to 2160. |
 | **Also Allow These Sites** | empty | Other hosts the page may open or load files from, separated by commas. No wildcards. |
 | **Allow Private Network** | off | Allow addresses on your own network for the allowed sites. Set it directly: an expression is refused. |
@@ -222,7 +223,7 @@ asks it for a free machine ([Desktop bots through RPA Control](../install/rpa-co
 |---|---|
 | **Desktop Connection** | **Direct** (the default): n8n connects to the desktop runner of one machine, with the **RPA Desktop Runner** credential. **Through RPA Control**: n8n asks RPA Control for a machine, with the **RPA Control** credential. A node saved before this field existed is Direct. |
 | **Machine or Pool** | Through RPA Control. **A Pool** (the default): any free machine of the pool in **Pool Name**. **One Machine**: the machine in **Machine Name**, and the run waits for it only. The names are RPA Control's, as `control machines` lists them. |
-| **Wait for a Free Machine (Seconds)** | Through RPA Control: how long the run waits when every machine it may use is busy, 300 by default, at most 3,600. If none is free by then, nothing runs and the item fails `busy` with `(no_free_machine)`. An RPA Control that does not answer is tried again within the wait. The wait and the run together last at most 600 seconds, whatever the field says: the steps get **Options → Max Seconds** after the wait, or what is left of the 600 seconds when that is less. |
+| **Wait for a Free Machine (Seconds)** | Through RPA Control: how long the run waits when every machine it may use is busy, 300 by default, at most 3,600. If none is free by then, nothing runs and the item fails `busy` with `(no_free_machine)`. An RPA Control that does not answer is tried again within the wait. The wait and the run together last at most 600 seconds, whatever the field says: the steps get **Options → Max Seconds** after the wait, or what is left of the 600 seconds when that is less. Work that arrives in bursts, or more work than the bots can take at once, belongs in a work queue: a waiting run holds an n8n execution and the caller's connection. |
 
 The **RPA Control** credential:
 
@@ -503,9 +504,10 @@ than the node ([Errors](errors.md#list-machines)).
 
 RPA Queue keeps work queues: named lists of items, each with a payload, that bots work one at a time, each item under
 a lock that runs out ([protocol](rpa-control-protocol.md#work-queues)). One workflow adds items; another gets one
-execution per item from the [RPA Queue Trigger](#rpa-queue-trigger), runs its bot, and completes the item. The six
+execution per item from the [RPA Queue Trigger](#rpa-queue-trigger), runs its bot, and completes the item. The seven
 operations and the trigger use the **RPA Queue** credential only, and no browser: the node's browser **Options** do
-not apply (Add Queue Items has its own **Options**: **Priority** and **Defer Until**). Its client key comes from
+not apply (Add Queue Items has its own **Options**: **Priority** and **Defer Until**, and Get Queue Item has **Include
+Payload**). Its client key comes from
 `queue-key` in the RPA Queue container, or from `control key create --queues invoices,payroll` through RPA Queue's
 admin listener ([Install RPA Queue](../install/rpa-queue.md)), and must name each queue it uses: a queue the key does
 not name and a queue that does not exist both fail `forbidden`. When an [instance
@@ -609,6 +611,43 @@ work again. A complete answered with a server error (a 5xx, from RPA Queue or fr
 again for up to 15 seconds, and then fails with that error. When a complete sent again is answered `lock_lost`, the
 item fails `outcome_unknown` instead: the first send may have recorded the outcome, and the item may since have gone
 on to another attempt or another claimer. Do not run its work again: the item's state in RPA Queue says which.
+
+### Get Queue Item
+
+Reads one item of a queue as RPA Queue has it now, and changes nothing. A workflow uses it to find out what happened to
+an item it added, for example to answer a status request: by its reference, or by the id Add Queue Items gave it.
+
+| Field | What it does |
+|---|---|
+| **Find By** | **Reference** (the default) or **Item ID**. |
+| **Queue**, **Reference** | By reference: the queue's name, and the reference the item was added with, 1 to 256 characters. |
+| **Item ID** | By id: the id RPA Queue gave the item, for example `{{ $('Add Queue Items').item.json.id }}`. It has no default. |
+| **Options** | **Include Payload**, off by default: the item's payload comes out too. RPA Queue records each such read in its audit trail (`queue.peek`). |
+
+Each input item gives one output item, the record as RPA Queue answers it:
+
+| Field | What it is |
+|---|---|
+| `id`, `queue`, `reference` | The item's id, its queue as RPA Queue names it, and its reference when it has one. |
+| `status` | `new`, `deferred`, `in_progress`, `done`, `failed` or `review`. A status this version does not know is passed on as it is. |
+| `final` | Whether RPA Queue does nothing more with the item by itself. |
+| `attempt`, `deferrals` | The attempts it has had, and how often it was deferred. |
+| `failureKind` | `business` or `system`, once it failed, or went to review by a failure. |
+| `reason` | In `review` only: `submitted`, `deferred` or `lock_expired`, as in [List Review Items](#list-review-items). |
+| `createdAt`, `updatedAt` | When it was added, and when it last changed (UTC). |
+| `lockedUntil` | While `in_progress`: when its lock runs out. |
+| `deferUntil` | While `deferred`: when it can be claimed again. |
+| `result`, `error` | The result and the error text its claimer gave when it completed it. |
+| `payload` | Only with **Include Payload**. |
+
+`final` is `true` for `done`, `failed` and `review`: a workflow that tells someone how an item ended does so once
+`final` is `true`.
+
+An id no item has, an item of a queue the client key does not name, and a reference the queue does not hold all fail
+`not_found`. With On Error set to **Continue (using error output)**, that item comes out of the error output, so a
+status webhook can answer 404. By reference, a queue the key does not name fails `forbidden`, as an add there does. An
+empty **Item ID** or **Reference**, or a reference longer than 256 characters, is refused before anything is sent. A
+read that reaches the replica that does not lead (`not_leader`) is sent again, as the other operations are.
 
 ### Extend Queue Item Lock
 

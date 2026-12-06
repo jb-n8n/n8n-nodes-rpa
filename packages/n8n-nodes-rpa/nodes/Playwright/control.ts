@@ -126,6 +126,13 @@ export interface QueueProtocol {
   parseExtend(text: string): unknown;
   parseDefer(text: string): unknown;
   parseItemAnswer(text: string): QueueItemState;
+  /**
+   * The read of one item (GET /v1/items/<id> or GET /v1/queues/<queue>/items?reference=<text>) from its path and query, as
+   * the service reads it: the node checks the path and query it built with it before sending.
+   */
+  parseItemRead(path: string, query: string): { id: string; payload: boolean } | { queue: string; reference: string; payload: boolean };
+  /** Whether a value has one of the protocol's formats (CONTROL_FORMATS: queueItemId, name, queueEnumValue, time, …). */
+  matchesFormat(format: string, value: unknown): boolean;
   next: { readonly maxItems: number; readonly maxWaitMs: number; readonly minLockSeconds: number; readonly maxLockSeconds: number; readonly maxLimit: number };
   limits: {
     readonly maxPayloadBytes: number; readonly maxResultBytes: number; readonly maxErrorChars: number; readonly maxClaimAnswerBytes: number;
@@ -160,6 +167,7 @@ export function loadControlProtocol(dir: string = CONTROL_DIR): Promise<ControlP
         parseAdd: messages.parseQueueAdd, parseAddAnswer: messages.parseQueueAddAnswer, parseClaim: messages.parseQueueClaim,
         parseClaimAnswer: messages.parseQueueClaimAnswer, parseComplete: messages.parseQueueComplete, parseExtend: messages.parseQueueExtend,
         parseDefer: messages.parseQueueDefer, parseItemAnswer: messages.parseQueueItemAnswer,
+        parseItemRead: messages.parseItemRead, matchesFormat: messages.matchesFormat,
         next: limits.QUEUE_NEXT, limits: limits.QUEUE_LIMITS,
       },
     }));

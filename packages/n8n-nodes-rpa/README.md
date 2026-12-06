@@ -64,7 +64,7 @@ one ([Security](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/referen
 
 ## Operations
 
-The **RPA** node has sixteen operations.
+The **RPA** node has seventeen operations.
 
 | Group | Operation | What it does |
 |---|---|---|
@@ -81,6 +81,7 @@ The **RPA** node has sixteen operations.
 | Work queues | **Add Queue Items** | Add items to a work queue |
 | Work queues | **Get Next Queue Item** | Claim the next items of a work queue |
 | Work queues | **Complete Queue Item** | Complete a claimed queue item: Done, Business Failure or System Failure |
+| Work queues | **Get Queue Item** | Get a queue item as it is now: its status, whether it is final, its result |
 | Work queues | **Extend Queue Item Lock** | Extend the lock of a claimed queue item |
 | Work queues | **Defer Queue Item** | Give a claimed queue item back until a later time |
 | Work queues | **List Review Items** | List the work queue items waiting for a person |
