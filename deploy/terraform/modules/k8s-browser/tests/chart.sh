@@ -66,7 +66,7 @@ for vars in "$HERE"/values/*.tfvars; do
     queue) expect "the RPA Queue Deployment" '^  name: rpa-browser-queue$'; expect "its migration Job" '^  name: rpa-browser-queue-migrate$'
       expect "RPA Queue by the browser's tag" 'image: "ghcr.io/jb-n8n/rpa-queue:1.63.0"$'; expect "TLS in the pod" 'RPA_QUEUE_TLS_CERT_FILE'
       expect "the Service's name as the address" 'value: "rpa-browser-queue.rpa.svc.cluster.local"'; expect "audit delivery" 'RPA_QUEUE_AUDIT_URL'
-      expect "RPA Control beside it" '^  name: rpa-browser-control$' ;;
+      expect "RPA Control beside it" '^  name: rpa-browser-control$'; expect "pool following" 'RPA_QUEUE_CONTROL_KEY_FILE' ;;
     *) refuse "RPA Control without control" 'rpa-control'; refuse "RPA Queue without queue" 'rpa-queue' ;;
   esac
 done
