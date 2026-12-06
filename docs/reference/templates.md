@@ -21,12 +21,8 @@ setup command sets up, have grey notes only.
 | `coding-agent-access.json` | `RPA: Coding agent access` | The workflow coding agents call through the n8n MCP: try a step document (every write blocked), send it for approval by email, and read what is approved and what the setup lacks. The setup command makes it and brings it up to date on every run, keeping what you set on **Try steps** and **Import for approval** (such as **Allow Private Network**, **Debug Trace** and **Also Allow These Sites**); it never signs ([AGENTS.md](../../AGENTS.md), [Security](security.md)) |
 | `operations.json` | `RPA: Operations` | Keeps the two Data Tables small and alerts by mail: a daily clean-up of old rows, a check every 5 minutes of the Windows machines, the approved versions and the work queue items in review, and a mail when a bot workflow fails. `npx n8n-nodes-rpa setup --alerts <address>` sets it up ([RPA: Operations](#rpa-operations)) |
 
-Workflows imported from 0.2.0 or earlier keep the numbered names they had until you rename them. The setup command
-renames the import form and **RPA: Coding agent access** itself, and everything that finds one of these workflows by its
-name accepts the old name too ([Changelog](../../CHANGELOG.md)).
-
 Each workflow carries a version stamp: a hidden parameter on its RPA nodes, or a grey note named **RPA workflow** when it
-has none. After an upgrade, `npx n8n-nodes-rpa setup` brings the workflows you imported up to date
+has none. After an upgrade, `npx n8n-nodes-rpa setup` offers to bring the workflows you imported up to date
 ([Upgrade the node](operator.md#upgrade-the-node)).
 
 The import form and **RPA: Approve by email** create the two Data Tables when they are missing, first, before anything
@@ -530,8 +526,8 @@ bot's name, and `want`, and returns one item per row, with no more than that cal
 | `list` | every row of every name | `name`, `version`, `status`, `expiresAt`, no steps |
 
 Any other `want` returns no row. The setup command makes it in its project when the project has none, publishes it,
-and brings it up to date after an upgrade as it does the other shipped workflows (asking first when it was changed in
-n8n). It picks it where it is called: on the import form's **Import steps** (**Options → Approved
+and offers to bring it up to date after an upgrade as it does the other shipped workflows. It picks it where it is
+called: on the import form's **Import steps** (**Options → Approved
 Steps Workflow**, which the workflow the form hands over calls), and on **RPA: Coding agent access**: its three reads
 and its **Import for approval**. Every Import Steps node it sets up that writes a bot names it, so no bot is handed
 over with its call unpicked; one you picked there yourself stays.
@@ -549,11 +545,6 @@ workflow that calls it, those of its own project too: n8n then lets in only the 
 --fix` each other workflow that calls it, after you read the list. The setup command keeps the setting a person chose.
 No command of this package chooses **any workflow**: on an n8n several teams share, that lets every workflow of every
 user read every bot's steps and who approved them ([Security](security.md#who-may-read-approved-steps)).
-
-**After an upgrade from 0.2.** A workflow the import form handed over before keeps reading
-`playwright_steps` itself. In one project, which is where the setup command puts everything, that is the same table,
-so it keeps working as it is. Hand the bot over again (or pick **RPA: Approved steps** in **Approved Steps Workflow**
-on the **Run steps** of a copy of the new workflow) before you move it to another project.
 
 ## RPA: Operations
 

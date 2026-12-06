@@ -37,19 +37,21 @@ const workflows = (): Json[] => [
     connections: { Start: { main: [[{ node: 'Run on one', type: 'main', index: 0 }]] } },
     nodes: [
       node('Start', 'n8n-nodes-base.manualTrigger'),
-      node('Run on one', RPA, { operation: 'runSteps', steps: '{}', options: { maxSeconds: 90 }, waitForMachine: 120 }, { rpaDesktopRunnerApi: RUNNER_A, playwrightScriptSigningApi: { id: 's1', name: 'RPA Step Signing' } }),
-      node('Run on two', RPA, { operation: 'runSteps', desktopConnection: 'direct' }, { rpaDesktopRunnerApi: RUNNER_B }, { disabled: true }),
+      node('Run on one', RPA, { operation: 'runSteps', runsOn: 'desktop', steps: '{}', options: { maxSeconds: 90 }, waitForMachine: 120 }, { rpaDesktopRunnerApi: RUNNER_A, playwrightScriptSigningApi: { id: 's1', name: 'RPA Step Signing' } }),
+      node('Run on two', RPA, { operation: 'runSteps', runsOn: 'browserAndDesktop', desktopConnection: 'direct' }, { rpaDesktopRunnerApi: RUNNER_B }, { disabled: true }),
       node('Already through control', RPA, { operation: 'runSteps', desktopConnection: 'control', controlTarget: 'pool', pool: 'erp' }, { rpaControlApi: CONTROL_CRED }),
       node('Passes the runner on', RPA, { operation: 'importSteps' }, { rpaDesktopRunnerApi: RUNNER_A }),
       node('Browser only', RPA, { operation: 'runSteps', runsOn: 'browser' }, { rpaDesktopRunnerApi: RUNNER_A }),
+      // No Runs On: its default, A browser, as the node reads it.
+      node('Browser by default', RPA, { operation: 'runSteps' }, { rpaDesktopRunnerApi: RUNNER_A }),
       node('Shot', RPA, { operation: 'screenshot', url: 'https://example.com' }),
     ],
   },
   {
     id: 'wf-b', shared: [{ role: 'workflow:owner', projectId: 'p2' }], name: 'Invoices', active: false, isArchived: false, versionId: 'v7', settings: { executionOrder: 'v1' }, connections: {},
-    nodes: [node('Run', RPA, { operation: 'runSteps' }, { rpaDesktopRunnerApi: RUNNER_C })],
+    nodes: [node('Run', RPA, { operation: 'runSteps', runsOn: 'desktop' }, { rpaDesktopRunnerApi: RUNNER_C })],
   },
-  { id: 'wf-old', name: 'Archived', active: false, isArchived: true, versionId: 'v0', settings: {}, connections: {}, nodes: [node('Run', RPA, { operation: 'runSteps' }, { rpaDesktopRunnerApi: RUNNER_A })] },
+  { id: 'wf-old', name: 'Archived', active: false, isArchived: true, versionId: 'v0', settings: {}, connections: {}, nodes: [node('Run', RPA, { operation: 'runSteps', runsOn: 'desktop' }, { rpaDesktopRunnerApi: RUNNER_A })] },
   { id: 'wf-plain', name: 'Plain', active: true, isArchived: false, versionId: 'v3', settings: {}, connections: {}, nodes: [node('Set', 'n8n-nodes-base.set', { a: 1 })] },
 ];
 
@@ -146,11 +148,11 @@ describe('machines migrate: a dry run lists', () => {
     expect(writes()).toEqual([]);
     expect(r.out).toContain('Dry run');
     // Only Run Steps nodes that use the runner directly: the through-RPA-Control node, the import that passes it on, the
-    // browser-only node, the screenshot and the archived workflow are not uses.
+    // browser-only nodes (Runs On set to A browser, or not set), the screenshot and the archived workflow are not uses.
     expect(r.out).toContain('"Orders" (id wf-a), node "Run on one": RPA Desktop Runner "Runner A" -> machine "win-01": would switch');
     expect(r.out).toContain('"Orders" (id wf-a), node "Run on two": RPA Desktop Runner "Runner B" -> machine "win-02": would switch');
     expect(r.out).toContain('"Invoices" (id wf-b), node "Run": RPA Desktop Runner "Runner C" -> machine "win-99": NOT ENROLLED');
-    expect(r.out).not.toMatch(/Already through control|Passes the runner on|Browser only|Shot|Archived|Plain/);
+    expect(r.out).not.toMatch(/Already through control|Passes the runner on|Browser only|Browser by default|Shot|Archived|Plain/);
     expect(r.out).toContain('2 would switch, 1 not');
     expect(r.out).toContain('--apply');
   });
@@ -208,9 +210,9 @@ describe('machines migrate --apply', () => {
     // Its own wait and options stay.
     expect(changed('Run on one').parameters).toMatchObject({ waitForMachine: 120, options: { maxSeconds: 90 } });
     expect(changed('Run on two')).toEqual({
-      ...was.nodes[2], parameters: { operation: 'runSteps', desktopConnection: 'control', controlTarget: 'machine', machine: 'win-02' }, credentials: { rpaControlApi: CONTROL_CRED },
+      ...was.nodes[2], parameters: { operation: 'runSteps', runsOn: 'browserAndDesktop', desktopConnection: 'control', controlTarget: 'machine', machine: 'win-02' }, credentials: { rpaControlApi: CONTROL_CRED },
     });
-    for (const untouched of ['Start', 'Already through control', 'Passes the runner on', 'Browser only', 'Shot']) {
+    for (const untouched of ['Start', 'Already through control', 'Passes the runner on', 'Browser only', 'Browser by default', 'Shot']) {
       expect(changed(untouched), untouched).toEqual(was.nodes.find((n: Json) => n.name === untouched));
     }
     // The other workflows are not written at all; the unenrolled use is reported, not switched.

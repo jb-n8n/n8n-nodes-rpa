@@ -31,7 +31,6 @@ export async function agentEntry(ctx: RunContext, creds: Creds, botCreds: BotCre
       });
       entry = e;
       if (e.tookSigning) say(`Took RPA Step Signing "${clean(e.tookSigning.name, e.tookSigning.id)}" (id ${clean(e.tookSigning.id)}) off "${ENTRY_NODE.check}" of the agent entry "${clean(e.name, e.id)}" (id ${clean(e.id)}): a workflow in "${projects?.bots.name ?? ''}" holds no key that can approve.`);
-      if (e.renamedFrom) say(`Renamed the agent entry "${clean(e.renamedFrom)}" (id ${clean(e.id)}) to "${clean(e.name)}", its name from this version on.`);
       // What a person set on the entry and the rebuild kept, where it is looser than the template: one line each.
       for (const line of e.kept) say(line);
       // Several approval workflows fit and none was picked: which, and that the person picks one.

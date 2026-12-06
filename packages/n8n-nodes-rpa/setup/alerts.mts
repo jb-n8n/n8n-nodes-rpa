@@ -4,8 +4,8 @@
 // (retentionDays, poolsThatFollowDemand, a Send alert replaced by another node). The credentials it puts in place are
 // ones the project already uses with the shipped workflows: the SMTP account on the mail nodes of RPA: Approve by email,
 // the project's only RPA Control credential on List machines, and the project's only RPA Queue credential on List review
-// items, which reads RPA Queue. It makes no credential, and reads no secret. One an older version shipped is first
-// brought up to this version (sync.mts), as every setup run does; one somebody changed is asked about first.
+// items, which reads RPA Queue. It makes no credential, and reads no secret. One of another version is brought up to
+// this version first (sync.mts) when the person answers yes at a terminal, as every setup run does.
 import { readFileSync } from 'node:fs';
 import { RPA_CONTROL_CREDENTIAL, RPA_QUEUE_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
@@ -80,7 +80,8 @@ export async function setupAlerts(inputs: Inputs, check: () => Promise<void>): P
   const mine = (w: any) => w?.isArchived !== true && home !== undefined && ownerProject(w, 'workflow') === home;
   const owned = (c: any) => home !== undefined && ownerProject(c, 'credential') === home;
 
-  // Brought up to this version first when an older version shipped it; then found by its stamp, else by its name.
+  // Brought up to this version first when it is of another version and the person agrees; then found by its stamp, else
+  // by its name.
   await syncShipped({ client, workflows: workflows.items, home }, ['operations']);
   let old: any;
   const named = (await findShipped(client, workflows.items, home, 'operations')).sort((a: any, b: any) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')));

@@ -1,6 +1,6 @@
-// --control: the RPA Control credential (rpaControlApi), so the RPA node reaches RPA Control and the Windows machines
-// (and the work queues of nodes saved on 0.3.0). --queue: the RPA Queue credential (rpaQueueApi), so the work queue nodes
-// of version 2.1 and the RPA Queue Trigger 1.1 reach RPA Queue. Both go through the same code here.
+// --control: the RPA Control credential (rpaControlApi), so the RPA node reaches RPA Control and the Windows machines.
+// --queue: the RPA Queue credential (rpaQueueApi), so the work queue nodes and the RPA Queue Trigger reach RPA Queue.
+// Both go through the same code here.
 // RPA Control's address comes from --control, its client key from the file --control-key-file names, its optional CA
 // certificate from --control-ca-file. RPA Queue's address comes from --queue, its client key from RPA_QUEUE_KEY or the
 // file --queue-key-file names (one of the two, never both), its CA certificate from --queue-ca-file. A key never comes

@@ -26,14 +26,14 @@ export async function publishForm(ctx: RunContext, creds: Creds, botCreds: BotCr
   const { inputs, client, options, wantPath } = ctx;
   const { madeKey, signing } = creds;
   const { testsRunner, runnerRef, runnerLine } = botCreds;
-  const { reused, updated, filled, renamed } = written;
+  const { reused, updated, filled } = written;
   let { workflow } = written;
   // The public key of a key pair this run made is shown with --show-signing-key or --replace-signing-key, when the
   // workflow it ends with signs with it. Its private key never is.
   const usesKey = String(workflow.nodes?.find((n: any) => n.name === NODE.signSteps)?.credentials?.[SIGNING.type]?.id) === signing.ref.id;
   const showKey = madeKey !== undefined && usesKey && (options.showSigningKey || options.replaceSigningKey);
   let publishedNow = false;
-  if (!workflow.active || updated || filled || renamed) {
+  if (!workflow.active || updated || filled) {
     const made = workflow;
     // A form path held by a workflow this API key cannot see: n8n refuses to publish. The form then keeps the address
     // with its webhook id, and the run says why.
