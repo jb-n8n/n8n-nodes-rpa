@@ -1,6 +1,10 @@
 // GET /healthz: the process is up and has a database connection. True on every replica, leader or not, so rolling
 // updates, ECS health checks and compose all behave normally; leadership is not health.
 //
+// Only with the health token (endpoint-tokens.mjs: the process makes it at start and writes it to a file its health
+// command reads): without it, or with a wrong one, the answer is 401 unauthorized, the same in every state, before
+// anything is checked.
+//
 // The check is one `SELECT 1` with a time limit, given to the driver as the query's own timeout: a query that does not
 // answer in time fails, and the pool destroys its connection instead of reusing it, so a database that stopped
 // answering cannot hold the pool's connections once it answers again. /healthz is on the service listener too, which
@@ -59,9 +63,16 @@ export function createHealth({ pool, timeoutMs = HEALTH_DEFAULTS.timeoutMs, cach
   };
 }
 
-/** The route handler for GET and HEAD /healthz. */
-export function healthRoute(health) {
+/**
+ * The route handler for GET and HEAD /healthz.
+ * @param {{ check: Function }} health createHealth
+ * @param {(req: any, res: any) => boolean} gate the health token's check (endpoint-tokens.mjs tokenGate): false when
+ *   it has answered 401
+ */
+export function healthRoute(health, gate) {
+  if (typeof gate !== 'function') throw new TypeError('/healthz needs the check of its token');
   return async (req, res) => {
+    if (!gate(req, res)) return;
     const { ok } = await health.check();
     if (ok) sendJson(res, 200, { status: 'ok' });
     else sendJson(res, 503, { status: 'unavailable' }, { 'Retry-After': '5' });

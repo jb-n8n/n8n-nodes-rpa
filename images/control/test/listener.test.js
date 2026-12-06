@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { connect } from 'node:net';
 import { UPGRADED_KEEPALIVE_MS } from '../src/http.mjs';
 import { createControl } from '../src/server.mjs';
-import { fakePool, get, LOOPBACK, memoryLog, raw, testConfig, upgradeRequest } from './service-helpers.js';
+import { fakePool, get, getHealth, getMetrics, healthLine, LOOPBACK, memoryLog, METRICS_LINE, raw, testConfig, upgradeRequest } from './service-helpers.js';
 
 /** Short limits, so the timeout tests take well under a second each. */
 const SHORT = { headersTimeout: 300, requestTimeout: 600, keepAliveTimeout: 200, connectionsCheckingInterval: 50 };
@@ -27,7 +27,7 @@ test('admin routes are 404 on the service listener, and service routes 404 on th
     control.service.route('POST', '/v1/queues/q/items', (req, res, ctx) => ctx.json(200, { ok: true }));
 
     assert.equal((await get(admin, '/v1/admin/sample')).status, 200);
-    assert.equal((await get(admin, '/metrics')).status, 200);
+    assert.equal((await getMetrics(admin)).status, 200);
     assert.equal((await get(service, '/v1/queues/q/items', { method: 'POST', body: '{}' })).status, 200);
 
     for (const path of ['/v1/admin/sample', '/v1/admin/machines', '/metrics', '/v1/admin/', '/console']) {
@@ -136,10 +136,10 @@ test('a handler that throws or rejects: 500 internal_error, no detail in the ans
 test('logs: successful /healthz and /metrics write nothing; other requests write method, path, status, never a query, a header or a secret', async () => {
   const secret = 'rpa_ck_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
   const run = Buffer.from(JSON.stringify({ bot: 'payroll' })).toString('base64');
-  await withControl(async ({ service, admin, lines, text, waitFor }) => {
-    await get(service, '/healthz');
-    await get(admin, '/healthz');
-    await get(admin, '/metrics');
+  await withControl(async ({ control, service, admin, lines, text, waitFor }) => {
+    await getHealth(control, 'service');
+    await getHealth(control, 'admin');
+    await getMetrics(admin);
     await get(service, `/v1/nope/${secret}?account=acme-7&sig=zz9`, { headers: { authorization: `Bearer ${secret}`, 'x-rpa-run': run } });
     await waitFor((l) => l.length >= 1);
     assert.equal(lines.length, 1, `only the 404 is logged:\n${text()}`);
@@ -181,8 +181,10 @@ test('every answer of both listeners carries Cache-Control: no-store, refusals a
       });
       const close = 'Host: x\r\nConnection: close\r\n';
       const fields = Array.from({ length: 100 }, (_, i) => `X-F${i}: v\r\n`).join('');
+      const health = healthLine(control);
       const cases = [
-        [service, 200, `GET /healthz HTTP/1.1\r\n${close}\r\n`],
+        [service, 200, `GET /healthz HTTP/1.1\r\n${close}${health}\r\n`],
+        [service, 401, `GET /healthz HTTP/1.1\r\n${close}\r\n`],
         [service, 200, `GET /v1/audit HTTP/1.1\r\n${close}\r\n`],
         [service, 404, `GET /v1/nothing HTTP/1.1\r\n${close}\r\n`],
         [service, 405, `POST /healthz HTTP/1.1\r\n${close}Content-Length: 0\r\n\r\n`],
@@ -193,8 +195,10 @@ test('every answer of both listeners carries Cache-Control: no-store, refusals a
         [service, 404, upgradeRequest('/v1/elsewhere')],
         [service, 405, upgradeRequest('/v1/machine', '', 'POST')],
         [service, 431, upgradeRequest('/v1/machine', fields)],
-        [admin, 200, `GET /healthz HTTP/1.1\r\n${close}\r\n`],
-        [admin, 200, `GET /metrics HTTP/1.1\r\n${close}\r\n`],
+        [admin, 200, `GET /healthz HTTP/1.1\r\n${close}${health}\r\n`],
+        [admin, 401, `GET /healthz HTTP/1.1\r\n${close}\r\n`],
+        [admin, 200, `GET /metrics HTTP/1.1\r\n${close}${METRICS_LINE}\r\n`],
+        [admin, 401, `GET /metrics HTTP/1.1\r\n${close}\r\n`],
         [admin, 404, `GET /v1/nothing HTTP/1.1\r\n${close}\r\n`],
         [admin, 405, `DELETE /metrics HTTP/1.1\r\n${close}\r\n`],
         [admin, 400, `GET /healthz HTTP/1.1\r\n${close}Bad Header\r\n\r\n`],
@@ -208,8 +212,9 @@ test('every answer of both listeners carries Cache-Control: no-store, refusals a
       };
       for (const c of cases) await check(c);
       mode.state = 'fail';
-      await check([service, 503, `GET /healthz HTTP/1.1\r\n${close}\r\n`]);
-      await check([admin, 503, `GET /healthz HTTP/1.1\r\n${close}\r\n`]);
+      await check([service, 503, `GET /healthz HTTP/1.1\r\n${close}${health}\r\n`]);
+      await check([admin, 503, `GET /healthz HTTP/1.1\r\n${close}${health}\r\n`]);
+      await check([service, 401, `GET /healthz HTTP/1.1\r\n${close}\r\n`]);
     },
     { pool: fakePool(mode) },
   );
@@ -226,7 +231,7 @@ test('limits: a head over 16 KiB or with more than 100 fields is 431 and closed'
     assert.equal(many.closedBy, 'server');
     const manyUpgrade = await raw(service, upgradeRequest('/v1/machine', fields(100)));
     assert.match(manyUpgrade.data, /^HTTP\/1\.1 431 /, 'an upgrade with 106 fields');
-    const atLimit = await raw(service, `GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n${fields(98)}\r\n`);
+    const atLimit = await raw(service, `GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n${healthLine(control)}${fields(97)}\r\n`);
     assert.match(atLimit.data, /^HTTP\/1\.1 200 /, '100 fields pass');
   });
 });
@@ -249,7 +254,7 @@ test('limits: a slow head, a slow body and an idle keep-alive connection are cut
       assert.equal(slowBody.closedBy, 'server');
       assert.ok(!/HTTP\/1\.1 200/.test(slowBody.data), 'the request never completed');
       assert.ok(slowBody.ms <= SHORT.requestTimeout + slack, `slow body: cut after ${slowBody.ms} ms`);
-      const keepAlive = await raw(service, 'GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n', { waitMs: 5000 });
+      const keepAlive = await raw(service, `GET /healthz HTTP/1.1\r\nHost: x\r\n${healthLine(control)}\r\n`, { waitMs: 5000 });
       assert.match(keepAlive.data, /^HTTP\/1\.1 200 /);
       // Node 24 and later add a buffer of 1 s to keepAliveTimeout (keepAliveTimeoutBuffer); Node 22 does not.
       assert.ok(keepAlive.ms <= SHORT.keepAliveTimeout + 1000 + slack, `idle keep-alive: closed after ${keepAlive.ms} ms`);
@@ -260,7 +265,7 @@ test('limits: a slow head, a slow body and an idle keep-alive connection are cut
 
 test('the service listener holds at most RPA_CONTROL_SERVICE_MAX_CONNECTIONS; the admin listener still answers', { timeout: 15_000 }, async () => {
   await withControl(
-    async ({ service, admin }) => {
+    async ({ control, service, admin }) => {
       const { hostname, port } = new URL(service);
       const held = [];
       for (let i = 0; i < 64; i++) {
@@ -272,7 +277,7 @@ test('the service listener holds at most RPA_CONTROL_SERVICE_MAX_CONNECTIONS; th
       const over = await raw(service, 'GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n', { waitMs: 3000 });
       assert.equal(over.closedBy, 'server');
       assert.equal(over.data, '', 'the 65th connection is closed without an answer');
-      assert.equal((await get(admin, '/healthz')).status, 200);
+      assert.equal((await getHealth(control, 'admin')).status, 200);
       for (const s of held) s.destroy();
     },
     { config: testConfig({ RPA_CONTROL_SERVICE_MAX_CONNECTIONS: '64' }) },

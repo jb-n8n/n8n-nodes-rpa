@@ -5,6 +5,7 @@
 // database a failure there). console-keycloak.test.js runs the sign-in against a real Keycloak.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { inspect } from 'node:util';
 import { secretHash } from '../protocol/messages.mjs';
 import { ConfigError, loadConfig } from '../src/config.mjs';
@@ -13,9 +14,10 @@ import { migrate } from '../src/db.mjs';
 import { createLeader, NotLeaderError } from '../src/leader.mjs';
 import { createListener, proxyList } from '../src/http.mjs';
 import { createControl } from '../src/server.mjs';
-import { consoleRoutes, CONSOLE_HEADERS, escapeHtml, html, htmlText, SIGN_IN_FAILURE_LIMIT, SIGN_IN_FAILURE_WINDOW_MS } from '../src/console/console.mjs';
+import { consoleRoutes, CONSOLE_HEADERS, escapeHtml, html, htmlText, SIGN_IN_FAILURE_LIMIT, SIGN_IN_FAILURE_WINDOW_MS, SIGN_IN_PATHS, SIGN_IN_START_LIMIT, SIGN_IN_START_WINDOW_MS } from '../src/console/console.mjs';
+import { STYLESHEET } from '../src/console/html.mjs';
 import { csrfAllowed, csrfToken } from '../src/console/csrf.mjs';
-import { localReturnPath, newSignIn, parseSignIn, roleOf, signInSecrets, SIGN_IN_COOKIE } from '../src/console/oidc.mjs';
+import { DISCOVERY_RETRY_MS, localReturnPath, newSignIn, parseSignIn, roleOf, signInSecrets, SIGN_IN_COOKIE } from '../src/console/oidc.mjs';
 import { CONSOLE_RIGHTS, hasRole, IDLE_MS, ABSOLUTE_MS, SESSION_COOKIE } from '../src/console/session.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { fakePool, get, LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
@@ -64,11 +66,11 @@ function setCookies(res) {
 }
 
 /** The console on an admin listener of its own, with an extra page that needs the operator role (POST /console/test). */
-async function withConsole(fn, { pool = fakePool(), cfg = config(), audit: given } = {}) {
+async function withConsole(fn, { pool = fakePool(), cfg = config(), audit: given, now, proxies = [] } = {}) {
   const mem = memoryLog();
-  const listener = createListener('admin', { log: mem.log, proxies: proxyList([]) });
+  const listener = createListener('admin', { log: mem.log, proxies: proxyList(proxies) });
   const audit = given ?? createAudit({ pool, settings: cfg.audit, log: mem.log });
-  const ui = consoleRoutes(listener, { pool, config: cfg, log: mem.log, audit });
+  const ui = consoleRoutes(listener, { pool, config: cfg, log: mem.log, audit, ...(now ? { now } : {}) });
   let changed = 0;
   ui.route('POST', '/console/test', { role: 'operator' }, (req, res, ctx) => {
     changed++;
@@ -110,6 +112,7 @@ function assertConsoleHeaders(res, where) {
   assert.match(csp, /default-src 'none'/);
   assert.match(csp, /frame-ancestors 'none'/);
   assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval|https?:|\*/, 'no inline script, no remote source');
+  assert.match(csp, /(?:^|; )style-src 'sha256-[A-Za-z0-9+/]{43}='(?:;|$)/, 'the one inlined stylesheet, by its hash');
 }
 
 const until = async (check, ms, what) => {
@@ -184,7 +187,7 @@ test('without single sign-on there is no console: every /console path answers 40
   const control = createControl({ config: config({}), pool: fakePool(), log: memoryLog().log });
   await control.listen(LOOPBACK);
   try {
-    for (const path of ['/console', '/console/login', '/console/callback?code=x&state=y', '/console/console.css']) {
+    for (const path of ['/console', '/console/login', '/console/callback?code=x&state=y', '/console/console.css', '/console/anything']) {
       assert.equal((await get(control.address('admin'), path)).status, 404, path);
     }
     assert.equal((await get(control.address('admin'), '/console/logout', { method: 'POST' })).status, 404);
@@ -198,7 +201,7 @@ test('the console is absent on the service listener, and no console route can be
   await control.listen(LOOPBACK);
   try {
     assert.equal((await get(control.address('admin'), '/console')).status, 303, 'on the admin listener: sign in first');
-    for (const path of ['/console', '/console/login', '/console/callback?code=x&state=y', '/console/signed-out', '/console/console.css']) {
+    for (const path of ['/console', '/console/login', '/console/callback?code=x&state=y', '/console/signed-out', '/console/anything']) {
       const r = await get(control.address('service'), path);
       assert.equal(r.status, 404, path);
       assert.equal(r.headers.get('set-cookie'), null);
@@ -237,17 +240,29 @@ const assertNotLeader = (r, where) => {
 };
 const aSession = `rpa_cs_${'A'.repeat(43)}`;
 
-test('a replica that does not lead answers every console path with 503 not_leader and Retry-After: 1', async () => {
+test('a replica that does not lead (and no leader to pass requests on to) answers a sign-in route or a request with a session cookie 503 not_leader, and the rest as the leader would without a session', async () => {
   const state = { leading: false };
   const pool = fakePool();
   const control = createControl({ config: config(), pool, log: memoryLog().log, leader: standInLeader(pool, state) });
   await control.listen(LOOPBACK);
   try {
     const admin = control.address('admin');
-    for (const path of ['/console', '/console/login', '/console/callback?code=x&state=y', '/console/signed-out', '/console/console.css', '/console/anything']) {
+    for (const path of ['/console', '/console/login', '/console/callback?code=x&state=y', '/console/signed-out', '/console/anything']) {
       assertNotLeader(await get(admin, path, withSession(aSession)), path);
     }
     assertNotLeader(await post(admin, '/console/logout', aSession, { csrf: csrfToken(aSession) }), 'POST /console/logout');
+    // The sign-in routes need no session: they are passed on (here: no leader).
+    for (const path of SIGN_IN_PATHS) assertNotLeader(await get(admin, path), `${path} without a session`);
+    // Without a session cookie of the console's form, the replica answers itself, as the leader would.
+    for (const [path, init] of [['/console', {}], ['/console/anything', {}], ['/console/machines', withSession('not-a-session')]]) {
+      const r = await get(admin, path, init);
+      assert.equal(r.status, 303, path);
+      assert.equal(r.headers.get('location'), `/console/login?return=${encodeURIComponent(path)}`, path);
+      assertConsoleHeaders(r, `${path} on the standby`);
+    }
+    const out = await get(admin, '/console/logout', form({ csrf: 'x' }));
+    assert.equal(out.status, 401, 'a POST without a session');
+    assertConsoleHeaders(out, 'the 401 page on the standby');
     state.leading = true;
     assert.equal((await get(admin, '/console')).status, 303, 'the leader serves (no session: sign in)');
   } finally {
@@ -493,13 +508,66 @@ test('without a session a page sends the browser to sign in (and back), and a PO
     assert.equal(p.status, 401);
     assertConsoleHeaders(p, 'the 401 page');
     assert.equal(changed(), 0);
-    const notFound = await get(base, '/console/nothing-here');
-    assert.equal(notFound.status, 404);
-    assertConsoleHeaders(notFound, 'the 404 page');
-    const css = await get(base, '/console/console.css');
-    assert.equal(css.status, 200);
-    assert.match(css.headers.get('content-type'), /^text\/css/);
+    // A path the console does not have is answered as any page without a session: no 404 that tells it apart.
+    for (const path of ['/console/nothing-here', '/console/console.css', '/console/machines/x/y']) {
+      const r = await get(base, path);
+      assert.equal(r.status, 303, path);
+      assert.equal(r.headers.get('location'), `/console/login?return=${encodeURIComponent(path)}`, path);
+      assertConsoleHeaders(r, path);
+    }
   });
+});
+
+test('the stylesheet is inside each page, and the Content-Security-Policy allows exactly it by its SHA-256', async () => {
+  await withConsole(async ({ base }) => {
+    const page = await get(base, '/console/signed-out');
+    assert.equal(page.status, 200);
+    assertConsoleHeaders(page, 'a page');
+    assert.doesNotMatch(page.body, /<link\b/i, 'no stylesheet link');
+    const styles = [...page.body.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]);
+    assert.deepEqual(styles, [STYLESHEET], 'one style element, the stylesheet as it is');
+    const hash = createHash('sha256').update(styles[0], 'utf8').digest('base64');
+    assert.match(page.headers.get('content-security-policy'), new RegExp(`(?:^|; )style-src 'sha256-${hash.replace(/[+/]/g, '\\$&')}'(?:;|$)`));
+    assert.doesNotMatch(page.body, /\sstyle=/i, 'no style attribute, which the policy would refuse');
+  });
+});
+
+test('sign-ins started from one address are limited: past the limit /console/login answers 429 with Retry-After, before anything is made or sent, and another address is not held back', async () => {
+  let t = 1_000_000;
+  await withConsole(async ({ base }) => {
+    const from = (address) => ({ headers: { 'x-forwarded-for': address } });
+    for (let i = 0; i < SIGN_IN_START_LIMIT; i++) assert.equal((await get(base, '/console/login', from('192.0.2.7'))).status, 303, `start ${i + 1}`);
+    const over = await get(base, '/console/login', from('192.0.2.7'));
+    assert.equal(over.status, 429);
+    assertConsoleHeaders(over, 'the 429 page');
+    assert.equal(over.headers.get('set-cookie'), null, 'no sign-in cookie');
+    assert.equal(over.headers.get('retry-after'), String(SIGN_IN_START_WINDOW_MS / 1000));
+    assert.equal((await get(base, '/console/login', from('198.51.100.9'))).status, 303, 'another address');
+    t += SIGN_IN_START_WINDOW_MS;
+    assert.equal((await get(base, '/console/login', from('192.0.2.7'))).status, 303, 'after the window');
+  }, { now: () => t, proxies: ['127.0.0.1'] });
+});
+
+test('a failed discovery is tried again only after DISCOVERY_RETRY_MS: sign-ins meanwhile get the same 502 without a call to the provider', async () => {
+  let t = 1_000_000;
+  const discoveries = () => issuer.calls.filter((c) => c === 'GET /realm/.well-known/openid-configuration').length;
+  issuer.metadata = { issuer: 'https://someone-else.example.com/realm' };
+  try {
+    await withConsole(async ({ base }) => {
+      const before = discoveries();
+      assert.equal((await get(base, '/console/login')).status, 502);
+      assert.equal(discoveries() - before, 1);
+      issuer.metadata = {};
+      t += DISCOVERY_RETRY_MS - 1;
+      assert.equal((await get(base, '/console/login')).status, 502, 'within the interval');
+      assert.equal(discoveries() - before, 1, 'no second discovery within the interval');
+      t += 1;
+      assert.equal((await get(base, '/console/login')).status, 303, 'tried again after the interval');
+      assert.equal(discoveries() - before, 2);
+    }, { now: () => t });
+  } finally {
+    issuer.metadata = {};
+  }
 });
 
 test('escaping: every value written into a page is escaped', () => {

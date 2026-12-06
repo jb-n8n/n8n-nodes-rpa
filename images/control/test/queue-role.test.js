@@ -30,7 +30,7 @@ import { createQueues, queueMessages } from '../src/queues.mjs';
 import { issueSecret } from '../src/secrets.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, makeQueues, withDatabase } from './helpers.js';
-import { get, LOOPBACK, memoryLog, raw, TEST_PASSWORD, upgradeRequest } from './service-helpers.js';
+import { assertTokenRefusal, get, getHealth, getMetrics, LOOPBACK, memoryLog, METRICS_TOKEN_PATH, raw, TEST_METRICS_TOKEN, TEST_PASSWORD, upgradeRequest } from './service-helpers.js';
 
 const ADMIN_KEY = issueSecret('adminKey').secret;
 const CLIENT_KEY = issueSecret('clientKey').secret;
@@ -43,13 +43,14 @@ const CONSOLE_URL = 'https://rpa-admin.example.com';
  */
 function config(role = ROLES.queue) {
   const P = role.settingsPrefix;
-  const files = { '/run/secrets/db-url': DB_URL, '/run/secrets/admin-key': ADMIN_KEY, '/run/secrets/oidc-client-secret': 'a-client-secret-for-tests-only' };
+  const files = { '/run/secrets/db-url': DB_URL, '/run/secrets/admin-key': ADMIN_KEY, '/run/secrets/oidc-client-secret': 'a-client-secret-for-tests-only', [METRICS_TOKEN_PATH]: TEST_METRICS_TOKEN };
   return loadConfig(
     {
       [`${P}PUBLIC_HOSTS`]: 'rpa-queue.example.com',
       [`${P}DATABASE_URL_FILE`]: '/run/secrets/db-url',
       [`${P}ADMIN_KEY_FILE`]: '/run/secrets/admin-key',
       [`${P}ADMIN_KEY_EXPIRES`]: '2999-01-01T00:00:00Z',
+      [`${P}METRICS_TOKEN_FILE`]: METRICS_TOKEN_PATH,
       [`${P}OIDC_ISSUER`]: 'https://idp.example.com/realm',
       [`${P}OIDC_CLIENT_ID`]: 'rpa-console',
       [`${P}OIDC_CLIENT_SECRET_FILE`]: '/run/secrets/oidc-client-secret',
@@ -156,8 +157,9 @@ test('RPA Queue: every path of the machine side is answered byte for byte as a p
 });
 
 test('RPA Queue: the paths it has answer as in RPA Control: /healthz, the queue and item routes, the review list, the read of one item and the audit intake', async () => {
-  await withControl(queue(), async ({ service }) => {
-    assert.notEqual((await get(service, '/healthz')).status, 404);
+  await withControl(queue(), async ({ control: c, service }) => {
+    assert.equal((await getHealth(c, 'service')).status, 503, 'there (no database here), with its token');
+    assertTokenRefusal(await get(service, '/healthz'), 'and refused without it');
     const paths = [
       ['POST', '/v1/queues/invoices/items'], ['POST', '/v1/queues/invoices/next'], ['POST', '/v1/items/1/complete'], ['GET', '/v1/review'], ['POST', '/v1/audit'],
       ['GET', '/v1/items/1'], ['GET', '/v1/queues/invoices/items?reference=r-1'],
@@ -233,8 +235,9 @@ test('RPA Control: every path of the work queues is answered byte for byte as a 
 });
 
 test('RPA Control: the paths it has answer as in RPA Queue: /healthz and the audit intake', async () => {
-  await withControl(control(), async ({ service }) => {
-    assert.notEqual((await get(service, '/healthz')).status, 404);
+  await withControl(control(), async ({ control: c, service }) => {
+    assert.equal((await getHealth(c, 'service')).status, 503, 'there (no database here), with its token');
+    assertTokenRefusal(await get(service, '/healthz'), 'and refused without it');
     const r = await call(service, 'POST', '/v1/audit', { body: {} });
     assert.deepEqual([r.status, r.json.error], [401, 'unauthorized'], 'there, and asks for a client key');
   });
@@ -482,7 +485,8 @@ test('RPA Queue: the navigation has no Machines or Enrollment tokens link, and t
 
 test('RPA Queue: /metrics has rpa_queue_ names and no series of the machine side', async () => {
   await withControl(queue(), async ({ admin }) => {
-    const text = (await get(admin, '/metrics')).body;
+    assertTokenRefusal(await get(admin, '/metrics'), 'without the metrics token');
+    const text = (await getMetrics(admin)).body;
     assert.doesNotMatch(text, /rpa_control_/, 'no name of RPA Control');
     for (const name of ['rpa_queue_machines_connected', 'rpa_queue_channels_open', 'rpa_queue_runs_waiting', 'rpa_queue_data_channel_open_timeouts_total', 'rpa_queue_machines']) {
       assert.doesNotMatch(text, new RegExp(`^(?:# (?:HELP|TYPE) )?${name}[ {]`, 'm'), name);
@@ -535,7 +539,7 @@ test('RPA Queue: the queue path works: queue create, add, peek, claim, extend, c
       assert.equal(added.status, 200, added.text);
       assert.equal(added.json.added.length, 3);
       // RPA Control's rpa_control_queue_items is rpa_queue_items here: the prefix's own word is not repeated.
-      const metrics = (await get(admin, '/metrics')).body;
+      const metrics = (await getMetrics(admin)).body;
       assert.match(metrics, /^rpa_queue_database_up 1$/m, metrics);
       assert.match(metrics, /^# HELP rpa_queue_items /m);
       assert.match(metrics, /^rpa_queue_items\{queue="invoices",status="new"\} 3$/m, metrics);
@@ -696,7 +700,7 @@ test('RPA Control leaves the rows of queues, items and a key that names a queue 
       for (const [method, path, body] of [['GET', '/v1/admin/queues'], ['GET', '/v1/admin/queues/invoices/items?status=review'], ['GET', `/v1/admin/items/${item}`], ['POST', `/v1/admin/items/${item}/resolve`, { to: 'done' }], ['POST', `/v1/admin/items/${item}/cancel`], ['GET', '/v1/admin/feeds']]) {
         assert.equal((await call(admin, method, path, { auth: ADMIN_KEY, body })).json.error, 'queues_off', `${method} ${path}`);
       }
-      const metrics = (await get(admin, '/metrics')).body;
+      const metrics = (await getMetrics(admin)).body;
       assert.match(metrics, /^rpa_control_database_up 1$/m, metrics);
       assert.doesNotMatch(metrics, /queue_items|rpa_queue_|feeds/, 'no series of the work queues');
     }, pool);

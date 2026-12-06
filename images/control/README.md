@@ -5,7 +5,7 @@
 One code base, two images. **RPA Queue** holds the work queues for browser and Windows bots. **RPA Control** holds
 machine enrollment, pools and the Windows machines. Each keeps an audit outbox. This package holds their Postgres
 schema (`migrations/`), the migration runner (`src/db.mjs`) and the service process (`src/server.mjs`): two listeners
-with `/healthz` and `/metrics`, enrollment, the machine leg, the worker leg (n8n's runs on a machine or a pool), the
+with `/healthz` and `/metrics` (each behind a token of its own), enrollment, the machine leg, the worker leg (n8n's runs on a machine or a pool), the
 work queues and the admin API. To install RPA Control with the compose stack and run a first bot through it:
 [RPA Control: install](../../docs/install/rpa-control.md).
 
@@ -81,26 +81,65 @@ step first, see below) and opens two listeners:
   itself when `RPA_CONTROL_TLS_CERT_FILE` and `RPA_CONTROL_TLS_KEY_FILE` are set (see [TLS and the one address](#tls-and-the-one-address)), and
   plain HTTP for a TLS proxy or load balancer in front otherwise, and
 - the **admin listener** (console, admin API and `/metrics`), on another port. It listens on `127.0.0.1` unless
-  `RPA_CONTROL_ADMIN_LISTEN` names another address: `/metrics` there has no authentication and its labels carry queue
-  and pool names. When you open it to the network (to scrape metrics, or for the console), your network rules must keep n8n,
+  `RPA_CONTROL_ADMIN_LISTEN` names another address. Every path there needs a credential: the admin key, a console
+  session, the metrics token or the health token. The labels of `/metrics` carry queue and pool names. When you open it to the network (to scrape metrics, or for the console), your network rules must keep n8n,
   its workers and everything else that is not an administrator or the metrics scraper off that port: n8n runs user
   code (Code nodes) and shares the network with the service.
 
 Each listener serves only its own paths: an admin path is `404` on the service listener and the reverse. `GET /healthz`
-is on both: `200 {"status":"ok"}` while the process runs and has a database connection, `503 {"status":"unavailable"}`
-with `Retry-After: 5` otherwise (and while it shuts down). It is true on every replica, leader or not. The check has a
-database connection of its own, which the service's work never takes, so a replica whose pool is busy is still
-healthy. Every answer of
-both listeners carries `Cache-Control: no-store`, so no cache in between serves one client's answer to another.
+is on both, and answers only with the health token (below): `200 {"status":"ok"}` while the process runs and has a
+database connection, `503 {"status":"unavailable"}` with `Retry-After: 5` otherwise (and while it shuts down). It is
+true on every replica, leader or not. The check has a database connection of its own, which the service's work never
+takes, so a replica whose pool is busy is still healthy. Every answer of both listeners carries
+`Cache-Control: no-store`, so no cache in between serves one client's answer to another.
 
-**On Kubernetes**, point the liveness and readiness probes at `/healthz` on the service listener (port 8080 by
-default; `scheme: HTTPS` when RPA Control serves TLS itself, which the kubelet does without checking the certificate):
-the admin listener is on `127.0.0.1` and a probe from the kubelet cannot reach it there. The image's own health check
-asks the same `/healthz` on the container's loopback, over HTTPS when `RPA_CONTROL_TLS_CERT_FILE` is set, validating
-the certificate: the file is its only trust anchor (no CA has to be in a trust store) and the name is checked against
-the first of `RPA_CONTROL_PUBLIC_HOSTS`. To scrape
-`/metrics`, set `RPA_CONTROL_ADMIN_LISTEN` to the pod's address (`$(POD_IP):8081` from the downward API, or `8081` for
-every address) and add a NetworkPolicy that admits only the metrics scraper to that port.
+**The health token.** At every start the process makes a new health token (`rpa_ht_` and 32 random bytes in
+base64url). It writes the token to the file `RPA_CONTROL_HEALTH_TOKEN_FILE` names before its listeners take a
+connection. The default is `/tmp/rpa-control/health-token`, and `/tmp/rpa-queue/health-token` in RPA Queue. The
+folder is made with mode 0700 and the file with mode 0600, for the service's user alone. The file is written under a
+temporary name and renamed into place. A folder that is already there must belong to the service's user, and no one
+else may enter it. Otherwise the start stops with one line that names the setting. A clean stop removes the file.
+Nobody sets or stores this token, and it lives as long as the process.
+
+`/healthz` needs `Authorization: Bearer <health token>`. The health token opens `/healthz` and nothing else, and no
+other credential opens `/healthz`. Without it, or with a wrong one, every caller gets the same answer, whatever the
+state of the service (its database, its stop, its leadership):
+
+```
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer
+Content-Type: application/json
+
+{"error":"unauthorized","message":"RPA Control answers /healthz only with its health token: Authorization: Bearer rpa_ht_…, which its health command reads from the file RPA_CONTROL_HEALTH_TOKEN_FILE names."}
+```
+
+RPA Queue names itself and `RPA_QUEUE_HEALTH_TOKEN_FILE`. A refused call writes no audit event. The service logs at
+most one line a minute for each of `/healthz` and `/metrics`, with the number of calls it refused since the last line.
+
+**The health command.** `node /opt/rpa-control/healthcheck.mjs` (`/opt/rpa-queue/…` in RPA Queue) is the image's
+`HEALTHCHECK`. It reads the health token file (the same setting, the same default) and asks `/healthz` on the service
+listener at the container's loopback with the token. It never prints the token. It exits `0` on `200` and `1` on
+anything else. While the file is not there (the service has not written it yet, or has stopped), it exits `1` at once
+without a request, and writes one line on stderr:
+
+```
+healthcheck.mjs: no health token yet (the service writes it at start): the file RPA_CONTROL_HEALTH_TOKEN_FILE names cannot be read (ENOENT)
+```
+
+A file that holds no health token, and a token that the running service refuses (`401`), also exit `1` with one line
+on stderr that names the setting. Over HTTPS (when `RPA_CONTROL_TLS_CERT_FILE` is set) it validates the certificate.
+The file is its only trust anchor (no CA has to be in a trust store), and the name is checked against the first of
+`RPA_CONTROL_PUBLIC_HOSTS`. So the token goes to no other server.
+
+**On Kubernetes**, the liveness and readiness probes run the health command (`exec`), on the service listener or,
+with `--admin-listener`, on the admin listener. An HTTP probe of the kubelet sends no token and gets `401`. A load
+balancer in front checks TCP. Where it can only check HTTP, it asks `GET /healthz` and expects `401`, which says that
+the process answers.
+
+**Scraping `/metrics`.** Set `RPA_CONTROL_METRICS_TOKEN_FILE` to a file that holds a metrics token, and give the
+scraper the same token as a bearer token ([Metrics](#metrics)). Set `RPA_CONTROL_ADMIN_LISTEN` to the pod's address
+(`$(POD_IP):8081` from the downward API, or `8081` for every address). Add a NetworkPolicy that admits only the
+metrics scraper to that port.
 
 A setting that is missing or wrong, a database that does not answer, or a schema that does not match the build stops
 the service at start with one log line and exit code 1.
@@ -142,7 +181,7 @@ on the runtime role: `ALTER ROLE rpa_control_app SET statement_timeout = '30s'` 
 Secrets are read from files only (`*_FILE`, for example a mounted Kubernetes or Docker secret). A secret in the
 environment is refused at start: any `RPA_CONTROL_` name ending in `_KEY`, `_TOKEN`, `_PASSWORD`, `_PASSWD`, `_SECRET`,
 `_CREDENTIAL` or `_CREDENTIALS` (use the `_FILE` form), a database URL with a password in it, and `PGPASSWORD`. A
-secret file must be a regular file (not a directory, pipe or device) of at most 8 KiB, holding one line of UTF-8 text (the admin key file: one or two lines; the TLS key: PEM).
+secret file must be a regular file (not a directory, pipe or device) of at most 8 KiB, holding one line of UTF-8 text. The admin key file and the metrics token file hold one or two lines, and the TLS key is PEM.
 
 An `RPA_CONTROL_` name that is not a setting is refused at start when it is close to one (the same after removing
 underscores, case and a plural ending, or at most two letters away: `RPA_CONTROL_REQUIRE_POLICIES`), and the message
@@ -174,6 +213,8 @@ wait for approval.
 | `RPA_CONTROL_APPROVE_NEW_MACHINES` | `1`: a newly enrolled machine, and a machine that moves to a new key, is `pending` until an admin approves it. With `0` a machine with a valid token joins at once (every enrollment is still an audit event with an alert). | `0` |
 | `RPA_CONTROL_ADMIN_KEY_FILE` | A file holding the break-glass admin key for the admin API (`rpa_ak_` and 32 random bytes in base64url), or two keys on two lines while the key is changed ([Changing the admin key](#changing-the-admin-key)). Without it the admin key is off. | none |
 | `RPA_CONTROL_ADMIN_KEY_EXPIRES` | When the admin key stops working, an RFC 3339 time with a time zone (`2027-01-31T00:00:00Z`). Required with `RPA_CONTROL_ADMIN_KEY_FILE`. | none |
+| `RPA_CONTROL_METRICS_TOKEN_FILE` | A file holding the metrics token that opens `/metrics` (`rpa_mt_` and at least 43 base64url characters), or two tokens on two lines while the token is changed ([Metrics](#metrics)). The token has no expiry. | none: every call to `/metrics` is refused |
+| `RPA_CONTROL_HEALTH_TOKEN_FILE` | Where the service writes its health token at every start, an absolute path. The health command reads the same setting ([Running the service](#running-the-service)). | `/tmp/rpa-control/health-token` (RPA Queue: `/tmp/rpa-queue/health-token`) |
 | `RPA_CONTROL_AUDIT_URL` | The `https://` address audit events are delivered to, as signed JSON lines ([Audit delivery](#audit-delivery)). Refused with a user name, a password or a query: an address that holds a secret goes in a file. | none: events are stored, not delivered |
 | `RPA_CONTROL_AUDIT_URL_FILE` | A file holding that address, for one with a secret in its path or query. Set this or `RPA_CONTROL_AUDIT_URL`. | none |
 | `RPA_CONTROL_AUDIT_HMAC_KEY_FILE` | A file holding the key of the `X-RPA-Signature` HMAC, at least 32 characters (`openssl rand -hex 32`). Required with an audit address. | none |
@@ -278,7 +319,26 @@ cryptography](../../docs/reference/security.md#post-quantum-cryptography)).
 
 ### Metrics
 
-`GET /metrics` on the admin listener, Prometheus text, gauges and three counters. Counts and fixed names: never a machine name, a
+`GET /metrics` on the admin listener, with `Authorization: Bearer <metrics token>`. The token is one of the file
+`RPA_CONTROL_METRICS_TOKEN_FILE` names: one line, or two while the token is changed, each `rpa_mt_` and at least 43
+base64url characters. The service keeps only their SHA-256 and compares in constant time. The metrics token opens
+`/metrics` and nothing else. Without the setting, every call to `/metrics` is refused. A call without a valid token
+gets `401` `unauthorized` with `WWW-Authenticate: Bearer`, as `/healthz` does, and nothing else. Each replica answers
+its own `/metrics`. One way to make a token:
+
+```sh
+printf 'rpa_mt_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" > metrics-token
+```
+
+To change the token without a gap, put the new one on a second line, restart, move the scraper to it, then remove
+the old line and restart again. A file that holds anything else stops the start with one line that names the
+setting and never the content:
+
+```
+RPA_CONTROL_METRICS_TOKEN_FILE must hold a metrics token (rpa_mt_ and at least 43 base64url characters), or two of them on two lines while the token is changed
+```
+
+The answer is Prometheus text, gauges and three counters. Counts and fixed names: never a machine name, a
 key's name, a token, a hash or a payload. The `pool` label of `rpa_control_runs_waiting` and `rpa_control_machines` holds the pool's name, and nothing else of RPA Control's metrics names a pool (RPA Queue's `feeds` label names the pool a queue feeds, below). Database numbers are read at most once per 5 seconds; when the
 database cannot be read they are left out and `rpa_control_database_up` is `0`. The numbers of each pool (machines
 online and free, runs waiting, the longest wait) are on the admin API and the console instead
@@ -323,8 +383,9 @@ be handed out (migration 0019), one row per queue however long the line. The ale
 
 ### Logs
 
-One JSON object per line on stdout. Requests are logged by listener, method, path, status and duration; `/healthz` and
-`/metrics` only when they fail. A log line never holds a request header (`Authorization` above all), a query string, the
+One JSON object per line on stdout. Requests are logged by listener, method, path, status and duration. `/healthz` and
+`/metrics` are logged only when they fail, and a refusal of either (`401`) only as the one line a minute of its token
+check. A log line never holds a request header (`Authorization` above all), a query string, the
 run metadata (`X-RPA-Run`), a token, a key, a queue payload or a database password, and an error is logged by its
 code and message only. An error answer is `{"error": "<code>", "message": "..."}` and its message echoes nothing the
 caller sent.
@@ -340,6 +401,13 @@ another letter case) unless the request carries its current key, or an admin rel
 same pool. A key enrolled under one `pending` or `active` name is refused for any other (`name_taken`). A revoked key
 is never accepted again, by enrollment or by the machine leg. Every enrollment is an audit event `machine.enroll` with
 `alert: true`.
+
+Refused enrollments are limited per client address. An address with 20 refused enrollments (any `4xx` answer) within
+a minute gets `429` `rate_limited` with `Retry-After` for the rest of that minute, before its request body is read.
+The address is the connection's, or behind a proxy of `RPA_CONTROL_TRUSTED_PROXIES` the client address that proxy
+reports. One address's refusals never hold back another address, so a machine with a good token is not kept out by
+someone else's. Behind a proxy, list it in `RPA_CONTROL_TRUSTED_PROXIES`, or every caller counts as the proxy's
+address.
 
 ### Audit delivery
 
@@ -731,6 +799,14 @@ source is `src/console/`; the console's own audit events are `console.sign-in`, 
 ([audit events](../../docs/reference/audit-events.md)). With two replicas the leader serves the
 console, and the other passes console requests on to it like every admin request ([Two replicas](#two-replicas)).
 
+The stylesheet is part of each page, and there is no stylesheet path. The pages' Content-Security-Policy allows that
+one stylesheet by its SHA-256 and no other style or script. Every console path but the three of the sign-in needs a
+session. Without one, a path the console does not have is answered like one it has: the redirect to sign-in (or
+`401` for a form), never a `404` that tells the two apart. The sign-in start (`/console/login`) is limited per client
+address: 30 within a minute, then `429` with `Retry-After` for the rest of that minute. Refused callbacks have their
+own limit. When the identity provider's discovery document cannot be read or is refused, sign-ins get the same
+"Sign-in is not available" page for the next 5 seconds without asking the provider again.
+
 ### Two replicas
 
 RPA Control can run as two replicas on one database, of which one leads at a time. The lead is a lease: the one row of
@@ -760,7 +836,8 @@ vanished). `src/leader.mjs` has the details.
   database servers on NTP, also across a Postgres failover) and that a replica's timers are not late by that much; a
   replica paused for longer serves nothing new when it wakes and closes its connections at once, and its writes are
   refused by the database. Neither the replicas' clocks nor their difference matter otherwise.
-- **Health and routing.** Both replicas answer `/healthz` (use it for liveness and readiness on both). On the service
+- **Health and routing.** Both replicas answer `/healthz` and `/metrics`, each with its own token (use the health
+  command for liveness and readiness on both). On the service
   listener the one that does not lead answers every other request and WebSocket upgrade (machine leg, worker leg, data
   channels, enrollment, the machine list) with `503`, `Retry-After: 1` and the error `not_leader`; a replica that loses
   the lease while it handles a request answers the same, possibly after it read the request, and has spent and kept
@@ -770,7 +847,11 @@ vanished). `src/leader.mjs` has the details.
   first tries reach the replica that does not lead.
 - **The admin listener on either replica.** The replica that does not lead passes every admin request but `/healthz`
   and `/metrics` on to the leader and returns its answer, so the admin API, the console and the `control` commands work
-  on either replica. The leader writes where its admin listener is (its address on the network, as its database
+  on either replica. It checks each request itself first. An admin API request without a valid admin key (it reads
+  the same key file) gets the leader's `401` there and is never passed on. A console request is passed on only when
+  it is one of the three sign-in routes (`/console/login`, `/console/callback`, `/console/signed-out`) or carries a
+  session cookie of the console's form. Any other console request gets the leader's answer without a session there:
+  the redirect to sign-in, or `401` for a form. The leader writes where its admin listener is (its address on the network, as its database
   connection shows it, and the port) into the `leader` row with the lease; the other replica calls only an IP address
   on its own admin port, never a loopback or link-local one. The hop is encrypted and authenticated (AES-256-GCM) under
   a key the replicas share through the database (made once by a leader, never logged), so the caller's admin key or
@@ -905,3 +986,9 @@ them as the `console-screenshots` artifact).
 The tests of a database that stops answering, refuses or hangs at start use `test/pg-stub.js`, a stand-in Postgres
 server in the test process, and need no database. The signal and exit-code tests run the service in a child process
 (POSIX signals: skipped on Windows).
+
+`test/endpoints-refuse.test.js` keeps the rule that every endpoint is authenticated. It walks every route and upgrade
+of both listeners, in both roles, on a replica that leads and on one that does not, with the console on and off. It
+calls each one without a credential and with well-formed wrong ones, and fails on any answer that is not a refusal.
+The console's three sign-in routes are its only exceptions, by name. The machine leg answers its upgrade with one
+challenge and checks the machine's key inside the connection.

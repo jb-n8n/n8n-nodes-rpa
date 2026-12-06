@@ -3,6 +3,10 @@
 // change of the product, and of the numbers the README's "Running" section gives.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { SIGN_IN_START_LIMIT, SIGN_IN_START_WINDOW_MS } from '../src/console/console.mjs';
+import { DISCOVERY_RETRY_MS } from '../src/console/oidc.mjs';
+import { ENROLL_REFUSALS } from '../src/enroll.mjs';
+import { REFUSAL_LOG_MS } from '../src/endpoint-tokens.mjs';
 import { HEALTH_DEFAULTS } from '../src/health.mjs';
 import { connectionShares, createListener, DEFAULT_LIMITS, proxyList } from '../src/http.mjs';
 import { createLogger } from '../src/log.mjs';
@@ -32,6 +36,12 @@ test('default limits and timeouts', () => {
     ['health: probe within', HEALTH_DEFAULTS.timeoutMs, 2_000],
     ['health: answer reused for', HEALTH_DEFAULTS.cacheMs, 1_000],
     ['metrics: each query within', METRICS_DEFAULTS.timeoutMs, 3_000],
+    ['/healthz and /metrics: one log line about refused calls at most every', REFUSAL_LOG_MS, 60_000],
+    ['enrollment: refused enrollments per address at most', ENROLL_REFUSALS.limit, 20],
+    ['enrollment: in a window of', ENROLL_REFUSALS.windowMs, 60_000],
+    ['console: sign-ins started per address at most', SIGN_IN_START_LIMIT, 30],
+    ['console: in a window of', SIGN_IN_START_WINDOW_MS, 60_000],
+    ['console: a failed discovery of the provider tried again after', DISCOVERY_RETRY_MS, 5_000],
     ['metrics: database numbers reused for', METRICS_DEFAULTS.cacheMs, 5_000],
     ['stop: requests in progress get', STOP_LIMITS.graceMs, 5_000],
     ['stop: each onClose function within', STOP_LIMITS.closeStepMs, 5_000],

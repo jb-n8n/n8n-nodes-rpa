@@ -13,8 +13,9 @@ import { connect } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 import { FakeMachine } from '../protocol/fake-machine.mjs';
 import { CONTROL_LIMITS } from '../protocol/limits.mjs';
-import { encodeRunMetadata, newSecret, publicKeyText } from '../protocol/messages.mjs';
+import { encodeRunMetadata, newSecret, publicKeyText, secretHash } from '../protocol/messages.mjs';
 import { openWebSocket, UpgradeRefusedError } from '../protocol/ws.mjs';
+import { endpointMessages, newHealthToken, tokenGate } from '../src/endpoint-tokens.mjs';
 import { createHealth, healthRoute } from '../src/health.mjs';
 import { connectionShares, createListener, MESSAGES, proxyList } from '../src/http.mjs';
 import { createMachineLeg } from '../src/machine-leg.mjs';
@@ -182,6 +183,9 @@ function refusalsLogged(memory) {
  * machine share, the worker leg and data channels, the queue routes with the listener's crowded(), and /healthz.
  * rows: the machines table; KEY reaches the pools finance and hr and the queue invoices.
  */
+/** The health token of withRoom's /healthz. */
+const ROOM_HEALTH_TOKEN = newHealthToken();
+
 async function withRoom(fn, { rows = [] } = {}) {
   const memory = memoryLog();
   const registry = createRegistry({ store: memoryStore(rows), log: memory.log });
@@ -196,7 +200,8 @@ async function withRoom(fn, { rows = [] } = {}) {
   const queues = createQueues({
     pool: db.pool, writes: db.writes, log: memory.log, audit: { emit: () => {} }, sweepMs: 0, lookupClientKey, crowded: service.crowded, role: ROLES.queue,
   });
-  service.route('GET', '/healthz', healthRoute(createHealth({ pool: fakePool(), cacheMs: 0 })));
+  const healthGate = tokenGate({ hashes: [secretHash(ROOM_HEALTH_TOKEN)], log: memory.log, path: '/healthz', message: endpointMessages(ROLES.control).health });
+  service.route('GET', '/healthz', healthRoute(createHealth({ pool: fakePool(), cacheMs: 0 }), healthGate));
   service.upgrade('/v1/machine', machineLeg.upgrade);
   service.upgrade('/v1/connect', workerLeg.connect);
   service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
@@ -328,7 +333,7 @@ test('with machines at their share, a run still goes through (a worker connect a
     w.conn.sendText(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'hello', params: {} }));
     assert.equal(JSON.parse(await text).result.protocol, 1, 'the run passes through');
 
-    const health = await ask(base, 'GET', '/healthz');
+    const health = await ask(base, 'GET', '/healthz', { key: ROOM_HEALTH_TOKEN });
     assert.deepEqual([health.status, health.json], [200, { status: 'ok' }]);
   }, { rows });
 });
@@ -376,7 +381,7 @@ test('with the listener full but for its last 8: upgrades and a claim that would
     assert.deepEqual(claimed.json.items.map((i) => [i.id, i.payload]), [[id, { n: 1 }]]);
     const done = await ask(base, 'POST', `/v1/items/${id}/complete`, { key: KEY, body: { lockToken: claimed.json.items[0].lockToken, outcome: 'done' } });
     assert.deepEqual([done.status, done.json.status], [200, 'done']);
-    const health = await ask(base, 'GET', '/healthz');
+    const health = await ask(base, 'GET', '/healthz', { key: ROOM_HEALTH_TOKEN });
     assert.equal(health.status, 200);
 
     // One waiting connect leaves: an upgrade is taken again.
@@ -429,7 +434,7 @@ test('the service as server.mjs wires it (RPA_CONTROL_SERVICE_MAX_CONNECTIONS=64
     assert.deepEqual(bodyOf(machine49.data), { error: 'too_many_connections', message: MACHINES_FULL });
     // A worker's connect still reaches its leg (it has no client key here: 401), and /healthz answers.
     assert.match((await raw(service, upgradeRequest('/v1/connect'))).data, /^HTTP\/1\.1 401 /);
-    assert.equal((await ask(service, 'GET', '/healthz')).status, 200);
+    assert.equal((await ask(service, 'GET', '/healthz', { key: control.healthToken })).status, 200);
 
     // Eight more connections: 56 in all, the last 8 left.
     for (let i = 0; i < 8; i++) held.push(await holdTcp(port));
@@ -438,8 +443,8 @@ test('the service as server.mjs wires it (RPA_CONTROL_SERVICE_MAX_CONNECTIONS=64
     assert.match(connect.data, /^HTTP\/1\.1 429 /);
     assert.match(connect.data, /\r\nRetry-After: 1\r\n/);
     assert.deepEqual(bodyOf(connect.data), { error: 'too_many_connections', message: KEPT });
-    assert.equal((await ask(service, 'GET', '/healthz')).status, 200, '/healthz answers on the service listener');
-    assert.equal((await ask(control.address('admin'), 'GET', '/healthz')).status, 200);
+    assert.equal((await ask(service, 'GET', '/healthz', { key: control.healthToken })).status, 200, '/healthz answers on the service listener');
+    assert.equal((await ask(control.address('admin'), 'GET', '/healthz', { key: control.healthToken })).status, 200);
     assert.ok(refusalsLogged(memory).length >= 2);
   } finally {
     for (const s of held) s.destroy();
@@ -455,7 +460,8 @@ test('over TLS the count is the server\'s own: a connection still in its handsha
     reached++;
     socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
   });
-  service.route('GET', '/healthz', (req, res, ctx) => ctx.json(200, { status: 'ok' }));
+  // A short request of the test's own.
+  service.route('GET', '/v1/short', (req, res, ctx) => ctx.json(200, { status: 'ok' }));
   service.server.listen(0, '127.0.0.1');
   await once(service.server, 'listening');
   const { port } = service.server.address();
@@ -483,7 +489,7 @@ test('over TLS the count is the server\'s own: a connection still in its handsha
     assert.match(refused, /^HTTP\/1\.1 429 /);
     assert.deepEqual(bodyOf(refused), { error: 'too_many_connections', message: KEPT });
     assert.equal(reached, 0);
-    assert.match(await overTls('GET /healthz HTTP/1.1\r\nHost: rpa.example.com\r\nConnection: close\r\n\r\n'), /^HTTP\/1\.1 200 /);
+    assert.match(await overTls('GET /v1/short HTTP/1.1\r\nHost: rpa.example.com\r\nConnection: close\r\n\r\n'), /^HTTP\/1\.1 200 /);
 
     for (const s of held) s.destroy();
     await until(async () => (await connectionsOf(service.server)) === 0, 3000, 'every closed connection left the count');

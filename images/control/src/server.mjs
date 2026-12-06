@@ -1,9 +1,13 @@
 // The process of both images, RPA Queue and RPA Control (role.mjs: the role is fixed in the image).
 // `node --disable-sigusr1 src/server.mjs` reads the settings (config.mjs), checks the database schema as the runtime
-// role (db.mjs verifySchema: it never migrates), and serves two listeners:
+// role (db.mjs verifySchema: it never migrates), writes its health token file, and serves two listeners:
 //   the service listener (machines and n8n workers): /healthz, and the legs as they are added; HTTPS and WSS when
 //     the TLS_CERT_FILE and TLS_KEY_FILE settings are set, plain HTTP behind a TLS proxy otherwise;
 //   the admin listener (console, admin API): /healthz, /metrics, and the admin API as it is added.
+// Every route answers a caller without a valid credential with a refusal and nothing else. /healthz takes only the
+// health token, which the process makes at every start and writes to the HEALTH_TOKEN_FILE setting's file before the
+// listeners take connections (the image's health command reads it), and removes at a clean stop; /metrics takes only a
+// token of the METRICS_TOKEN_FILE setting, and refuses every call without that setting (endpoint-tokens.mjs).
 // RPA Queue (role queue) makes no machine side (createMachineSide): its service listener has /healthz, the work queue
 // routes, the review list and the audit intake only, and answers every other path as one that never existed; its admin
 // API and console refuse what is about enrollment tokens, machines and pools. RPA Control (role control) is the mirror
@@ -25,16 +29,18 @@
 // a clean stop, so a start that ends in any unforeseen way is not taken for success. SIGUSR1 opens no inspector: the start
 // script runs Node with --disable-sigusr1 (Node 22.14 or later).
 //
-// Leadership (leader.mjs): of two replicas one leads; the other answers /healthz and /metrics, passes every other
-// admin request on to the leader (admin-forward.mjs), and answers everything else with 503 not_leader. start() keeps
+// Leadership (leader.mjs): of two replicas one leads; the other answers /healthz and /metrics (each with its token),
+// passes every other admin request on to the leader (admin-forward.mjs) once it has checked it itself (standbyGate:
+// the admin key, or the console's sign-in and session cookie), and answers everything else with 503 not_leader. start() keeps
 // the lease on a connection of its own, writes this replica's admin address with it, and hands the service the
 // leader's checked writes; a replica that stops leading closes every connection at once.
 //
 // The stop, in order (close()): /healthz fails at once; the heartbeats not yet written are written and the lease is
 // given up (the other replica takes over at its next try); the listeners take no new connections and requests in progress
 // get graceMs, then the HTTP connections left are closed; the onClose functions run, last registered first, each for
-// at most closeStepMs (they close the upgraded sockets, which are not the servers' any more); the connections still
-// open get remainingMs, then are destroyed; last, the database pools are closed (DATABASE_TIMEOUTS.closeMs at most).
+// at most closeStepMs (they close the upgraded sockets, which are not the servers' any more; start() also removes the
+// health token file here); the connections still open get remainingMs, then are destroyed; last, the database pools
+// are closed (DATABASE_TIMEOUTS.closeMs at most).
 //
 // Database connections: the work pool (the DATABASE_POOL_MAX setting), the lease's one connection (leader.mjs) and
 // /healthz's one (health.mjs), so a replica opens at most the pool's size plus two. The health check has a connection
@@ -52,14 +58,15 @@ import pg from 'pg';
 import { ConfigError, loadConfig, POST_QUANTUM_GROUPS } from './config.mjs';
 import { verifySchema } from './db.mjs';
 import { enrollRoute } from './enroll.mjs';
-import { adminRoutes, MAX_ADMIN_BODY_BYTES } from './admin.mjs';
+import { adminKeyCheck, adminMessages, adminRoutes, MAX_ADMIN_BODY_BYTES } from './admin.mjs';
 import { advertisedAdminAddress, createAdminForwarding } from './admin-forward.mjs';
-import { consoleRoutes } from './console/console.mjs';
+import { answerWithoutSession, consoleRoutes, hasSessionCookie, SIGN_IN_PATHS } from './console/console.mjs';
 import { createAudit } from './audit.mjs';
 import { auditIntakeRoute } from './audit-intake.mjs';
 import { createChannelRecords, createChannelStore } from './channel-records.mjs';
+import { endpointMessages, newHealthToken, removeHealthTokenFile, tokenGate, writeHealthTokenFile } from './endpoint-tokens.mjs';
 import { healthRoute, createHealth } from './health.mjs';
-import { createListener, proxyList } from './http.mjs';
+import { createListener, httpMessages, proxyList } from './http.mjs';
 import { itemReadRoute } from './item-read-route.mjs';
 import { createLeader, LEASE, replicaName, soleReplica } from './leader.mjs';
 import { createLogger } from './log.mjs';
@@ -67,6 +74,7 @@ import { machinesRoute, poolsRoute } from './machines-route.mjs';
 import { createMachineLeg } from './machine-leg.mjs';
 import { CONTROL_PATHS } from '../protocol/limits.mjs';
 import { createMetrics, metricsRoute } from './metrics.mjs';
+import { secretHash } from '../protocol/messages.mjs';
 import { createPoolRead } from './pool-read.mjs';
 import { createQueues, SWEEP } from './queues.mjs';
 import { setting } from './role.mjs';
@@ -238,6 +246,37 @@ function createMachineSide({ config, pool, writes, log, audit, leader, service, 
 }
 
 /**
+ * What a replica that does not lead checks itself before it passes an admin listener request on to the leader
+ * (admin-forward.mjs gate): true when it has answered the request. An admin API request without a valid admin key: the
+ * leader's 401 (and the refusal counted, as the leader counts it). A console request that is not one of the sign-in
+ * routes and carries no session cookie of the console's form: the leader's redirect to sign-in or 401. Any other path
+ * (none is registered today): 503 not_leader, never passed on unchecked.
+ * @param {{ config: ReturnType<typeof loadConfig>, refusedAdmin: (address: string) => void }} options
+ */
+function standbyGate({ config, refusedAdmin }) {
+  const adminKeyOk = adminKeyCheck(config.adminKey);
+  const unauthorized = adminMessages(config.role).unauthorized;
+  const texts = httpMessages(config.role);
+  const under = (path, root) => path === root || path.startsWith(`${root}/`);
+  return (req, res, ctx) => {
+    if (under(ctx.path, '/v1/admin')) {
+      if (adminKeyOk(req) !== undefined) return false;
+      refusedAdmin(ctx.address);
+      ctx.error(401, 'unauthorized', unauthorized, { 'WWW-Authenticate': 'Bearer' });
+      return true;
+    }
+    if (under(ctx.path, '/console')) {
+      if (SIGN_IN_PATHS.includes(ctx.path) || hasSessionCookie(req)) return false;
+      answerWithoutSession(req, res, config.role.product);
+      return true;
+    }
+    res.shouldKeepAlive = false;
+    ctx.error(503, 'not_leader', texts.not_leader, { 'Retry-After': '1' });
+    return true;
+  };
+}
+
+/**
  * The work queues of RPA Queue (role.workQueues, queues.mjs): the queue and item routes, the review list, the read of
  * one item, the long poll and the sweeper on the replica that leads, and the admin API's review routes and routes of
  * what queues feed.
@@ -275,7 +314,8 @@ function createWorkQueues({ config, pool, writes, log, audit, leader, service, a
  *   the control is a replica on its own that always leads (soleReplica), as the tests of single parts run it;
  *   forward: options of the admin forwarding (admin-forward.mjs: now, timeoutMs, acceptTarget; tests on one host pass
  *   their own); poolRead: options of RPA Queue's read of the pools' machines (pool-read.mjs: now, times, request; tests
- *   make the interval short)
+ *   make the interval short); healthToken: the token /healthz takes (start() makes one and writes its file; without one
+ *   a new one is made, which the control's healthToken gives the tests)
  */
 export function createControl({
   config,
@@ -293,6 +333,7 @@ export function createControl({
   forward = {},
   queues: queueOptions = {},
   poolRead: poolReadOptions = {},
+  healthToken = newHealthToken(),
 }) {
   // Every write the service makes goes through the leader's check (leader.mjs); reads, health, metrics and the
   // events of what this process saw (audit.mjs) use the pool.
@@ -300,7 +341,9 @@ export function createControl({
   const proxies = proxyList(config.trustedProxies);
   const service = createListener('service', { log, proxies, limits, maxConnections: config.service.maxConnections, tls: config.tls, leading: leader.isLeader, role: config.role });
   // A replica that does not lead passes admin requests on to the one that leads (admin-forward.mjs).
-  const forwarding = createAdminForwarding({ pool, writes, log, leader, maxBodyBytes: MAX_ADMIN_BODY_BYTES, role: config.role, ...forward });
+  // It checks a request itself before it passes it on (standbyGate); the audit outbox counts its refused admin requests.
+  const gate = standbyGate({ config, refusedAdmin: (address) => audit.refusedAdmin(address) });
+  const forwarding = createAdminForwarding({ pool, writes, log, leader, maxBodyBytes: MAX_ADMIN_BODY_BYTES, role: config.role, gate, ...forward });
   const admin = createListener('admin', { log, proxies, limits, leading: leader.isLeader, forwarding, role: config.role });
   forwarding.attach(admin);
   const health = createHealth({ pool: healthPool, ...healthOptions });
@@ -316,9 +359,13 @@ export function createControl({
   // On every replica: the service listener's open connections, read at each scrape (SERVICE_MAX_CONNECTIONS).
   metrics.provide({ leader: () => leader.isLeader(), serviceConnections: () => service.connections() });
 
-  service.route('GET', '/healthz', healthRoute(health));
-  admin.route('GET', '/healthz', healthRoute(health));
-  admin.route('GET', '/metrics', metricsRoute(metrics));
+  // /healthz on both listeners with the health token alone, /metrics with a metrics token alone (endpoint-tokens.mjs).
+  const refusals = endpointMessages(config.role);
+  const healthGate = tokenGate({ hashes: [secretHash(healthToken)], log, path: '/healthz', message: refusals.health });
+  const metricsGate = tokenGate({ hashes: config.metricsToken?.hashes ?? [], log, path: '/metrics', message: refusals.metrics });
+  service.route('GET', '/healthz', healthRoute(health, healthGate));
+  admin.route('GET', '/healthz', healthRoute(health, healthGate));
+  admin.route('GET', '/metrics', metricsRoute(metrics, metricsGate));
 
   const closers = [];
   // The audit outbox: closed last (registered first), so the records of what the stop ends are written.
@@ -393,7 +440,7 @@ export function createControl({
     if (closePool) await step(() => Promise.all([pool.end(), healthPool === pool ? undefined : healthPool.end()]), closeTimeoutMs);
   }
 
-  return {
+  const control = {
     config,
     pool,
     healthPool,
@@ -449,6 +496,9 @@ export function createControl({
       return closing;
     },
   };
+  // The health token /healthz takes: not enumerable, so a log or a dump of the control does not show it.
+  Object.defineProperty(control, 'healthToken', { value: healthToken, enumerable: false });
+  return control;
 }
 
 /**
@@ -465,6 +515,7 @@ export async function start(config, { log = createLogger(), listen, startTimeout
   // never takes, so a pool with every connection busy does not fail the health check.
   const healthPool = createPool({ connectionString: config.database.connectionString, poolMax: 1 }, { log, timeouts });
   let leasePool;
+  let healthFile;
   try {
     const schema = await within(
       verifySchema(pool, { allowAhead: config.database.allowNewerSchema, log: (m) => log.warn(m), role: config.role }),
@@ -479,7 +530,13 @@ export async function start(config, { log = createLogger(), listen, startTimeout
     // Where the other replica reaches this one's admin listener, written with the lease once the listeners listen.
     let adminAddress = null;
     const leader = createLeader({ pool, leasePool, log, adminAddress: () => adminAddress });
-    const control = createControl({ config, pool, healthPool, log, closePool: true, leader, queues: { sweepMs: SWEEP.intervalMs } });
+    const healthToken = newHealthToken();
+    const control = createControl({ config, pool, healthPool, log, closePool: true, leader, queues: { sweepMs: SWEEP.intervalMs }, healthToken });
+    // The health token file, before the listeners take connections: the health command finds it as soon as /healthz
+    // answers. Removed at a clean stop, after the listeners stopped (the health command fails without it).
+    writeHealthTokenFile(config.healthTokenFile, healthToken, `${config.role.settingsPrefix}HEALTH_TOKEN_FILE`);
+    healthFile = { path: config.healthTokenFile, token: healthToken };
+    control.onClose(() => removeHealthTokenFile(config.healthTokenFile, healthToken));
     // The first of the closers to run (the last registered): the lease was given up at the start of the stop.
     control.onClose(() => leasePool.end());
     await control.listen(listen);
@@ -506,6 +563,7 @@ export async function start(config, { log = createLogger(), listen, startTimeout
     pool.end(); // bounded, and not awaited: the caller logs and exits now
     healthPool.end();
     leasePool?.end();
+    if (healthFile) removeHealthTokenFile(healthFile.path, healthFile.token);
     throw err;
   }
 }

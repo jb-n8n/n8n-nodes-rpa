@@ -23,10 +23,17 @@
 // A machine id is 16 random bytes (128 bits) written as a uuid: the machines table's key, and the id the machine signs
 // with and the machine leg looks up (newMachineUuid). Every enrollment, a repeat and a move included, is an audit event
 // machine.enroll with the alert flag. The token is never logged, put in an event or a message.
+//
+// Refused enrollments are limited per address (address-limit.mjs): an address with ENROLL_REFUSALS.limit refused
+// enrollments (any 4xx answer of the route) in ENROLL_REFUSALS.windowMs is answered 429 rate_limited with Retry-After
+// for the rest of the window, before its body is read or anything is asked of the database. The address is the one the
+// listener decided (behind a proxy of TRUSTED_PROXIES, the client address it reported), so a machine with a good token
+// is never held back by another address's refusals.
 import { randomBytes } from 'node:crypto';
 import { ControlProtocolError } from '../protocol/errors.mjs';
 import { CONTROL_ERRORS, ENROLL_LIMITS } from '../protocol/limits.mjs';
 import { nameKey, parseEnrollRequest, signedText, verifySignature } from '../protocol/messages.mjs';
+import { createAddressLimit } from './address-limit.mjs';
 import { recordEvent } from './audit.mjs';
 import { foldName, foldSql } from './names.mjs';
 import { spendTokenUse } from './tokens.mjs';
@@ -43,7 +50,11 @@ export const ENROLL_MESSAGES = Object.freeze({
   key_taken: 'This key is enrolled under another name: enroll that name again, or make a new key for this one.',
   machine_revoked: 'This key was revoked and is never accepted again: make a new key.',
   too_large: `The enrollment request is larger than ${PRODUCT} accepts.`,
+  rate_limited: 'Too many enrollments from this address were refused just now; try again after Retry-After seconds.',
 });
+
+/** Refused enrollments one address may have per window; past it the address is answered 429 until the window ends. */
+export const ENROLL_REFUSALS = Object.freeze({ limit: 20, windowMs: 60_000 });
 
 /** The audience each configured public host name stands for: the port always written, 443 when none is given. */
 export function audiences(publicHosts) {
@@ -210,14 +221,26 @@ export async function enroll(db, request, options) {
  * invalid_message naming the first wrong field, 413 too_large, 403 token_invalid, 400 proof_invalid, 409 name_taken,
  * 410 machine_revoked). The body is read up to ENROLL_LIMITS.maxBodyBytes (16 KiB) before it is parsed: a caller with
  * no identity yet cannot make RPA Control hold more of its request than an enrollment needs.
+ * An address with too many refused enrollments is answered 429 rate_limited first (ENROLL_REFUSALS).
  * @param {{ pool: { connect(): Promise<any> }, config: { publicHosts: readonly string[], approveNewMachines?: boolean },
- *   log: { info: Function } }} options
+ *   log: { info: Function }, now?: () => number }} options
  */
-export function enrollRoute({ pool, config, log }) {
+export function enrollRoute({ pool, config, log, now = Date.now }) {
   const options = { audiences: audiences(config.publicHosts), approveNewMachines: config.approveNewMachines === true };
+  const refusals = createAddressLimit({ limit: ENROLL_REFUSALS.limit, windowMs: ENROLL_REFUSALS.windowMs, now });
   return async (req, res, ctx) => {
+    const wait = refusals.blockedFor(ctx.address);
+    if (wait > 0) {
+      // The body is not read: the connection is closed after the answer.
+      res.shouldKeepAlive = false;
+      return ctx.error(CONTROL_ERRORS.rate_limited.http, 'rate_limited', ENROLL_MESSAGES.rate_limited, { 'Retry-After': String(wait) });
+    }
+    const refuse = (status, code, message) => {
+      refusals.note(ctx.address);
+      return ctx.error(status, code, message);
+    };
     const bytes = await readBody(req, ENROLL_LIMITS.maxBodyBytes);
-    if (bytes === undefined) return ctx.error(CONTROL_ERRORS.too_large.http, 'too_large', ENROLL_MESSAGES.too_large);
+    if (bytes === undefined) return refuse(CONTROL_ERRORS.too_large.http, 'too_large', ENROLL_MESSAGES.too_large);
     const text = utf8(bytes);
     let request;
     try {
@@ -228,10 +251,10 @@ export function enrollRoute({ pool, config, log }) {
       const where = err.field === '$'
         ? (err.code === 'too_large' ? 'the body is too large' : 'the body is not a JSON object')
         : `the field ${err.field} is ${err.code === 'too_large' ? 'too large' : 'missing or not valid'}`;
-      return ctx.error(CONTROL_ERRORS[err.code].http, err.code, `The enrollment request is not valid: ${where}.`);
+      return refuse(CONTROL_ERRORS[err.code].http, err.code, `The enrollment request is not valid: ${where}.`);
     }
     const result = await enroll(pool, request, options);
-    if (result.error) return ctx.error(CONTROL_ERRORS[result.error].http, result.error, ENROLL_MESSAGES[result.message]);
+    if (result.error) return refuse(CONTROL_ERRORS[result.error].http, result.error, ENROLL_MESSAGES[result.message]);
     log.info('machine enrolled', { machineId: result.answer.machineId, pool: result.answer.pool, status: result.answer.status, outcome: result.outcome });
     return ctx.json(200, result.answer);
   };

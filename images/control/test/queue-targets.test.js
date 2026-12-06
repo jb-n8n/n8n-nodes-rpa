@@ -27,7 +27,7 @@ import { issueSecret } from '../src/secrets.mjs';
 import { createControl, createPool } from '../src/server.mjs';
 import { FEEDS_FORMS, parseFeeds, parseLimit, TARGET_COUNTS_SQL, TARGET_TEXTS } from '../src/targets.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
-import { get, LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
+import { get, getMetrics, LOOPBACK, memoryLog, METRICS_TOKEN_PATH, TEST_METRICS_TOKEN, TEST_PASSWORD } from './service-helpers.js';
 
 const ADMIN_KEY = issueSecret('adminKey').secret;
 const CONSOLE_URL = 'https://rpa-admin.example.com';
@@ -41,6 +41,7 @@ function settings(role = ROLES.queue) {
     '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`,
     '/run/secrets/admin-key': ADMIN_KEY,
     '/run/secrets/oidc-client-secret': 'a-client-secret-for-tests-only',
+    [METRICS_TOKEN_PATH]: TEST_METRICS_TOKEN,
   };
   return loadConfig(
     {
@@ -48,6 +49,7 @@ function settings(role = ROLES.queue) {
       [`${P}DATABASE_URL_FILE`]: '/run/secrets/db-url',
       [`${P}ADMIN_KEY_FILE`]: '/run/secrets/admin-key',
       [`${P}ADMIN_KEY_EXPIRES`]: '2999-01-01T00:00:00Z',
+      [`${P}METRICS_TOKEN_FILE`]: METRICS_TOKEN_PATH,
       [`${P}OIDC_ISSUER`]: 'https://idp.example.com/realm',
       [`${P}OIDC_CLIENT_ID`]: 'rpa-console',
       [`${P}OIDC_CLIENT_SECRET_FILE`]: '/run/secrets/oidc-client-secret',
@@ -606,7 +608,7 @@ test('metrics: per thing fed, the limit, the items in progress and the demand (r
     await add('m1', [{ payload: {} }, { payload: {} }, { payload: {} }]);
     await add('m2', [{ payload: {} }, { payload: {} }, { payload: {}, deferUntil: new Date(Date.now() + 3_600_000).toISOString() }]);
     assert.equal((await claim('m1', { max: 2 })).length, 2);
-    const text = (await get(admin, '/metrics')).body;
+    const text = (await getMetrics(admin)).body;
     assert.match(text, /^# HELP rpa_queue_feeds_limit The limit on runs at once of what work queues feed/m);
     assert.match(text, /^# TYPE rpa_queue_feeds_in_progress gauge$/m);
     assert.match(text, /^# TYPE rpa_queue_feeds_demand gauge$/m);
