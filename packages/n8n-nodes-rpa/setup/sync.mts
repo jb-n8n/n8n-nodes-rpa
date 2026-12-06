@@ -277,10 +277,7 @@ export const KEPT = "its name, id and settings, the credentials on its nodes, an
 
 /** A name as an exact pattern, with anything in brackets after it (a copy's or a dated name). */
 const exactly = (name: string) => name.replace(/[\\^$.*+?()[\]{}|/-]/g, (c) => `\\${c}`);
-const namesOf = (key: ShippedWorkflow) => {
-  const w = SHIPPED_WORKFLOWS[key];
-  return new RegExp(`^(?:${[w.name, ...(w.was ? [w.was] : [])].map(exactly).join('|')})(?: \\(.*\\))?$`);
-};
+const namesOf = (key: ShippedWorkflow) => new RegExp(`^${exactly(SHIPPED_WORKFLOWS[key].name)}(?: \\(.*\\))?$`);
 
 /**
  * Whether a workflow has most of the nodes this version's template has: so that a node copied from a shipped workflow
@@ -294,7 +291,7 @@ function looksShipped(workflow: Workflow, template: Workflow): boolean {
 
 /**
  * The project's workflows that are this shipped workflow, as n8n lists them: by its stamp first, then (without a stamp)
- * by its name or its name up to 0.2.0, with anything in brackets after it. Not archived, owned by `home`, and holding most
+ * by its name, with anything in brackets after it. Not archived, owned by `home`, and holding most
  * of the shipped workflow's nodes. A listed workflow without its nodes is read first.
  */
 export async function findShipped(client: Client, workflows: any[], home: string | undefined, key: ShippedWorkflow, template = loadShipped(key)): Promise<Workflow[]> {

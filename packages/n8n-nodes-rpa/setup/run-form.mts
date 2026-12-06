@@ -1,6 +1,6 @@
 // The setup run's form: what to do with the form found (decideForm: reuse it, bring it up to date when the person agrees,
 // or make a fresh one, with the approver and a signing key to replace asked before anything is written), and the form
-// written (writeForm: brought up to date, its empty slots filled, renamed, or made). A workflow made before its
+// written (writeForm: brought up to date, its empty slots filled, or made). A workflow made before its
 // credentials are set (halfMade) is removed again when the run stops before that (setup.mts removeStarted).
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
@@ -18,7 +18,7 @@ import type { RunContext } from './run-project.mjs';
 import { formAddress, nameAndId, nodeOf, putWorkflow, waitForForm } from './run-shared.mjs';
 import {
   codeWorkflowOn, codeWorkflowValue, FORM_AUTH, formAuthentication, formPathTaken, formSettings, HAND_OVER_POOL, handOverPoolOn, loadTemplate, NODE,
-  renamedForm, siteFormTitle, templateNodes, updatedNodes, wire,
+  siteFormTitle, templateNodes, updatedNodes, wire,
 } from './template.mjs';
 
 /** setup.mts confirmReplace: what a new signing key means, and REPLACE typed at a terminal. */
@@ -38,16 +38,13 @@ async function askUpdate(workflow: any, { changes, since }: Update): Promise<boo
     say(`The form ${what} was made by RPA ${since.version}, later than this command's ${PACKAGE_VERSION}: it is not changed. Run the setup command of that version or later.`);
     return false;
   }
-  // A name up to 0.2.0 becomes this version's (renamedForm): said here, as the update does it.
-  const newName = renamedForm(String(workflow.name ?? ''));
-  const nameKept = newName ? `the workflow's id (its name becomes "${newName}")` : "the workflow's name and id";
   say(`The form ${what} was made by this command, and differs from this version's template:`);
   if (changes.added.length) say(`  Added in the template:     ${someNames(changes.added)}`);
   if (changes.removed.length) say(`  Not in the template:       ${someNames(changes.removed)}`);
   if (changes.changed.length) say(`  Set differently:           ${someNames(changes.changed)}`);
   if (changes.older.length) say(`  At an older node version:  ${someNames(changes.older)}`);
   if (changes.connections) say('  Connected differently:     the links between its nodes');
-  say(`An update gives it this version's nodes and connections. It keeps the Approver Allowlist, the form's sign-in, address and title, the credentials picked on its nodes, Allow Private Network, the Settings node's values, the workflow picked on Approve steps and whether that node is on, and ${nameKept}. Anything else changed by hand in this workflow is lost.`);
+  say(`An update gives it this version's nodes and connections. It keeps the Approver Allowlist, the form's sign-in, address and title, the credentials picked on its nodes, Allow Private Network, the Settings node's values, the workflow picked on Approve steps and whether that node is on, and the workflow's name and id. Anything else changed by hand in this workflow is lost.`);
   if (changes.removed.length) say(`  Lost with it: the node${changes.removed.length > 1 ? 's' : ''} ${someNames(changes.removed)}, which the template does not have.`);
   if (!interactive()) {
     say('Not updated: without a terminal this command does not ask. To update it, run this command again at a terminal and answer y.');
@@ -114,15 +111,6 @@ export async function decideForm(ctx: RunContext, finds: Finds, confirmReplace: 
     await closeUnchanged(workflow, inputs);
     return 0;
   }
-  // A form of its name up to 0.2.0 gets this version's name in the first write to it below, or in a write of its own:
-  // never when n8n lists another workflow of that name already (it would then show two).
-  let renameTo = workflow ? renamedForm(String(workflow.name ?? '')) : undefined;
-  if (workflow && renameTo && workflows.items.some((w) => w?.isArchived !== true && w?.name === renameTo && String(w?.id) !== String(workflow?.id))) {
-    detail(`not renamed workflow ${nameAndId(workflow)}: n8n has a workflow named "${renameTo}" already`);
-    renameTo = undefined;
-  }
-  const sayRenamed = (w: Record<string, any>) => say(`Renamed the form ${nameAndId(w)} to "${renameTo}", its name from this version on.`);
-
   // The approver is needed only for a workflow still to create: the API key owner's address when n8n tells it, else
   // asked, before anything is created.
   let approver = options.approver;
@@ -154,9 +142,8 @@ export async function decideForm(ctx: RunContext, finds: Finds, confirmReplace: 
   let pathTaken: string | undefined;
   let workflowName = baseName;
   if (!workflow) {
-    if (differs || named.some((w) => w.name === baseName || renamedForm(String(w.name ?? '')) === baseName)) {
-      // --new-workflow, a set left alone, or another project's of that name (or of its name up to 0.2.0): a dated name,
-      // so nobody confuses the two.
+    if (differs || named.some((w) => w.name === baseName)) {
+      // --new-workflow, a set left alone, or another project's of that name: a dated name, so nobody confuses the two.
       const date = new Date().toISOString().slice(0, 10);
       const taken = new Set(workflows.items.map((w) => w?.name));
       workflowName = taken.has(`${baseName} (${date})`) ? `${baseName} (${date} ${new Date().toISOString().slice(11, 16).replace(':', '-')})` : `${baseName} (${date})`;
@@ -185,20 +172,20 @@ export async function decideForm(ctx: RunContext, finds: Finds, confirmReplace: 
     }
   }
   reportOthers();
-  return { renameTo, sayRenamed, approver, replacePlan, made, nodes, pathTaken, workflowName };
+  return { approver, replacePlan, made, nodes, pathTaken, workflowName };
 }
 
 export type Decided = Exclude<Awaited<ReturnType<typeof decideForm>>, number>;
 
 /**
- * The form written: RPA: Approved steps first, then the form brought up to date, its empty slots filled or renamed, or
+ * The form written: RPA: Approved steps first, then the form brought up to date or its empty slots filled, or
  * (none found) made with the credentials set; what stays for the person to do is said.
  */
 export async function writeForm(ctx: RunContext, finds: Finds, decided: Decided, creds: Creds, botCreds: BotCreds) {
   const { inputs, client, options, wantPath, workflows, named, projectId, code, home } = ctx;
   const { updating } = finds;
   let { workflow } = finds;
-  const { renameTo, sayRenamed, approver, made, nodes, pathTaken, workflowName } = decided;
+  const { approver, made, nodes, pathTaken, workflowName } = decided;
   const { formRef, signing, verifyRef } = creds;
   const { runnerRef, newMachine, browserRef, control, siteRef } = botCreds;
   // RPA: Approved steps, made or brought up to date and published before the form names it: Import steps hands its id
@@ -213,11 +200,10 @@ export async function writeForm(ctx: RunContext, finds: Finds, decided: Decided,
     // public API keeps the published version live until the new one is published; n8n's command line unpublishes it
     // on import, so the publish follows at once.
     const old = workflow;
-    const r = await putWorkflow(client, old, renameTo ?? old.name, updatedNodes(old), loadTemplate().connections);
+    const r = await putWorkflow(client, old, old.name, updatedNodes(old), loadTemplate().connections);
     if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not update the workflow "${clean(old.name, old.id)}" (id ${clean(old.id)}) (${client.reason(r)}). ${old.active ? 'n8n keeps its published version until another is published.' : ''}`.trim());
     workflow = { ...r.json, active: inputs.cli ? false : r.json.active };
     updated = true;
-    if (renameTo) sayRenamed(old);
     record.changed.push(`the form "${clean(r.json.name, old.id)}" (brought up to this version)`);
     detail(`updated  workflow ${nameAndId(old)}: its nodes and connections are this version's template, with what you set kept`);
   } else if (workflow) {
@@ -286,7 +272,7 @@ export async function writeForm(ctx: RunContext, finds: Finds, decided: Decided,
       const withSlots = w.nodes.map((n: any) => {
         const more = creds.get(n.name);
         let out = more ? { ...n, credentials: { ...n.credentials, ...more } } : n;
-        // Import steps never passes RPA Step Signing on (it shows no slot for it): one a 0.2 form holds there goes.
+        // Import steps never passes RPA Step Signing on (it shows no slot for it): one held there goes.
         if (n.name === NODE.importSteps && out.credentials?.[SIGNING.type]) {
           const { [SIGNING.type]: _signing, ...kept } = out.credentials;
           out = { ...out, credentials: kept };
@@ -297,12 +283,10 @@ export async function writeForm(ctx: RunContext, finds: Finds, decided: Decided,
         if (poolTo && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, [HAND_OVER_POOL]: poolTo } } };
         return out;
       });
-      const r = await putWorkflow(client, w, (!updated && renameTo) || w.name, withSlots, w.connections);
+      const r = await putWorkflow(client, w, w.name, withSlots, w.connections);
       if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not set ${[...set, ...(replaceCode ? [codeSaid] : [])].join('; ')} on the workflow "${clean(w.name, w.id)}" (id ${clean(w.id)}) (${client.reason(r)}). ${w.active ? 'n8n keeps its published version until another is published.' : ''}`.trim());
       workflow = { ...r.json, active: inputs.cli ? false : r.json.active };
       filled = true;
-      if (!updated && renameTo) sayRenamed(w);
-      // Named as it is now (renamed or not).
       const now = { id: w.id, name: r.json.name };
       // The runner alone, as before; anything more is said in one line.
       const runnerOnly = set.length === 1 && creds.get(NODE.importSteps)?.[RUNNER.type] !== undefined;
@@ -315,16 +299,6 @@ export async function writeForm(ctx: RunContext, finds: Finds, decided: Decided,
       else if (set.length) say(`Set on the form ${nameAndId(now)}, where it was empty: ${set.length < 2 ? set[0] : `${set.slice(0, -1).join(', ')}, and ${set.at(-1)}`}.`);
       if (replaceCode) say(`Replaced on the form ${nameAndId(now)}: Options → One-Time Code Workflow on "${NODE.importSteps}" is now "${clean(codeTo.name)}" (id ${clean(codeTo.id)}), instead of the workflow with id ${clean(codeWas)}.`);
     }
-  }
-  // A form of its name up to 0.2.0 that no write above renamed: renamed alone, its nodes as they are.
-  let renamed = false;
-  if (workflow && renameTo && !updated && !filled) {
-    const w = workflow;
-    const r = await putWorkflow(client, w, renameTo, w.nodes, w.connections);
-    if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not rename the workflow "${clean(w.name, w.id)}" (id ${clean(w.id)}) to "${renameTo}" (${client.reason(r)}). ${w.active ? 'n8n keeps its published version until another is published.' : ''}`.trim());
-    workflow = { ...r.json, active: inputs.cli ? false : r.json.active };
-    renamed = true;
-    sayRenamed(w);
   }
   if (workflow) {
     if (options.approver !== undefined) say(`Its Approver Allowlist was left as it is: change it on "${NODE.signSteps}" in n8n.`);
@@ -372,7 +346,7 @@ export async function writeForm(ctx: RunContext, finds: Finds, decided: Decided,
     const same = named.filter((w) => w.name === workflowName);
     if (same.length) say(`n8n now has more than one workflow named "${workflowName}": this run's is id ${clean(workflow.id)}.`);
   }
-  return { workflow, reader, reused, updated, filled, renamed };
+  return { workflow, reader, reused, updated, filled };
 }
 
 export type Written = Awaited<ReturnType<typeof writeForm>>;

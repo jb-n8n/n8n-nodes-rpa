@@ -27,13 +27,13 @@ const formVerdict = (workflow: any): Verdict => judge(workflow, (t, o) => update
  * out: one that matches the template and signs people in as asked; else one this command made that differs from this
  * version's template, with its changes (updating: brought up to date when the person agrees, asked later). Says why one
  * this command made that signs in another way is not used. Stops on one that differs, unless --new-workflow; differs is
- * the first one that does. A form RPA 0.1.0 made (no "Sign steps") is not one this command made: it stops on it too.
+ * the first one that does.
  */
 async function chooseWorkflow(inputs: Inputs, ours: any[], credentials: any[], home: string | undefined, siteForm: boolean, reportOthers: () => void) {
   const { client, options } = inputs;
   const basic = options.formLogin === 'basic';
   let workflow: Record<string, any> | undefined;
-  let differs: { id: string; name: string; why: string; active: boolean; noSignSteps: boolean; own?: { json: any; update: Update } } | undefined;
+  let differs: { id: string; name: string; why: string; active: boolean; own?: { json: any; update: Update } } | undefined;
   // One that matches the template but signs people in another way (Basic Auth or n8n's sign-in) is not used.
   let otherLogin: Record<string, any> | undefined;
   for (const w of [...ours].sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))) {
@@ -63,7 +63,6 @@ async function chooseWorkflow(inputs: Inputs, ours: any[], credentials: any[], h
     const update: Update | undefined = own && changes ? { changes, since: formVerdict(r.json) } : undefined;
     differs ??= {
       id: String(w.id), name: String(w.name), active: r.json.active === true,
-      noSignSteps: !r.json.nodes.some((n: any) => n?.name === NODE.signSteps),
       why: credentialWhy ?? structuralDifference(r.json) ?? "its nodes' settings or connections differ from this version's template",
       ...(update ? { own: { json: r.json, update } } : {}),
     };
@@ -86,10 +85,7 @@ async function chooseWorkflow(inputs: Inputs, ours: any[], credentials: any[], h
     const fix = differs.why.startsWith('a credential') || differs.why.startsWith('n8n does not say')
       ? 'To keep its address, pick credentials of your project on it in n8n, or delete that workflow, and run this again.'
       : 'To keep its address, undo that change in n8n, or delete that workflow, and run this again.';
-    // One without "Sign steps" may be a form RPA 0.1.0 made (it signed elsewhere): the setup command of 0.3.0 brings
-    // such a form up to date, this one no longer does.
-    const from010 = differs.noSignSteps ? ' If RPA 0.1.0 made it, run the setup command of RPA 0.3.0 first (npx n8n-nodes-rpa@0.3.0 setup, with the same options), which brings such a form up to date.' : '';
-    throw new Stop(`The workflow ${nameAndId(differs)} in your project differs from the template: ${differs.why}. ${state} ${fix}${from010} --new-workflow makes another form at a new address${options.siteLogin !== undefined ? ", with --site-login a form of that Site Login's own" : ''}.`);
+    throw new Stop(`The workflow ${nameAndId(differs)} in your project differs from the template: ${differs.why}. ${state} ${fix} --new-workflow makes another form at a new address${options.siteLogin !== undefined ? ", with --site-login a form of that Site Login's own" : ''}.`);
   }
   return { workflow, updating, differs };
 }

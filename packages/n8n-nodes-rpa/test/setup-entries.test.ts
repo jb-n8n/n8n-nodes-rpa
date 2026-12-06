@@ -1,10 +1,9 @@
 // `npx n8n-nodes-rpa setup`: the agent entry "RPA: Coding agent access" and RPA: Approved steps.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { updatedNodes } from '../setup/template.mjs';
-import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
-import { BROWSER_TOKEN, Cred, Wf, HOME, n8n, run, runAtTerminal, type Options as FakeOptions } from './fixtures/fake-n8n-api.js';
-import { ENV, setup, Fake, ENTRY_NAME, READER_NAME, OLD_FORM, OLD_ENTRY, formsOf, cliForms, readerPicked, count, expectNoSecrets, template, cleanCliRoots, cliN8n, imports, expectFilesGone, plain, lines } from './setup-helpers.js';
+import { BROWSER_TOKEN, Cred, Wf, HOME, n8n, run, type Options as FakeOptions } from './fixtures/fake-n8n-api.js';
+import { ENV, setup, Fake, ENTRY_NAME, READER_NAME, formsOf, cliForms, readerPicked, expectNoSecrets, template, cleanCliRoots, cliN8n, imports, plain, lines } from './setup-helpers.js';
 
 afterEach(cleanCliRoots);
 
@@ -369,131 +368,6 @@ describe('the agent entry, "RPA: Coding agent access": made and brought up to da
     expect(r.code, r.out).toBe(0);
     expect(JSON.stringify(entryOf(fake.state.workflows))).toBe(before);
     expect(r.stdout).not.toContain('Agent entry:');
-  });
-
-  describe('named as up to 0.2.0: found, renamed in place, never made twice', () => {
-    const NEW_FORM = 'RPA: Import and approve a bot';
-    const byId = (fake: Fake, id: string) => fake.state.workflows.find((w) => w.id === id)!;
-    const puts = (fake: Fake, id: string) => fake.posts().filter((r) => r.method === 'PUT' && r.path === `/api/v1/workflows/${id}`).length;
-    /** A fake n8n set up by this version, then its form and entry given the names 0.2.0 gave them. */
-    async function oldNamed() {
-      const fake = await n8n();
-      expect((await run(setup(fake.url), ENV)).code).toBe(0);
-      const form = formsOf(fake)[0];
-      const entry = entryOf(fake.state.workflows);
-      form.name = OLD_FORM;
-      entry.name = OLD_ENTRY;
-      return { fake, form, entry, count: fake.state.workflows.length };
-    }
-
-    it('the form and the entry as they are: one write each gives them the new name, said in one line each; the next run writes nothing', async () => {
-      const { fake, form, entry, count: workflows } = await oldNamed();
-      const [formPuts, entryPuts] = [puts(fake, form.id), puts(fake, entry.id)];
-      const r = await run(setup(fake.url), ENV);
-      expect(r.code, r.out).toBe(0);
-      expect(fake.state.workflows, 'no second form or entry').toHaveLength(workflows);
-      expect(byId(fake, form.id)).toMatchObject({ name: NEW_FORM, active: true });
-      expect(byId(fake, entry.id)).toMatchObject({ name: ENTRY_NAME, active: true });
-      expect(puts(fake, form.id) - formPuts).toBe(1);
-      expect(puts(fake, entry.id) - entryPuts).toBe(1);
-      expect(count(r.stdout, `Renamed the form "${OLD_FORM}" (id ${form.id}) to "${NEW_FORM}", its name from this version on.`)).toBe(1);
-      expect(count(r.stdout, `Renamed the agent entry "${OLD_ENTRY}" (id ${entry.id}) to "${ENTRY_NAME}", its name from this version on.`)).toBe(1);
-      expect(r.stdout).toContain(`  Agent entry: "${ENTRY_NAME}" (id ${entry.id})`);
-      // The rest as it was: the same nodes, the address and the entry's header.
-      expect(nodeIn(byId(fake, form.id), 'Import a bot').parameters.options.path).toBe('rpa-import');
-      expect(fake.state.credentials.filter((c) => c.type === 'httpHeaderAuth')).toHaveLength(1);
-      const writes = fake.posts().length;
-      const again = await run(setup(fake.url), ENV);
-      expect(again.code, again.out).toBe(0);
-      expect(fake.posts().length, 'nothing written').toBe(writes);
-      expect(again.out).not.toContain('Renamed');
-    });
-
-    it('a form that differs, updated at a terminal: renamed in the same write; an entry that differs: renamed as it is brought up to date', async () => {
-      const { fake, form, entry, count: workflows } = await oldNamed();
-      form.nodes = form.nodes.filter((x: any) => x.name !== 'Notify approvers');
-      entry.nodes = entry.nodes.filter((x: any) => x.name !== 'Unknown action');
-      const [formPuts, entryPuts] = [puts(fake, form.id), puts(fake, entry.id)];
-      const r = await runAtTerminal(setup(fake.url), ENV, [[/Update this form to this version\? \(y\/N\) /, 'y']]);
-      expect(r.code, r.out).toBe(0);
-      expect(r.out).toContain(`and the workflow's id (its name becomes "${NEW_FORM}").`);
-      expect(fake.state.workflows).toHaveLength(workflows);
-      expect(byId(fake, form.id).name).toBe(NEW_FORM);
-      expect(nodeIn(byId(fake, form.id), 'Notify approvers')).toBeDefined();
-      expect(puts(fake, form.id) - formPuts, 'the update and the name in one write').toBe(1);
-      expect(byId(fake, entry.id).name).toBe(ENTRY_NAME);
-      expect(nodeIn(byId(fake, entry.id), 'Unknown action')).toBeDefined();
-      expect(puts(fake, entry.id) - entryPuts).toBe(1);
-      expect(count(r.out, 'Renamed the form')).toBe(1);
-      expect(count(r.out, 'Renamed the agent entry')).toBe(1);
-    });
-
-    it('answered n at a terminal: the form keeps its name and nothing is written', async () => {
-      const { fake, form } = await oldNamed();
-      form.nodes = form.nodes.filter((x: any) => x.name !== 'Notify approvers');
-      const writes = fake.posts().length;
-      const r = await runAtTerminal(setup(fake.url), ENV, [[/Update this form to this version\? \(y\/N\) /, 'n']]);
-      expect(r.code, r.out).toBe(0);
-      expect(fake.posts().length).toBe(writes);
-      expect(byId(fake, form.id).name).toBe(OLD_FORM);
-    });
-
-    it('a dated form and a Site Login\'s own form of the old name keep their date or Site Login', async () => {
-      const fake = await n8n({ credentials: [SITE] });
-      expect((await run(setup(fake.url), ENV)).code).toBe(0);
-      expect((await run(setup(fake.url, '--new-workflow', '--site-login', 'Orders'), ENV)).code).toBe(0);
-      const site = formsOf(fake).find((w) => w.name === `${NEW_FORM} (Orders)`)!;
-      const main = formsOf(fake).find((w) => w.name === NEW_FORM)!;
-      site.name = `${OLD_FORM} (Orders)`;
-      main.name = `${OLD_FORM} (2026-01-02)`;
-      const count = fake.state.workflows.length;
-      const r = await run(setup(fake.url, '--new-workflow', '--site-login', 'Orders'), ENV);
-      expect(r.code, r.out).toBe(0);
-      expect(byId(fake, site.id).name).toBe(`${NEW_FORM} (Orders)`);
-      const m = await run(setup(fake.url), ENV);
-      expect(m.code, m.out).toBe(0);
-      expect(byId(fake, main.id).name).toBe(`${NEW_FORM} (2026-01-02)`);
-      expect(fake.state.workflows).toHaveLength(count);
-    });
-
-    it('not renamed when the project has a workflow of the new name already: n8n would show two', async () => {
-      const { fake, form, entry } = await oldNamed();
-      fake.state.workflows.push({ id: 'w-other', name: ENTRY_NAME, active: false, versionId: 'v', nodes: [], connections: {}, settings: {}, projectId: HOME });
-      const r = await run(setup(fake.url), ENV);
-      expect(r.code, r.out).toBe(0);
-      expect(byId(fake, entry.id).name).toBe(OLD_ENTRY);
-      expect(byId(fake, 'w-other').nodes).toEqual([]);
-      expect(r.out).not.toContain('Renamed the agent entry');
-      expect(byId(fake, form.id).name).toBe(NEW_FORM);
-    });
-
-    it("through n8n's command line: renamed in place by their ids, and published again", async () => {
-      const f = await cliN8n();
-      const guide = ['setup', '--verbose', '--url', f.url, '--approver', 'ops@example.com'];
-      expect((await run(guide, f.env)).code).toBe(0);
-      const s = f.state();
-      for (const w of s.workflows) w.name = w.name === ENTRY_NAME ? OLD_ENTRY : w.name === NEW_FORM ? OLD_FORM : w.name;
-      writeFileSync(f.stateFile, JSON.stringify(s));
-      const r = await run(guide, f.env);
-      expect(r.code, r.out).toBe(0);
-      const after = f.state().workflows;
-      expect(after.map((w) => [w.id, w.name])).toEqual(s.workflows.map((w) => [w.id, w.name === OLD_ENTRY ? ENTRY_NAME : w.name === OLD_FORM ? NEW_FORM : w.name]));
-      for (const w of after) expect(w.activeVersionId, w.name).toBe(w.versionId);
-      expect(r.out).toContain(`Renamed the form "${OLD_FORM}"`);
-      expect(r.out).toContain(`Renamed the agent entry "${OLD_ENTRY}"`);
-      expectFilesGone(f);
-    });
-
-    it('approval by email: RPA: Approve by email under its name up to 0.2.0 is found and picked as before', async () => {
-      const fake = await n8n({ workflows: [approvalWorkflow({ name: SHIPPED_WORKFLOWS.approveByEmail.was })] });
-      const r = await run(setup(fake.url), ENV);
-      expect(r.code, r.out).toBe(0);
-      const send = nodeIn(entryOf(fake.state.workflows), 'Send for approval');
-      expect(send.disabled).toBeUndefined();
-      expect(send.parameters.workflowId).toEqual({ __rl: true, mode: 'list', value: 'w-3', cachedResultName: SHIPPED_WORKFLOWS.approveByEmail.was });
-      // It is never renamed: a person imported it, and may rename it.
-      expect(fake.state.workflows.find((w) => w.id === 'w-3')!.name).toBe(SHIPPED_WORKFLOWS.approveByEmail.was);
-    });
   });
 });
 

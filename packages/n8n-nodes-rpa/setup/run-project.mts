@@ -26,9 +26,8 @@ export async function findProject(inputs: Inputs, start: Start) {
   const workflows = await client.listAll('/workflows');
   if (!workflows.ok) throw new Stop(`Could not list the workflows (${client.reason(workflows.response)}).`);
 
-  // The workflows of this run's names: the template's name (or the dated name), or the name up to 0.2.0. A Site Login's
-  // own form is found by its name, or by the Site Login's credential id on its node Import steps (the credential may
-  // have been renamed since).
+  // The workflows of this run's names: the template's name (or the dated name). A Site Login's own form is found by its
+  // name, or by the Site Login's credential id on its node Import steps (the credential may have been renamed since).
   const names = siteForm ? siteFormNames(options.siteLogin as string) : WORKFLOW_NAMES;
   const siteIds = new Set(siteForm ? list.items.filter((c) => c?.type === CREDENTIALS.siteLogin && c?.name === options.siteLogin).map((c) => String(c.id)) : []);
   const carriesSite = (w: any) => startsAsForm(String(w?.name ?? ''))

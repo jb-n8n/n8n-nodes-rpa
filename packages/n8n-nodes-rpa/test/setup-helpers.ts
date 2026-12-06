@@ -22,9 +22,6 @@ export type Fake = Awaited<ReturnType<typeof fakeN8n>>;
  */
 export const ENTRY_NAME = 'RPA: Coding agent access';
 export const READER_NAME = SHIPPED_WORKFLOWS.approvedSteps.name;
-/** The names of the form and the entry up to 0.2.0. */
-export const OLD_FORM = SHIPPED_WORKFLOWS.importForm.was;
-export const OLD_ENTRY = SHIPPED_WORKFLOWS.codingAgentAccess.was;
 export const besideForm = (w: { name?: string }) => w.name !== ENTRY_NAME && w.name !== READER_NAME;
 export const formsOf = (fake: { state: Pick<Fake['state'], 'workflows'> }) => fake.state.workflows.filter(besideForm);
 export const credsOf = (fake: { state: Pick<Fake['state'], 'credentials'> }) => fake.state.credentials.filter((c) => c.type !== 'httpHeaderAuth');

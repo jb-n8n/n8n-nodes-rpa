@@ -25,9 +25,7 @@ import { differenceLines, judge, keptNodes, nameAndId, type Verdict, versionOf, 
 import { stampOf } from '../nodes/Playwright/shipped-workflows.js';
 
 export const ENTRY_NAME = SHIPPED_WORKFLOWS.codingAgentAccess.name;
-/** The entry's name up to 0.2.0: still found, and given ENTRY_NAME when this command writes the entry. */
-export const OLD_ENTRY_NAME = SHIPPED_WORKFLOWS.codingAgentAccess.was;
-const isEntryName = (name: unknown) => name === ENTRY_NAME || name === OLD_ENTRY_NAME;
+const isEntryName = (name: unknown) => name === ENTRY_NAME;
 /** The credential of the trigger's header: n8n's Header Auth, named for what it is. Its value is never printed. */
 export const ENTRY_HEADER = { name: 'RPA agent entry header', type: 'httpHeaderAuth' };
 export const ENTRY_NODE = {
@@ -35,9 +33,9 @@ export const ENTRY_NODE = {
 } as const;
 /** The entry's reads of approved steps: each calls RPA: Approved steps, whose id the setup command sets there. */
 export const ENTRY_READS = ['Rows of the bot', 'Approved rows', 'Every row'] as const;
-/** The approval workflow's names: the template's, or a copy with more in brackets; or the same with the name up to 0.2.0. */
+/** The approval workflow's names: the template's, or a copy with more in brackets. */
 const exactly = (name: string) => name.replace(/[\\^$.*+?()[\]{}|/-]/g, (c) => `\\${c}`);
-export const APPROVAL_NAMES = new RegExp(`^(?:${[SHIPPED_WORKFLOWS.approveByEmail.name, SHIPPED_WORKFLOWS.approveByEmail.was].map(exactly).join('|')})(?: \\(.*\\))?$`);
+export const APPROVAL_NAMES = new RegExp(`^${exactly(SHIPPED_WORKFLOWS.approveByEmail.name)}(?: \\(.*\\))?$`);
 /** The approver the approval-by-email workflow ships with: not an approver. */
 const EXAMPLE_APPROVER = 'approver@example.com';
 
@@ -323,8 +321,8 @@ function entrySiteLogin(old: any, site: Ref | undefined, formSite: Ref | undefin
 
 /**
  * The approval workflow for the entry's Send for approval, the first of: the one the form's Approve steps picks; the
- * one Send for approval names already (the person's choice); of the project's workflows named as RPA: Approve by email
- * (or its 0.2.0 name), the one whose Sign steps signs for `site` (the Site Login Import for approval imports with, none
+ * one Send for approval names already (the person's choice); of the project's workflows named as RPA: Approve by email,
+ * the one whose Sign steps signs for `site` (the Site Login Import for approval imports with, none
  * for none); the project's only one. Each must be in n8n and not archived. When several fit and none is picked, `tie`
  * names them and approval stays off.
  */
@@ -377,7 +375,6 @@ export async function setupEntry(c: {
   id: string; name: string; made: boolean; changed: boolean; changes: string[];
   /** keptLooser: what a person set there that is looser than the template. */ kept: string[];
   /** approvalTie: several approval workflows fit and this run picked none; the person picks one. */ note?: string;
-  /** The name up to 0.2.0 this run renamed the entry from. */ renamedFrom?: string;
   /** Without `signing`: the signing key the entry held on Check Only, taken off by this run. */ tookSigning?: Ref;
   /** Without `signing`: Check Only has no RPA Step Verification, so a person picks one. */ needsVerify?: boolean;
 }> {
@@ -451,22 +448,18 @@ export async function setupEntry(c: {
   // Only an entry that was there has options a person set.
   const kept = old ? keptLooser(nodes, { allowPrivateNetwork: c.allowPrivateNetwork }) : [];
   const note = tie ? approvalTie(tie) : undefined;
-  // An entry of its name up to 0.2.0 gets this version's name in the same write that brings it up to date, or in a
-  // write of its own; never when the project has another workflow of that name.
-  const renamedFrom = old && old.name === OLD_ENTRY_NAME && !c.workflows.some((x) => mine(x) && x?.name === ENTRY_NAME) ? String(old.name) : undefined;
   const holds = !!old && entryHolds(old, nodes, template.connections, settings);
-  if (old && holds && !renamedFrom) {
+  if (old && holds) {
     detail(`reused   workflow "${clean(old.name, old.id)}" (id ${clean(old.id)}): the agent entry, as this version's template has it`);
     return { id: String(old.id), name: String(old.name), made: false, changed: false, changes: [], kept, ...(note ? { note } : {}), ...lacks };
   }
   for (const line of edited) say(line);
   let w: any;
   if (old) {
-    const name = renamedFrom ? ENTRY_NAME : old.name;
-    const r = await client.api('PUT', `/workflows/${encodeURIComponent(String(old.id))}`, { name, nodes, connections: template.connections, settings });
+    const r = await client.api('PUT', `/workflows/${encodeURIComponent(String(old.id))}`, { name: old.name, nodes, connections: template.connections, settings });
     if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not update the workflow "${clean(old.name, old.id)}" (id ${clean(old.id)}) (${client.reason(r)}).`);
     w = r.json;
-    detail(`updated  workflow "${clean(name, old.id)}" (id ${clean(old.id)}): the agent entry, ${holds ? 'renamed' : "with this version's template"}`);
+    detail(`updated  workflow "${clean(old.name, old.id)}" (id ${clean(old.id)}): the agent entry, with this version's template`);
   } else {
     const r = await client.api('POST', '/workflows', { name: ENTRY_NAME, nodes, connections: template.connections, settings, ...(c.projectId ? { projectId: c.projectId } : {}) });
     if ((r.status !== 200 && r.status !== 201) || !r.json?.id) throw new Stop(`Could not create the workflow "${ENTRY_NAME}" (${client.reason(r)}).`);
@@ -478,7 +471,7 @@ export async function setupEntry(c: {
   if (!approvalRef && !tie) detail(`         without approval by email: this project has no RPA: Approve by email the form picks or one of that name, so approve answers needsForm`);
   return {
     id: String(w.id), name: String(w.name ?? ENTRY_NAME), made: !old, changed: !!old && !holds, changes: old && !holds ? entryChanges(old, nodes) : [], kept,
-    ...(renamedFrom ? { renamedFrom } : {}), ...(note ? { note } : {}), ...lacks,
+    ...(note ? { note } : {}), ...lacks,
   };
 }
 

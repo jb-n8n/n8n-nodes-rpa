@@ -1,11 +1,10 @@
 // `npx n8n-nodes-rpa setup`: the import form this command made, found and brought
-// up to date (one RPA 0.1.0 made is left alone), its empty slots and the form's hiding from the n8n MCP.
+// up to date, its empty slots and the form's hiding from the n8n MCP.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { updatedNodes } from '../setup/template.mjs';
-import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
-import { open, TEMPLATE, LINE, BROWSER_TOKEN, Cred, Wf, HOME, n8n, run, runAtTerminal, type Options as FakeOptions } from './fixtures/fake-n8n-api.js';
-import { ENV, setup, basicSetup, OLD_FORM, besideForm, formsOf, credsOf, cliForms, readerPicked, firstPost, credOf, expectNoSecrets, template, cleanCliRoots, cliN8n, CliFake, imports, WAIT_LINE, plain, lines } from './setup-helpers.js';
+import { open, TEMPLATE, LINE, BROWSER_TOKEN, Cred, HOME, n8n, run, runAtTerminal, type Options as FakeOptions } from './fixtures/fake-n8n-api.js';
+import { ENV, setup, basicSetup, besideForm, formsOf, credsOf, cliForms, readerPicked, firstPost, credOf, expectNoSecrets, template, cleanCliRoots, cliN8n, WAIT_LINE, plain, lines } from './setup-helpers.js';
 
 afterEach(cleanCliRoots);
 
@@ -116,8 +115,6 @@ describe('a form this command made, brought up to date', () => {
     expect(r.code).toBe(1);
     expect(r.out).toContain('This run changed nothing: that form is still published at its address. To keep its address, undo that change in n8n, or delete that workflow, and run this again.');
     expect(r.out).not.toMatch(/not ready/);
-    // It has "Sign steps", so it is not taken for a form RPA 0.1.0 made.
-    expect(r.out).not.toContain('0.1.0');
   });
 
   it('a Basic Auth login a person picked on the form is kept: the closing lines name it, and --new-form-password does not change it', async () => {
@@ -162,87 +159,6 @@ describe("a Site Login's own form is found by the Site Login's id", () => {
     const first = await runAtTerminal(setup(fake.url), ENV, []);
     expect(first.code, first.out).toBe(0);
     expect(first.out).not.toMatch(/Windows machine now|Paste the Connection Line/);
-  });
-
-});
-
-describe('a form RPA 0.1.0 made is left alone, as any form this command did not make', () => {
-  // The credentials 0.1.0's guides had people make (n8n names a credential made by hand "<type> account"); made-up values.
-  const KEY_010: Cred = { id: 'c-010', name: 'RPA Step Signing account', type: 'playwrightScriptSigningApi', data: { secretKey: 'c3'.repeat(32) } };
-  const BROWSER_010: Cred = { id: 'c-b010', name: 'RPA Browser account', type: 'playwrightBrowserApi', data: { mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN } };
-  const SITE_010: Cred = { id: 'c-s010', name: 'RPA Site Login account', type: 'playwrightSiteLoginApi', data: { username: 'u', password: 'made-up-site-pw' } };
-  const LOGIN_010: Cred = { id: 'c-l010', name: 'Import form login', type: 'httpBasicAuth', data: { user: 'importer', password: 'made-up-form-pw' } };
-  const CREDS = [KEY_010, BROWSER_010, SITE_010, LOGIN_010];
-  const ref = (c: Cred) => ({ id: c.id, name: c.name });
-  /**
-   * A form shaped as 0.1.0 made it, with what its "Set once" note had people pick: its form trigger behind Basic Auth,
-   * "Import steps" (an RPA node at version 1) and "Approve steps" (a sub-workflow call), and no "Sign steps". Named as
-   * 0.1.0 named it.
-   */
-  function form010(change?: (wf: Wf) => void): Wf {
-    const nodes = [
-      { id: 'n-form', name: 'Import a bot', type: 'n8n-nodes-base.formTrigger', typeVersion: 2.5, position: [0, 0], webhookId: '0a1b2c3d-0000-4000-8000-000000000001', parameters: { authentication: 'basicAuth', formTitle: 'Import a bot' }, credentials: { httpBasicAuth: ref(LOGIN_010) } },
-      { id: 'n-import', name: 'Import steps', type: 'n8n-nodes-rpa.playwright', typeVersion: 1, position: [220, 0], parameters: { operation: 'importSteps', options: { allowPrivateNetwork: true } }, credentials: { playwrightBrowserApi: ref(BROWSER_010), playwrightSiteLoginApi: ref(SITE_010) } },
-      { id: 'n-approve', name: 'Approve steps', type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, position: [440, 0], parameters: { source: 'database', workflowId: { __rl: true, mode: 'list', value: 'w-t3-010', cachedResultName: SHIPPED_WORKFLOWS.approveByEmail.was } } },
-    ];
-    const connections = {
-      'Import a bot': { main: [[{ node: 'Import steps', type: 'main', index: 0 }]] },
-      'Import steps': { main: [[{ node: 'Approve steps', type: 'main', index: 0 }]] },
-    };
-    const wf: Wf = { id: 'w-010', name: OLD_FORM, active: true, versionId: 'v-010', nodes, connections, settings: { executionOrder: 'v1' } };
-    change?.(wf);
-    return wf;
-  }
-  const STOP = `The workflow "${OLD_FORM}" (id w-010) in your project differs from the template: it has no node "About this workflow". This run changed nothing: that form is still published at its address. To keep its address, undo that change in n8n, or delete that workflow, and run this again. If RPA 0.1.0 made it, run the setup command of RPA 0.3.0 first (npx n8n-nodes-rpa@0.3.0 setup, with the same options), which brings such a form up to date. --new-workflow makes another form at a new address.`;
-
-  it('the run stops on it, changes nothing, and says to run the setup command of 0.3.0 first or use --new-workflow; with either sign-in, and at a terminal too', async () => {
-    const fake = await n8n({ credentials: CREDS, workflows: [form010()] });
-    const before = JSON.stringify(formsOf(fake));
-    const r = await run(setup(fake.url), ENV);
-    expect(r.code, r.out).toBe(1);
-    expect(r.out).toContain(STOP);
-    const basic = await run(basicSetup(fake.url), ENV);
-    expect(basic.code, basic.out).toBe(1);
-    expect(basic.out).toContain(STOP);
-    const asked = await runAtTerminal(setup(fake.url), ENV, []);
-    expect(asked.code, asked.out).toBe(1);
-    expect(asked.out).toContain(STOP);
-    expect(r.out + basic.out + asked.out).not.toMatch(/Update this form to this version|The import form is ready/);
-    expect(JSON.stringify(formsOf(fake))).toBe(before);
-    expect(fake.posts()).toEqual([]);
-    expect(credsOf(fake).map((c) => c.id)).toEqual(CREDS.map((c) => c.id));
-    expectNoSecrets(r.out + basic.out + asked.out, [KEY_010.data.secretKey, 'made-up-form-pw', 'made-up-site-pw']);
-  });
-
-  it('an archived one is not counted: n8n lists it, and a fresh form takes the template\'s name and /form/rpa-import', async () => {
-    const archived = form010((wf) => {
-      wf.isArchived = true;
-      wf.active = false;
-      wf.nodes[0].parameters.options = { path: 'rpa-import' };
-    });
-    const fake = await n8n({ credentials: CREDS, workflows: [archived] });
-    const r = await run(setup(fake.url), ENV);
-    expect(r.code, r.out).toBe(0);
-    expect(r.out).not.toMatch(/0\.1\.0|differs|left alone workflow/);
-    const fresh = formsOf(fake).find((w) => w.id !== 'w-010')!;
-    expect(fresh.name).toBe('RPA: Import and approve a bot');
-    expect(r.stdout).toContain(`  Address:    ${fake.url}/form/rpa-import\n`);
-    expect(formsOf(fake).find((w) => w.id === 'w-010')).toEqual({ ...archived, projectId: HOME });
-  });
-
-  it("through n8n's command line: the same stop, nothing imported; an archived one is not counted", async () => {
-    const f = await cliN8n({ credentials: CREDS, workflows: [{ ...form010(), activeVersionId: 'v-010' }] });
-    const guide = (x: CliFake) => ['setup', '--verbose', '--url', x.url, '--approver', 'ops@example.com'];
-    const stop = await run(guide(f), f.env);
-    expect(stop.code, stop.out).toBe(1);
-    expect(stop.out).toContain('If RPA 0.1.0 made it, run the setup command of RPA 0.3.0 first (npx n8n-nodes-rpa@0.3.0 setup, with the same options), which brings such a form up to date.');
-    expect(imports(f)).toEqual([]);
-    expect(cliForms(f).find((w) => w.id === 'w-010').nodes.map((x: any) => x.name)).toEqual(['Import a bot', 'Import steps', 'Approve steps']);
-    const g = await cliN8n({ credentials: CREDS, workflows: [{ ...form010(), isArchived: true }] });
-    const fresh = await run(guide(g), g.env);
-    expect(fresh.code, fresh.out).toBe(0);
-    expect(fresh.out).not.toContain('0.1.0');
-    expect(cliForms(g).find((w) => w.id !== 'w-010').name).toBe('RPA: Import and approve a bot');
   });
 });
 

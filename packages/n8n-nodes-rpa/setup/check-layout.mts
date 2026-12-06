@@ -118,12 +118,12 @@ const onTheTable = (n: Json): boolean => {
 const MAY_USE_THE_TABLE: ShippedWorkflow[] = ['importForm', 'approveByEmail', 'approvedSteps', 'operations'];
 /** The shipped workflows whose Import Steps hands a bot over: the import form and the agent entry. */
 const WRITE_BOTS: ShippedWorkflow[] = ['importForm', 'codingAgentAccess'];
-/** Whether a workflow is one of these shipped workflows: by its stamp, else by its name (or its name up to 0.2.0), as the setup command finds them. */
+/** Whether a workflow is one of these shipped workflows: by its stamp, else by its name, as the setup command finds them. */
 const shippedAs = (w: Json, keys: ShippedWorkflow[]): boolean => {
   const stamp = stampOf(w ?? {});
   if (stamp) return keys.some((k) => SHIPPED_WORKFLOWS[k].id === stamp.id);
   const name = String(w?.name ?? '');
-  return keys.some((k) => [SHIPPED_WORKFLOWS[k].name, SHIPPED_WORKFLOWS[k].was].some((x) => typeof x === 'string' && (name === x || name.startsWith(`${x} (`))));
+  return keys.some((k) => name === SHIPPED_WORKFLOWS[k].name || name.startsWith(`${SHIPPED_WORKFLOWS[k].name} (`));
 };
 /** Whether Import Steps' Options → Approved Steps Workflow picks a workflow. */
 const readerPicked = (n: Json): boolean => {
