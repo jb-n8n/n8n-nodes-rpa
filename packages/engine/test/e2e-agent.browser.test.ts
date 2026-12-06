@@ -80,7 +80,7 @@ describe('agent lane end to end (fake model)', () => {
       clickNamed('Remind me later', 'dismiss'),
       clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'), done('found', 'all seven'),
     ]);
-    const first = await runTask(signed(baselineScript(portal.url), { script: undefined, name: 'demo-sandbox', model }));
+    const first = await runTask(signed(baselineScript(portal.url), { script: undefined, trust: { required: true, verify: TEST_VERIFY }, name: 'demo-sandbox', model }));
     if (!first.ok || first.lane !== 'agent' || !first.proposal) throw new Error(JSON.stringify(first).slice(0, 800));
     expect(first.proposal).toMatchObject({ name: 'demo-sandbox', baseVersion: null, version: 1 });
     expect(first.proposal.steps.steps[0]).toMatchObject({ signIn: { username: {}, password: {} } });

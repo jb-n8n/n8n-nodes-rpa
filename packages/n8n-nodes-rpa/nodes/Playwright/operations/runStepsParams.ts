@@ -340,9 +340,9 @@ export function trustedSet(policy: PolicyState): string[] | 'any-candidate' {
  * The keys a run of these steps checks their approval with: for a key-pair approval (pw-steps/3, the `pw3.` prefix, as
  * in the engine's verifyApproval), the RPA Step Verification credential's This Instance public keys, the policy's
  * trusted fingerprints (signing.trustedKeys, else 'any-candidate'), n8n's instance id, and its Revoked Versions floor
- * for the bot's name (plainBotName). The RPA Step Signing credential is never read, even when it is attached: a run
- * never needs the private key. No signature, or one that is not a key-pair approval (the engine refuses it whatever
- * the keys): no keys, and no credential is read.
+ * for the bot's name (plainBotName). The RPA Step Signing
+ * credential is never read, even when it is attached: a run never needs the private key. No signature, or one that is
+ * not a key-pair approval (the engine refuses it whatever the keys): no keys, and no credential is read.
  */
 export async function approvalKeys(ctx: NodeContext, engine: Engine, i: number, p: RunStepsParams): Promise<ApprovalKeys> {
   return approvalKeysFor(ctx, engine, i, p.signature, p.signature.trim() !== '' && p.steps.kind === 'steps' ? p.steps.raw : undefined);

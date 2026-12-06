@@ -215,9 +215,10 @@ describe('signSteps with name and steps', () => {
     const r = sign(p);
     if (!r.ok) throw new Error(r.reasons.join('; '));
     expect(r.row).toEqual({
-      name: 'demo-sandbox', version: 2, steps: repaired(), hash: scriptHash(repaired()), signature: expect.stringMatching(/^[0-9a-f]{64}$/),
+      name: 'demo-sandbox', version: 2, steps: repaired(), hash: scriptHash(repaired()), signature: expect.stringMatching(/^pw3\./),
       approvedBy: APPROVER, approvedAt: '2026-10-06T12:00:00.000Z', status: 'active',
     });
+    expect(verifiesWithTestKey(r.row.steps, r.row.signature, { now: new Date('2026-10-06T12:00:00Z') })).toBe(true);
   });
   it('signing refuses a renamed, renumbered, edited or re-reviewed proposal, each with its own reason', () => {
     const renamed = { ...mk(), name: 'other-steps' };

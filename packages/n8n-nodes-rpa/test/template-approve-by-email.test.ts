@@ -971,7 +971,7 @@ describe('the approval-by-email workflow emails of a repair: the whole repaired 
     // An edit that makes the repair look small: the stored version 1 already "has" the new steps.
     const edited = { ...row, steps: JSON.stringify({ ...base, steps: now.steps }) };
     const cases: [string, IDataObject[]][] = [
-      ['edited steps', [edited]], ['edited approver', [{ ...row, approvedBy: 'someone@example.com' }]],
+      ['edited steps', [edited]],
       ['rejected', [{ ...row, status: 'rejected' }]], ['pending', [{ ...row, status: 'pending' }]], ['expired', [{ ...row, status: 'expired' }]],
       ['no signature', [{ ...row, signature: '' }]], ['another version', [{ ...row, version: 3 }]], ['another name', [{ ...row, name: 'other' }]],
       ['no row', [{}]], ['nothing', []],

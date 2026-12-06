@@ -176,7 +176,9 @@ function task(over: Over = {}, script: Script = baselineScript(portal.url)): Tas
     ...rest,
   };
 }
-const firstRun = (over: Over = {}) => task({ name: 'demo-sandbox', ...over, script: undefined });
+/** A first run: no steps yet, so no signature either (the trust gate lets a first run through and no approval limits its AI). */
+const FIRST_RUN_TRUST: TaskInput['trust'] = { required: true, verify: TEST_VERIFY };
+const firstRun = (over: Over = {}) => task({ name: 'demo-sandbox', trust: FIRST_RUN_TRUST, ...over, script: undefined });
 /** Opening this endpoint fails browser_unavailable, so any other outcome proves no browser was opened. */
 const NO_BROWSER: BrowserEndpoint = { mode: 'playwright', wsUrl: 'ws://127.0.0.1:1/' };
 const HEAL = () => [clickNamed('Field Actions'), use('extract'), done('found', 'all notices')];
@@ -834,7 +836,7 @@ describe('repair rules', () => {
 
   it('empty-looking steps with repair and a name are a first run (it tries to open the browser)', async () => {
     for (const script of [[], { steps: [] }, '']) {
-      const r = await runTask(task({ model: fakeModel([]), name: 'demo-sandbox', endpoint: NO_BROWSER, script }));
+      const r = await runTask(task({ model: fakeModel([]), name: 'demo-sandbox', endpoint: NO_BROWSER, script, trust: FIRST_RUN_TRUST }));
       expect(r).toMatchObject({ ok: false, code: 'browser_unavailable', lane: 'agent' });
     }
   });

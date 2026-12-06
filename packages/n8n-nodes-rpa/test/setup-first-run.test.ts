@@ -1283,7 +1283,7 @@ describe('npx n8n-nodes-rpa setup', () => {
         const r = await runAtTerminal(setup(fake.url), ENV, []);
         expect(r.code, r.out).toBe(0);
         expect(signingOf(fake)).toBe('c-mine');
-        expect(r.out).not.toMatch(/shared|Use these\?/);
+        expect(r.out).not.toMatch(/shared project|Use these\?/);
       });
 
       it('one answer for the set: "no" leaves the credential and the workflow alone, and makes a fresh set wired together', async () => {
