@@ -6,10 +6,10 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GUIDANCE, PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
-import { QUEUE_CREDENTIAL_VERSION } from '../nodes/Playwright/config.js';
+import { NODE_VERSION } from '../nodes/Playwright/config.js';
 import { CONTROL_REVIEW_FIELDS, RPA_QUEUE } from '../nodes/Playwright/control.js';
 import { LIST_MACHINES_NEEDS_CONTROL_CREDENTIAL } from '../nodes/Playwright/operations/listMachines.js';
-import { LIST_REVIEW_NEEDS_CONTROL_CREDENTIAL, listReviewNeedsCredential } from '../nodes/Playwright/operations/listReviewItems.js';
+import { LIST_REVIEW_NEEDS_CREDENTIAL } from '../nodes/Playwright/operations/listReviewItems.js';
 import { RUN_TABLE, STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { API_KEY, n8n, run, type Cred, type Wf } from './fixtures/fake-n8n-api.js';
@@ -71,7 +71,7 @@ describe('operations.json: one workflow, three parts, one alert node', () => {
       'Every day', 'Retention days', 'Cutoff', 'Create steps table for retention', 'Create run log table', 'Delete old runs', 'All step rows', 'Step rows to delete', 'Delete step rows', 'Retention done',
     ]);
     expect(chain('Every 5 minutes')).toEqual([
-      'Every 5 minutes', 'Pools that follow demand', 'Create steps table', 'List machines', 'List review items', 'List review items (RPA Control)', 'Approved versions', 'What changed', 'Send alert',
+      'Every 5 minutes', 'Pools that follow demand', 'Create steps table', 'List machines', 'List review items', 'Approved versions', 'What changed', 'Send alert',
     ]);
     expect(chain('When a bot workflow fails')).toEqual(['When a bot workflow fails', 'Failed run', 'Send alert']);
   });
@@ -85,13 +85,11 @@ describe('operations.json: one workflow, three parts, one alert node', () => {
     });
   });
 
-  it('needs no credential beyond the shipped workflows\' own: a mail account on Send alert, RPA Queue on List review items, RPA Control on List machines and List review items (RPA Control)', () => {
-    expect(byName(t, 'List machines')).toMatchObject({ type: 'n8n-nodes-rpa.playwright', typeVersion: 2, parameters: { operation: 'listMachines' }, onError: 'continueRegularOutput', alwaysOutputData: true });
-    // List review items reads RPA Queue (node version 2.1); List review items (RPA Control), at version 2, the queues RPA
-    // Control made on 0.3.0. Each goes on with an error item when its credential is missing, so nothing runs red.
-    expect(QUEUE_CREDENTIAL_VERSION).toBe(2.1);
-    expect(byName(t, 'List review items')).toMatchObject({ type: 'n8n-nodes-rpa.playwright', typeVersion: QUEUE_CREDENTIAL_VERSION, parameters: { operation: 'listReviewItems' }, onError: 'continueRegularOutput', alwaysOutputData: true });
-    expect(byName(t, 'List review items (RPA Control)')).toMatchObject({ type: 'n8n-nodes-rpa.playwright', typeVersion: 2, parameters: { operation: 'listReviewItems' }, onError: 'continueRegularOutput', alwaysOutputData: true });
+  it('needs no credential beyond the shipped workflows\' own: a mail account on Send alert, RPA Queue on List review items, RPA Control on List machines', () => {
+    // Each goes on with an error item when its credential is missing, so nothing runs red.
+    expect(byName(t, 'List machines')).toMatchObject({ type: 'n8n-nodes-rpa.playwright', typeVersion: NODE_VERSION, parameters: { operation: 'listMachines' }, onError: 'continueRegularOutput', alwaysOutputData: true });
+    expect(byName(t, 'List review items')).toMatchObject({ type: 'n8n-nodes-rpa.playwright', typeVersion: NODE_VERSION, parameters: { operation: 'listReviewItems' }, onError: 'continueRegularOutput', alwaysOutputData: true });
+    expect(t.nodes.filter((n) => n.type === 'n8n-nodes-rpa.playwright').map((n) => n.name)).toEqual(['List machines', 'List review items']);
     // It asks once, whatever List machines gave: Approved versions after it still reads the table once.
     expect(byName(t, 'Approved versions')).toMatchObject({ executeOnce: true, alwaysOutputData: true });
     const types = new Set(t.nodes.map((n) => n.type));
@@ -216,13 +214,12 @@ describe('the check every 5 minutes: each state mailed once when it begins and o
   });
   /** The item Pools that follow demand gives: as shipped, no pool. */
   const NO_POOLS: Json = { poolsThatFollowDemand: '' };
-  /** `review`: what List review items (RPA Queue) gives; `controlReview`: what List review items (RPA Control) gives. */
-  const check = (machines: Json[], approved: Json[] = [{}], review: Json[] = [], demand: Json = NO_POOLS, controlReview: Json[] = []) => runCode('What changed', approved, {
+  /** `review`: what List review items gives. */
+  const check = (machines: Json[], approved: Json[] = [{}], review: Json[] = [], demand: Json = NO_POOLS) => runCode('What changed', approved, {
     'Pools that follow demand': [demand], 'List machines': machines.length ? machines : [{}], 'List review items': review.length ? review : [{}],
-    'List review items (RPA Control)': controlReview.length ? controlReview : [{}],
   }, staticData);
-  const one = async (machines: Json[], approved?: Json[], review?: Json[], demand?: Json, controlReview?: Json[]) => {
-    const out = await check(machines, approved, review, demand, controlReview);
+  const one = async (machines: Json[], approved?: Json[], review?: Json[], demand?: Json) => {
+    const out = await check(machines, approved, review, demand);
     expect(out.length).toBeLessThanOrEqual(1);
     return out[0] as { subject: string; text: string; began: number; ended: number; open: number } | undefined;
   };
@@ -456,7 +453,7 @@ describe('the check every 5 minutes: each state mailed once when it begins and o
   });
 
   it('no RPA Queue credential on List review items: its review checks are off, without an alert; the machine checks go on', async () => {
-    const noQueue = listReviewNeedsCredential(RPA_QUEUE);
+    const noQueue = LIST_REVIEW_NEEDS_CREDENTIAL;
     expect(noQueue).toBe('This operation reads RPA Queue: attach an RPA Queue credential.');
     await one([machine('win-01')], undefined, [inReview('42')]);
     expect(await one([machine('win-01')], undefined, [listFailed(noQueue)])).toBeUndefined();
@@ -464,55 +461,10 @@ describe('the check every 5 minutes: each state mailed once when it begins and o
     expect((await one([machine('win-01', { status: 'pending' })], undefined, [listFailed(noQueue)]))?.began).toBe(1);
   });
 
-  describe('List review items (RPA Control): the queues RPA Control made on 0.3.0', () => {
-    const control = (id: string, over: Json = {}) => inReview(id, { queue: 'payroll', reference: `PAY-${id}`, ...over });
-
-    it('its items are mailed as RPA Queue\'s are, naming RPA Control; the same id in both services is two items', async () => {
-      const both = await one([machine('win-01')], undefined, [inReview('42')], undefined, [control('42')]);
-      expect(both?.text).toBe([
-        'Began (2):',
-        `- Item 42 (reference INV-42) of queue invoices in RPA Queue went to review on attempt 2: its lock ran out before its bot reported a result. ${decide('42')}`,
-        `- Item 42 (reference PAY-42) of queue payroll in RPA Control went to review on attempt 2: its lock ran out before its bot reported a result. ${decide('42')}`,
-        '', 'Open now: 2.',
-      ].join('\n'));
-      expect(Object.keys(staticData.open as Json).sort()).toEqual(['queue-review:42', 'review:42']);
-      // RPA Control's decided: it closes without a mail, RPA Queue's stays open.
-      expect(await one([machine('win-01')], undefined, [inReview('42')])).toBeUndefined();
-      expect(Object.keys(staticData.open as Json)).toEqual(['queue-review:42']);
-    });
-
-    it('an item in review that a 0.3.0 copy of this workflow mailed (its state review:<id>) is not mailed again', async () => {
-      staticData.open = { 'review:7': 'review' };
-      expect(await one([machine('win-01')], undefined, [], undefined, [control('7')])).toBeUndefined();
-      expect(staticData.open).toEqual({ 'review:7': 'review' });
-    });
-
-    it('without an RPA Control credential it is off, without an alert, and its items close without a mail; RPA Queue\'s go on', async () => {
-      await one([machine('win-01')], undefined, [inReview('1')], undefined, [control('2')]);
-      expect(await one([machine('win-01')], undefined, [inReview('1')], undefined, [listFailed(LIST_REVIEW_NEEDS_CONTROL_CREDENTIAL)])).toBeUndefined();
-      expect(Object.keys(staticData.open as Json)).toEqual(['queue-review:1']);
-      // As a new install has it: no RPA Control credential at all, and an item in review in RPA Queue.
-      staticData.open = {};
-      const fresh = await one([listFailed(LIST_MACHINES_NEEDS_CONTROL_CREDENTIAL)], undefined, [inReview('5')], undefined, [listFailed(LIST_REVIEW_NEEDS_CONTROL_CREDENTIAL)]);
-      expect(fresh).toMatchObject({ began: 1, ended: 0, open: 1 });
-    });
-
-    it('not read: one state of its own, never the error text; its items stay open, and RPA Queue\'s are read as before', async () => {
-      await one([machine('win-01')], undefined, [], undefined, [control('3')]);
-      const secretish = 'RPA Control at https://rpa.example.com refused rpa_ck_Planted-3c4d';
-      const down = await one([machine('win-01')], undefined, [inReview('8')], undefined, [listFailed(secretish)]);
-      expect(down?.text).toContain('- List review items (RPA Control) could not read RPA Control, so its review checks were skipped. Run RPA: Operations by hand in n8n to see why.');
-      expect(down?.text).toContain('- Item 8 (reference INV-8) of queue invoices in RPA Queue went to review');
-      expect(down?.text).not.toContain('Planted');
-      expect(Object.keys(staticData.open as Json).sort()).toEqual(['queue-review:8', 'review', 'review:3']);
-    });
-
-    it('a backlog in RPA Control says how many wait there, by its own node', async () => {
-      const page = Array.from({ length: 100 }, (_, i) => control(String(i + 1), { total: 120 }));
-      const out = await one([machine('win-01')], undefined, [], undefined, page);
-      expect(out?.text).toContain('In review now in RPA Control: 120 items. List review items (RPA Control) reads the oldest 100: the others are mailed as those are decided.');
-      expect(out?.text).not.toContain('In review now in RPA Queue');
-    });
+  it('no RPA Control credential on List machines, as a new install has it: an item in review in RPA Queue is still mailed', async () => {
+    const fresh = await one([listFailed(LIST_MACHINES_NEEDS_CONTROL_CREDENTIAL)], undefined, [inReview('5')]);
+    expect(fresh).toMatchObject({ began: 1, ended: 0, open: 1 });
+    expect(Object.keys(staticData.open as Json)).toEqual(['queue-review:5']);
   });
 
   it('a machine named like an object key is a machine like any other', async () => {
@@ -646,7 +598,6 @@ describe('npx n8n-nodes-rpa setup --alerts <address>', () => {
     expect(nodeOf(w, 'Send alert')).toMatchObject({ parameters: { toEmail: 'ops-team@example.com' }, credentials: { smtp: { id: 'c-smtp', name: 'SMTP account' } } });
     expect(nodeOf(w, 'List machines').credentials).toEqual({ rpaControlApi: { id: 'c-control', name: 'RPA Control' } });
     expect(nodeOf(w, 'List review items').credentials).toEqual({ rpaQueueApi: { id: 'c-queue', name: 'RPA Queue' } });
-    expect(nodeOf(w, 'List review items (RPA Control)').credentials).toEqual({ rpaControlApi: { id: 'c-control', name: 'RPA Control' } });
     expect(r.stdout).not.toContain('checks are off');
     // The rest is the template's.
     expect(w.nodes.map((n: { name: string }) => n.name)).toEqual(t.nodes.map((n) => n.name));
@@ -690,29 +641,17 @@ describe('npx n8n-nodes-rpa setup --alerts <address>', () => {
     expect(r.out).toContain(`"RPA: Operations" (id ${w.id}) has the address, but is not published: Send alert has no SMTP account. Pick one on Send alert in n8n and publish it, or set up RPA: Approve by email with one and run this again.`);
   });
 
-  it('without an RPA Control credential: published, and the machine checks and the review checks of RPA Control\'s queues are said to be off', async () => {
+  it('without an RPA Control credential: published, and the machine checks are said to be off', async () => {
     const fake = await n8n({ credentials: [SMTP, QUEUE_CRED], workflows: [approval()] });
     const r = await alerts(fake.url, '--alerts', 'ops-team@example.com');
     expect(r.code, r.out).toBe(0);
     expect(nodeOf(operationsOf(fake)[0], 'List machines').credentials).toBeUndefined();
-    expect(nodeOf(operationsOf(fake)[0], 'List review items (RPA Control)').credentials).toBeUndefined();
     expect(nodeOf(operationsOf(fake)[0], 'List review items').credentials).toEqual({ rpaQueueApi: { id: 'c-queue', name: 'RPA Queue' } });
-    expect(r.stdout).toContain('List machines and List review items (RPA Control) have no RPA Control credential, so the machine checks and the review checks of RPA Control\'s queues are off: pick one on List machines and List review items (RPA Control) in n8n, or run setup --control first.');
+    expect(r.stdout).toContain('List machines has no RPA Control credential, so the machine checks are off: pick one on List machines in n8n, or run setup --control first.');
+    expect(r.stdout).not.toContain('review checks are off');
   });
 
-  it('a List review items of version 2, as 0.3.0 shipped it and kept so: it still reads RPA Control, with the credential of List machines', async () => {
-    const fake = await n8n({ credentials: [SMTP, CONTROL_CRED], workflows: [approval()] });
-    expect((await alerts(fake.url, '--alerts', 'ops-team@example.com')).code).toBe(0);
-    const [w] = operationsOf(fake);
-    w.nodes = w.nodes.filter((n: { name: string }) => n.name !== 'List review items (RPA Control)');
-    Object.assign(nodeOf(w, 'List review items'), { typeVersion: 2, credentials: undefined });
-    const r = await alerts(fake.url, '--alerts', 'ops-team@example.com');
-    expect(r.code, r.out).toBe(0);
-    expect(nodeOf(w, 'List review items').credentials).toEqual({ rpaControlApi: { id: 'c-control', name: 'RPA Control' } });
-    expect(r.stdout).not.toContain('no RPA Queue credential');
-  });
-
-  it('List review items, of node version 2.1, reads RPA Queue: an empty slot gets the project\'s only RPA Queue credential, else the review checks are said to be off', async () => {
+  it('List review items reads RPA Queue: an empty slot gets the project\'s only RPA Queue credential, else the review checks are said to be off', async () => {
     const fake = await n8n({ credentials: [SMTP, CONTROL_CRED], workflows: [approval()] });
     // No RPA Queue credential: its slot stays empty, and RPA Control does not count for it.
     const off = await alerts(fake.url, '--alerts', 'ops-team@example.com');
@@ -723,7 +662,6 @@ describe('npx n8n-nodes-rpa setup --alerts <address>', () => {
     expect(off.stdout).toContain('List review items has no RPA Queue credential, so the review checks are off: pick one on List review items in n8n, or run setup --queue first.');
     expect(off.stdout).not.toContain('no RPA Control credential');
     expect(nodeOf(operationsOf(fake)[0], 'List machines').credentials).toEqual({ rpaControlApi: { id: 'c-control', name: 'RPA Control' } });
-    expect(nodeOf(operationsOf(fake)[0], 'List review items (RPA Control)').credentials).toEqual({ rpaControlApi: { id: 'c-control', name: 'RPA Control' } });
     // With one RPA Queue credential in the project, the slot gets it.
     fake.state.credentials.push({ ...QUEUE_CRED, projectId: 'P-owner' });
     const r = await alerts(fake.url, '--alerts', 'ops-team@example.com');

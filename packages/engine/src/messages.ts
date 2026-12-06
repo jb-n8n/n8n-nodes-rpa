@@ -500,8 +500,8 @@ export const RUNNER_TOO_OLD_FOR_CLIPBOARD = 'the desktop runner is older than cl
 /** The words of runnerTooOldFor through RPA Control that the node's guidance looks for (guidance.ts keeps a copy). */
 export const CONTROL_MACHINE_GAVE = 'the machine RPA Control gave this run';
 /**
- * The steps use something the runner on that machine does not do (needsRunner03: a readTable step, a row target): the
- * run is refused before run.begin, so no step runs. `kind` names it, `needed` is the first Windows package that does it.
+ * The steps use something the runner on that machine does not do: `kind` names it, `needed` is the first Windows package
+ * that does it.
  * `machine`: through RPA Control, the machine it made ready (named as RPA Control's other messages name it); directly,
  * undefined (the runner's machine is the one in the RPA Desktop Runner credential).
  */

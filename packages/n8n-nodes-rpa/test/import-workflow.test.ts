@@ -13,8 +13,8 @@ import { RPA_NODE_TYPE } from '../nodes/Playwright/node-type.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { CONFIG_GUIDANCE, GUIDANCE } from '../nodes/Playwright/errors.js';
-import { COMPLETE_EVERY_ITEM, PAYLOAD_HINT_QUEUE, QUEUE_OPERATIONS } from '../nodes/Playwright/description/queues.js';
-import { QUEUE_CREDENTIAL_VERSION } from '../nodes/Playwright/config.js';
+import { COMPLETE_EVERY_ITEM, PAYLOAD_HINT, QUEUE_OPERATIONS } from '../nodes/Playwright/description/queues.js';
+import { NODE_VERSION } from '../nodes/Playwright/config.js';
 import { WORKFLOW_NODE_TYPES } from './fixtures.js';
 import { tablesNotMadeFirst } from './tables-made-first.js';
 
@@ -109,9 +109,7 @@ function lint(w: WorkflowJson): void {
   expect(new Set(w.nodes.map((n) => n.name)).size).toBe(w.nodes.length);
   expect(new Set(w.nodes.map((n) => n.id)).size).toBe(w.nodes.length);
   for (const n of w.nodes) {
-    // A work queue node is of the version that reads the RPA Queue credential, as in the queue patterns.
-    const queueNode = n.type === NODE_TYPE && (QUEUE_OPERATIONS as readonly unknown[]).includes(n.parameters.operation);
-    expect(queueNode ? QUEUE_CREDENTIAL_VERSION : WORKFLOW_NODE_TYPES[n.type], `${n.name}: ${n.type}`).toBe(n.typeVersion);
+    expect(WORKFLOW_NODE_TYPES[n.type], `${n.name}: ${n.type}`).toBe(n.typeVersion);
     expect(n.position).toHaveLength(2);
     expect(n.position.every((p) => Number.isFinite(p))).toBe(true);
     expect(typeof n.parameters).toBe('object');
@@ -401,7 +399,7 @@ describe('buildWorkflow', () => {
     expect(targets(both, 'If')).toEqual([['Next'], ['Next']]);
   });
 
-  it('UiPath queue activities become the RPA node\'s work queue operations of version 2.1, wired in the flow, with RPA Queue to pick', () => {
+  it('UiPath queue activities become the RPA node\'s work queue operations, wired in the flow, with RPA Queue to pick', () => {
     const h = buildWorkflow(flowOf([
       { kind: 'queue', operation: 'add', activity: 'AddQueueItem', displayName: 'Add Queue Item', queue: 'Invoices', reference: 'INV-1', priority: 100, deferUntil: '2026-12-24T09:00:00', payload: [{ name: 'Amount', literal: '120.50' }, { name: 'Vendor', expr: 'row("Vendor").ToString' }, { name: 'ApiPassword' }] },
       { kind: 'queue', operation: 'getNext', activity: 'GetQueueItem', displayName: 'Get Transaction Item', queue: 'Invoices' },
@@ -418,7 +416,7 @@ describe('buildWorkflow', () => {
     const queueNodes = ['Add Queue Item', 'Get Transaction Item', 'Set Transaction Status', 'Set unknown', 'Postpone'].map((n) => byName(h, n));
     for (const n of queueNodes) {
       expect(n.type, n.name).toBe(NODE_TYPE);
-      expect(n.typeVersion, n.name).toBe(QUEUE_CREDENTIAL_VERSION);
+      expect(n.typeVersion, n.name).toBe(NODE_VERSION);
       expect(n.disabled, n.name).toBeUndefined();
       expect(n.credentials, n.name).toBeUndefined();
       expect(n.notes, n.name).toMatch(/^UiPath (AddQueueItem|GetQueueItem|SetTransactionStatus|PostponeTransactionItem)\./);
@@ -432,7 +430,7 @@ describe('buildWorkflow', () => {
       queueOptions: { priority: 100, deferUntil: '2026-12-24T09:00:00' },
     });
     expect(add.notes).toContain('Payload: write the value of Vendor (UiPath: row("Vendor").ToString), ApiPassword for each item.');
-    expect(add.notes).toContain(PAYLOAD_HINT_QUEUE);
+    expect(add.notes).toContain(PAYLOAD_HINT);
     // Get Next: one item, and every claimed item must reach Complete.
     expect(byName(h, 'Get Transaction Item').parameters).toEqual({ operation: 'getNextQueueItem', queue: 'Invoices' });
     expect(byName(h, 'Get Transaction Item').notes).toContain(COMPLETE_EVERY_ITEM);
@@ -1166,10 +1164,10 @@ ${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)
     expect(JSON.stringify(w)).not.toContain('rpaDesktopRunnerApi');
     expect(run.notes).toContain('Runs the signed desktop steps m-2 on a free Windows machine of the pool erp, Through RPA Control. RPA Control and RPA Step Verification are picked for you: check them. The import form passes on an RPA Desktop Runner too: to reach that one machine directly instead, set Desktop Connection to Direct and pick it.');
     // The approval is checked as before: Run steps runs only the approved version RPA: Approved steps gives (lint checks it).
-    // A browser Run steps is not touched. The work queue node reads RPA Queue (version 2.1), never RPA Control: left to pick.
+    // A browser Run steps is not touched. The work queue node reads RPA Queue, never RPA Control: left to pick.
     expect(byName(w, 'm-1').parameters).not.toHaveProperty('desktopConnection');
     expect(byName(w, 'm-1').credentials).toEqual({ rpaStepVerifyApi: verify });
-    expect(byName(w, 'Get Transaction Item')).toMatchObject({ typeVersion: QUEUE_CREDENTIAL_VERSION });
+    expect(byName(w, 'Get Transaction Item')).toMatchObject({ typeVersion: NODE_VERSION });
     expect(byName(w, 'Get Transaction Item').credentials).toBeUndefined();
     const set = content(byName(w, 'Set once'));
     expect(set).toContain('- Already set on the RPA nodes: **RPA Step Verification** and **RPA Control**');

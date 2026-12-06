@@ -9,6 +9,7 @@ import {
   type INodeTypes,
 } from 'n8n-workflow';
 import { checkTrust, signStatement, statementFor, type Script, type StatementFields, type TaskInput } from 'n8n-rpa-engine';
+import { NODE_VERSION } from '../nodes/Playwright/config.js';
 import { resetGuardsForTests } from '../nodes/Playwright/guard.js';
 import { approvedBotFor } from '../nodes/Playwright/operations/approvedBot.js';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
@@ -79,12 +80,12 @@ const details = (item: INodeExecutionData) => item.json.details as IDataObject;
 const UNFIT = (what: string) => `The Approved Steps Workflow did not answer with an approved version of this bot: ${what}. Check that Approved Steps Workflow is RPA: Approved steps.`;
 const NOT_RUN = (why: string) => `The Approved Steps Workflow could not be run: ${why}.`;
 
-describe('Steps From: the fields, in version 1 and version 2', () => {
+describe('Steps From: the fields', () => {
   const d = new Playwright().description;
   const nodeTypes = { getByName: () => new Playwright(), getByNameAndVersion: () => new Playwright(), getKnownTypes: () => ({}) } as unknown as INodeTypes;
-  /** The fields n8n shows for a Run Steps node of this version (Goal and the other AI Repair fields left out), by tab. */
-  const shown = (typeVersion: number, parameters: Record<string, unknown>, settings: boolean) => {
-    const n = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion, position: [0, 0] as [number, number], parameters: { operation: 'runSteps', ...parameters } };
+  /** The fields n8n shows for a Run Steps node (Goal and the other AI Repair fields left out), by tab. */
+  const shown = (parameters: Record<string, unknown>, settings: boolean) => {
+    const n = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion: NODE_VERSION, position: [0, 0] as [number, number], parameters: { operation: 'runSteps', ...parameters } };
     const loaded = new Workflow({ nodes: [n], connections: {}, active: false, nodeTypes }).getNode('RPA')!;
     return d.properties
       .filter((p) => p.name !== 'operation' && p.type !== 'notice' && p.type !== 'hidden' && !!p.isNodeSetting === settings)
@@ -93,8 +94,8 @@ describe('Steps From: the fields, in version 1 and version 2', () => {
       .map((p) => p.name);
   };
   const optionEntries = (d.properties.find((p) => p.name === 'options')?.options ?? []) as INodeProperties[];
-  const offered = (typeVersion: number, parameters: Record<string, unknown>): string[] => {
-    const stored: INode = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion, position: [0, 0], parameters: { operation: 'runSteps', ...parameters } };
+  const offered = (parameters: Record<string, unknown>): string[] => {
+    const stored: INode = { id: 'n1', name: 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion: NODE_VERSION, position: [0, 0], parameters: { operation: 'runSteps', ...parameters } };
     const root = runParameters(stored);
     return [...new Set(optionEntries.filter((o) => NodeHelpers.displayParameter({}, o, stored, d, root)).map((o) => o.name))];
   };
@@ -120,43 +121,41 @@ describe('Steps From: the fields, in version 1 and version 2', () => {
     });
   });
 
-  it('a node without the field shows what it showed, with Steps From first; An Approved Bot shows Bot Name and the workflow instead of Steps, Require Signed Steps, Signature and Approved By', () => {
-    expect(shown(1, {}, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'signature', 'approvedBy', 'aiRepair', 'options']);
-    expect(shown(1, { stepsFrom: 'approved' }, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'botName', 'approvedStepsWorkflow', 'startUrl', 'aiRepair', 'options']);
-    expect(shown(1, { stepsFrom: 'approved' }, true)).toEqual([]);
-    // Version 2: Signature and Approved By are on the Settings tab, and go there too.
-    expect(shown(2, {}, false)).toEqual(['runsOn', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'shareAcrossWorkers', 'options']);
-    expect(shown(2, {}, true)).toEqual(['signature', 'approvedBy']);
-    expect(shown(2, { stepsFrom: 'approved' }, false)).toEqual(['runsOn', 'stepsFrom', 'botName', 'approvedStepsWorkflow', 'startUrl', 'aiRepair', 'shareAcrossWorkers', 'options']);
-    expect(shown(2, { stepsFrom: 'approved' }, true)).toEqual([]);
+  it('Steps From comes first after the desktop fields; An Approved Bot shows Bot Name and the workflow instead of Steps, Require Signed Steps, Signature and Approved By', () => {
+    expect(shown({}, false)).toEqual(['runsOn', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'shareAcrossWorkers', 'options']);
+    // Signature and Approved By are on the Settings tab.
+    expect(shown({}, true)).toEqual(['signature', 'approvedBy']);
+    expect(shown({ stepsFrom: 'approved' }, false)).toEqual(['runsOn', 'stepsFrom', 'botName', 'approvedStepsWorkflow', 'startUrl', 'aiRepair', 'shareAcrossWorkers', 'options']);
+    expect(shown({ stepsFrom: 'approved' }, true)).toEqual([]);
+    // Each field defined twice shows once.
+    const both = { runsOn: 'browserAndDesktop' };
+    expect(shown(both, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'shareAcrossWorkers', 'options']);
+    expect(shown({ ...both, stepsFrom: 'approved' }, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'botName', 'approvedStepsWorkflow', 'startUrl', 'aiRepair', 'shareAcrossWorkers', 'options']);
+    expect(shown({ runsOn: 'desktop' }, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'steps', 'requireSignedSteps', 'aiRepair', 'options']);
     // The notice of unsigned steps goes with Require Signed Steps.
     expect(field('unsignedNotice').displayOptions).toEqual({ show: { operation: ['runSteps'], requireSignedSteps: [false] }, hide: { stepsFrom: ['approved'] } });
   });
 
   it('An Approved Bot does not offer Options → Name, Expected Version and Allow Unsigned Writes; This Node\'s Input offers them as before', () => {
-    for (const v of [1, 2]) {
-      for (const name of ['name', 'expectedVersion', 'allowUnsignedWrites']) {
-        expect(offered(v, {}), `version ${v}`).toContain(name);
-        expect(offered(v, { stepsFrom: 'input' }), `version ${v}`).toContain(name);
-        expect(offered(v, { stepsFrom: 'approved' }), `version ${v}`).not.toContain(name);
-      }
-      // Nothing else changes.
-      expect(offered(v, { stepsFrom: 'approved' }), `version ${v}`).toEqual(offered(v, {}).filter((n) => !['name', 'expectedVersion', 'allowUnsignedWrites'].includes(n)));
+    for (const name of ['name', 'expectedVersion', 'allowUnsignedWrites']) {
+      expect(offered({})).toContain(name);
+      expect(offered({ stepsFrom: 'input' })).toContain(name);
+      expect(offered({ stepsFrom: 'approved' })).not.toContain(name);
     }
+    // Nothing else changes.
+    expect(offered({ stepsFrom: 'approved' })).toEqual(offered({}).filter((n) => !['name', 'expectedVersion', 'allowUnsignedWrites'].includes(n)));
   });
 
-  it('a stored node of either version without the field reads its steps from its fields and calls no workflow', async () => {
+  it('a node without the field reads its steps from its fields and calls no workflow', async () => {
     const old = { operation: 'runSteps', steps: STEPS, startUrl: '', requireSignedSteps: true, signature: ROW.signature, approvedBy: APPROVER, aiRepair: false, goal: '', options: { name: 'orders', expectedVersion: '4' } };
-    for (const typeVersion of [1, 2]) {
-      // Without executeWorkflow in the harness, a call would throw.
-      const h = harness({ params: old, credentials: CREDS, credentialIds: IDS, typeVersion });
-      expect(await approvedBotFor(h)).toBeUndefined();
-      expect(readRunStepsParams(h, 0)).toEqual(readRunStepsParams(harness({ params: { ...old, stepsFrom: 'input' }, credentials: CREDS, credentialIds: IDS, typeVersion }), 0));
-      const engine = gateEngine();
-      const [data] = await executeRunSteps(h, engine);
-      expect(errorOf(data[0])).toBeUndefined();
-      expect(engine.calls[0].trust).toMatchObject({ required: true, signature: ROW.signature, expect: { name: 'orders', version: 4, siteLoginId: 'site-a' } });
-    }
+    // Without executeWorkflow in the harness, a call would throw.
+    const h = harness({ params: old, credentials: CREDS, credentialIds: IDS });
+    expect(await approvedBotFor(h)).toBeUndefined();
+    expect(readRunStepsParams(h, 0)).toEqual(readRunStepsParams(harness({ params: { ...old, stepsFrom: 'input' }, credentials: CREDS, credentialIds: IDS }), 0));
+    const engine = gateEngine();
+    const [data] = await executeRunSteps(h, engine);
+    expect(errorOf(data[0])).toBeUndefined();
+    expect(engine.calls[0].trust).toMatchObject({ required: true, signature: ROW.signature, expect: { name: 'orders', version: 4, siteLoginId: 'site-a' } });
   });
 });
 

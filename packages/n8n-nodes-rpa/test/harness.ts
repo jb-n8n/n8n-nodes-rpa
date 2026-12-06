@@ -4,6 +4,7 @@ import {
   type INodeCredentials, type INodeExecutionData, type INodeParameters, type IWorkflowSettings, type NodeExecutionHint, type NodeTypeAndVersion, type WorkflowExecuteMode,
 } from 'n8n-workflow';
 import type { NodeContext } from '../nodes/Playwright/context.js';
+import { NODE_VERSION } from '../nodes/Playwright/config.js';
 
 export interface HarnessOptions {
   params: Record<string, unknown> | ((itemIndex: number) => Record<string, unknown>);
@@ -39,7 +40,7 @@ export interface HarnessOptions {
   /** The workflow's settings (getWorkflowSettings). Default {}: Available in MCP not set. */
   workflowSettings?: IWorkflowSettings;
   nodeName?: string;
-  /** The node's version (getNode().typeVersion). Default 1. */
+  /** The node's version (getNode().typeVersion). Default the node's one version. */
   typeVersion?: number;
   /** What getBinaryMetadata returns as fileSize, by binary data id (filesystem-stored binaries carry an id, not the bytes). */
   binaryFileSizes?: Record<string, number>;
@@ -99,7 +100,7 @@ export function harness(o: HarnessOptions): Harness {
   for (const type of Object.keys(o.credentials ?? {})) credentials[type] = { id: o.credentialIds?.[type] ?? fallbackId, name: o.credentialNames?.[type] ?? `${type} credential` };
   const raw = o.rawParameters ?? defaultRaw(o.params, Math.max(1, o.items?.length ?? 1));
   const node: INode = {
-    id: 'node-1', name: o.nodeName ?? 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion: o.typeVersion ?? 1, position: [0, 0],
+    id: 'node-1', name: o.nodeName ?? 'RPA', type: 'n8n-nodes-rpa.playwright', typeVersion: o.typeVersion ?? NODE_VERSION, position: [0, 0],
     parameters: raw as INodeParameters, credentials,
   };
   const staticData = o.staticData ?? {};

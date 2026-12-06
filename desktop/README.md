@@ -659,7 +659,7 @@ and a row target's lookup), -32010 `row` (a row target found no row, or several)
 Messages never contain typed values.
 
 A target's condition with a key the runner does not know is `invalid params` (`target.path[i] has the unknown key
-"…"`); a 0.2 runner ignored one.
+"…"`).
 
 `resolve` and `act` look for their target every 200 ms until one candidate matches exactly one visible element or
 `timeoutMs` runs out. A primary target that matched more than one element on every look for 3 seconds is answered
@@ -756,5 +756,4 @@ on screen (its ScrollItem pattern, else a scroll from the top), read again, and 
 else the list changed. The act then goes to the row's element, to its cell in `cell`, or to the one element the
 conditions after the row match inside it; a `read` of a hidden cell is `policy_refused`. The scroll position is put
 back after a failure; a row acted on stays on screen. The log records `row.find candidate=<n> rows=<n>`, never the
-value. A 0.2 runner ignores the row condition, so the node refuses a step set with one before `run.begin` on a runner
-older than 0.3.0.
+value.

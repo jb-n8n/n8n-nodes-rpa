@@ -47,8 +47,9 @@ const PASS_ON = { rpaStepVerifyApi: { keys: 'never-read' }, rpaDesktopRunnerApi:
 /** RPA Step Signing on Import Steps, as the import form's node has it: never passed on, never read (its data is not valid either). */
 const OLD_SIGNING = { playwrightScriptSigningApi: { keyId: 'never-read', privateKey: 'never-read' } };
 async function importFile(data: Buffer | string, fileName: string, options: IDataObject = {}, passOn: IDataObject = {}) {
+  // Runs On shows every slot, so the passed-on desktop slots are not hidden (its default, A browser, hides them).
   const params = {
-    operation: 'importSteps', source: 'auto', inputFrom: 'binary', binaryPropertyName: 'data', stepsName: 'bot', startUrl: '', aiRepair: false, goal: '', idPattern: 'N26-\\d{4}',
+    operation: 'importSteps', runsOn: 'browserAndDesktop', source: 'auto', inputFrom: 'binary', binaryPropertyName: 'data', stepsName: 'bot', startUrl: '', aiRepair: false, goal: '', idPattern: 'N26-\\d{4}',
     expectedFile: {}, options: { saveTrace: 'never', ...options },
   };
   const ctx = nodeContext({

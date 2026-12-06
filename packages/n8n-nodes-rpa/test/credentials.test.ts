@@ -672,7 +672,7 @@ describe('RPA Control credential', () => {
     const [about, ...fields] = c.properties;
     expect(about).toMatchObject({ name: 'about', type: 'notice', default: '' });
     expect(about.displayName).toBe(
-      'RPA Control connects the Windows machines. Work queues are in RPA Queue, which has a credential of its own: a workflow saved on 0.3.0 keeps this credential for the queues RPA Control made on 0.3.0. The client key RPA Control made for this n8n is stored with the address it belongs to, and this credential sends it nowhere else. The setup command makes this credential from the file that holds the key, for example: npx n8n-nodes-rpa setup --control https://rpa.example.com --control-key-file client.key',
+      'RPA Control connects the Windows machines. Work queues are in RPA Queue, which has a credential of its own. The client key RPA Control made for this n8n is stored with the address it belongs to, and this credential sends it nowhere else. The setup command makes this credential from the file that holds the key, for example: npx n8n-nodes-rpa setup --control https://rpa.example.com --control-key-file client.key',
     );
     expect(fields).toEqual([
       {
@@ -1302,7 +1302,7 @@ describe('RPA Queue credential', () => {
     const key = newKey();
     const none = () => readInstancePolicy({ env: {} });
     const isControl = (at: string) =>
-      `The service at ${at} is RPA Control, not RPA Queue: give RPA Queue's address with a client key made in RPA Queue, or keep the RPA Control credential on workflows saved on 0.3.0.`;
+      `The service at ${at} is RPA Control, not RPA Queue: give RPA Queue's address with a client key made in RPA Queue.`;
     const passed = (at: string) => ({ status: 'OK', message: `Connected to RPA Queue at ${at}: it accepted the client key.` });
     const answering = (machines: QueueReply | undefined): QueueHandler => (s) =>
       s.path === '/healthz' ? ok({ status: 'ok' }) : s.path === '/v1/machines' ? machines : s.path === '/v1/review' ? ok({ items: [], total: 0 }) : undefined;
@@ -1359,7 +1359,12 @@ describe('RPA Queue credential', () => {
       const elsewhere = { control: [{ url: 'https://control.example.com' }] };
       expect(await rpaQueueTestResult(down.credential(key), protocol, { timeoutMs: 2000 }, policy(elsewhere))).toEqual({
         status: 'Error',
-        message: `instance policy: the RPA Queue credential's address ${down.url} is not one this n8n instance allows: with services.control set, an RPA Queue address must be listed in services.queue of the instance policy.`,
+        message: "instance policy: the instance policy sets services.control but no services.queue, so it allows no RPA Queue address: add services.queue with RPA Queue's address to the instance policy, or ask the n8n administrator.",
+      });
+      // services.control lists the address itself: still refused, RPA Queue never takes an entry of services.control.
+      expect(await rpaQueueTestResult(down.credential(key), protocol, { timeoutMs: 2000 }, policy({ control: [{ url: down.url }] }))).toEqual({
+        status: 'Error',
+        message: "instance policy: the instance policy sets services.control but no services.queue, so it allows no RPA Queue address: add services.queue with RPA Queue's address to the instance policy, or ask the n8n administrator.",
       });
       expect(await rpaQueueTestResult(down.credential(key), protocol, { timeoutMs: 2000 }, policy({ queue: [{ url: 'https://queue.example.com' }] }))).toEqual({
         status: 'Error',

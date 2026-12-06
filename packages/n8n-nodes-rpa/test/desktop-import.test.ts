@@ -110,12 +110,14 @@ describe('Import Steps with a UiPath desktop project', () => {
     // The sample types a secret (password): the RPA Secret Variables credential by name only, beside the ones passed on.
     // RPA Step Signing on the import is never passed on: the workflow that runs checks approvals and cannot make one.
     const passedOn = { rpaDesktopRunnerApi: ref('rpaDesktopRunnerApi'), rpaStepVerifyApi: ref('rpaStepVerifyApi'), rpaSecretVariablesApi: { id: null, name: 'RPA Secret Variables account' } };
-    expect((await runOf()).credentials).toEqual(passedOn);
+    expect((await runOf('browserAndDesktop')).credentials).toEqual(passedOn);
     expect((await runOf('desktop')).credentials).toEqual(passedOn);
     // Set to A browser, the runner slot is hidden: the generated desktop node names the runner by name, as without one.
     const onBrowser = await runOf('browser');
     expect(onBrowser.parameters.runsOn).toBe('desktop');
     expect(onBrowser.credentials).toEqual({ rpaDesktopRunnerApi: { id: null, name: 'RPA Desktop Runner' }, rpaStepVerifyApi: ref('rpaStepVerifyApi'), rpaSecretVariablesApi: { id: null, name: 'RPA Secret Variables account' } });
+    // Without Runs On, its default (A browser) does the same.
+    expect((await runOf()).credentials).toEqual(onBrowser.credentials);
   });
 
   it('the workflow file wires a desktop Run steps on the RPA Desktop Runner credential with the variables to fill in', async () => {
@@ -172,7 +174,7 @@ describe('approving imported desktop steps: Sign Steps with Write Steps', () => 
     runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY });
     const variables = { values: [['username', ERP_USER], ['password', ERP_PASSWORD], ['in_CompanyCode', '1000'], ['in_DateFrom', '2026-01-01'], ['in_DateTo', '2026-12-31']].map(([name, value]) => ({ name, value })) };
     const params = {
-      operation: 'runSteps', steps: record.steps, startUrl: '', requireSignedSteps: true, signature: record.signature, approvedBy: record.approvedBy, aiRepair: false, goal: '',
+      operation: 'runSteps', runsOn: 'desktop', steps: record.steps, startUrl: '', requireSignedSteps: true, signature: record.signature, approvedBy: record.approvedBy, aiRepair: false, goal: '',
       options: { name: 'erp-1', expectedVersion: 1, saveTrace: 'never', variables, timeout: 3000 },
     };
     const [data] = await executeRunSteps(harness({ params, credentials: { rpaDesktopRunnerApi: { ...runner.endpoint }, rpaStepVerifyApi: STEP_VERIFY_DATA }, continueOnFail: true }), fakeEngine(() => { throw new Error('no browser'); }));

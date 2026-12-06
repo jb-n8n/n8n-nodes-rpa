@@ -264,7 +264,7 @@
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000323",
       "name": "Check the approved version",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [1540, -280],
       "onError": "continueRegularOutput",
       "notes": "Check Only: signs nothing. Says whether the signature of the row The approved version found fits, with the same RPA Step Signing and RPA Site Login as Sign steps. The emails compare the repair only with a row whose signature fits; otherwise they say the steps could not be compared. Its Approver Allowlist is not read."
@@ -460,7 +460,7 @@
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000311",
       "name": "Sign steps",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [2420, 80],
       "onError": "continueErrorOutput",
       "notes": "Outputs: the active or rejected record (0), error (1): a refusal or a configuration fault."
@@ -922,7 +922,7 @@
       "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003d3",
       "name": "Check approvals",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [880, 860],
       "onError": "continueRegularOutput",
       "notes": "Check Only: signs nothing. Says whether each row verifies as a run checks it, with RPA Step Verification (its public keys and Revoked Versions) and the RPA Site Login picked here, and whether a key-pair row was made on another n8n with the key pair of the RPA Step Signing picked here. Pick the same as on Re-sign."
@@ -1100,7 +1100,7 @@
       "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003dc",
       "name": "Re-sign",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [2420, 860],
       "onError": "continueRegularOutput",
       "notes": "Re-Sign an Approval: checks each row again as a run does and signs it with the key pair: a row made on another n8n is bound to this one with that approval in it (rebound). A row that no longer fits is refused (an error item) and keeps its approval."

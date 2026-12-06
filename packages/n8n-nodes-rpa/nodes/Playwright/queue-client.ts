@@ -1,8 +1,7 @@
 // The work queues as the RPA node and the RPA Queue Trigger use them (docs/reference/rpa-control-protocol.md,
 // "Work queues"): add, claim, complete, extend and defer, each a POST with the client key of the queue credential.
-// RPA Queue serves the work queues, with the RPA Queue credential (node version 2.1, trigger version 1.1). A node saved
-// on 0.3.0 keeps the RPA Control credential and reaches the queues RPA Control made on 0.3.0. The client is the same for
-// both, and only its texts name the service (serviceOf: the service the endpoint's credential names).
+// RPA Queue serves the work queues, with the RPA Queue credential. Its texts name the service the endpoint's credential
+// names (serviceOf).
 //
 // Every request goes through control.ts send(): to the address the client key is bound to (rpaControlConfig) and nowhere
 // else, with no proxy, no redirect followed and TLS verified. Every body is checked with the protocol's own parsers
@@ -316,13 +315,13 @@ export function watcherOf(workflowId: string | undefined, nodeId: string | undef
 }
 
 /**
- * A claimed or peeked item as an n8n item's json: the queue it came from, then the protocol's fields. deferrals (how
- * often the item was deferred) only when RPA Control sends it: one older than the count does not.
+ * A claimed or peeked item as an n8n item's json: the queue it came from, then the protocol's fields, deferrals (how
+ * often the item was deferred) after the attempt.
  */
 export function queueItemJson(queue: string, item: QueueItem, peeked = false): IDataObject {
   return {
     id: item.id, queue, reference: item.reference ?? null, attempt: item.attempt,
-    ...(item.deferrals !== undefined ? { deferrals: item.deferrals } : {}),
+    deferrals: item.deferrals,
     ...(item.lockToken !== undefined ? { lockToken: item.lockToken, lockedUntil: item.lockedUntil, lockSeconds: item.lockSeconds } : {}),
     ...(peeked ? { peeked: true } : {}),
     payload: item.payload as IDataObject,

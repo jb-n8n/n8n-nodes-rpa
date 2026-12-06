@@ -12,13 +12,13 @@
 // notes and stickies as text. The RPA credentials the import was given are attached by id and name (opts.credentials),
 // so the file needs nothing picked; without them the desktop runner is named by name only. With an RPA Control credential
 // passed on, each desktop Run steps goes Through RPA Control to a pool (opts.controlPool, else Pool Name left to fill in)
-// and carries no RPA Desktop Runner. The work queue nodes of a UiPath flow are of the node version that reads the RPA Queue
-// credential (QUEUE_CREDENTIAL_VERSION), as the queue patterns are, with it left to pick. A Run steps whose steps type a
+// and carries no RPA Desktop Runner. The work queue nodes of a UiPath flow read the RPA Queue credential, as the queue
+// patterns do, with it left to pick. A Run steps whose steps type a
 // secret variable names the RPA Secret Variables credential by name only (SECRET_VARIABLES_BY_NAME). No secret is ever written.
 import type { DesktopDraft, Draft, FlowNode, QueueFlowNode, UiPathFlow } from 'n8n-rpa-engine';
-import { CREDENTIALS, NODE_VERSION, normalizeHost, QUEUE_CREDENTIAL_VERSION } from '../config.js';
+import { CREDENTIALS, NODE_VERSION, normalizeHost } from '../config.js';
 import { RPA_CONTROL_CREDENTIAL } from '../control.js';
-import { COMPLETE_EVERY_ITEM, PAYLOAD_HINT_QUEUE } from '../description/queues.js';
+import { COMPLETE_EVERY_ITEM, PAYLOAD_HINT } from '../description/queues.js';
 import { RPA_NODE_TYPE } from '../node-type.js';
 import { APPROVED_STEPS_WORKFLOW, approvedStepsCall, approvedStepsPicker, RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS } from '../rows.js';
 import { SHIPPED_WORKFLOWS } from '../shipped-workflows.js';
@@ -194,10 +194,8 @@ const T = {
   sticky: ['n8n-nodes-base.stickyNote', 1],
   dataTable: ['n8n-nodes-base.dataTable', 1.1],
   executeWorkflow: ['n8n-nodes-base.executeWorkflow', 1.2],
-  // Version 2: Signature and Approved By (when mapped from a row) on the node's Settings tab, RPA Redis behind a switch.
+  // Signature and Approved By (when mapped from a row) on the node's Settings tab, RPA Redis behind a switch.
   rpa: [RPA_NODE_TYPE, NODE_VERSION],
-  // A work queue operation: the version whose work queue operations read the RPA Queue credential, as the queue patterns.
-  rpaQueue: [RPA_NODE_TYPE, QUEUE_CREDENTIAL_VERSION],
   awsS3: ['n8n-nodes-base.awsS3', 2],
   extractFromFile: ['n8n-nodes-base.extractFromFile', 1.1],
   convertToFile: ['n8n-nodes-base.convertToFile', 1.1],
@@ -1140,8 +1138,8 @@ class Builder {
   }
 
   /**
-   * A queue activity as the RPA node's work queue operation, wired in the flow, of the node version that reads the RPA
-   * Queue credential, with it left to pick (Set once lists it). Complete and Defer find the item the last Get Next Queue Item before them claimed, else
+   * A queue activity as the RPA node's work queue operation, wired in the flow, with the RPA Queue credential left to
+   * pick (Set once lists it). Complete and Defer find the item the last Get Next Queue Item before them claimed, else
    * the node's default, the RPA Queue Trigger's item. Nothing but literals is taken: the node's note says what to set.
    */
   private queueStep(n: QueueFlowNode, tails: Tail[], x: number, y: number): Walked {
@@ -1164,7 +1162,7 @@ class Builder {
       const fields = n.payload ?? [];
       const toMap = fields.filter((f) => f.literal === undefined).map((f) => `${line(f.name, 100)}${f.expr ? ` (UiPath: ${line(f.expr, 120)})` : ''}`);
       if (toMap.length) notes.push(`Payload: write the value of ${toMap.join(', ')} for each item.`);
-      notes.push(PAYLOAD_HINT_QUEUE);
+      notes.push(PAYLOAD_HINT);
       parameters = {
         operation: 'addQueueItems', queue: queue ?? '', reference: reference ?? '',
         payload: JSON.stringify(Object.fromEntries(fields.map((f) => [f.name, f.literal ?? ''])), null, 2),
@@ -1181,7 +1179,7 @@ class Builder {
       parameters = { operation: 'deferQueueItem', ...held, deferUntil: literal(n.deferUntil) ?? '' };
     }
     // No credential: Import Steps passes on none for RPA Queue, and an RPA Control one is never read at this version.
-    return this.step(tails, x, y, T.rpaQueue, name, parameters, { notes: notes.filter(Boolean).join(' ') });
+    return this.step(tails, x, y, T.rpa, name, parameters, { notes: notes.filter(Boolean).join(' ') });
   }
 }
 

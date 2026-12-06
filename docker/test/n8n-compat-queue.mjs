@@ -3,7 +3,7 @@
 // only: two workflows with the installed node, as a person builds them, on the stack's real RPA Queue at
 // https://rpa-queue. The first adds one item to the queue (Add Queue Items); the second claims it (Get Next Queue Item)
 // and completes it as done (Complete Queue Item), mapping the claimed item's id and lock token. Both read the RPA Queue
-// credential setup made, on version 2.1 of the node, the first that reads it. Exits 1 with the reason on the first thing
+// credential setup made, on the node's one version (2.1). Exits 1 with the reason on the first thing
 // that fails. Prints the queue, ids and statuses only: never the credential, the key or a lock token.
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';

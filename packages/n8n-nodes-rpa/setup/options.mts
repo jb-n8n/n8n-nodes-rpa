@@ -116,7 +116,7 @@ export const USAGE = [
   '  --control <url>        RPA Control, the control service that connects the Windows machines: creates the RPA Control',
   '                         credential with the client key from --control-key-file, and tests it. With one your project',
   '                         has, it keeps that one as it is. https:// with a host name; http:// only for localhost and',
-  '                         127.0.0.1. Work queue nodes saved on 0.3.0 keep reaching their queues with it.',
+  '                         127.0.0.1.',
   '  --control-key-file <file>  with --control: the file that holds the client key RPA Control made for this n8n',
   '                         (rpa_ck_…). The credential stores it with the --control address, and sends it nowhere else.',
   '                         The key itself never goes in a flag.',

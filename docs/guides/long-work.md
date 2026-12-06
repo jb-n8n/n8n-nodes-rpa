@@ -92,8 +92,8 @@ runs its bot and completes the item. Every field is in the
 
 Three workflow patterns build this for you (`npx n8n-nodes-rpa workflow new --pattern <name> --bot <bot>`):
 `queue-add-items` adds the work, `queue-work-items` works it with desktop steps through RPA Control, and
-`queue-work-items-browser` works it with browser steps and a Site Login. Their RPA Queue Trigger (version 1.1) and
-work queue nodes (version 2.1) use the **RPA Queue** credential. Only **Run steps** of `queue-work-items` uses RPA
+`queue-work-items-browser` works it with browser steps and a Site Login. Their RPA Queue Trigger and
+work queue nodes use the **RPA Queue** credential. Only **Run steps** of `queue-work-items` uses RPA
 Control, for its pool of Windows machines: `queue-add-items` and `queue-work-items-browser` need no RPA Control.
 
 ### Before you start
@@ -111,8 +111,7 @@ Control, for its pool of Windows machines: `queue-add-items` and `queue-work-ite
 3. If n8n has an instance policy with `services.queue`, or with `services.control` and no `services.queue`, add the RPA
    Queue URL to `services.queue` ([RPA Queue addresses](../reference/instance-policy.md#rpa-queue-addresses)).
 
-The queue operations and the trigger use the RPA Queue credential, and no browser. A workflow saved on 0.3.0 keeps its
-RPA Control credential on these nodes, with a key from `control key create --queues invoices`, and works as before.
+The queue operations and the trigger use the RPA Queue credential, and no browser.
 
 ### Add the work
 
