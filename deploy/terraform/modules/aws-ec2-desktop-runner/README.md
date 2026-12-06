@@ -137,7 +137,7 @@ The installer writes a starter policy that allows no app. `runner_policy` is wha
 "C:\Program Files\RPA Runner\runner\RpaPolicy.exe" apply "C:\Program Files\RPA Test Bed\policy-change.json" --yes
 ```
 
-The tool honours `--yes` only when every other process attached to its console is elevated; otherwise it prints the change and asks `Apply these changes? [y/N]`. Nobody is there to answer at a first boot, so the setup also puts `y` on the tool's standard input. What the tool prints, including the lines that describe the change, goes to `setup.log`; a line `RpaPolicy: --yes is ignored: ...` there means the piped answer was read, and its absence that `--yes` was honoured. Which of the two a first boot takes has not been observed yet. The call works this way only while the tool's output and input stay piped: with its output on a console the tool first checks the size of that console's buffer and can refuse to ask, and with its input on a console it waits for Enter before it exits. When the tool refuses the change or fails, the setup fails with `RpaPolicy.exe did not apply the policy change (exit code <n>)` and the starter policy stays.
+The first boot runs as SYSTEM, and the tool takes `--yes` from the SYSTEM account, so it applies the change without asking. What the tool prints, including the lines that describe the change, goes to `setup.log`. When the tool refuses the change or fails, the setup fails with `RpaPolicy.exe did not apply the policy change (exit code <n>)` and the starter policy stays.
 
 The default change:
 

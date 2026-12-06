@@ -322,10 +322,11 @@ run "the_first_boot_leaves_the_install_to_the_installer" {
   }
   assert {
     condition = (
-      strcontains(split("& $InstallPackage -Url $PackageUrl", local.setup)[1], "'y' | & $tool apply $change --yes 2>&1") &&
+      strcontains(split("& $InstallPackage -Url $PackageUrl", local.setup)[1], "& $tool apply $change --yes 2>&1") &&
+      !strcontains(local.setup, "'y' | & $tool") &&
       strcontains(local.setup, "shutdown.exe") && strcontains(local.setup, "Set-Content -LiteralPath $Done")
     )
-    error_message = "After the install the policy change goes through RpaPolicy.exe (--yes, and y on standard input); then the done marker and the restart."
+    error_message = "After the install the policy change goes through RpaPolicy.exe with --yes, as SYSTEM and with no answer piped in; then the done marker and the restart."
   }
 }
 

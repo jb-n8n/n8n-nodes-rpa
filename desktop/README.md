@@ -234,25 +234,30 @@ restart, or of a new user, can take most of that.
 ## Changing the policy
 
 `RpaPolicy.exe` changes the policy file for you. It prints what a change does in plain lines, asks, and writes the
-file. It needs administrator rights, because only administrators may change the policy. There are two ways to start
-it, and they look different:
+file. It needs administrator rights, because only administrators may change the policy. There are three ways to
+start it, and they look different:
 
 - **From an administrator console** (a Command Prompt or PowerShell window opened with "Run as administrator"). The
   tool prints into that window and returns to its prompt. Use this way for `--yes` and `--policy`.
+- **As the SYSTEM account**, as a management tool (Intune, Configuration Manager) or a scheduled task runs a command.
+  `--yes` and `--policy` are taken. Where nobody can type into the tool's console, a change without `--yes` is
+  refused at once, with exit code 1:
+  `As SYSTEM with nobody to answer, the tool does not ask: run the command again with --yes to apply the change. Nothing was changed.`
 - **From anywhere else** (a normal console, a shortcut, another program). Windows shows its administrator prompt, and
   the tool then opens a console window of its own. In that window `--yes` is ignored (the tool prints
-  `--yes is ignored: start RpaPolicy from an administrator console to use it` and asks anyway) and `--policy` is
-  refused (`--policy needs an administrator console`), because whoever started the tool chose its arguments while the
-  administrator prompt showed only the program's name. Before it asks, the tool also looks at the size of that
+  `--yes is ignored: start RpaPolicy from an administrator console or as SYSTEM` and asks anyway) and `--policy` is
+  refused (`--policy needs an administrator console or the SYSTEM account`), because whoever started the tool chose
+  its arguments while the administrator prompt showed only the program's name. Before it asks, the tool also looks at the size of that
   window's buffer (see "What the tool prints"). Before the window closes the tool prints `Press Enter to close.` and
   waits, so its output can be read, except after a change applied without a problem when started with
   `--close-on-success`, as the recorder starts it.
 
-The test behind this: the tool honours `--yes` and `--policy` only when it shares its console with at least one other
-program and every program attached to that console is elevated. It asks Windows about each one, and a program it
-cannot ask about counts as not elevated. Alone in its console, without a console, or beside a program that is not
-elevated (in a console that an elevation helper shares with a normal shell, for example), it ignores `--yes` and
-refuses `--policy`.
+The test behind this: the tool honours `--yes` and `--policy` when its own process runs as the SYSTEM account, which
+the administrator prompt never gives, or when it shares its console with at least one other program and every
+program attached to that console is elevated. It asks Windows about each one, and a program it cannot ask about
+counts as not elevated. Otherwise, alone in its console, without a console, or beside a program that is not elevated
+(in a console that an elevation helper shares with a normal shell, for example), it ignores `--yes` and refuses
+`--policy`.
 
 The wait for Enter has its own test: the tool waits when no other program is attached to its console, the console
 has a window, the tool runs on the window station of a signed-in desktop, and its input is that console. The test
@@ -317,7 +322,8 @@ run whether a user is signed in or not), or with input that comes from a file or
   removable drive get the same refusal. This second test also covers a path that someone changed between the first
   test and the open; the open has then gone where the path led, and the tool reads nothing from it.
 - Every command takes `--policy <path>` (default `%ProgramData%\RPA Runner\policy.json`). `apply` and `allow-app` take
-  `--yes`, which writes without asking. Both options work only from an administrator console.
+  `--yes`, which writes without asking. Both options work only from an administrator console or as the SYSTEM
+  account.
 
 ### What a change may do
 
