@@ -58,7 +58,9 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 
 - **Crosses:** the steps of a run, as browser commands; the pages and their requests.
 - **Authenticated by:** the RPA Browser credential's token and, where given, the certificate fingerprint of the
-  endpoint.
+  endpoint. With the chart, n8n reaches the browser pods over `ws://` inside the cluster: the gate admits a connection
+  only with the token, the chart's NetworkPolicy admits only n8n's pods to the gate's port, and the chart does not
+  encrypt the connection.
 - **Checked:** in n8n's process, every request against the sites and writes the run may use, and every redirect hop
   against addresses on your own network ([Browser runs](security.md#browser-runs)).
 - **Not defended:** what a page does on a GET, and DNS lookups by a remote browser
@@ -115,6 +117,8 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 - **Not defended:** whoever can write RPA Control's database ([Two replicas](../../images/control/README.md#two-replicas)).
   Whoever can read it, or a backup of it, holds the key the replicas share, so with a view of the traffic between the
   replicas they can read the admin requests passed on ([Accepted risks](#accepted-risks)).
+- **Kubernetes:** the right to run commands in the pods of RPA Control or RPA Queue (`pods/exec` in their namespace) is
+  the right to administer them, as the admin commands run there, so grant it only to RPA administrators.
 
 ### The identity provider and the console
 

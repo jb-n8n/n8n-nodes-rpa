@@ -22,7 +22,8 @@ import { loadControlProtocol, notLeaderDelayMs } from '../control.js';
  * restart, an outage or a 429 for too many events waiting there), but a request RPA Control refuses as malformed or too
  * large (400, 413) is split, down to one event, and that one event is dropped. A 503 from RPA Control is its replica
  * that does not lead (not_leader, the only 503 of its protocol): asked again on a new connection by the protocol's rule
- * for not_leader (control.ts notLeaderDelayMs), soon, and without lengthening the backoff. At most maxWaiting events
+ * for not_leader (control.ts notLeaderDelayMs), soon, and without lengthening the backoff; after a minute of nothing but
+ * 503, every 30 s or so until another answer comes. At most maxWaiting events
  * wait (the oldest are dropped first). Every drop is counted, and the count rides on the next event that is sent
  * (`dropped`), so the receiver sees how many are missing where its `seq` numbers have a gap. Events that wait when the
  * process stops are lost on either route: only audit.required (event.ts) makes an action wait for its event.
@@ -216,6 +217,8 @@ export class DirectRoute {
   private attempts = 0;
   /** 503 answers from RPA Control in a row (its replica that does not lead): they do not count in attempts. */
   private notLeader = 0;
+  /** When the first of those 503 answers came, on the clock `now`: after a minute of them the waits are longer. */
+  private leaderlessSince: number | undefined;
   /** An event that is waited for arrived while a request was in flight: the next attempt is at once. */
   private urgent = false;
   private timer: NodeJS.Timeout | undefined;
@@ -347,6 +350,7 @@ export class DirectRoute {
         this.sending = undefined;
         this.attempts = 0;
         this.notLeader = 0;
+        this.leaderlessSince = undefined;
         this.urgent = false;
         this.stats.delivered += batch.length;
         for (const e of batch) e.settle(true);
@@ -360,6 +364,12 @@ export class DirectRoute {
           // Stopped while this request was in flight: no attempt follows, so its events are dropped as the waiting ones were.
           for (const e of this.queue.splice(0)) this.drop(e);
           return;
+        }
+        const notLeader = target.via === 'control' && failure?.status === 503;
+        if (!notLeader) {
+          // Any other answer, or none, ends a row of 503 answers.
+          this.notLeader = 0;
+          this.leaderlessSince = undefined;
         }
         // RPA Control refuses a request it cannot store (400, 413) the same way every time: split, then dropped alone.
         const refusedByControl = target.via === 'control' && (failure?.status === 400 || failure?.status === 413);
@@ -378,23 +388,25 @@ export class DirectRoute {
           return;
         }
         this.stats.failures++;
-        if (target.via === 'control' && failure?.status === 503) {
+        if (notLeader) {
           // RPA Control's replica that does not lead: with two behind a Service, the next new connection most likely
           // reaches the leader. postBatch reads no body and closes every connection, so the next try is a new one.
+          // After a minute of nothing but 503 no replica leads, and the next tries come every 30 s or so until one does.
           const row = this.notLeader++;
+          this.leaderlessSince ??= this.o.now();
+          const leaderlessMs = this.o.now() - this.leaderlessSince;
           const urgent = this.urgent;
           this.urgent = false;
           void loadControlProtocol()
             .then((protocol) => {
               const asked = failure.retryAfter === undefined ? null : protocol.retryAfterSeconds([failure.retryAfter]);
-              return notLeaderDelayMs(protocol, row, { ...(asked === null ? {} : { retryAfterSeconds: asked }), random: this.o.random() });
+              return notLeaderDelayMs(protocol, row, { ...(asked === null ? {} : { retryAfterSeconds: asked }), random: this.o.random(), leaderlessMs });
             })
             // Without the protocol module (it did not load): the first wait of the backoff.
             .catch(() => this.o.minBackoffMs)
             .then((wait) => this.schedule(urgent ? 0 : wait));
           return;
         }
-        this.notLeader = 0;
         this.attempts++;
         const backoff = Math.min(this.o.maxBackoffMs, this.o.minBackoffMs * 2 ** Math.min(this.attempts - 1, 20));
         this.schedule(this.urgent ? 0 : backoff);

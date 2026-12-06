@@ -414,7 +414,9 @@ shows the backlog, with or without an address.
 waits between attempts), to `https://<RPA Control>/v1/audit` with `Authorization: Bearer` and the audit key, and no
 `X-RPA-Signature`. The key goes only to the address it ends with: a policy whose `url` is another address is not valid.
 Through RPA Control an event is not dropped after 60 s: it waits until RPA Control takes it (a restart, a change of the
-replica that leads, a `429`). A request RPA Control refuses as malformed or too large (`400`, `413`) is sent again in
+replica that leads, a `429`). A `503` is the replica that does not lead: the node asks again on a new connection
+within a fraction of a second, and after a minute of nothing but `503` every 30 to 45 seconds until another answer
+comes. A request RPA Control refuses as malformed or too large (`400`, `413`) is sent again in
 halves, and an event it refuses on its own is dropped. At most 1,000 events wait, and every drop is counted in
 `dropped`, as on the direct route.
 
