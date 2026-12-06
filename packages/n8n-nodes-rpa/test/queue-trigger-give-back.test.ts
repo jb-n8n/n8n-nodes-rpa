@@ -167,4 +167,18 @@ describe('giving back', () => {
     expect(c.seen).toHaveLength(1);
     expect(lines).toHaveLength(1);
   });
+
+  it('a give-back answered by the replica that does not lead (503 not_leader) is asked again within a second, and the item goes back', async () => {
+    const protocol = await loadControlProtocol();
+    let refused = 0;
+    const c = await service((s) => (s.path === '/v1/items/n1/defer' && ++refused <= 2 ? refusedWith(503, 'not_leader', 'x', { 'retry-after': '1' }) : deferAnswer(s)));
+    const client = { endpoint: rpaControlConfig(c.credential(newClientKey()), protocol, RPA_QUEUE), protocol };
+    const lines: unknown[] = [];
+    const t = Date.now();
+    await giveBackQueueItems(client, [{ ...claimed('n1'), payload: {} }] as never, (message, meta) => void lines.push({ message, meta }));
+    // Two quick tries of 250 to 375 ms each, not the Retry-After of 1 s.
+    expect(Date.now() - t).toBeLessThan(2_000);
+    expect(c.seen.map((s) => s.path)).toEqual(['/v1/items/n1/defer', '/v1/items/n1/defer', '/v1/items/n1/defer']);
+    expect(lines).toEqual([{ message: 'gave back the items of a claim answered while it stopped', meta: { given: ['n1'], kept: [] } }]);
+  });
 });

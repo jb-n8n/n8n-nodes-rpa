@@ -58,7 +58,7 @@ describe('the published package', () => {
     expect(existsSync(new URL('../dist/engine/package.json', import.meta.url))).toBe(true);
     expect(read('../dist/schema/steps.schema.json')).toEqual(read('../../engine/schema/steps.schema.json'));
     // RPA Control's protocol module, which the node and the setup command load from dist/control.
-    for (const file of ['messages.mjs', 'errors.mjs', 'limits.mjs']) {
+    for (const file of ['messages.mjs', 'errors.mjs', 'limits.mjs', 'resumable.mjs']) {
       expect(readFileSync(new URL(`../dist/control/${file}`, import.meta.url), 'utf8'), file).toBe(readFileSync(new URL(`../../../images/control/protocol/${file}`, import.meta.url), 'utf8'));
     }
   });

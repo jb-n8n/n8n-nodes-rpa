@@ -174,8 +174,10 @@ metadata:
     {{- include "rpa-browser.componentLabels" (dict "root" $root "key" $k.key "component" $k.key) | nindent 4 }}
 spec:
   # 1 or 2 (rpa-browser.validate{{ ternary "Control" "Queue" $k.machines }}). With 2, one leads (a lease row in the database, images/control/src/leader.mjs)
-  # and the other answers the service listener with 503 not_leader until it takes over; clients retry and reach the
-  # leader. A third would add no capacity, so the chart refuses it.
+  # and the other answers the service listener with 503 not_leader until it takes over. Both are endpoints of the
+  # Service, so about half of the clients' first tries reach it; they ask again on a new connection (n8n within a
+  # fraction of a second, a machine's own connection within seconds) and reach the leader. A third would add no
+  # capacity, so the chart refuses it.
   replicas: {{ $c.replicas }}
   revisionHistoryLimit: 5
   selector:

@@ -7,7 +7,7 @@ import { loadControlProtocol } from '../nodes/Playwright/control.js';
 import { COMPLETE_EVERY_ITEM, DEFAULT_LOCK_SECONDS } from '../nodes/Playwright/description/queues.js';
 import { POLICY_INVALID, readInstancePolicy, type PolicyState } from '../nodes/Playwright/policy.js';
 import { RpaQueueTrigger, startQueueTrigger, QUEUE_TRIGGER_WAIT_MS, type QueueTriggerDeps } from '../nodes/RpaQueueTrigger/RpaQueueTrigger.node.js';
-import { claimed, fakeQueueControl, newClientKey, ok, peeked, refusedWith, type FakeQueueControl, type QueueHandler } from './queue-control-fake.js';
+import { claimed, fakeQueueControl, newClientKey, ok, peeked, refusedWith, type FakeQueueControl, type QueueHandler, type QueueReply } from './queue-control-fake.js';
 
 const SERVER_TEXT = 'RPA Queue text that the node must not show';
 const PAYLOAD_SECRET = 'payload-value-that-no-log-holds';
@@ -117,16 +117,55 @@ describe('RPA Queue Trigger: claiming', () => {
     expect(JSON.stringify(f.logs)).not.toContain(PAYLOAD_SECRET);
   });
 
-  it('waits at least Retry-After when RPA Queue\'s replicas change over (503 not_leader), then claims again', async () => {
+  it('asks again after about 250 ms when a claim reaches the replica that does not lead (503 not_leader), without waiting for its Retry-After, then claims', async () => {
     const c = await control((_, n) => (n === 1 ? refusedWith(503, 'not_leader', SERVER_TEXT, { 'retry-after': '7' }) : n === 2 ? ok({ items: [claimed('b1')] }) : 'hang'));
     const f = fakeTrigger({ credential: c.credential(newClientKey()) });
     const time = clock();
     await start(f, time.deps);
     await expect.poll(() => f.emitted.length).toBe(1);
-    expect(time.waits).toHaveLength(1);
-    expect(time.waits[0]).toBeGreaterThanOrEqual(7000);
+    // 250 ms plus half of its random part (random 0.5).
+    expect(time.waits).toEqual([312]);
     expect(f.errors).toEqual([]);
     expect(JSON.stringify(f.logs)).not.toContain(SERVER_TEXT);
+  });
+
+  it('a row of not_leader: twelve quick tries, then the leader backoff with Retry-After as its floor', async () => {
+    const notLeader = refusedWith(503, 'not_leader', SERVER_TEXT, { 'retry-after': '7' });
+    const c = await control((_, n) => (n <= 14 ? notLeader : n === 15 ? ok({ items: [claimed('b2')] }) : 'hang'));
+    const f = fakeTrigger({ credential: c.credential(newClientKey()) });
+    const time = clock();
+    await start(f, time.deps);
+    await expect.poll(() => f.emitted.length).toBe(1);
+    expect(time.waits).toEqual([312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 7000, 7000]);
+    expect(f.errors).toEqual([]);
+  });
+
+  it('not_leader does not count in the growing wait of other failures, which still grows; another answer ends a row of not_leader', async () => {
+    const notLeader = refusedWith(503, 'not_leader', SERVER_TEXT, { 'retry-after': '1' });
+    const answers: QueueReply[] = [refusedWith(500, 'internal_error'), notLeader, notLeader, refusedWith(500, 'internal_error'), notLeader, ok({ items: [claimed('b3')] })];
+    const c = await control((_, n) => answers[n - 1] ?? 'hang');
+    const f = fakeTrigger({ credential: c.credential(newClientKey()) });
+    const time = clock();
+    await start(f, time.deps);
+    await expect.poll(() => f.emitted.length).toBe(1);
+    // random 0.5: the backoff's attempt 0 is 500 ms and its attempt 1 is 1000 ms (two not_leader between did not make it
+    // attempt 3, 4000 ms); each not_leader is a quick try, the one after the second 500 the first of a new row.
+    expect(time.waits).toEqual([500, 312, 312, 1000, 312]);
+    expect(f.errors).toEqual([]);
+  });
+
+  it('a stop during a wait for the leader sends no further claim and reports nothing (the real clock)', async () => {
+    // Retry-After: 60. Twelve quick tries (about 4 s), then a wait of a minute that the stop ends.
+    const c = await control(() => refusedWith(503, 'not_leader', SERVER_TEXT, { 'retry-after': '60' }));
+    const f = fakeTrigger({ credential: c.credential(newClientKey()) });
+    const r = await start(f, { random: () => 0.5 });
+    await expect.poll(() => c.seen.length, { timeout: 15_000 }).toBe(13);
+    const stopped = Date.now();
+    await r.closeFunction?.();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(c.seen).toHaveLength(13);
+    expect(Date.now() - stopped).toBeLessThan(5_000);
+    expect(f.errors).toEqual([]);
   });
 
   it('a lost answer or a 5xx is waited out too, with a growing wait', async () => {

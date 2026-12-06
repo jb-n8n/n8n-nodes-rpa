@@ -32,7 +32,7 @@ writeFileSync(join(root, 'dist', 'engine', 'package.json'), '{ "type": "module" 
 // addresses and client keys with RPA Control's own functions (nodes/Playwright/control.ts loadControlProtocol).
 const controlDist = join(root, 'dist', 'control');
 mkdirSync(controlDist, { recursive: true });
-for (const file of ['messages.mjs', 'errors.mjs', 'limits.mjs']) cpSync(join(root, '..', '..', 'images', 'control', 'protocol', file), join(controlDist, file));
+for (const file of ['messages.mjs', 'errors.mjs', 'limits.mjs', 'resumable.mjs']) cpSync(join(root, '..', '..', 'images', 'control', 'protocol', file), join(controlDist, file));
 // The step document's JSON Schema, for editors (docs/reference/steps.md: Step schema).
 mkdirSync(join(root, 'dist', 'schema'), { recursive: true });
 cpSync(join(root, '..', 'engine', 'schema', 'steps.schema.json'), join(root, 'dist', 'schema', 'steps.schema.json'));

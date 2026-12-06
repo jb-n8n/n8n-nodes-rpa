@@ -182,7 +182,8 @@ control:
     pullPolicy: IfNotPresent
   # 1 or 2. With 2, one leads (a lease row in the database) and the other takes over when it stops or is lost: a
   # replica can die, be drained or be upgraded while the other leads. The one that does not lead answers the service listener
-  # with 503 not_leader and the machines and n8n retry until they reach the leader. A rollout replaces one pod at a time,
+  # with 503 not_leader: about half of the first tries reach it, and n8n asks again on a new connection within a
+  # fraction of a second (a machine's own connection within seconds), which reaches the leader. A rollout replaces one pod at a time,
   # the pods prefer two nodes (soft), and the PodDisruptionBudget keeps one up. 2 needs networkPolicy.enabled: the
   # replica that does not lead passes admin requests (the `control` commands, the console) on to the leader's admin
   # listener, which the chart puts on the pod's address only behind its NetworkPolicy. More than 2 is refused: only one

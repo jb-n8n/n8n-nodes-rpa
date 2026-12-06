@@ -105,7 +105,10 @@ queue:
   `https://rpa-browser-queue.rpa.svc.cluster.local`. Set it when your cluster's domain is not `cluster.local`, or to
   give RPA Queue a name of your own.
 - `queue.replicas` is 1 by default. Set 2 to keep RPA Queue up while a pod is replaced: one pod leads and the other
-  takes over.
+  takes over. Both are endpoints of the Service, so about half of n8n's first tries reach the one that does not lead,
+  which answers `503 not_leader`; the RPA node and the RPA Queue Trigger ask again on a new connection within a
+  fraction of a second. The balancer in front must spread new connections over both, as for
+  [RPA Control](rpa-control-kubernetes.md#8-two-replicas).
 - `queue.image.tag` is not set. RPA Queue takes the browser's `image.tag`, so a new browser tag also upgrades RPA Queue.
   With `queue.enabled`, that tag must be this release or a later one: no `rpa-queue` image has an earlier tag. To keep
   an earlier browser tag, set `queue.image.tag` to this release.

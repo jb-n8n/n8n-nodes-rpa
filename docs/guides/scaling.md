@@ -247,7 +247,9 @@ Authorization: Bearer rpa_ck_…
 | `runsWaitingForMachine` | Of those, the runs that asked for one machine by name. Only that machine serves them. |
 | `longestWaitMs` | How long the run that has waited longest has waited, in milliseconds. `null` when none waits. |
 
-With two RPA Control replicas, the one that does not lead answers `503 not_leader`. Ask again. `GET /v1/machines` with
+With two RPA Control replicas, the one that does not lead answers `503 not_leader`: behind a Service, about half of
+the first tries reach it. Ask again on a new connection a quarter of a second later, as the RPA node does, and the
+next try most likely reaches the leader. `GET /v1/machines` with
 the same key lists each machine with `online` and `busy`. [Pool capacity](../reference/rpa-control-protocol.md#pool-capacity)
 has the whole answer.
 
