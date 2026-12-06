@@ -41,8 +41,19 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   authority), the replica that leads asks RPA Control every few seconds, and a queue that feeds a pool hands out only
   what the pool's machines can take now, never more than the limit. A machine that is off takes nothing from the
   queue: the items wait untouched, and no attempt or deferral is spent. While RPA Control cannot be asked, refuses the
-  key or does not name the pool, nothing is handed out to that pool. Without the settings a pool has its limit alone,
-  as before.
+  key or does not name the pool, nothing is handed out to that pool. A read that gets no answer, or the `503` of the
+  RPA Control replica that does not lead, is tried again after half a second and does not replace a good answer of
+  the last 15 seconds, so two RPA Control replicas behind one address work. Without the settings a pool has its limit
+  alone, as before.
+- Every install route can turn pool following on, and each is off by default. Compose: two lines in `.env`, the key in
+  `rpa-queue-secrets/control_key` and `docker-compose.pool-follow.yml`, which adds one internal network for RPA Queue
+  and RPA Control alone ([RPA Queue: install](docs/install/rpa-queue.md), section 8). The chart: `queue.control.url`,
+  `queue.control.keySecret` and, for a private authority, `queue.control.caConfigMap`, with one more NetworkPolicy
+  from RPA Queue's pods to RPA Control's service listener ([RPA Queue on
+  Kubernetes](docs/install/rpa-queue-kubernetes.md)). Amazon ECS: `control_url`, `control_key_secret_arn`,
+  `control_cidrs` and, for a private authority, `control_ca_pem` on the `aws-ecs-queue` module, with one egress rule
+  from RPA Queue's tasks to RPA Control's load balancer ([RPA Queue on Amazon ECS](docs/install/rpa-queue-ecs.md)). An
+  install that does not set them renders exactly as before.
 - RPA Queue: `feeds list` in the container, `npx n8n-nodes-rpa control feeds list` from your own terminal,
   `GET /v1/admin/feeds` and the console's Queues page show what each thing fed may run now and, for a followed pool,
   its machines online and its state in words. Two metrics: `rpa_queue_feeds_may_run` and `rpa_queue_feeds_read_up`
@@ -52,7 +63,11 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   Queue's limits on runs at once from your own terminal, through the admin listener. On Amazon ECS, where a task has
   no exec, this is how a limit is changed after the first queue.
 - Alert rules for RPA Queue (group `rpa-queue` in `deploy/monitoring/rpa-alerts.yaml`) and a row on the dashboard:
-  leader, database, audit, items ready with none in progress, and work waiting at the limit on runs at once.
+  leader, database, audit, items ready with none in progress, and work waiting at the limit on runs at once. With
+  pool following there is one more alert, `RPAQueueCannotFollowPool` (ticket): for 10 minutes RPA Queue had no good
+  answer for a followed pool while items for it were ready. `RPAQueueNothingInProgress` stays quiet while a followed
+  pool's machines can take nothing, since its items wait on purpose then. The dashboard shows what each thing fed
+  may run now against its limit.
 - Docs: the monitoring page lists RPA Queue's metrics and alerts. The scaling guide says where queue backlog waits, how
   the browser limit and the autoscaler's ceiling fit together, and what a tool that powers a Windows pool reads.
 - A new credential, **RPA Queue**, for the work queue service. On a new node the work queue operations, List Review
