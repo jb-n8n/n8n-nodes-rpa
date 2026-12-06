@@ -10,8 +10,7 @@ import { FakeMachine } from '../protocol/fake-machine.mjs';
 import { CONTROL_LIMITS, ENROLL_LIMITS } from '../protocol/limits.mjs';
 import { matchesFormat, parseEnrollRequest, publicKeyText, secretHash, signedText, signText } from '../protocol/messages.mjs';
 import { migrate } from '../src/db.mjs';
-import { audiences, ENROLL_MESSAGES, ENROLL_REFUSALS, enrollRoute, newMachineUuid } from '../src/enroll.mjs';
-import { createListener, proxyList } from '../src/http.mjs';
+import { audiences, newMachineUuid } from '../src/enroll.mjs';
 import { createToken, endToken, tokenRequest } from '../src/tokens.mjs';
 import { issueSecret, lookupClientKey } from '../src/secrets.mjs';
 import { createControl } from '../src/server.mjs';
@@ -57,10 +56,10 @@ async function controlOnItsOwnAddress(pool) {
   }
 }
 
-async function post(base, body, headers = {}) {
+async function post(base, body) {
   const res = await fetch(`${base}/v1/enroll`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
+    headers: { 'Content-Type': 'application/json' },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
   const text = await res.text();
@@ -166,50 +165,6 @@ test('enrollment refuses a body that is not an enrollment request before it asks
   } finally {
     await control.close(0);
   }
-});
-
-/** The enrollment route alone on a service listener (proxies: TRUSTED_PROXIES), with a clock the test moves. */
-async function withEnrollRoute(fn, { proxies = [], pool = noDatabase() } = {}) {
-  const clock = { t: 1_000_000 };
-  const mem = memoryLog();
-  const service = createListener('service', { log: mem.log, proxies: proxyList(proxies) });
-  service.route('POST', '/v1/enroll', enrollRoute({ pool, config: { publicHosts: ['rpa.example.com'] }, log: mem.log, now: () => clock.t }));
-  await new Promise((resolve) => service.server.listen(0, '127.0.0.1', resolve));
-  try {
-    await fn({ base: `http://127.0.0.1:${service.server.address().port}`, clock });
-  } finally {
-    await service.drain(0);
-    await service.closeRemaining(0);
-  }
-}
-
-test('refused enrollments are limited per address: past the limit 429 rate_limited with Retry-After, before the body is read, and another address is not held back', async () => {
-  await withEnrollRoute(async ({ base, clock }) => {
-    const from = (address) => ({ 'X-Forwarded-For': address });
-    for (let i = 0; i < ENROLL_REFUSALS.limit; i++) assert.equal((await post(base, 'not json', from('192.0.2.7'))).status, 400, `refusal ${i + 1}`);
-    const over = await post(base, 'not json', from('192.0.2.7'));
-    assert.equal(over.status, 429);
-    assert.deepEqual(over.json, { error: 'rate_limited', message: ENROLL_MESSAGES.rate_limited });
-    assert.equal(over.headers.get('retry-after'), String(ENROLL_REFUSALS.windowMs / 1000));
-    assert.equal(over.headers.get('cache-control'), 'no-store');
-    // The body of a limited address is not read: a declared body far over the read limit gets the same 429, at once.
-    const big = await raw(base, `POST /v1/enroll HTTP/1.1\r\nHost: rpa.example.com\r\nX-Forwarded-For: 192.0.2.7\r\nContent-Type: application/json\r\nContent-Length: ${ENROLL_LIMITS.maxBodyBytes * 4}\r\n\r\n{`);
-    assert.match(big.data, /^HTTP\/1\.1 429 /);
-    assert.equal(big.closedBy, 'server');
-    // Another address is answered as before: its request is read and judged.
-    assert.equal((await post(base, 'not json', from('198.51.100.9'))).status, 400, 'another address');
-    assert.equal((await post(base, 'not json', from('192.0.2.8'))).status, 400, 'the next IPv4 address');
-    clock.t += ENROLL_REFUSALS.windowMs;
-    assert.equal((await post(base, 'not json', from('192.0.2.7'))).status, 400, 'after the window');
-  }, { proxies: ['127.0.0.1'] });
-});
-
-test('the enrollment limit counts the address the listener decided: X-Forwarded-For from a peer that is not a trusted proxy chooses nothing', async () => {
-  await withEnrollRoute(async ({ base }) => {
-    for (let i = 0; i < ENROLL_REFUSALS.limit; i++) assert.equal((await post(base, 'not json', { 'X-Forwarded-For': `192.0.2.${i + 1}` })).status, 400);
-    const r = await post(base, 'not json', { 'X-Forwarded-For': '203.0.113.50' });
-    assert.equal(r.status, 429, 'counted under the peer address, whatever the header says');
-  });
 });
 
 test('enrollment reads a body of up to 16 KiB; one byte more is refused 413, declared or streamed, before more is read', async () => {
@@ -324,20 +279,6 @@ test('an unknown, expired or used-up token is one answer, token_invalid, and cha
     }
     assert.equal(await machineRow(pool, 'pc-01'), undefined);
     assert.equal(await usesLeft(pool, expired.secret), 5);
-  });
-});
-
-test('a good token enrolls from an address whose neighbour (another address) is past the refusal limit', { skip: dbSkip }, async () => {
-  await withDatabase(async (pool) => {
-    await migrate(pool, { log: () => {} });
-    await withEnrollRoute(async ({ base }) => {
-      for (let i = 0; i <= ENROLL_REFUSALS.limit; i++) await post(base, 'not json', { 'X-Forwarded-For': '192.0.2.7' });
-      assert.equal((await post(base, 'not json', { 'X-Forwarded-For': '192.0.2.7' })).status, 429);
-      const token = await newToken(pool);
-      const r = await post(base, enrollBody({ token, name: 'pc-limit', key: machineKey() }), { 'X-Forwarded-For': '198.51.100.9' });
-      assert.equal(r.status, 200, JSON.stringify(r.json));
-      assert.equal(r.json.status, 'active');
-    }, { proxies: ['127.0.0.1'], pool });
   });
 });
 

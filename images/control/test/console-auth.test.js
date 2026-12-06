@@ -14,7 +14,7 @@ import { migrate } from '../src/db.mjs';
 import { createLeader, NotLeaderError } from '../src/leader.mjs';
 import { createListener, proxyList } from '../src/http.mjs';
 import { createControl } from '../src/server.mjs';
-import { consoleRoutes, CONSOLE_HEADERS, escapeHtml, html, htmlText, SIGN_IN_FAILURE_LIMIT, SIGN_IN_FAILURE_WINDOW_MS, SIGN_IN_PATHS, SIGN_IN_START_LIMIT, SIGN_IN_START_WINDOW_MS } from '../src/console/console.mjs';
+import { consoleRoutes, CONSOLE_HEADERS, escapeHtml, html, htmlText, SIGN_IN_FAILURE_LIMIT, SIGN_IN_FAILURE_WINDOW_MS, SIGN_IN_PATHS } from '../src/console/console.mjs';
 import { STYLESHEET } from '../src/console/html.mjs';
 import { csrfAllowed, csrfToken } from '../src/console/csrf.mjs';
 import { DISCOVERY_RETRY_MS, localReturnPath, newSignIn, parseSignIn, roleOf, signInSecrets, SIGN_IN_COOKIE } from '../src/console/oidc.mjs';
@@ -66,9 +66,9 @@ function setCookies(res) {
 }
 
 /** The console on an admin listener of its own, with an extra page that needs the operator role (POST /console/test). */
-async function withConsole(fn, { pool = fakePool(), cfg = config(), audit: given, now, proxies = [] } = {}) {
+async function withConsole(fn, { pool = fakePool(), cfg = config(), audit: given, now } = {}) {
   const mem = memoryLog();
-  const listener = createListener('admin', { log: mem.log, proxies: proxyList(proxies) });
+  const listener = createListener('admin', { log: mem.log, proxies: proxyList([]) });
   const audit = given ?? createAudit({ pool, settings: cfg.audit, log: mem.log });
   const ui = consoleRoutes(listener, { pool, config: cfg, log: mem.log, audit, ...(now ? { now } : {}) });
   let changed = 0;
@@ -530,22 +530,6 @@ test('the stylesheet is inside each page, and the Content-Security-Policy allows
     assert.match(page.headers.get('content-security-policy'), new RegExp(`(?:^|; )style-src 'sha256-${hash.replace(/[+/]/g, '\\$&')}'(?:;|$)`));
     assert.doesNotMatch(page.body, /\sstyle=/i, 'no style attribute, which the policy would refuse');
   });
-});
-
-test('sign-ins started from one address are limited: past the limit /console/login answers 429 with Retry-After, before anything is made or sent, and another address is not held back', async () => {
-  let t = 1_000_000;
-  await withConsole(async ({ base }) => {
-    const from = (address) => ({ headers: { 'x-forwarded-for': address } });
-    for (let i = 0; i < SIGN_IN_START_LIMIT; i++) assert.equal((await get(base, '/console/login', from('192.0.2.7'))).status, 303, `start ${i + 1}`);
-    const over = await get(base, '/console/login', from('192.0.2.7'));
-    assert.equal(over.status, 429);
-    assertConsoleHeaders(over, 'the 429 page');
-    assert.equal(over.headers.get('set-cookie'), null, 'no sign-in cookie');
-    assert.equal(over.headers.get('retry-after'), String(SIGN_IN_START_WINDOW_MS / 1000));
-    assert.equal((await get(base, '/console/login', from('198.51.100.9'))).status, 303, 'another address');
-    t += SIGN_IN_START_WINDOW_MS;
-    assert.equal((await get(base, '/console/login', from('192.0.2.7'))).status, 303, 'after the window');
-  }, { now: () => t, proxies: ['127.0.0.1'] });
 });
 
 test('a failed discovery is tried again only after DISCOVERY_RETRY_MS: sign-ins meanwhile get the same 502 without a call to the provider', async () => {

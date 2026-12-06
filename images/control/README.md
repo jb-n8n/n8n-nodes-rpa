@@ -402,13 +402,6 @@ same pool. A key enrolled under one `pending` or `active` name is refused for an
 is never accepted again, by enrollment or by the machine leg. Every enrollment is an audit event `machine.enroll` with
 `alert: true`.
 
-Refused enrollments are limited per client address. An address with 20 refused enrollments (any `4xx` answer) within
-a minute gets `429` `rate_limited` with `Retry-After` for the rest of that minute, before its request body is read.
-The address is the connection's, or behind a proxy of `RPA_CONTROL_TRUSTED_PROXIES` the client address that proxy
-reports. One address's refusals never hold back another address, so a machine with a good token is not kept out by
-someone else's. Behind a proxy, list it in `RPA_CONTROL_TRUSTED_PROXIES`, or every caller counts as the proxy's
-address.
-
 ### Audit delivery
 
 RPA Control records who ran which bot on which machine and every change to machines, enrollment tokens, client keys and
@@ -802,9 +795,7 @@ console, and the other passes console requests on to it like every admin request
 The stylesheet is part of each page, and there is no stylesheet path. The pages' Content-Security-Policy allows that
 one stylesheet by its SHA-256 and no other style or script. Every console path but the three of the sign-in needs a
 session. Without one, a path the console does not have is answered like one it has: the redirect to sign-in (or
-`401` for a form), never a `404` that tells the two apart. The sign-in start (`/console/login`) is limited per client
-address: 30 within a minute, then `429` with `Retry-After` for the rest of that minute. Refused callbacks have their
-own limit. When the identity provider's discovery document cannot be read or is refused, sign-ins get the same
+`401` for a form), never a `404` that tells the two apart. When the identity provider's discovery document cannot be read or is refused, sign-ins get the same
 "Sign-in is not available" page for the next 5 seconds without asking the provider again.
 
 ### Two replicas
