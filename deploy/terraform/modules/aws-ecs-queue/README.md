@@ -17,7 +17,7 @@ Everything else is as `aws-ecs-control`'s README describes it: [secrets as files
 ## What it creates
 
 - **Load balancer:** an internal network load balancer on 443, reached from `n8n_security_group_ids` only, with no public address and no address range. TCP passes through, and RPA Queue serves TLS with the certificate and key in Secrets Manager (`tls_certificate_secret_arn`, `tls_key_secret_arn`). The certificate is for the first of `public_hosts`, the name n8n dials.
-- **Security groups:** the load balancer's (443 from n8n), the task's (8080 from the load balancer only, and out to the database, DNS, the platform on 443 and, with `audit_url`, the audit collector) and, with `rds`, the database's. The admin listener (8081: admin API and `/metrics`) is never behind the load balancer. It stays on the task's loopback unless `admin_security_group_ids` admits named security groups to it.
+- **Security groups:** the load balancer's (443 from n8n), the task's (8080 from the load balancer only, and out to the database, DNS, the platform on 443, with `audit_url` the audit collector and, with `control_url`, RPA Control: `control_cidrs` on the port of `control_url`) and, with `rds`, the database's. The admin listener (8081: admin API and `/metrics`) is never behind the load balancer. It stays on the task's loopback unless `admin_security_group_ids` admits named security groups to it.
 - **Task:** one Fargate task, or two of which one leads. A read-only root filesystem, no capabilities, no task role, no ECS Exec, an execution role that reads exactly the task's secrets, and the log group `/ecs/<name>`.
 - **Migration task:** with `rds`, or with `migrate_database_url_secret_arn`, the one-off task `<name>-migrate` runs `entrypoint.sh migrate` as the owner role before the service takes a new image.
 - **With `rds`:** a private, encrypted, Multi-AZ PostgreSQL 18 with deletion protection, backups, storage that grows, and two generated role passwords, as in `aws-ecs-control`.
@@ -81,7 +81,7 @@ module "rpa_queue" {
 - `control_cidrs` is where RPA Control's load balancer is. The task may reach those ranges on the port of `control_url` and nothing else there.
 - `control_ca_pem` is only for an RPA Control certificate from a private CA. RPA Queue then trusts that CA alone for RPA Control.
 
-What it adds: one egress rule for each range, three settings and one secret on the task. RPA Queue asks, and RPA Control answers. Nothing here lets RPA Control reach RPA Queue, and RPA Control gets no key of RPA Queue.
+What it adds: one egress rule for each range, and on the task two settings and one secret, the key, which the task gets as a file. With `control_ca_pem`, one more setting, and the CA as a file too. RPA Queue asks, and RPA Control answers. Nothing here lets RPA Control reach RPA Queue, and RPA Control gets no key of RPA Queue.
 
 RPA Control's side must let RPA Queue's tasks in. With `aws-ecs-control` and a network load balancer, add RPA Queue's `security_group_id` output to RPA Control's `n8n_security_group_ids`, or its subnets' ranges to `load_balancer.allowed_cidrs`.
 

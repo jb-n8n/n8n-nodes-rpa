@@ -126,12 +126,14 @@ Authorization: Bearer rpa_ck_…
 ```
 
 ```json
-{ "pools": [ { "pool": "finance", "active": 4, "online": 3, "free": 0, "runsWaiting": 5,
+{ "readOnly": true,
+  "pools": [ { "pool": "finance", "active": 4, "online": 3, "free": 0, "runsWaiting": 5,
                "runsWaitingForMachine": 2, "longestWaitMs": 125000 } ] }
 ```
 
 | Field | What it means |
 |---|---|
+| `readOnly` | `true` when the key that asked is a read-only key. RPA Queue takes a read-only key only: with any other key it hands out nothing to the pool and says why. |
 | `active` | The pool's machines with the status `active`, on or off. Those not online are the ones your tool can start. |
 | `online` | Machines connected now. A machine you stopped is not online. A draining machine is. |
 | `free` | Online machines with no run and none reserved for one. A draining machine is not free. |

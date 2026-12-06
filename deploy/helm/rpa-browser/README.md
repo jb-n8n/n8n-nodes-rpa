@@ -137,13 +137,15 @@ RPA Control's, without the keys only the machines need. It adds:
   `https://<release>-queue.<namespace>.svc.cluster.local` unless `queue.publicHosts` names another host.
 - the Service `<release>-queue-admin` for the admin listener
 - one NetworkPolicy per listener: the service listener admits n8n's pods (and the n8n pods of
-  `queue.networkPolicy.service.from`) and nothing else. Egress is DNS, its database and the audit collector.
+  `queue.networkPolicy.service.from`) and nothing else. Egress is DNS, its database, the audit collector and, with
+  the console, the console's identity provider. RPA Control too, with `queue.control.url` (below).
 - a migration Job, a PodDisruptionBudget and an optional ServiceMonitor
 - with `queue.control.url` only: RPA Queue follows the machines of the Windows pools its queues feed. It reads them
   from RPA Control with a read-only client key from an existing Secret (`queue.control.keySecret`). One more
   NetworkPolicy lets RPA Queue's pods reach RPA Control and nothing else: RPA Control's pods of the same release, or
-  `queue.networkPolicy.control.to`. RPA Control gets no path to RPA Queue. Off by default, and then nothing of it is
-  rendered.
+  `queue.networkPolicy.control.to`. While `networkPolicy.enabled`, `queue.networkPolicy.control.to` is required with
+  `queue.control.url`, unless RPA Control is in the same release with `control.tls.mode: pod`. RPA Control gets no path
+  to RPA Queue. Off by default, and then nothing of it is rendered.
 
 RPA Queue needs a database, a certificate and an admin key of its own. With `control.enabled` the chart refuses
 RPA Control's. Every secret comes from an existing Secret, mounted as a file. The operator guide:
