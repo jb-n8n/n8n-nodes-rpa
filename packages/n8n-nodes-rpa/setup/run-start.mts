@@ -31,7 +31,7 @@ export async function startRun(inputs: Inputs, check: Check) {
     detail(browserBase ? `Setting up n8n for RPA. This command talks to n8n at ${origin}; in your browser, n8n is at ${browserBase}.` : `Setting up ${origin} for RPA`);
   }
   await check(inputs, [
-    { type: SIGNING.type, fields: ['keyType', 'keyId', 'privateKey'] },
+    { type: SIGNING.type, fields: ['keyId', 'privateKey'] },
     { type: VERIFY.type, fields: ['keys'] },
     ...(inputs.line ? [{ type: RUNNER.type, fields: ['connectionLine'] }] : []),
     ...(options.sampleSite ? [{ type: SAMPLE_SITE.type, fields: Object.keys(SAMPLE_SITE.data) }] : []),

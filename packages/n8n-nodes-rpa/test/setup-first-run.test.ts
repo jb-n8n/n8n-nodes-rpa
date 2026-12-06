@@ -189,7 +189,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(fake.state.requests.some((q) => q.method === 'PATCH')).toBe(false);
       expect(r.stdout).toMatch(/reused .*RPA Step Signing.*its key stays as it is/);
       // Bots may be approved with it by now: no advice to replace it, only what a new key does.
-      expect(r.stdout).toContain('  Signing key: in "RPA Step Signing" (id c7), made earlier and kept in n8n, which does not show it again. A new key stops every bot signed with this one until it is approved again, unless RPA Step Verification still holds this one: a key pair\'s public key, or an HMAC (0.2) key as its Legacy HMAC Key. To rotate a key pair, use npx n8n-nodes-rpa keys rotate. --replace-signing-key is only for an HMAC (0.2) key or a lost one.');
+      expect(r.stdout).toContain('  Signing key: in "RPA Step Signing" (id c7), made earlier and kept in n8n, which does not show it again. A new key stops every bot signed with this one until it is approved again, unless RPA Step Verification still holds its public key. To rotate a key pair, use npx n8n-nodes-rpa keys rotate. --replace-signing-key is only for a lost key, or a shared key of release 0.2, which no longer signs.');
       expect(r.stdout).not.toMatch(/To keep a copy|before you approve a bot/);
       // No public key to give: no RPA Step Verification is made, and the run says how to make one.
       expect(credsOf(fake).some((c) => c.type === 'rpaStepVerifyApi')).toBe(false);
@@ -209,8 +209,8 @@ describe('npx n8n-nodes-rpa setup', () => {
     const piped = await run(['setup', '--verbose', '--url', fake.url, '--replace-signing-key'], ENV);
     expect(piped.code).toBe(2);
     expect(piped.out).toMatch(/needs you at a terminal.*script_untrusted.*security\.md#if-the-signing-key-is-lost-or-changed.*Run it by hand/s);
-    // True for both kinds of key, and for a key pair it points to the keys commands instead.
-    expect(piped.out).toContain("unless RPA Step Verification still holds the old key: a key pair's public key, or an HMAC (0.2) key as its Legacy HMAC Key. This option is for an HMAC (0.2) key or a lost one:");
+    // For a lost key or a shared key of release 0.2; for a key pair it points to the keys commands instead.
+    expect(piped.out).toContain("unless RPA Step Verification still holds the old key pair's public key. This option is for a lost key, or a shared key of release 0.2, which no longer signs:");
     expect(piped.out).toMatch(/To rotate a key pair you still have, use npx n8n-nodes-rpa keys rotate instead: \S*security\.md#rotate-the-signing-key/);
 
     const no = await runAtTerminal(['setup', '--verbose', '--url', fake.url, '--replace-signing-key'], ENV, [[/Type REPLACE/, 'yes']]);
@@ -224,7 +224,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     const yes = await runAtTerminal(['setup', '--verbose', '--url', fake.url, '--replace-signing-key'], ENV, [[/Type REPLACE/, 'REPLACE']]);
     expect(yes.code, yes.out).toBe(0);
     const replaced = signingKeyOf(fake);
-    expect(credOf(fake, 'playwrightScriptSigningApi').data).toMatchObject({ keyType: 'ed25519', keyId: keyIdOf(signingKeyOf(fake)) });
+    expect(credOf(fake, 'playwrightScriptSigningApi').data).toEqual({ keyId: keyIdOf(replaced), privateKey: replaced });
     expect(replaced).not.toBe(key);
     expect(patches()).toBe(1);
     for (const part of [...keyParts(key), ...keyParts(replaced)]) expect(yes.out).not.toContain(part);
@@ -1402,7 +1402,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     for (const flag of ['--api-key', '--no-api-key', '--url', '--approver', '--form-login', '--allow-http', '--show-signing-key', '--replace-signing-key', '--new-form-password', '--browser-url', '--site-login', '--allow-private-network', '--code-workflow', 'N8N_API_KEY', 'RPA_CONNECTION_LINE']) expect(help.out).toContain(flag);
     // The API key: all scopes and the shortest expiry by default, revoked after; the stricter scope list on one line.
     expect(help.out).toContain('with Scopes All and the shortest expiry, and revoke it when the setup is done.');
-    expect(help.out).toContain('The stricter way, Scopes Custom with only: workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read, dataTable:list, dataTableRow:read\n');
+    expect(help.out).toContain('The stricter way, Scopes Custom with only: workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read\n');
     // No command at all is a usage error of the command line (cli.test.ts): exit 1, with the list of commands.
     expect((await run([])).code).toBe(1);
   });

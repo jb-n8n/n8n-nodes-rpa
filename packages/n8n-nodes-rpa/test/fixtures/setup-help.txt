@@ -74,14 +74,12 @@ One-off tasks:
                          default, every day at 3:00 (Retention days in the workflow). Makes it or sets its address, and
                          publishes it. Asks nothing else; give it with --url, --api-key, --no-api-key, --allow-http,
                          --project-id and --verbose only.
-  --replace-signing-key  for an HMAC (0.2) signing key, or one that is lost: make a new key pair in place of the signing
-                         key. To rotate a key pair you still have, use the keys commands instead (npx n8n-nodes-rpa
-                         keys --help). A bot signed with the old key runs only while RPA Step Verification still holds
-                         the old key (a key pair's public key, or an HMAC key as its Legacy HMAC Key); else approve it
-                         again. It asks you to type REPLACE, at a terminal only. Before the new key is written, every
-                         Run Steps node that holds the old one gets RPA Step Verification in its place (with an API key
-                         only), and an HMAC (0.2) key is asked for, hidden, as the Legacy HMAC Key of the RPA Step
-                         Verification the run makes.
+  --replace-signing-key  for a signing key that is lost, or a shared key of release 0.2, which no longer signs: make a
+                         new key pair in place of the signing key. To rotate a key pair you still have, use the keys
+                         commands instead (npx n8n-nodes-rpa keys --help). A bot signed with the old key pair runs only
+                         while RPA Step Verification still holds its public key; else approve it again. It asks you to
+                         type REPLACE, at a terminal only. Before the new key is written, every Run Steps node that
+                         holds the old one gets RPA Step Verification in its place (with an API key only).
   --new-form-password    with --form-login basic: give the form a new password and print it (n8n never shows the old one again).
   --new-workflow         leave a "RPA: Import and approve a bot" that differs from the template alone and make a fresh one, with the date in its name.
                          With --site-login: a second form for that Site Login (see --site-login).
@@ -116,7 +114,7 @@ More options:
 Secrets never go in flags. The command asks for them, or reads them from the environment (RPA Control's client key: from
 the file --control-key-file names; RPA Queue's: from RPA_QUEUE_KEY or the file --queue-key-file names):
   N8N_API_KEY            the n8n API key (the API key way only). Make an API key in n8n: Settings → n8n API → Create API key (as the owner or an admin), with Scopes All and the shortest expiry, and revoke it when the setup is done.
-                         The stricter way, Scopes Custom with only: workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read, dataTable:list, dataTableRow:read
+                         The stricter way, Scopes Custom with only: workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read
   RPA_CONNECTION_LINE    the rpa-runner:// line of a Windows machine (optional, as --windows asks for it): creates the RPA
                          Desktop Runner credential; with one your project has, it asks as --windows says.
   RPA_BROWSER_TOKEN      the browser service token, with --browser-url.

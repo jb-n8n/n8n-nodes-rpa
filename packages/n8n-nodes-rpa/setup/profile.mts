@@ -18,7 +18,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { AI_POLICY_VALUES } from '../../engine/src/ai-setting.js';
-import { ACCEPT_HMAC_UNTIL } from '../../engine/src/lane/trust.js';
 import { KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS, MAX_TRUSTED_KEYS } from '../../engine/src/sign3.js';
 import { parseInstancePolicy, POLICY_FILE_ENV, type PolicyEngine } from '../nodes/Playwright/policy.js';
 import { detail, say, Stop } from './io.mjs';
@@ -28,7 +27,7 @@ import { record, type Ref } from './ownership.mjs';
 
 export const PROFILE_PROJECTS = { approvals: 'RPA approvals', bots: 'RPA bots' } as const;
 export const NO_PROJECTS = 'This n8n has no projects, so approvals and bots cannot be separated here: the profile sets up the rest in your project, as setup does without it.';
-const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, ACCEPT_HMAC_UNTIL, MAX_APPROVAL_DAYS, AI_POLICY_VALUES };
+const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, MAX_APPROVAL_DAYS, AI_POLICY_VALUES };
 
 export interface ProfileProjects {
   approvals: Ref;

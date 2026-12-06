@@ -53,8 +53,8 @@ export const KEY_ID_TODAY = new RegExp(`approvals-${new Date().toISOString().sli
 /** RPA Step Signing and RPA Step Verification as a first run makes them: a key pair, and its public key. */
 export function expectKeyPair(fake: Fake) {
   const signing = credOf(fake, 'playwrightScriptSigningApi');
-  expect(Object.keys(signing.data).sort()).toEqual(['keyId', 'keyType', 'privateKey']);
-  expect(signing.data).toMatchObject({ keyType: 'ed25519', keyId: keyIdOf(signing.data.privateKey) });
+  expect(Object.keys(signing.data).sort()).toEqual(['keyId', 'privateKey']);
+  expect(signing.data).toMatchObject({ keyId: keyIdOf(signing.data.privateKey) });
   expect(signing.data.privateKey).toMatch(/^-----BEGIN PRIVATE KEY-----\n[\s\S]+\n-----END PRIVATE KEY-----\n$/);
   const verify = credOf(fake, 'rpaStepVerifyApi');
   expect(verify.data).toEqual({ keys: { values: [{ keyId: keyIdOf(signing.data.privateKey), publicKey: publicOf(signing.data.privateKey), use: 'instance' }] } });
