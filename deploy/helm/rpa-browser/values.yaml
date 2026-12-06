@@ -79,8 +79,18 @@ n8n:
   namespaceSelector: {}
 
 metrics:
+  # The metrics token: Prometheus sends it as a Bearer token on every scrape of port 9464. Without it the gate opens no
+  # metrics port, so metrics.podMonitor and autoscaling.mode keda need it. existingSecret names an existing Secret in
+  # the release namespace whose key holds the token: rpa_mt_ and at least 43 base64url characters (the gate also takes a
+  # second line with a second token). The monitoring stack reads this Secret, so it holds nothing else: never the gate token's
+  # Secret (the chart refuses that). The chart never creates it (through a pipe, so the token is in no command line):
+  #   printf 'rpa_mt_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" | kubectl -n <namespace> create secret generic rpa-browser-metrics --from-file=metrics-token=/dev/stdin
+  token:
+    existingSecret: ""
+    key: metrics-token
   # NetworkPolicy peers that may scrape port 9464 (your Prometheus pods). Empty: nothing may reach the metrics port, so
-  # set this when you use metrics.podMonitor or KEDA. The Service never exposes 9464.
+  # set this when you use metrics.podMonitor or KEDA. Each peer names pods or namespaces by their labels: an empty
+  # selector is refused. The Service never exposes 9464.
   from: []
   podMonitor:
     # A Prometheus Operator PodMonitor for port 9464 that writes the namespace and app_kubernetes_io_instance labels the
@@ -253,6 +263,15 @@ control:
     key: admin-key
     # Required with existingSecret: when the key stops working, an RFC 3339 time (2027-01-31T00:00:00Z).
     expires: ""
+  metricsToken:
+    # The token /metrics on the admin listener asks for (RPA_CONTROL_METRICS_TOKEN_FILE), sent as Authorization: Bearer:
+    # an existing Secret whose key holds one line, rpa_mt_ and 32 random bytes in base64url, or two such lines while you
+    # replace it. deploy/scripts/rpa-secrets.sh makes it in the Secret rpa-control-metrics. Required with
+    # serviceMonitor.enabled, whose ServiceMonitor reads the same Secret. The monitoring stack reads this Secret, so it
+    # should hold nothing else: never the admin key or the audit key (the chart cannot check another Secret's content).
+    # Empty: /metrics refuses every request.
+    existingSecret: ""
+    key: metrics-token
   # Audit delivery to your SIEM (docs/reference/audit-events.md). Empty url (the default): events stay in RPA Control's
   # database and nothing else changes.
   audit:
@@ -361,7 +380,8 @@ control:
       # the load balancer's allow-list hold the cluster's outgoing (NAT) address.
       to: []
   serviceMonitor:
-    # A Prometheus Operator ServiceMonitor for /metrics on the admin listener. Needs networkPolicy.admin.from.
+    # A Prometheus Operator ServiceMonitor for /metrics on the admin listener, with the token of metricsToken. Needs
+    # networkPolicy.admin.from and metricsToken.existingSecret.
     enabled: false
     interval: 30s
     labels: {}
@@ -452,6 +472,12 @@ queue:
     existingSecret: ""
     key: admin-key
     expires: ""
+  # The token /metrics asks for (RPA_QUEUE_METRICS_TOKEN_FILE), as control.metricsToken. deploy/scripts/rpa-secrets.sh
+  # makes it in the Secret rpa-queue-metrics. Required with serviceMonitor.enabled. The monitoring stack reads this
+  # Secret, so it should hold nothing else.
+  metricsToken:
+    existingSecret: ""
+    key: metrics-token
   # Audit delivery to your SIEM, as control.audit (source rpa-queue). Empty url: events stay in RPA Queue's database.
   audit:
     url: ""

@@ -278,8 +278,9 @@ async function rssMiB(i) {
   }
 }
 
-// /metrics on the replica's admin listener (127.0.0.1:8081 in its container, on no network), and how long it took.
-const METRICS_JS = "const t = performance.now(); const r = await fetch('http://127.0.0.1:8081/metrics'); const text = await r.text(); process.stdout.write(`${Math.round(performance.now() - t)}\\n${text}`);";
+// /metrics on the replica's admin listener (127.0.0.1:8081 in its container, on no network), with the metrics token
+// from the file RPA_QUEUE_METRICS_TOKEN_FILE names (queue-load.compose.yml), and how long it took.
+const METRICS_JS = "const { readFileSync } = await import('node:fs'); const token = readFileSync(process.env.RPA_QUEUE_METRICS_TOKEN_FILE, 'utf8').split('\\n')[0]; const t = performance.now(); const r = await fetch('http://127.0.0.1:8081/metrics', { headers: { authorization: `Bearer ${token}` } }); const text = await r.text(); process.stdout.write(`${Math.round(performance.now() - t)}\\n${text}`);";
 async function metrics(i) {
   const text = await withInput('docker', ['exec', '-i', replica(i), 'node', '--input-type=module', '-'], METRICS_JS);
   const nl = text.indexOf('\n');

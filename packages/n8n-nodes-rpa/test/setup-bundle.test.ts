@@ -25,7 +25,7 @@ const loaded = () => [...new Set(['control.mts', 'runner.mts'].flatMap((f) => [.
 
 // A child process in which n8n-workflow does not resolve, as in `node dist/setup.mjs` inside n8n's container: it loads
 // each file, then runs the two tests as setup runs them: RPA Control's against a stand-in on loopback that answers as
-// RPA Control does (/healthz 200, /v1/connect 400 invalid_message), the runner's with a line it refuses before any
+// RPA Control does (/v1/connect 400 invalid_message, the only request it takes), the runner's with a line it refuses before any
 // connection. Positive control: the node itself, which needs n8n-workflow, does not load here.
 const PROBE = `
 import Module from 'node:module';
@@ -52,8 +52,8 @@ const filesRefused = [...refused];
 const key = 'rpa_ck_' + randomBytes(32).toString('base64url');
 let sent = false;
 const server = createServer((req, res) => {
-  res.writeHead(req.url === '/healthz' ? 200 : 404, { 'content-type': 'application/json' });
-  res.end(JSON.stringify(req.url === '/healthz' ? { status: 'ok' } : { error: 'not_found', message: 'Not found.' }));
+  res.writeHead(404, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ error: 'not_found', message: 'Not found.' }));
 });
 server.on('upgrade', (req, socket) => {
   if (req.url?.startsWith('/v1/connect') && req.headers.authorization === 'Bearer ' + key) sent = true;

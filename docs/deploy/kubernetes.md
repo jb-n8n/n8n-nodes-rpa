@@ -4,7 +4,7 @@
 
 This runbook installs the RPA browser service next to an n8n that runs on Kubernetes, with Amazon EKS as the worked example. It covers the first day too: n8n's credential, the connection check and the first automation. For an n8n on Amazon ECS, use [aws-ecs.md](aws-ecs.md) instead.
 
-The service is a Deployment of the `rpa-browser` image: Playwright's run-server behind the RPA token gate. Each pod serves a fixed number of browser sessions (4 by default), reports metrics on port 9464, and drains on scale-in. n8n's workers connect to it through the **RPA Browser** credential in Browser Server mode. Chromium never runs inside an n8n pod.
+The service is a Deployment of the `rpa-browser` image: Playwright's run-server behind the RPA token gate. Each pod serves a fixed number of browser sessions (4 by default), reports metrics on port 9464 when it has a metrics token, and drains on scale-in. n8n's workers connect to it through the **RPA Browser** credential in Browser Server mode. Chromium never runs inside an n8n pod.
 
 What's in the repository:
 
@@ -26,7 +26,7 @@ What's in the repository:
 - **Tools:** Terraform 1.11 or later, `kubectl`, `helm` (3 or 4), `node` 22.12 or later (for `npx`) and `openssl` 3 (the trial CA on the install pages uses `-addext`: check `openssl version`). On EKS, the AWS CLI as well: the providers get cluster tokens from `aws eks get-token`. To build the custom n8n image or copy images, Docker with buildx. The steps run from a checkout of this repository at the
   version's tag (`git clone --branch v<version> https://github.com/jb-n8n/n8n-nodes-rpa`).
 - **A CNI that enforces NetworkPolicy.** Without one, the browser's NetworkPolicy is accepted and silently ignored. On EKS, turn on the VPC CNI's network policy agent (see [Security notes](#9-security-notes)). Calico and Cilium also enforce it.
-- **For scaling on session use (KEDA):** KEDA, and a Prometheus that scrapes port 9464 of the browser pods. Without them the chart scales on CPU (`hpa-cpu`), which needs metrics-server.
+- **For scaling on session use (KEDA):** KEDA, a Prometheus that scrapes port 9464 of the browser pods, and a metrics token for that scrape ([KEDA details](#10-drain-evictions-and-scaling)). Without them the chart scales on CPU (`hpa-cpu`), which needs metrics-server.
 
 ## 2. Choose attach or managed
 
@@ -125,7 +125,7 @@ kubectl -n rpa-browser get pods,svc,networkpolicy,pdb,hpa,scaledobject
 kubectl -n rpa-browser logs deploy/rpa-browser | head
 ```
 
-Each pod is Ready once `/healthz` answers `200`. The gate's log names its session limit; it never prints the token.
+Each pod is Ready once the image's health command succeeds: it reads the health token the gate wrote to `/tmp` at start and asks `/healthz` with it. `/healthz` answers nothing else without that token. The gate's log names its session limit. It never prints a token.
 
 **Which pods may connect.** The NetworkPolicy admits port 3000 only from `n8n_pod_selector` (in `n8n_namespace_selector`). Two n8n features run on other pods:
 
@@ -191,17 +191,17 @@ Every RPA run holds one browser session from its first step to its last, and eac
 - **Domain allowlists.** NetworkPolicy matches addresses only. For names:
   - On Cilium, `egress_fqdns` (`egress.fqdns`) adds a CiliumNetworkPolicy that allows the listed names on 80/443 through Cilium's DNS proxy, and denies the metadata ranges and `egress_except_cidrs` on every port, so a name that resolves into them stays blocked.
   - Elsewhere, route the browser's egress through a transparent filtering gateway. The gate doesn't pass proxy settings to the browser, and an explicit forward proxy would also blur the engine's address checks ([n8n operator reference](../reference/operator.md#address-checks-run-in-n8n)).
-- **Ingress** on 3000 comes only from `n8n_pod_selector`; on 9464 only from `metrics_from`. The Service never carries 9464.
+- **Ingress** on 3000 comes only from `n8n_pod_selector`; on 9464 only from `metrics_from`. The Service never carries 9464, and the gate opens it only with a metrics token, which every scrape must send.
 - **The token.**
   - It stays out of Terraform state, Helm values, logs and metrics.
   - **Residual risk:** the gate and Chromium run as the same user (`pwuser`). The run-server and the browsers start without the token in their environment, but a page that escaped Chromium and ran code as that user could read it from the gate's `/proc/<pid>/environ`. With the token it could open sessions on this service, which only n8n's pods can reach. Rotate the token if you suspect a browser compromise.
-- **Plain `ws://` inside the cluster.** The chart serves the gate without TLS (its readiness probe asks `/healthz` over plain HTTP), so the connection between n8n and the browser service carries the token, the passwords a `signIn` step types and the content of the pages in the clear inside the cluster. Whoever can watch that traffic can read them; limit who can, for example with an encrypting network layer between nodes.
+- **Plain `ws://` inside the cluster.** The chart serves the gate without TLS, so the connection between n8n and the browser service carries the token, the passwords a `signIn` step types and the content of the pages in the clear inside the cluster. Whoever can watch that traffic can read them; limit who can, for example with an encrypting network layer between nodes.
 - **Pod hardening:** non-root (uid 1001), no privilege escalation, all capabilities dropped, read-only root filesystem, RuntimeDefault seccomp, no service account token, no service links.
 - **Removing or renaming the release** removes the NetworkPolicy at once while old pods may still drain open sessions for up to `drainSeconds`, with unrestricted egress. Scale to 0 or wait until `rpa_browser_sessions_active` is 0 first, or keep a default-deny policy in the namespace.
 
 ## 10. Drain, evictions and scaling
 
-**Drain.** A pod being removed gets SIGTERM. Its gate refuses new sessions (`503`, `X-RPA-Browser: draining`), turns `/healthz` to 503 so the pod leaves the Service, and exits once its sessions end or `drainSeconds` passes. `deploy/test/kind-e2e.sh` shows it on a kind cluster: the pod stays Terminating while a session is open and goes about a second after the session closes. Whatever removes pods has to allow `drainSeconds + 30` (630 s by default):
+**Drain.** A pod being removed gets SIGTERM. Its gate refuses new sessions (`503`, `X-RPA-Browser: draining`) and exits once its sessions end or `drainSeconds` passes. Its readiness probe, the image's health command, fails from the SIGTERM on, so the pod turns not Ready and leaves the Service. Its liveness probe is a TCP check, so a draining pod is not restarted. `deploy/test/kind-e2e.sh` shows it on a kind cluster: the pod stays Terminating while a session is open, is not Ready and no longer serves in the Service's EndpointSlice, and goes about a second after the session closes. Whatever removes pods has to allow `drainSeconds + 30` (630 s by default):
 
 - **cluster-autoscaler** caps scale-down evictions at `--max-graceful-termination-sec`, 600 by default, which is less than 630. Set it to at least `drainSeconds + 30`, or keep it off browser pods with the pod annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` (`podAnnotations`). Karpenter: check its `terminationGracePeriod` on the NodePool.
 - **Node drains** go through the PodDisruptionBudget, `maxUnavailable: 1` by default: one pod at a time, and even a single pod can be evicted (it still drains its full grace). Set `podDisruptionBudget.minAvailable` to keep pods serving instead; with it at or above the pod count, evictions wait.
@@ -236,7 +236,15 @@ examples default to one (`autoscaling.min = 1`, `min_replicas`, `browser_min_rep
 restarts or drains leaves another serving.
 
 KEDA details that matter:
-- **`metrics_from` is required** while the NetworkPolicy is on: it must admit your Prometheus pods to port 9464, or the scrape is blocked and KEDA sees nothing. The module and the chart refuse an empty list in that case.
+- **`metrics_from` is required** while the NetworkPolicy is on: it must admit your Prometheus pods to port 9464, or the scrape is blocked and KEDA sees nothing. The module and the chart refuse an empty list in that case. Each entry names pods or namespaces by their labels: an empty selector would admit every pod, so both refuse it.
+- **A metrics token is required** for KEDA and for `pod_monitor_enabled`. Without one the gate opens no metrics port, and the module and the chart refuse to go on. Put it in a Secret of its own, because your monitoring stack reads that Secret. Never put it in the gate token's Secret. The managed example makes it for you, as `rpa-browser-metrics`. By hand:
+
+  ```sh
+  printf 'rpa_mt_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" \
+    | kubectl -n rpa-browser create secret generic rpa-browser-metrics --from-file=metrics-token=/dev/stdin
+  ```
+
+  Then set `metrics_token_secret_name = "rpa-browser-metrics"` in the module (`metrics.token.existingSecret` in the chart). The pods read the token as a file, and the PodMonitor sends it on every scrape.
 - The query selects the labels `namespace` and `app_kubernetes_io_instance`. `pod_monitor_enabled` writes both; a scrape config of your own must write the same two.
 - The rate window for runs waiting is five scrape intervals: 75 s at the PodMonitor's 15 s (`metrics.podMonitor.interval` in the chart). If you scrape another way, set that value to your scrape interval.
 - `ignoreNullValues` is `false`: with no samples, or every pod draining (capacity 0), the result is empty, the scaler reports an error and KEDA keeps the current replica count. It never scales in on missing data, but it doesn't scale out either until samples come back. With no refusal samples alone the waiting term is 0, so an idle release still scales on its sessions in use.

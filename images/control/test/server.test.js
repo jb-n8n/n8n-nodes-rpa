@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +20,7 @@ import { createControl, createPool, runMain, start } from '../src/server.mjs';
 import { ROLES } from '../src/role.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { startPgStub } from './pg-stub.js';
-import { fakePool, get, LOOPBACK, memoryLog, raw, TEST_PASSWORD, testConfig, upgradeRequest } from './service-helpers.js';
+import { fakePool, get, getHealth, LOOPBACK, memoryLog, raw, TEST_PASSWORD, testConfig, upgradeRequest, withToken } from './service-helpers.js';
 import { testCertificate } from './tls-helpers.js';
 
 const SERVER = fileURLToPath(new URL('../src/server.mjs', import.meta.url));
@@ -94,7 +94,7 @@ test('start: with a database at the schema of this build, both listeners serve /
   let control;
   try {
     control = await start(testConfig({ RPA_CONTROL_APPROVE_NEW_MACHINES: '1' }, stub.url()), { log, listen: LOOPBACK });
-    for (const which of ['service', 'admin']) assert.equal((await get(control.address(which), '/healthz')).status, 200, which);
+    for (const which of ['service', 'admin']) assert.equal((await getHealth(control, which)).status, 200, which);
     const started = entries().find((e) => e.msg === 'started');
     assert.equal(started.schema, (await loadMigrations()).at(-1).version, 'the last migration of this build');
     assert.deepEqual(started.publicHosts, ['rpa.example.com']);
@@ -108,6 +108,27 @@ test('start: with a database at the schema of this build, both listeners serve /
     assert.equal(control.queues, undefined, 'no work queues');
   } finally {
     await control?.close(100);
+    await stub.close();
+  }
+});
+
+test('start: a health token file that cannot be written safely stops the start, in one sentence that names the setting and not the path', { timeout: 10_000 }, async () => {
+  const stub = await startPgStub();
+  const open = mkdtempSync(join(tmpdir(), 'rpa-control-health-'));
+  chmodSync(open, 0o755);
+  try {
+    for (const [path, code] of [[join(open, 'health-token'), 'EFOLDER'], [join(open, 'health-token', 'x'), undefined]]) {
+      const config = testConfig({ RPA_CONTROL_HEALTH_TOKEN_FILE: path }, stub.url());
+      if (code === undefined) writeFileSync(join(open, 'health-token'), 'a file where its folder would be');
+      await assert.rejects(start(config, { log: memoryLog().log, listen: LOOPBACK }), (err) => {
+        assert.match(err.message, /^cannot write the health token file RPA_CONTROL_HEALTH_TOKEN_FILE \([A-Z]+\): /);
+        if (code !== undefined) assert.equal(err.code, code);
+        assert.ok(!err.message.includes(open), 'no path in the message');
+        return true;
+      });
+    }
+    assert.throws(() => testConfig({ RPA_CONTROL_HEALTH_TOKEN_FILE: 'health-token' }), /^ConfigError: RPA_CONTROL_HEALTH_TOKEN_FILE must be an absolute path to a file$/);
+  } finally {
     await stub.close();
   }
 });
@@ -147,7 +168,7 @@ test('start: RPA Queue says its role in the start line, serves /healthz, and enr
     assert.equal('approveNewMachines' in started, false);
     assert.equal(started.controlUrl, null, 'no RPA_QUEUE_CONTROL_URL: no pool\'s machines followed');
     assert.equal(control.poolRead.following, false);
-    for (const which of ['service', 'admin']) assert.equal((await get(control.address(which), '/healthz')).status, 200, which);
+    for (const which of ['service', 'admin']) assert.equal((await getHealth(control, which)).status, 200, which);
     assert.equal(control.registry, undefined, 'no machine registry');
     const enroll = await get(control.address('service'), '/v1/enroll', { method: 'POST', body: '{}' });
     assert.deepEqual([enroll.status, JSON.parse(enroll.body).error], [404, 'not_found']);
@@ -475,6 +496,7 @@ async function childOnce(stub, env) {
       RPA_CONTROL_DATABASE_URL_FILE: join(dir, 'db-url'),
       RPA_CONTROL_SERVICE_LISTEN: `127.0.0.1:${servicePort}`,
       RPA_CONTROL_ADMIN_LISTEN: `127.0.0.1:${adminPort}`,
+      RPA_CONTROL_HEALTH_TOKEN_FILE: join(dir, 'health', 'health-token'),
       ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -494,7 +516,8 @@ async function childOnce(stub, env) {
   const deadline = Date.now() + 8000;
   while (!out.stdout.includes('"started"') && !gone && Date.now() < deadline) await sleep(20);
   const ready = out.stdout.includes('"started"');
-  return { p, out, exited, lines, ready, service: `http://127.0.0.1:${servicePort}` };
+  const healthFile = join(dir, 'health', 'health-token');
+  return { p, out, exited, lines, ready, service: `http://127.0.0.1:${servicePort}`, healthFile, healthToken: () => readFileSync(healthFile, 'utf8').trim() };
 }
 
 test('process: SIGTERM, SIGINT and SIGHUP stop it with exit code 0', { skip: !POSIX && 'POSIX signals', timeout: 30_000 }, async () => {
@@ -503,8 +526,10 @@ test('process: SIGTERM, SIGINT and SIGHUP stop it with exit code 0', { skip: !PO
     for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
       const c = await child(stub);
       assert.ok(c.ready, `started: ${c.out.stdout}${c.out.stderr}`);
+      assert.equal((await get(c.service, '/healthz', withToken(c.healthToken()))).status, 200, 'the token of its file opens /healthz');
       c.p.kill(signal);
       assert.deepEqual(await c.exited, { code: 0, signal: null }, signal);
+      assert.equal(existsSync(c.healthFile), false, `${signal}: the health token file is removed at a clean stop`);
       assert.deepEqual(c.lines().map((l) => JSON.parse(l).msg), ['started', 'stopping'], signal);
       assert.equal(c.out.stderr, '');
     }
@@ -540,7 +565,7 @@ test('process: SIGUSR1 neither opens the inspector nor ends the process', { skip
     assert.ok(c.ready, `started: ${c.out.stdout}${c.out.stderr}`);
     c.p.kill('SIGUSR1');
     // Still serving after the signal, and it then stops normally on SIGTERM.
-    assert.equal((await get(c.service, '/healthz')).status, 200);
+    assert.equal((await get(c.service, '/healthz', withToken(c.healthToken()))).status, 200);
     c.p.kill('SIGTERM');
     assert.deepEqual(await c.exited, { code: 0, signal: null });
     // Node announces an inspector it opens, or fails to open, on stderr; the port may be another process's.
@@ -583,7 +608,7 @@ test('start against Postgres: refuses a schema behind this build, then serves /h
     await migrate(pool, { log: () => {} });
     const control = await start(config, { log, listen: LOOPBACK });
     try {
-      for (const which of ['service', 'admin']) assert.equal((await get(control.address(which), '/healthz')).status, 200, which);
+      for (const which of ['service', 'admin']) assert.equal((await getHealth(control, which)).status, 200, which);
       assert.equal(control.leader.isLeader(), true, 'alone on the database, it takes the free lease at start');
     } finally {
       await control.close(100);

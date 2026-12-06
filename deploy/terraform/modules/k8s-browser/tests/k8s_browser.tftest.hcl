@@ -48,10 +48,11 @@ run "renders_the_release_with_the_chart_values" {
       namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }
       pod_selector       = { "app.kubernetes.io/name" = "prometheus" }
     }]
-    pod_monitor_enabled = true
-    pod_monitor_labels  = { release = "kube-prometheus-stack" }
-    egress_fqdns        = ["portal.example.com", "*.example.org"]
-    dns_ip_blocks       = ["169.254.20.10/32"]
+    pod_monitor_enabled       = true
+    pod_monitor_labels        = { release = "kube-prometheus-stack" }
+    metrics_token_secret_name = "rpa-browser-metrics"
+    egress_fqdns              = ["portal.example.com", "*.example.org"]
+    dns_ip_blocks             = ["169.254.20.10/32"]
   }
 
   assert {
@@ -94,13 +95,14 @@ run "renders_the_release_with_the_chart_values" {
   }
   assert {
     condition = yamldecode(helm_release.this.values[0]).metrics == {
+      token = { existingSecret = "rpa-browser-metrics", key = "metrics-token" }
       from = [{
         namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "monitoring" } }
         podSelector       = { matchLabels = { "app.kubernetes.io/name" = "prometheus" } }
       }]
       podMonitor = { enabled = true, labels = { release = "kube-prometheus-stack" } }
     }
-    error_message = "metrics_from becomes NetworkPolicy peers with matchLabels; the PodMonitor settings pass through."
+    error_message = "metrics_from becomes NetworkPolicy peers with matchLabels; the metrics token Secret and the PodMonitor settings pass through."
   }
   assert {
     condition = yamldecode(helm_release.this.values[0]).egress == {
@@ -133,8 +135,9 @@ run "every_value_name_exists_in_the_chart" {
       prometheus_server  = "http://prometheus:9090"
       authentication_ref = { name = "keda-amp" }
     }
-    metrics_from = [{ pod_selector = { "app.kubernetes.io/name" = "prometheus" } }]
-    resources    = { requests = { cpu = "1", memory = "2Gi" } }
+    metrics_from              = [{ pod_selector = { "app.kubernetes.io/name" = "prometheus" } }]
+    metrics_token_secret_name = "rpa-browser-metrics"
+    resources                 = { requests = { cpu = "1", memory = "2Gi" } }
   }
 
   # The chart's schema refuses unknown keys, so a misspelt value name fails at apply. This catches it at plan: every key
@@ -349,9 +352,9 @@ run "no_output_contains_a_token_value" {
   assert {
     condition = alltrue([
       for m in regexall("variable \"([a-z0-9_]+)\"", file("${path.module}/variables.tf")) :
-      !can(regex("token|password|secret|api_key", m[0])) || contains(["token_secret_name", "token_secret_key"], m[0])
+      !can(regex("token|password|secret|api_key", m[0])) || contains(["token_secret_name", "token_secret_key", "metrics_token_secret_name", "metrics_token_secret_key"], m[0])
     ])
-    error_message = "No variable may carry a token, password, secret or API key value; only token_secret_name and token_secret_key name the Secret."
+    error_message = "No variable may carry a token, password, secret or API key value; only token_secret_name, token_secret_key, metrics_token_secret_name and metrics_token_secret_key name a Secret."
   }
   assert {
     condition     = !can(regex("kubernetes_secret|random_password|random_string|ephemeral", file("${path.module}/main.tf")))
@@ -386,7 +389,8 @@ run "refuses_an_empty_n8n_selector_with_the_network_policy_on" {
 run "refuses_keda_without_a_prometheus_server" {
   command = plan
   variables {
-    autoscaling = { mode = "keda" }
+    autoscaling               = { mode = "keda" }
+    metrics_token_secret_name = "rpa-browser-metrics"
   }
   expect_failures = [var.autoscaling]
 }
@@ -426,7 +430,8 @@ run "refuses_a_zero_drain" {
 run "refuses_keda_without_metrics_peers_behind_the_network_policy" {
   command = plan
   variables {
-    autoscaling = { prometheus_server = "http://prometheus:9090" }
+    autoscaling               = { prometheus_server = "http://prometheus:9090" }
+    metrics_token_secret_name = "rpa-browser-metrics"
   }
   expect_failures = [var.metrics_from]
 }
@@ -434,13 +439,56 @@ run "refuses_keda_without_metrics_peers_behind_the_network_policy" {
 run "keda_without_the_network_policy_needs_no_metrics_peers" {
   command = plan
   variables {
-    autoscaling            = { prometheus_server = "http://prometheus:9090" }
-    network_policy_enabled = false
+    autoscaling               = { prometheus_server = "http://prometheus:9090" }
+    network_policy_enabled    = false
+    metrics_token_secret_name = "rpa-browser-metrics"
   }
   assert {
     condition     = output.autoscaling_mode == "keda" && yamldecode(helm_release.this.values[0]).metrics.from == []
     error_message = "Without the NetworkPolicy, KEDA needs no metrics peers."
   }
+}
+
+run "no_metrics_token_by_default" {
+  command = plan
+  assert {
+    condition     = yamldecode(helm_release.this.values[0]).metrics.token == { existingSecret = "", key = "metrics-token" }
+    error_message = "Without metrics_token_secret_name the chart gets no metrics token Secret, so the gate opens no metrics port."
+  }
+}
+
+run "refuses_a_pod_monitor_without_a_metrics_token" {
+  command = plan
+  variables {
+    metrics_from        = [{ pod_selector = { "app.kubernetes.io/name" = "prometheus" } }]
+    pod_monitor_enabled = true
+  }
+  expect_failures = [var.metrics_token_secret_name]
+}
+
+run "refuses_keda_without_a_metrics_token" {
+  command = plan
+  variables {
+    autoscaling  = { prometheus_server = "http://prometheus:9090" }
+    metrics_from = [{ pod_selector = { "app.kubernetes.io/name" = "prometheus" } }]
+  }
+  expect_failures = [var.metrics_token_secret_name]
+}
+
+run "refuses_the_gate_token_secret_as_the_metrics_token_secret" {
+  command = plan
+  variables {
+    metrics_token_secret_name = "rpa-browser-token"
+  }
+  expect_failures = [var.metrics_token_secret_name]
+}
+
+run "refuses_an_empty_metrics_from_selector" {
+  command = plan
+  variables {
+    metrics_from = [{ pod_selector = {} }]
+  }
+  expect_failures = [var.metrics_from]
 }
 
 run "refuses_min_above_max" {
@@ -560,6 +608,7 @@ run "control_maps_to_the_chart_values" {
       database_ca          = { config_map_name = "rpa-control-db-ca" }
       migrate_url          = { secret_name = "rpa-control-db-owner", key = "owner-url" }
       admin_key            = { secret_name = "rpa-control-admin-key", expires = "2027-01-31T00:00:00Z" }
+      metrics_token        = { secret_name = "rpa-control-metrics" }
       service_type         = "LoadBalancer"
       service_from         = [{ cidr = "198.51.100.0/24" }]
       admin_from           = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }, pod_selector = { "app.kubernetes.io/name" = "prometheus" } }]
@@ -585,6 +634,7 @@ run "control_maps_to_the_chart_values" {
         migrate          = { enabled = true, urlSecret = { name = "rpa-control-db-owner", key = "owner-url" } }
       }
       adminKey           = { existingSecret = "rpa-control-admin-key", key = "admin-key", expires = "2027-01-31T00:00:00Z" }
+      metricsToken       = { existingSecret = "rpa-control-metrics", key = "metrics-token" }
       approveNewMachines = true
       requirePolicy      = false
       service            = { type = "LoadBalancer", annotations = {}, loadBalancerSourceRanges = [] }
@@ -634,9 +684,10 @@ run "control_with_tls_at_an_ingress" {
       yamldecode(helm_release.this.values[0]).control.trustedProxies == ["10.42.7.0/28"] &&
       yamldecode(helm_release.this.values[0]).control.ingress == { enabled = true, className = "nginx", annotations = {}, tlsSecretName = "rpa-control-tls" } &&
       yamldecode(helm_release.this.values[0]).control.database.migrate == { enabled = false, urlSecret = { name = "", key = "url" } } &&
-      yamldecode(helm_release.this.values[0]).control.adminKey == { existingSecret = "", key = "admin-key", expires = "" }
+      yamldecode(helm_release.this.values[0]).control.adminKey == { existingSecret = "", key = "admin-key", expires = "" } &&
+      yamldecode(helm_release.this.values[0]).control.metricsToken == { existingSecret = "", key = "metrics-token" }
     )
-    error_message = "TLS at the ingress: trusted proxies, the Ingress, no migration Job, no admin key."
+    error_message = "TLS at the ingress: trusted proxies, the Ingress, no migration Job, no admin key, no metrics token."
   }
 }
 
@@ -997,6 +1048,24 @@ run "refuses_control_an_admin_key_without_expiry" {
   expect_failures = [var.control]
 }
 
+run "refuses_control_a_service_monitor_without_the_metrics_token" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" } }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+      service_monitor = { enabled = true }
+    }
+  }
+  expect_failures = [var.control]
+}
+
 run "refuses_control_an_address_range_on_the_admin_listener" {
   command = plan
   variables {
@@ -1130,6 +1199,7 @@ run "queue_maps_to_the_chart_values" {
       database_url    = { secret_name = "rpa-queue-db-app" }
       migrate_url     = { secret_name = "rpa-queue-db-owner", key = "owner-url" }
       admin_key       = { secret_name = "rpa-queue-admin-key", expires = "2027-01-31T00:00:00Z" }
+      metrics_token   = { secret_name = "rpa-queue-metrics", key = "token" }
       service_from    = [{ pod_selector = { "app.kubernetes.io/component" = "main" } }]
       admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }, pod_selector = { "app.kubernetes.io/name" = "prometheus" } }]
       database_to     = [{ cidr = "10.20.1.0/24" }]
@@ -1150,7 +1220,8 @@ run "queue_maps_to_the_chart_values" {
         allowNewerSchema = false
         migrate          = { enabled = true, urlSecret = { name = "rpa-queue-db-owner", key = "owner-url" } }
       }
-      adminKey = { existingSecret = "rpa-queue-admin-key", key = "admin-key", expires = "2027-01-31T00:00:00Z" }
+      adminKey     = { existingSecret = "rpa-queue-admin-key", key = "admin-key", expires = "2027-01-31T00:00:00Z" }
+      metricsToken = { existingSecret = "rpa-queue-metrics", key = "token" }
       networkPolicy = {
         service  = { from = [{ podSelector = { matchLabels = { "app.kubernetes.io/component" = "main" } } }] }
         admin    = { from = [{ namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "monitoring" } }, podSelector = { matchLabels = { "app.kubernetes.io/name" = "prometheus" } } }] }
@@ -1235,6 +1306,21 @@ run "refuses_queue_without_a_certificate" {
       database_url    = { secret_name = "rpa-queue-db-app" }
       migrate_url     = { secret_name = "rpa-queue-db-owner" }
       database_to     = [{ cidr = "10.20.1.0/24" }]
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "refuses_queue_a_service_monitor_without_the_metrics_token" {
+  command = plan
+  variables {
+    queue = {
+      tls_secret_name = "rpa-queue-tls"
+      database_url    = { secret_name = "rpa-queue-db-app" }
+      migrate_url     = { secret_name = "rpa-queue-db-owner" }
+      admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" } }]
+      database_to     = [{ cidr = "10.20.1.0/24" }]
+      service_monitor = { enabled = true }
     }
   }
   expect_failures = [var.queue]

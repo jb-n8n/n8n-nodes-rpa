@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
-import { createPrivateKey } from 'node:crypto';
+import { createHash, createPrivateKey } from 'node:crypto';
 import { loadConfig, ConfigError, SETTINGS, KUBERNETES_SERVICE_LINK, closeSetting, kubernetesServiceLink, settingsOf, POST_QUANTUM_GROUPS, postQuantumRuntime, serviceTlsOptions } from '../src/config.mjs';
 import { newSecret } from '../protocol/messages.mjs';
 import { IMAGE_ROLE, ROLES } from '../src/role.mjs';
@@ -669,3 +669,59 @@ test('post-quantum: the runtime check needs OpenSSL 3.5 or later, and this runti
   t.diagnostic(`Node.js ${process.versions.node}, OpenSSL ${process.versions.openssl}`);
   assert.equal(postQuantumRuntime(), true);
 });
+
+// ---- The tokens of /healthz and /metrics
+
+test('the health token file: the role\'s own under /tmp unless set; set, an absolute path to a file', () => {
+  assert.equal(load(base).healthTokenFile, '/tmp/rpa-control/health-token');
+  assert.equal(loadQueue(queueBase).healthTokenFile, '/tmp/rpa-queue/health-token');
+  assert.equal(ROLES.control.healthTokenFile, '/tmp/rpa-control/health-token');
+  assert.equal(ROLES.queue.healthTokenFile, '/tmp/rpa-queue/health-token');
+  assert.equal(load({ ...base, RPA_CONTROL_HEALTH_TOKEN_FILE: '/run/rpa/health-token' }).healthTokenFile, '/run/rpa/health-token');
+  assert.equal(loadQueue({ ...queueBase, RPA_QUEUE_HEALTH_TOKEN_FILE: '/run/rpa/health-token' }).healthTokenFile, '/run/rpa/health-token');
+  for (const bad of ['health-token', './health-token', '/tmp/rpa-control/', '/tmp/a\nb']) {
+    assert.throws(() => load({ ...base, RPA_CONTROL_HEALTH_TOKEN_FILE: bad }), (err) => err instanceof ConfigError && err.message === 'RPA_CONTROL_HEALTH_TOKEN_FILE must be an absolute path to a file', JSON.stringify(bad));
+  }
+});
+
+const METRICS_A = `rpa_mt_${'A'.repeat(43)}`;
+const METRICS_B = `rpa_mt_${'b-_9'.repeat(16)}`;
+const metricsEnv = { ...base, RPA_CONTROL_METRICS_TOKEN_FILE: '/run/secrets/metrics-token' };
+const loadMetrics = (text) => load(metricsEnv, { ...baseFiles, '/run/secrets/metrics-token': text });
+
+test('the metrics token: unset is no token (every /metrics call refused); one or two tokens of rpa_mt_ and 43 or more base64url characters; only their hashes are kept', () => {
+  assert.equal(load(base).metricsToken, undefined);
+  const one = loadMetrics(`${METRICS_A}\n`).metricsToken;
+  assert.equal(one.tokens, 1);
+  assert.deepEqual([...one.hashes], [secretHashOf(METRICS_A)]);
+  const two = loadMetrics(`${METRICS_A}\r\n\n  ${METRICS_B}  \n`).metricsToken;
+  assert.equal(two.tokens, 2);
+  assert.deepEqual([...two.hashes], [secretHashOf(METRICS_A), secretHashOf(METRICS_B)]);
+  // RPA Queue reads its own setting.
+  assert.equal(loadConfig({ ...queueBase, RPA_QUEUE_METRICS_TOKEN_FILE: '/m' }, { readFile: files({ ...baseFiles, '/m': METRICS_A }), role: ROLES.queue }).metricsToken.tokens, 1);
+  // Never shown: not by JSON, util.inspect or String().
+  const c = loadMetrics(METRICS_A);
+  for (const shown of [JSON.stringify(c), inspect(c, { depth: 10, showHidden: false }), String(c.metricsToken), inspect(c.metricsToken)]) {
+    assert.ok(!shown.includes(METRICS_A) && !shown.includes(secretHashOf(METRICS_A)), shown);
+  }
+  assert.equal(inspect(c.metricsToken), '{ tokens: 1, hashes: [hidden] }');
+  assert.ok(Object.isFrozen(c.metricsToken) && Object.isFrozen(c.metricsToken.hashes));
+});
+
+test('the metrics token file: what is refused, in one sentence that names the setting, never a token or the path', () => {
+  const rule = /^RPA_CONTROL_METRICS_TOKEN_FILE must hold a metrics token \(rpa_mt_ and at least 43 base64url characters\), or two of them on two lines while the token is changed$/;
+  for (const text of [
+    `rpa_mt_${'A'.repeat(42)}`, `rpa_ak_${'A'.repeat(43)}`, `rpa_mt_${'A'.repeat(42)}=`, `rpa_mt_${'A'.repeat(42)}+`, `Bearer ${METRICS_A}`, `${METRICS_A} ${METRICS_B}`,
+    `${METRICS_A}\n${METRICS_B}\n${METRICS_A}`,
+  ]) {
+    assert.throws(() => loadMetrics(text), (err) => err instanceof ConfigError && rule.test(err.message) && !err.message.includes(text.slice(7, 20)), JSON.stringify(text));
+  }
+  refused(() => loadMetrics(`${METRICS_A}\u0000`), /^RPA_CONTROL_METRICS_TOKEN_FILE must hold UTF-8 text, one metrics token per line$/);
+  refused(() => loadMetrics('\n  \n'), /RPA_CONTROL_METRICS_TOKEN_FILE/);
+  refused(() => load(metricsEnv), /RPA_CONTROL_METRICS_TOKEN_FILE/);
+});
+
+/** The SHA-256 of a token in hex, as config.mjs keeps it. */
+function secretHashOf(text) {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}

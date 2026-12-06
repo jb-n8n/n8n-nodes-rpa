@@ -1,7 +1,8 @@
 // Sign-in to the console with OpenID Connect: the authorization code flow with PKCE, through openid-client.
 //
 // The identity provider is found by discovery from RPA_CONTROL_OIDC_ISSUER (its /.well-known/openid-configuration),
-// whose `issuer` must be exactly the configured one. RPA Control then calls only what that document names: the token
+// whose `issuer` must be exactly the configured one; one discovery at a time, and one that failed is not tried again
+// for DISCOVERY_RETRY_MS. RPA Control then calls only what that document names: the token
 // endpoint and the JWK set (the browser goes to the authorization endpoint). Every call is HTTPS with the certificate
 // checked against the public CAs and RPA_CONTROL_OIDC_CA_FILE; there is no way to turn the check off, and a call to any
 // other address, or a redirect, is refused. The ID token's signature (against the provider's published keys), issuer,
@@ -35,6 +36,11 @@ export const SIGN_IN_COOKIE = '__Host-rpa_console_signin';
 export const SIGN_IN_MS = 10 * 60 * 1000;
 /** The discovered configuration is used for this long, then discovered again. */
 export const DISCOVERY_MS = 60 * 60 * 1000;
+/**
+ * A discovery that failed is not tried again within this long: a sign-in in that time is refused with the same reason
+ * at once, so callers without a session cannot make RPA Control call the identity provider more often than this.
+ */
+export const DISCOVERY_RETRY_MS = 5_000;
 /** Each call to the identity provider: no answer within this is a failure. */
 export const IDP_TIMEOUT_MS = 10_000;
 /** The largest answer read from the identity provider. */
@@ -208,14 +214,38 @@ const unreachable = (err) => err?.unreachable === true || err?.cause?.unreachabl
 export function createOidc({ settings, now = Date.now }) {
   let discovered;
   let discoveredAt = -Infinity;
+  /** The last failed discovery: { at, refusal }, until one succeeds. */
+  let failed;
+  /** The discovery in progress, which every sign-in that needs one waits for. */
+  let pending;
   /** The addresses RPA Control may call: the discovery document, then the endpoints it names. */
   let endpoints = new Set();
   const discoveryUrl = new URL(`${settings.issuer.replace(/\/$/, '')}/.well-known/openid-configuration`).href;
   const fetchFn = idpFetch({ ca: settings.ca, allowed: (url) => url.href === discoveryUrl || endpoints.has(url.href) });
 
-  /** The provider's configuration, discovered at first use and again after DISCOVERY_MS. */
+  /**
+   * The provider's configuration, discovered at first use and again after DISCOVERY_MS; one discovery at a time, and
+   * none within DISCOVERY_RETRY_MS of one that failed (its refusal is thrown again).
+   */
   async function configuration() {
     if (discovered !== undefined && now() - discoveredAt < DISCOVERY_MS) return discovered;
+    if (failed !== undefined && now() - failed.at < DISCOVERY_RETRY_MS) throw failed.refusal;
+    pending ??= discover().then(
+      (config) => {
+        pending = undefined;
+        failed = undefined;
+        return config;
+      },
+      (err) => {
+        pending = undefined;
+        if (err instanceof SignInRefused) failed = { at: now(), refusal: err };
+        throw err;
+      },
+    );
+    return pending;
+  }
+
+  async function discover() {
     let config;
     try {
       config = await client.discovery(new URL(settings.issuer), settings.clientId, settings.clientSecret, client.ClientSecretPost(settings.clientSecret), {

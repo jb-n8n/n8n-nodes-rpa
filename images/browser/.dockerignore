@@ -1,7 +1,9 @@
-# Build context of the rpa-browser image: only the Dockerfile, entrypoint.sh, gate/gate.mjs and server/ are used.
-# host/ is the browser host for a machine without containers; the image runs entrypoint.sh instead.
+# Build context of the rpa-browser image: only the Dockerfile, entrypoint.sh, gate/, server/ and host/run-server.mjs
+# are used. The rest of host/ is the browser host for a machine without containers; the image runs entrypoint.sh
+# instead, and takes from host/ only the launcher that starts the run-server.
 **/node_modules
 test
 gate/test
-host
+host/*
+!host/run-server.mjs
 .dockerignore

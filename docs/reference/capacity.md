@@ -69,7 +69,7 @@ on the leader at most (8,000 machines in 72 s).
 | Machines connected; leader's memory | 6,144; 499 MiB of the 1 GiB limit |
 | 20 machines more | none connected: each try was answered `429 too_many_connections` with `Retry-After` (or `503 not_leader` by the other replica) |
 | Machines of the share that lost their connection meanwhile | none |
-| `/healthz` on the service port while the 20 kept trying | healthy, answered in 148 ms |
+| The health command on the service port while the 20 kept trying | healthy, answered in 148 ms |
 | A run started then | opened in 0.4 s and finished |
 | 300 machines all busy and 100 runs waiting; 1,000 busy and 400 waiting | 0.07 CPUs on the leader; 0.09 CPUs (0.07 and 0.08 with nothing waiting) |
 
@@ -118,8 +118,8 @@ Run the workflow `load` from the Actions tab, or `deploy/test/control-load.sh` o
 `pnpm install` and `pnpm --filter n8n-rpa-engine build`); `RPA_LOAD_MACHINES` and `RPA_LOAD_RUNS` set N and M. It
 prints the table above and writes it with a JSON file of every number. It fails only when a step ran twice, two
 replicas led at once, or a machine was not back within 30 s of the kill. `RPA_LOAD_SWEEP` (a list of machine
-counts) runs the sweep instead, which also fails when, at the machines' share, `/healthz` on the service port does
-not answer or a run does not open. Not measured here: real Windows
+counts) runs the sweep instead, which also fails when, at the machines' share, the health command on the service port
+fails or a run does not open. Not measured here: real Windows
 machines on their own addresses, RPA Control and PostgreSQL on hosts of their own, more than 8,000 machines, and
 more than 100 runs at once.
 
@@ -360,9 +360,9 @@ The workflow `browser-load` (`.github/workflows/browser-load.yml`, which runs
 | One more connection to a full replica | `503` with `X-RPA-Browser: busy` in 1 ms (p50), at most 5 ms |
 | A run that waits, when a session closes: from the close to its session; to a usable page | p50 0.47 s, at most 0.89 s; p50 0.56 s, at most 0.97 s |
 | 8 clients for 2 free sessions, 20 s | 62 sessions and 122 busy answers; never more than 4 sessions open |
-| SIGTERM with 4 sessions working | new connections answered `503` with `X-RPA-Browser: draining` from 33 ms after it, none accepted; `/healthz` `503 draining`; the 4 sessions went on working, none cut |
+| SIGTERM with 4 sessions working | new connections answered `503` with `X-RPA-Browser: draining` from 33 ms after it, none accepted; `/healthz` with the health token `503 draining`; the 4 sessions went on working, none cut |
 | Exit after the drain | 0, 0.35 s after the last session closed |
-| A new replica started on the same port | answered `/healthz` 0.7 s after `docker run` |
+| A new replica started on the same port | answered `/healthz` (with the health token) 0.7 s after `docker run` |
 | The gate's counters against the clients' | equal: 73 sessions; refused 163 busy, 40 draining, 3 each without a token, with a launch option it does not allow, and not a WebSocket upgrade |
 | Invariants (no session above the limit, none accepted while draining, none cut, counters that add up) | all held |
 
@@ -393,7 +393,7 @@ The workflow `browser-load` (`.github/workflows/browser-load.yml`, which runs
   the gate answers busy. The waiting run got its session 0.5 s after the close at the median, 0.9 s at the most.
   A full replica answers one more connection at once, so a run that waits costs the replica next to nothing.
 - **A stop with sessions open.** On SIGTERM the gate refused every new connection with `503 draining`, `/healthz`
-  failed at once, and the open sessions went on until they closed. Then the replica exited. Set the drain time to
+  (asked with the health token) failed at once, and the open sessions went on until they closed. Then the replica exited. Set the drain time to
   your longest run.
 - **One replica alone has a gap at a restart.** Between the old replica's exit and the new replica's start, a
   connection gets no answer at all. The RPA node waits only on the gate's busy or draining answer, so a run that starts

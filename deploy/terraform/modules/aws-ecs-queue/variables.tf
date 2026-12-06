@@ -174,6 +174,12 @@ variable "admin_key_expires" {
   default     = null
 }
 
+variable "metrics_token_secret_arn" {
+  description = "The secret holding the token /metrics on the admin listener asks for (Authorization: Bearer), one line of rpa_mt_ and 32 random bytes in base64url, or two such lines while you replace it. Given to the task as a file. Null: /metrics refuses every request."
+  type        = string
+  default     = null
+}
+
 variable "audit_url" {
   description = "The collector's https:// address RPA Queue delivers its audit events to (RPA_QUEUE_AUDIT_URL, source rpa-queue), without a query, user name or #fragment. Null (the default): events stay in RPA Queue's database."
   type        = string

@@ -262,6 +262,23 @@ run "no_variable_takes_a_secret_value" {
   }
 }
 
+run "passes_the_metrics_token_secret_on" {
+  command = plan
+
+  variables {
+    admin_security_group_ids = ["sg-0eeeeeeeeeeeeeeee"]
+    metrics_token_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-queue-metrics-AbCdEf"
+  }
+
+  assert {
+    condition = (
+      can(regex("\\n\\s*metrics_token_secret_arn\\s*=\\s*var\\.metrics_token_secret_arn\\n", file("${path.module}/main.tf"))) &&
+      !anytrue([for n in output.notes : strcontains(n, "/metrics refuses")])
+    )
+    error_message = "The metrics token secret goes on to aws-ecs-control, which gives it to the task as a file (aws-ecs-control/tests/rpa_queue.tftest.hcl)."
+  }
+}
+
 # Following the machines of the Windows pools the queues feed: off unless control_url is set. What the task then gets
 # is checked in aws-ecs-control/tests/rpa_queue.tftest.hcl.
 run "follows_the_machines_of_its_pools_with_the_address_the_key_and_where_rpa_control_is" {

@@ -5,6 +5,9 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createGate } from '../gate.mjs';
 import { emfLine, protectionMinutes, startEmf, taskProtection } from '../ecs.mjs';
@@ -13,6 +16,8 @@ const TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 const UPSTREAM_PATH = '/9f86d081884c7d659a2feaa0c55ad015';
 const GATE_FILE = fileURLToPath(new URL('../gate.mjs', import.meta.url));
 const AUTH = { Authorization: `Bearer ${TOKEN}` };
+/** A test value in the form of a metrics token (rpa_mt_ and at least 43 base64url characters). */
+const METRICS_TOKEN = `rpa_mt_${'test-metrics-token-'.padEnd(43, 'x')}`;
 
 const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 const close = (server) => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); });
@@ -531,7 +536,7 @@ test('the gate stats feed the EMF line: a busy refusal is counted in the next li
 });
 
 test('the gate stats feed the EMF line: 0 and 0 once drain() starts, while Prometheus stays truthful', async (t) => {
-  const g = createGate({ token: TOKEN, upstreamPort: 1, upstreamPath: UPSTREAM_PATH, maxSessions: 3, metricsPort: 9464 });
+  const g = createGate({ token: TOKEN, upstreamPort: 1, upstreamPath: UPSTREAM_PATH, maxSessions: 3, metricsPort: 9464, metricsTokens: [METRICS_TOKEN] });
   const lines = [];
   const clock = fakeClock();
   const stop = startEmf({ serviceName: 'svc', stats: g.stats, write: (s) => lines.push(s), now: clock.now, timers: clock.timers });
@@ -544,7 +549,7 @@ test('the gate stats feed the EMF line: 0 and 0 once drain() starts, while Prome
   const port = await listen(g.metricsServer);
   t.after(() => close(g.metricsServer));
   const body = await new Promise((resolve, reject) => {
-    request({ host: '127.0.0.1', port, path: '/metrics' }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => resolve(b)); }).on('error', reject).end();
+    request({ host: '127.0.0.1', port, path: '/metrics', headers: { Authorization: `Bearer ${METRICS_TOKEN}` } }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => resolve(b)); }).on('error', reject).end();
   });
   assert.match(body, /^rpa_browser_sessions_capacity 3$/m);
   assert.match(body, /^rpa_browser_draining 1$/m);
@@ -564,8 +569,14 @@ async function fakeUpstream(t) {
 }
 
 async function spawnGate(t, env) {
+  // The health token file goes into a folder of the test's own.
+  const dir = mkdtempSync(join(tmpdir(), 'rpa-ecs-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const child = spawn(process.execPath, [GATE_FILE], {
-    env: { ...process.env, BROWSER_GATE_TOKEN: TOKEN, BROWSER_UPSTREAM_PATH: UPSTREAM_PATH, BROWSER_GATE_PORT: '0', BROWSER_GATE_METRICS_PORT: '0', ECS_AGENT_URI: '', ...env },
+    env: {
+      ...process.env, BROWSER_GATE_TOKEN: TOKEN, BROWSER_UPSTREAM_PATH: UPSTREAM_PATH, BROWSER_GATE_PORT: '0', BROWSER_GATE_METRICS_PORT: '0', ECS_AGENT_URI: '',
+      BROWSER_GATE_HEALTH_TOKEN_FILE: join(dir, 'health', 'health-token'), ...env,
+    },
   });
   let out = '';
   let err = '';

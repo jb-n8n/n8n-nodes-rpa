@@ -7,7 +7,8 @@
 #      secrets, replicas (1 or 2, and 2 only behind the NetworkPolicy), TLS mode and NetworkPolicy peers, ...)
 #   4. assert.mjs: policy facts on the rendered objects (metadata address, ingress, drain, scalers and the KEDA demand
 #      query, token, ports, and with control.enabled RPA Control's secrets as files, one and two replicas (rollout,
-#      anti-affinity, budget), probes (the image's health check with control.tls.postQuantum require), Services,
+#      anti-affinity, budget), probes (the image's health command in every TLS mode), the metrics token and the
+#      ServiceMonitor's authorization, Services,
 #      NetworkPolicies, migration Job), and with queue.enabled RPA Queue's (RPA_QUEUE_* settings only, n8n's pods the only
 #      peers of its service listener, no selector shared with the browser or RPA Control)
 # Needs helm (3.x or 4.x), kubeconform and node; kubeconform downloads schemas, so it needs the network (cached after).
@@ -119,6 +120,17 @@ must_fail 'drainSeconds 0 (the gate takes 1-86400)' 'drainSeconds' "${BASE[@]}" 
 must_fail 'autoscaling.min above autoscaling.max' 'autoscaling.min .* above autoscaling.max' "${BASE[@]}" \
   --set autoscaling.min=5 --set autoscaling.max=3
 must_fail 'KEDA with the metrics port closed by the NetworkPolicy' 'metrics.from' "${BASE[@]}" --set metrics.from=null
+# Metrics need a metrics token from a Secret of its own; a peer in metrics.from names whom it admits.
+must_fail 'KEDA without a metrics token Secret' 'need metrics.token.existingSecret' "${BASE[@]}" --set metrics.token.existingSecret= \
+  --set metrics.podMonitor.enabled=false
+must_fail 'a PodMonitor without a metrics token Secret' 'need metrics.token.existingSecret' "${BASE[@]}" --set metrics.token.existingSecret= \
+  --set autoscaling.mode=hpa-cpu --set resources.requests.cpu=500m
+must_fail 'the gate token Secret as the metrics token Secret' 'names the Secret of the gate token' "${BASE[@]}" \
+  --set metrics.token.existingSecret=rpa-browser-token
+must_fail 'an empty podSelector in metrics.from' 'metrics.from .*podSelector of a peer is empty' "${BASE[@]}" \
+  --set-json 'metrics.from=[{"podSelector":{}}]'
+must_fail 'an empty namespaceSelector in metrics.from' 'metrics.from .*namespaceSelector of a peer is empty' "${BASE[@]}" \
+  --set-json 'metrics.from=[{"namespaceSelector":{},"podSelector":{"matchLabels":{"app":"prometheus"}}}]'
 # The rate window of runs waiting is five scrape intervals, so the interval must read as hours, minutes and seconds.
 must_fail 'KEDA with a scrape interval in milliseconds' 'metrics.podMonitor.interval must be a scrape interval' "${BASE[@]}" \
   --set-string metrics.podMonitor.interval=500ms
@@ -273,6 +285,9 @@ helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" \
 echo "ok: spreadAcrossNodes off renders none, and your own constraints replace it"
 
 # Without the NetworkPolicy the admin listener stays on the pod's loopback, and no admin Service points at it.
+not_browser() { # the rendered documents of $1 that are not the browser service's
+  node -e 'const fs = require("node:fs"); process.stdout.write(fs.readFileSync(process.argv[1], "utf8").split(/^---$/m).filter((d) => !/app\.kubernetes\.io\/name: rpa-browser$/m.test(d)).join("---"))' "$1"
+}
 NO_CONSOLE=(--set control.console.issuer= --set control.console.clientId= --set control.console.clientSecret.existingSecret= --set control.console.url=
   --set control.console.caConfigMap.name=)
 helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" "${NO_CONSOLE[@]}" --set networkPolicy.enabled=false --set control.serviceMonitor.enabled=false \
@@ -286,43 +301,38 @@ helm template rpa-browser "$CHART" --namespace automation "${PROXY[@]}" --set 'c
 grep -A1 'name: RPA_CONTROL_TRUSTED_PROXIES' "$WORK/control-trusted.yaml" | grep -q 'value: "10.42.7.0/28"' \
   || { echo "render.sh: control.trustedProxies must reach RPA_CONTROL_TRUSTED_PROXIES" >&2; exit 1; }
 echo "ok: control.trustedProxies is passed on as given"
-# control.tls.postQuantum prefer (the default) changes nothing: the render is the same with and without it, sets no
-# RPA_CONTROL_TLS_POST_QUANTUM, and its probes are these, byte for byte, as before the value existed.
+# control.tls.postQuantum prefer (the default) changes nothing: the render is the same with and without it, and sets no
+# RPA_CONTROL_TLS_POST_QUANTUM. In every TLS mode the probes run the image's health command, which sends the health
+# token: no probe asks /healthz itself (it refuses a request without the token), and only require asks the admin listener.
 helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" >"$WORK/control-default.yaml"
 helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.tls.postQuantum=prefer >"$WORK/control-prefer.yaml"
 cmp -s "$WORK/control-default.yaml" "$WORK/control-prefer.yaml" \
   || { echo "render.sh: control.tls.postQuantum prefer must render as the default" >&2; exit 1; }
 ! grep -q 'RPA_CONTROL_TLS_POST_QUANTUM' "$WORK/control-default.yaml" \
   || { echo "render.sh: control.tls.postQuantum prefer must set no RPA_CONTROL_TLS_POST_QUANTUM" >&2; exit 1; }
-cat >"$WORK/probes-before.yaml" <<'PROBES'
-          # /healthz is 200 while the process runs and has its database, 503 otherwise and while it stops. The kubelet
-          # does not check the certificate over HTTPS. Liveness waits a minute: a database outage alone is better
-          # served by readiness than by restarts. Readiness is /healthz on both replicas, also on the one that does not
-          # lead, on purpose: a readiness true only on the leader would leave the other never ready, and a rolling
-          # update (which waits for each new pod to be ready) would never complete. The follower stays an endpoint of
-          # the Service and answers 503 not_leader; clients retry.
-          readinessProbe:
-            httpGet:
-              path: /healthz
-              port: service
-              scheme: HTTPS
-            periodSeconds: 5
-            timeoutSeconds: 3
-            failureThreshold: 2
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: service
-              scheme: HTTPS
-            initialDelaySeconds: 10
-            periodSeconds: 10
-            timeoutSeconds: 3
-            failureThreshold: 6
-PROBES
-sed -n '/^          # \/healthz is 200 while/,/^            failureThreshold: 6$/p' "$WORK/control-default.yaml" >"$WORK/probes-default.yaml"
-cmp -s "$WORK/probes-before.yaml" "$WORK/probes-default.yaml" \
-  || { echo "render.sh: the default probes changed:" >&2; diff "$WORK/probes-before.yaml" "$WORK/probes-default.yaml" >&2; exit 1; }
-echo "ok: control.tls.postQuantum prefer renders as before, probes byte for byte"
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.tls.postQuantum=require >"$WORK/control-require.yaml"
+helm template rpa-browser "$CHART" --namespace automation "${PROXY[@]}" >"$WORK/control-proxy-mode.yaml"
+for f in control-default control-require control-proxy-mode; do
+  ! grep -Eq 'httpGet|tcpSocket|path: /healthz' <(not_browser "$WORK/$f.yaml") \
+    || { echo "render.sh: $f: an RPA Control probe asks /healthz without the health token" >&2; exit 1; }
+  [ "$(grep -c 'command: \["node", "/opt/rpa-control/healthcheck.mjs"' "$WORK/$f.yaml")" = 2 ] \
+    || { echo "render.sh: $f: readiness and liveness must both run the health command" >&2; exit 1; }
+done
+[ "$(grep -c '"/opt/rpa-control/healthcheck.mjs", "--admin-listener"\]' "$WORK/control-require.yaml")" = 2 ] \
+  && ! grep -q -- '--admin-listener' "$WORK/control-default.yaml" "$WORK/control-proxy-mode.yaml" \
+  || { echo "render.sh: only control.tls.postQuantum require may ask the admin listener" >&2; exit 1; }
+echo "ok: control.tls.postQuantum prefer renders as the default; every TLS mode probes with the health command"
+# A ServiceMonitor needs the metrics token's Secret; without control.metricsToken nothing of it is rendered.
+must_fail 'control: a ServiceMonitor without the metrics token (every scrape would be refused)' \
+  'control.serviceMonitor.enabled needs control.metricsToken.existingSecret' "${CONTROL[@]}" --set control.metricsToken.existingSecret=
+must_fail 'queue: a ServiceMonitor without the metrics token (every scrape would be refused)' \
+  'queue.serviceMonitor.enabled needs queue.metricsToken.existingSecret' -f "$HERE/values/queue.yaml" --set queue.metricsToken.existingSecret=
+must_fail 'control: a metrics token as a value' 'control.metricsToken.*(value|additional)' "${CONTROL[@]}" --set control.metricsToken.value=rpa_mt_x
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.serviceMonitor.enabled=false --set control.metricsToken.existingSecret= \
+  >"$WORK/control-nometrics.yaml"
+! grep -Eq 'METRICS_TOKEN_FILE|name: metrics-token$|kind: ServiceMonitor' <(not_browser "$WORK/control-nometrics.yaml") \
+  || { echo "render.sh: without control.metricsToken nothing of the metrics token may be rendered" >&2; exit 1; }
+echo "ok: a ServiceMonitor needs the metrics token, and none renders nothing of it"
 # An existing release upgrades in place: control.enabled false (the default) renders no RPA Control object.
 helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" >"$WORK/before.yaml"
 ! grep -q 'rpa-control' "$WORK/before.yaml" || { echo "render.sh: control.enabled false must render nothing of RPA Control" >&2; exit 1; }

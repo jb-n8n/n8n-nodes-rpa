@@ -2,7 +2,8 @@
 # certificate from an existing kubernetes.io/tls Secret, the address n8n dials left to its default (the Service's name in
 # the cluster), n8n's main instance admitted beside its workers (it runs the RPA Queue Trigger), the admin key on, the
 # migration Job with the owner role's URL, the database's CA from a ConfigMap, a ServiceMonitor scraping the admin
-# listener (Prometheus admitted by the admin policy) and audit delivery to a collector in the cluster.
+# listener with the metrics token of a Secret of its own (Prometheus admitted by the admin policy) and audit delivery
+# to a collector in the cluster.
 image:
   repository: ghcr.io/example/rpa-browser
   tag: "1.63.0"
@@ -37,6 +38,8 @@ queue:
   adminKey:
     existingSecret: rpa-queue-admin-key
     expires: "2027-01-31T00:00:00Z"
+  metricsToken:
+    existingSecret: rpa-queue-metrics
   audit:
     url: https://audit-receiver.siem.svc.cluster.local/rpa-audit
     hmacKeySecret:

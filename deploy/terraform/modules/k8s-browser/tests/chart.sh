@@ -70,6 +70,7 @@ for vars in "$HERE"/values/*.tfvars; do
     none) refuse "a scaler" '^kind: (ScaledObject|HorizontalPodAutoscaler)$'; expect "2 fixed replicas" '^  replicas: 2$' ;;
     control) expect "the RPA Control Deployment" '^  name: rpa-browser-control$'; expect "the migration Job" '^kind: Job$'
       expect "the ServiceMonitor" '^kind: ServiceMonitor$'; expect "TLS in the pod" 'RPA_CONTROL_TLS_CERT_FILE'
+      expect "the metrics token as a file" 'RPA_CONTROL_METRICS_TOKEN_FILE'; expect "probes by the health command" 'healthcheck.mjs"\]$'
       expect "the collector's Authorization value as a file" 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE'; expect "the console" 'RPA_CONTROL_OIDC_ISSUER'
       expect "RPA Control by the browser's tag" 'image: "ghcr.io/jb-n8n/rpa-control:1.63.0"$'
       expect "the source ranges as the service listener's peers" 'cidr: 198.51.100.0/24' ;;
@@ -80,6 +81,9 @@ for vars in "$HERE"/values/*.tfvars; do
     eks-managed) expect "a ScaledObject" '^kind: ScaledObject$'; expect "the browser's PodMonitor" '^kind: PodMonitor$'
       expect_in "RPA Control's ServiceMonitor for kube-prometheus-stack" ServiceMonitor rpa-browser-control '^    release: kube-prometheus-stack$'
       expect_in "RPA Queue's ServiceMonitor for kube-prometheus-stack" ServiceMonitor rpa-browser-queue '^    release: kube-prometheus-stack$'
+      expect_in "RPA Control's ServiceMonitor with its metrics token" ServiceMonitor rpa-browser-control '^          name: rpa-control-metrics$'
+      expect_in "RPA Queue's ServiceMonitor with its metrics token" ServiceMonitor rpa-browser-queue '^          name: rpa-queue-metrics$'
+      expect "the load balancer's TCP check" 'aws-load-balancer-healthcheck-protocol: "?TCP"?$'; refuse "a load balancer check on /healthz" 'healthcheck-path'
       expect_in "RPA Control's Deployment with 2 replicas" Deployment rpa-browser-control '^  replicas: 2$'
       expect_in "RPA Queue's Deployment with 2 replicas" Deployment rpa-browser-queue '^  replicas: 2$'
       expect "the internal network load balancer" 'aws-load-balancer-scheme: "?internal"?$'

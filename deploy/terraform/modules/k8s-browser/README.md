@@ -15,7 +15,8 @@ n8n's workers connect to the service through the RPA Browser credential in Brows
 - For `autoscaling.mode = "keda"` (the default once `prometheus_server` is set):
   - KEDA installed in the cluster
   - a Prometheus that scrapes port 9464
-- For `pod_monitor_enabled`: the Prometheus Operator CRDs.
+  - a metrics token Secret (`metrics_token_secret_name`)
+- For `pod_monitor_enabled`: the Prometheus Operator CRDs and a metrics token Secret.
 - For `egress_fqdns`: Cilium.
 
 ## The token
@@ -28,6 +29,13 @@ openssl rand -hex 32 | tr -d '\n' \
 ```
 
 Then pass its name as `token_secret_name`. Don't add a `kubernetes_secret` data source to look the token up: that copies it into state. The RPA Browser credential in n8n gets the same token; [Configure n8n](#configure-n8n) shows how to pass it without Terraform.
+
+For metrics (KEDA or `pod_monitor_enabled`), make a metrics token the same way, in a Secret of its own. Your monitoring stack reads this Secret, so it holds the metrics token and nothing else. Then pass its name as `metrics_token_secret_name`:
+
+```sh
+printf 'rpa_mt_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" \
+  | kubectl -n <namespace> create secret generic rpa-browser-metrics --from-file=metrics-token=/dev/stdin
+```
 
 ## Example
 
@@ -66,6 +74,8 @@ module "rpa_browser" {
   }]
   pod_monitor_enabled = true
   pod_monitor_labels  = { release = "kube-prometheus-stack" }
+
+  metrics_token_secret_name = "rpa-browser-metrics"
 }
 
 output "rpa_browser" {
@@ -118,7 +128,8 @@ Audit delivery to your SIEM is `control.audit`: the collector's `https://` addre
 signs every delivery, and where the collector is (the NetworkPolicy's egress, on the address's port). A collector that
 wants a token takes its whole `Authorization` value (`Bearer <token>`, with the scheme it names) from `authorization`,
 a Secret and key mounted as a file like the HMAC key. `deploy/scripts/rpa-secrets.sh` makes the HMAC key and the
-admin key, in the Secret `rpa-control` (the keys `hmac-key` and `admin-key`):
+admin key in the Secret `rpa-control` (the keys `hmac-key` and `admin-key`), and the metrics token in a Secret of its
+own, `rpa-control-metrics` (the key `metrics-token`):
 
 ```hcl
     audit = {
@@ -144,6 +155,20 @@ the client secret named by its Secret; the chart checks them, and it needs `netw
     }
 ```
 
+`/metrics` on the admin listener answers only a request with the metrics token. `control.metrics_token` names its
+Secret, mounted as a file, and `control.service_monitor` sends it from the same Secret. A ServiceMonitor needs it.
+The monitoring stack reads that Secret, so it holds the token and nothing else. Give the monitoring stack read access
+to it only, never to `rpa-control`:
+
+```hcl
+    metrics_token   = { secret_name = "rpa-control-metrics" } # key metrics-token
+    admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" } }]
+    service_monitor = { enabled = true }
+```
+
+The probes run the image's health command in the container, so they need no input. `/healthz` answers only a request
+with the health token that the process writes at start, and the command sends it.
+
 Two replicas, of which one leads and the other takes over, are `replicas = 2` in `control` (1 by default; 2 needs
 `network_policy_enabled`; more are refused): [Two replicas](../../../../docs/install/rpa-control-kubernetes.md#8-two-replicas).
 
@@ -167,7 +192,7 @@ or ConfigMap and its key, never given:
 ```
 
 RPA Queue needs a database, a certificate and an admin key of its own. With `control` set, the module refuses
-RPA Control's. Without `public_hosts`, n8n reaches RPA Queue at its Service in the cluster,
+RPA Control's. `metrics_token` and `service_monitor` work as `control`'s, with the Secret `rpa-queue-metrics`. Without `public_hosts`, n8n reaches RPA Queue at its Service in the cluster,
 `https://<release_name>-queue.<namespace>.svc.cluster.local`, and the certificate must name that host. Its service
 listener admits the pods of `n8n_pod_selector`. List other n8n pods in `service_from`, for example the main instance
 when `n8n_pod_selector` names the workers only:
@@ -215,6 +240,8 @@ The variable's description lists every field. What to create first, the queue ke
 | `n8n_pod_selector` | `map(string)` | `{}` | matchLabels of the n8n pods that open sessions. Required while the NetworkPolicy is on. |
 | `n8n_namespace_selector` | `map(string)` | `{}` | matchLabels of n8n's namespace when it is not `namespace`. |
 | `metrics_from` | `list(object({pod_selector, namespace_selector}))` | `[]` | Who may scrape port 9464. Required when KEDA scales the service behind the NetworkPolicy (the module and the chart refuse an empty list then); set it for a PodMonitor too. |
+| `metrics_token_secret_name` | `string` | `""` | An existing Secret that holds the metrics token: `rpa_mt_` and at least 43 base64url characters. The pods read it as a file and the PodMonitor sends it on every scrape. Your monitoring stack reads this Secret, so it holds nothing else, and it is never `token_secret_name`. Empty: the gate opens no metrics port. Required for KEDA and `pod_monitor_enabled`. |
+| `metrics_token_secret_key` | `string` | `"metrics-token"` | Key in the metrics token Secret. |
 | `pod_monitor_enabled` | `bool` | `false` | Create a PodMonitor that writes the labels the KEDA query selects. |
 | `pod_monitor_labels` | `map(string)` | `{}` | Labels your Prometheus selects PodMonitors by. |
 | `allowed_egress_cidrs` | `list(string)` | `[]` | CIDRs the browser may reach on 80/443. If it is empty, the browser reaches no site. |
@@ -253,7 +280,7 @@ The `n8n_settings` fields:
 - **The NetworkPolicy needs a CNI that enforces it.** Without one, the policy is accepted and silently ignored. Then any pod can open browser sessions (it still needs the token), and the browser can reach anything the node can. On EKS, enable the VPC CNI's network policy agent. Check enforcement once after the first apply: from a pod that is not an n8n worker, a connection to port 3000 must time out.
 - **Metadata ranges are always excluded.** The chart cuts `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::/32`, `100.100.100.200/32`, `168.63.129.16/32` and `fd20:ce::254/128` out of every allowed CIDR that contains them, and refuses an allowed CIDR inside one. With `egress_fqdns`, the CiliumNetworkPolicy also denies those ranges and `egress_except_cidrs` on every port.
 - **DNS goes only to cluster DNS.** Egress on port 53 reaches the kube-dns pods, plus `dns_ip_blocks` when your cluster runs NodeLocal DNSCache (`169.254.20.10/32`).
-- **Ingress is only from n8n.** Port 3000 admits only pods matching `n8n_pod_selector` (and `n8n_namespace_selector`). The metrics port 9464 is never on the Service, and the NetworkPolicy admits only `metrics_from` to it.
+- **Ingress is only from n8n.** Port 3000 admits only pods matching `n8n_pod_selector` (and `n8n_namespace_selector`). The metrics port 9464 is never on the Service, and the NetworkPolicy admits only `metrics_from` to it. The gate opens it only with a metrics token, and every scrape must send that token.
 - **Domain allowlists** (`egress_fqdns`) need Cilium. On other CNIs, use CIDRs or route egress through a transparent filtering gateway; the gate passes no proxy settings to the browser.
 - **The token stays out of Terraform.** See [The token](#the-token).
 

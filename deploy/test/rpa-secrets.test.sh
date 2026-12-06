@@ -4,7 +4,8 @@
 # whether each value has the form RPA takes. The stand-in never keeps a value. Needs a POSIX shell, awk, grep and
 # openssl. Run with: make -C deploy scripts
 #
-# It checks: a first run makes the browser token, rpa-control and rpa-queue with the right keys and forms; no value is
+# It checks: a first run makes the browser token, rpa-control and rpa-queue (admin and audit keys only) and their metrics
+# Secrets (the metrics token only) with the right keys and forms, and names them in the chart values; no value is
 # on a command line or in the output; a second run, or a run where a Secret exists, keeps it and creates nothing for
 # it; --dry-run creates nothing; the objects still needed are listed while they are missing; a failed openssl, a value
 # of the wrong form or a refused create makes nothing more and names the Secret; a missing tool, shell tracing and a
@@ -50,6 +51,7 @@ case $3 in
         k = $1; sub(":$", "", k); v = $2; gsub("\"", "", v); keys = keys " " k
         if (k == "token" || k == "hmac-key") good = length(v) == 64 && v ~ "^[0-9a-f]+$"
         else if (k == "admin-key") good = length(v) == 50 && v ~ "^rpa_ak_[A-Za-z0-9_-]+$"
+        else if (k == "metrics-token") good = length(v) == 50 && v ~ "^rpa_mt_[A-Za-z0-9_-]+$"
         else good = 0
         if (!good) bad = 1
       }
@@ -102,15 +104,17 @@ no_value_shown() {
   ! cat "$LOG/out" "$LOG/err" | grep -Eq '[A-Za-z0-9+/_-]{40,}' || fail "$1: a value was printed"
 }
 
-# 1. The first run makes all three, each with its keys and their forms.
+# 1. The first run makes all five, each with its keys and their forms. The metrics tokens are in Secrets of their own.
 run first "$P" --namespace t --control --queue
 [ "$STATUS" = 0 ] || fail "first run: exit $STATUS: $ERR"
-printf '%s\n' "$OUT" | grep -qx 'made: rpa-browser-token rpa-control rpa-queue' || fail "first run: the Secrets were not made: $OUT"
+printf '%s\n' "$OUT" | grep -qx 'made: rpa-browser-token rpa-control rpa-control-metrics rpa-queue rpa-queue-metrics' || fail "first run: the Secrets were not made: $OUT"
 printf '%s\n' "$OUT" | grep -qx 'kept: none' || fail "first run: kept is not none"
 grep -qx 'name=rpa-browser-token keys=token bytes=[0-9]* values=ok' "$LOG/creates" || fail "first run: the token Secret is not as it should be: $(cat "$LOG/creates")"
 grep -qx 'name=rpa-control keys=admin-key hmac-key bytes=[0-9]* values=ok' "$LOG/creates" || fail "first run: rpa-control is not as it should be"
+grep -qx 'name=rpa-control-metrics keys=metrics-token bytes=[0-9]* values=ok' "$LOG/creates" || fail "first run: rpa-control-metrics is not as it should be"
 grep -qx 'name=rpa-queue keys=admin-key hmac-key bytes=[0-9]* values=ok' "$LOG/creates" || fail "first run: rpa-queue is not as it should be"
-[ "$(grep -c . "$LOG/creates")" = 3 ] || fail "first run: not exactly three creates"
+grep -qx 'name=rpa-queue-metrics keys=metrics-token bytes=[0-9]* values=ok' "$LOG/creates" || fail "first run: rpa-queue-metrics is not as it should be"
+[ "$(grep -c . "$LOG/creates")" = 5 ] || fail "first run: not exactly five creates"
 ! grep -Eq 'apply|replace|patch|delete|--force|--save-config|--from-literal' "$LOG/args" || fail "first run: kubectl was asked to change something"
 no_value_shown "first run"
 for name in rpa-control-database rpa-control-tls rpa-control-database-ca rpa-queue-database rpa-queue-tls rpa-queue-database-ca; do
@@ -118,15 +122,19 @@ for name in rpa-control-database rpa-control-tls rpa-control-database-ca rpa-que
 done
 printf '%s\n' "$OUT" | grep -q '^  rpa-control-tls (secret, .*): docs/install/rpa-control-kubernetes.md, "3. The secrets"$' || fail "first run: no docs heading for rpa-control-tls"
 printf '%s\n' "$OUT" | grep -q '^  rpa-queue-database-ca (configmap, .*): docs/install/rpa-queue-kubernetes.md, "2. The database and the secrets"$' || fail "first run: no docs heading for rpa-queue-database-ca"
-[ "$FAILED" = 0 ] && pass "a first run makes the token, rpa-control and rpa-queue, and shows no value"
+for c in control queue; do
+  printf '%s\n' "$OUT" | grep -qx "  $c.adminKey.existingSecret: rpa-$c" || fail "first run: no chart value for $c's admin key"
+  printf '%s\n' "$OUT" | grep -qx "  $c.metricsToken.existingSecret: rpa-$c-metrics (.*)" || fail "first run: no chart value for $c's metrics token"
+done
+[ "$FAILED" = 0 ] && pass "a first run makes the token, rpa-control, rpa-queue and their metrics Secrets, and shows no value"
 
 # 2. A second run keeps them all and creates nothing.
-EXISTING="rpa-browser-token rpa-control rpa-queue"
+EXISTING="rpa-browser-token rpa-control rpa-control-metrics rpa-queue rpa-queue-metrics"
 export EXISTING
 run second "$P" --namespace t --control --queue
 unset EXISTING
 [ "$STATUS" = 0 ] || fail "second run: exit $STATUS: $ERR"
-printf '%s\n' "$OUT" | grep -qx 'kept: rpa-browser-token rpa-control rpa-queue' || fail "second run: an existing Secret was not kept: $OUT"
+printf '%s\n' "$OUT" | grep -qx 'kept: rpa-browser-token rpa-control rpa-control-metrics rpa-queue rpa-queue-metrics' || fail "second run: an existing Secret was not kept: $OUT"
 printf '%s\n' "$OUT" | grep -qx 'made: none' || fail "second run: something was made"
 ! grep -q 'create' "$LOG/args" || fail "second run: an existing Secret was touched"
 no_value_shown "second run"
@@ -138,7 +146,7 @@ export EXISTING
 run some "$P" --namespace t --control --queue
 unset EXISTING
 [ "$STATUS" = 0 ] || fail "some exist: exit $STATUS: $ERR"
-printf '%s\n' "$OUT" | grep -qx 'made: rpa-browser-token rpa-queue' || fail "some exist: made is wrong: $OUT"
+printf '%s\n' "$OUT" | grep -qx 'made: rpa-browser-token rpa-control-metrics rpa-queue rpa-queue-metrics' || fail "some exist: made is wrong: $OUT"
 printf '%s\n' "$OUT" | grep -qx 'kept: rpa-control' || fail "some exist: rpa-control was not kept"
 ! grep -q 'name=rpa-control ' "$LOG/creates" || fail "some exist: rpa-control was created again"
 ! printf '%s\n' "$OUT" | grep -q 'rpa-control-tls' || fail "some exist: rpa-control-tls exists but is listed as still needed"
@@ -150,7 +158,7 @@ run token-only "$P" --namespace t
   || fail "token only: $OUT $ERR"
 run dry "$P" --namespace t --control --queue --dry-run
 [ "$STATUS" = 0 ] || fail "dry run: exit $STATUS: $ERR"
-printf '%s\n' "$OUT" | grep -qx 'to make: rpa-browser-token rpa-control rpa-queue' || fail "dry run: the list is wrong: $OUT"
+printf '%s\n' "$OUT" | grep -qx 'to make: rpa-browser-token rpa-control rpa-control-metrics rpa-queue rpa-queue-metrics' || fail "dry run: the list is wrong: $OUT"
 ! grep -q 'create' "$LOG/args" || fail "dry run: something was created"
 [ "$FAILED" = 0 ] && pass "without flags only the token, and --dry-run creates nothing"
 
@@ -162,7 +170,7 @@ unset FAIL_CREATE
 [ "$STATUS" = 1 ] || fail "refused create: exit $STATUS, not 1"
 printf '%s\n' "$ERR" | grep -q 'the Secret rpa-control was not made' || fail "refused create: the Secret is not named: $ERR"
 printf '%s\n' "$OUT" | grep -qx 'made: rpa-browser-token' || fail "refused create: the list of what was made is wrong: $OUT"
-! grep -q 'name=rpa-queue' "$LOG/creates" || fail "refused create: it went on after the failure"
+! grep -q 'name=rpa-control-metrics\|name=rpa-queue' "$LOG/creates" || fail "refused create: it went on after the failure"
 no_value_shown "refused create"
 [ "$FAILED" = 0 ] && pass "a refused create stops the run and names the Secret"
 

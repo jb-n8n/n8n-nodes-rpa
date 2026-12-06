@@ -7,11 +7,15 @@ import { request as httpsRequest } from 'node:https';
 import { connect, createServer as createTcpServer } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ALLOWED_LAUNCH_OPTIONS, createGate, MIN_TOKEN_LENGTH, MIN_UPSTREAM_PATH_SECRET, TLS_HANDSHAKE_TIMEOUT_MS, TLS_MAX_CONNECTIONS, TLS_REQUEST_DEADLINE_MS } from '../gate.mjs';
+import {
+  ALLOWED_LAUNCH_OPTIONS, createGate, DEFAULT_HEALTH_TOKEN_FILE, MAX_CONNECTIONS, MIN_TOKEN_LENGTH, MIN_UPSTREAM_PATH_SECRET, newHealthToken, parseMetricsTokens,
+  REQUEST_DEADLINE_MS, TLS_HANDSHAKE_TIMEOUT_MS,
+} from '../gate.mjs';
 import { selfSignedCert } from '../selfsigned.mjs';
 
 const TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -19,6 +23,13 @@ const TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 const UPSTREAM_PATH = '/9f86d081884c7d659a2feaa0c55ad015';
 const SECRET = UPSTREAM_PATH.slice(1);
 const GATE_FILE = fileURLToPath(new URL('../gate.mjs', import.meta.url));
+const HEALTHCHECK_FILE = fileURLToPath(new URL('../healthcheck.mjs', import.meta.url));
+/** Test values in the forms the gate takes: the health token (rpa_ht_ and 43 base64url characters) and two metrics tokens. */
+const HEALTH_TOKEN = `rpa_ht_${'test-health-token-'.padEnd(43, 'x')}`;
+const METRICS_TOKEN = `rpa_mt_${'test-metrics-token-'.padEnd(43, 'x')}`;
+const METRICS_TOKEN_NEXT = `rpa_mt_${'test-metrics-token-next-'.padEnd(43, 'y')}`;
+const HEALTH = { Authorization: `Bearer ${HEALTH_TOKEN}` };
+const METRICS = { Authorization: `Bearer ${METRICS_TOKEN}` };
 
 const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 const close = (server) => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); });
@@ -60,7 +71,7 @@ function raw(port, text) {
 }
 
 const upstream = await fakeUpstream();
-const gate = createGate({ token: TOKEN, upstreamPort: upstream.port, upstreamPath: UPSTREAM_PATH });
+const gate = createGate({ token: TOKEN, upstreamPort: upstream.port, upstreamPath: UPSTREAM_PATH, healthToken: HEALTH_TOKEN });
 const gatePort = await listen(gate);
 after(async () => { await close(gate); await close(upstream.server); });
 const AUTH = { Authorization: `Bearer ${TOKEN}` };
@@ -179,9 +190,12 @@ test('the upstream path must be a secret of at least 32 characters, and the erro
   assert.doesNotMatch(run.stderr, /tooshort-secret/);
 });
 
-test('the start-up log names the port but not the secret path', async () => {
+test('the start-up log names the port but not the secret path', async (t) => {
   const child = spawn(process.execPath, [GATE_FILE], {
-    env: { ...process.env, BROWSER_GATE_TOKEN: TOKEN, BROWSER_UPSTREAM_PATH: UPSTREAM_PATH, BROWSER_GATE_PORT: '0', BROWSER_UPSTREAM_PORT: '1', BROWSER_GATE_METRICS_PORT: '0' },
+    env: {
+      ...process.env, BROWSER_GATE_TOKEN: TOKEN, BROWSER_UPSTREAM_PATH: UPSTREAM_PATH, BROWSER_GATE_PORT: '0', BROWSER_UPSTREAM_PORT: '1', BROWSER_GATE_METRICS_PORT: '0',
+      BROWSER_GATE_HEALTH_TOKEN_FILE: healthFileIn(t),
+    },
   });
   let out = '';
   child.stderr.on('data', (c) => { out += c; });
@@ -197,7 +211,9 @@ test('an upgrade to anything but websocket gets 400 and never reaches the run-se
   const before = upstream.seen.connections;
   assert.equal((await upgrade(gatePort, { ...AUTH, Upgrade: 'h2c' })).status, 400);
   assert.equal((await upgrade(gatePort, { ...AUTH, Upgrade: 'TLS/1.0' })).status, 400);
-  assert.equal((await upgrade(gatePort, { Upgrade: 'h2c' })).status, 400);
+  // The token is checked before any other answer: without it, 401 whatever the upgrade asks for.
+  assert.equal((await upgrade(gatePort, { Upgrade: 'h2c' })).status, 401);
+  assert.equal((await upgrade(gatePort, { Authorization: `Bearer ${'x'.repeat(64)}`, Upgrade: 'TLS/1.0' })).status, 401);
   assert.equal(upstream.seen.connections, before);
   const mixedCase = await upgrade(gatePort, { ...AUTH, Upgrade: 'WebSocket' });
   assert.equal(mixedCase.status, 101);
@@ -421,9 +437,9 @@ async function until(fn, what, ms = 3000, log) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** A plain GET; resolves with the status, headers and body. */
-function get(port, path) {
+function get(port, path, headers = {}) {
   return new Promise((resolve, reject) => {
-    request({ host: '127.0.0.1', port, path }, (res) => {
+    request({ host: '127.0.0.1', port, path, headers }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (c) => { body += c; });
@@ -449,7 +465,7 @@ async function freePort() {
 /** A gate of its own on a fresh fake upstream, listening, with every onSessions call recorded; closed after the test. */
 async function ownGate(t, options = {}) {
   const up = options.upstreamPort === undefined ? await fakeUpstream() : undefined;
-  const g = createGate({ token: TOKEN, upstreamPort: up?.port, upstreamPath: UPSTREAM_PATH, ...options });
+  const g = createGate({ token: TOKEN, upstreamPort: up?.port, upstreamPath: UPSTREAM_PATH, healthToken: HEALTH_TOKEN, ...options });
   const counts = [];
   g.onSessions((n) => counts.push(n));
   // Upgraded sockets are not closed by closeAllConnections, so the test ends every connection itself.
@@ -598,33 +614,66 @@ test('drain refuses new sessions and resolves when idle', async (t) => {
   });
 });
 
-test('healthz is 200 when serving, 503 when draining or the upstream is down', async (t) => {
+test('healthz with the health token is 200 when serving, 503 when draining or the upstream is down', async (t) => {
   const serving = await ownGate(t);
-  const ok = await get(serving.port, '/healthz');
+  const ok = await get(serving.port, '/healthz', HEALTH);
   assert.equal(ok.status, 200);
   assert.equal(ok.body, 'ok\n');
   // A full replica is still healthy: it is busy, not broken.
-  assert.equal((await get(serving.port, '/healthz?x=1')).status, 200);
-  assert.equal((await get(serving.port, '/healthz/')).status, 404, 'every other path stays 404');
-  assert.equal((await get(serving.port, '/')).status, 404);
+  assert.equal((await get(serving.port, '/healthz?x=1', HEALTH)).status, 200);
+  assert.equal((await get(serving.port, '/healthz/', HEALTH)).status, 404, 'every other path stays 404');
+  assert.equal((await get(serving.port, '/', HEALTH)).status, 404);
   const draining = serving.gate.drain(1000);
-  const d = await get(serving.port, '/healthz');
+  const d = await get(serving.port, '/healthz', HEALTH);
   assert.equal(d.status, 503);
   assert.equal(d.body, 'draining\n');
   await draining;
 
   const down = await ownGate(t, { upstreamPort: CLOSED_PORT });
-  const u = await get(down.port, '/healthz');
+  const u = await get(down.port, '/healthz', HEALTH);
   assert.equal(u.status, 503);
   assert.equal(u.body, 'upstream down\n');
   assert.doesNotMatch(u.body + JSON.stringify(u.headers), new RegExp(SECRET));
 });
 
+test('healthz without the health token is 401 with the same answer in every state', async (t) => {
+  const refusal = (r) => ({ status: r.status, body: r.body, authenticate: r.headers['www-authenticate'], type: r.headers['content-type'] });
+  const expected = { status: 401, body: 'unauthorized\n', authenticate: 'Bearer', type: 'text/plain' };
+  const serving = await ownGate(t);
+  const down = await ownGate(t, { upstreamPort: CLOSED_PORT });
+  const draining = await ownGate(t);
+  draining.gate.drain(1000);
+  // No header, another scheme, the session token, a metrics token, a well-formed wrong health token, the token twice.
+  const wrong = [{}, { Authorization: `Basic ${HEALTH_TOKEN}` }, AUTH, METRICS, { Authorization: `Bearer ${newHealthToken()}` },
+    { Authorization: `Bearer ${HEALTH_TOKEN} ${HEALTH_TOKEN}` }, { Authorization: `Bearer ${HEALTH_TOKEN}x` }];
+  for (const g of [serving, down, draining]) {
+    for (const headers of wrong) assert.deepEqual(refusal(await get(g.port, '/healthz', headers)), expected, JSON.stringify(headers));
+    const head = await requestTo({ port: g.port, path: '/healthz', method: 'HEAD' });
+    assert.equal(head.status, 401);
+    assert.equal(head.body, '');
+  }
+  // The health token opens /healthz and nothing else: not a session, not another path.
+  assert.equal((await upgrade(serving.port, HEALTH)).status, 401);
+  assert.equal((await get(serving.port, '/metrics', HEALTH)).status, 404);
+  assert.deepEqual(serving.gate.stats().refused, { capacity: 0, draining: 0, unauthorized: 1, forbidden: 0, bad_request: 0 });
+});
+
+test('the health token must have its form; a gate without one makes its own', () => {
+  assert.match(newHealthToken(), /^rpa_ht_[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(newHealthToken(), newHealthToken());
+  for (const healthToken of ['', 'rpa_ht_short', `rpa_mt_${'x'.repeat(43)}`, `rpa_ht_${'x'.repeat(44)}`, `rpa_ht_${'+'.repeat(43)}`, 42, null]) {
+    assert.throws(() => createGate({ token: TOKEN, upstreamPort: 1, upstreamPath: UPSTREAM_PATH, healthToken }), /healthToken must be rpa_ht_/, String(healthToken));
+  }
+  assert.doesNotThrow(() => createGate({ token: TOKEN, upstreamPort: 1, upstreamPath: UPSTREAM_PATH }));
+});
+
 test('metrics report sessions, capacity, draining and refusals, and never the token', async (t) => {
-  assert.equal(createGate({ token: TOKEN, upstreamPort: 1, upstreamPath: UPSTREAM_PATH }).metricsServer, undefined, 'no metrics server unless asked');
-  assert.equal(createGate({ token: TOKEN, upstreamPort: 1, upstreamPath: UPSTREAM_PATH, metricsPort: 0 }).metricsServer, undefined, 'port 0 disables metrics');
-  // metricsPort says a metrics server is wanted; the caller listens on it (here on a free port).
-  const { gate: g, port, metricsPort } = await ownGate(t, { maxSessions: 2, metricsPort: 9464 });
+  const base = { token: TOKEN, upstreamPort: 1, upstreamPath: UPSTREAM_PATH };
+  assert.equal(createGate(base).metricsServer, undefined, 'no metrics server unless asked');
+  assert.equal(createGate({ ...base, metricsPort: 0, metricsTokens: [METRICS_TOKEN] }).metricsServer, undefined, 'port 0 disables metrics');
+  assert.equal(createGate({ ...base, metricsPort: 9464 }).metricsServer, undefined, 'no metrics server without a metrics token');
+  // metricsPort and metricsTokens say a metrics server is wanted; the caller listens on it (here on a free port).
+  const { gate: g, port, metricsPort } = await ownGate(t, { maxSessions: 2, metricsPort: 9464, metricsTokens: [METRICS_TOKEN] });
   assert.ok(metricsPort);
   const a = await upgrade(port, AUTH, '/some/client/path?session=very-secret-session');
   const b = await upgrade(port, { ...AUTH, 'X-Custom-Header': 'header-value-xyz' });
@@ -633,7 +682,7 @@ test('metrics report sessions, capacity, draining and refusals, and never the to
   assert.equal((await upgrade(port, { Authorization: 'Bearer nope' })).status, 401);
   assert.equal((await upgrade(port, { ...AUTH, 'x-playwright-proxy': '*' })).status, 403);
   assert.equal((await upgrade(port, { ...AUTH, Upgrade: 'h2c' })).status, 400);
-  const m = await get(metricsPort, '/metrics');
+  const m = await get(metricsPort, '/metrics', METRICS);
   assert.equal(m.status, 200);
   assert.match(m.headers['content-type'], /^text\/plain; version=0\.0\.4/);
   const values = Object.fromEntries(m.body.split('\n').filter((l) => l && !l.startsWith('#')).map((l) => {
@@ -657,14 +706,40 @@ test('metrics report sessions, capacity, draining and refusals, and never the to
   for (const name of ['rpa_browser_sessions_total', 'rpa_browser_refused_total']) {
     assert.match(m.body, new RegExp(`^# TYPE ${name} counter$`, 'm'));
   }
-  for (const secret of [TOKEN, SECRET, 'very-secret-session', '/some/client/path', 'header-value-xyz', 'X-Custom-Header', 'Bearer', 'nope']) {
+  for (const secret of [TOKEN, SECRET, METRICS_TOKEN, HEALTH_TOKEN, 'very-secret-session', '/some/client/path', 'header-value-xyz', 'X-Custom-Header', 'Bearer', 'nope']) {
     assert.ok(!m.body.toLowerCase().includes(secret.toLowerCase()), `metrics must not contain ${secret}`);
   }
-  assert.equal((await get(metricsPort, '/')).status, 404);
-  assert.equal((await get(metricsPort, '/healthz')).status, 404);
-  assert.equal((await get(port, '/metrics')).status, 404, 'metrics are not on the gate port');
+  assert.equal((await get(metricsPort, '/', METRICS)).status, 404);
+  assert.equal((await get(metricsPort, '/healthz', METRICS)).status, 404);
+  assert.equal((await get(port, '/metrics', METRICS)).status, 404, 'metrics are not on the gate port');
   g.drain(1000);
-  assert.match((await get(metricsPort, '/metrics')).body, /^rpa_browser_draining 1$/m);
+  assert.match((await get(metricsPort, '/metrics', METRICS)).body, /^rpa_browser_draining 1$/m);
+});
+
+test('metrics need a metrics token: two for a rotation, compared by hash, and nothing else opens them', async (t) => {
+  const { metricsPort } = await ownGate(t, { metricsPort: 9464, metricsTokens: [METRICS_TOKEN, METRICS_TOKEN_NEXT] });
+  for (const token of [METRICS_TOKEN, METRICS_TOKEN_NEXT]) {
+    const ok = await get(metricsPort, '/metrics', { Authorization: `Bearer ${token}` });
+    assert.equal(ok.status, 200);
+    assert.match(ok.body, /^rpa_browser_sessions_capacity 4$/m);
+    assert.equal((await requestTo({ port: metricsPort, path: '/metrics', method: 'HEAD', headers: { Authorization: `Bearer ${token}` } })).status, 200);
+  }
+  for (const headers of [{}, AUTH, HEALTH, { Authorization: `Bearer rpa_mt_${'z'.repeat(43)}` }, { Authorization: `Bearer ${METRICS_TOKEN}x` }, { Authorization: METRICS_TOKEN }]) {
+    const r = await get(metricsPort, '/metrics', headers);
+    assert.deepEqual([r.status, r.body, r.headers['www-authenticate']], [401, 'unauthorized\n', 'Bearer'], JSON.stringify(headers));
+    assert.doesNotMatch(r.body, /rpa_browser_/);
+  }
+  for (const metricsTokens of [[], ['rpa_mt_short'], [METRICS_TOKEN, METRICS_TOKEN_NEXT, METRICS_TOKEN], [HEALTH_TOKEN], METRICS_TOKEN, [`rpa_mt_${'x'.repeat(42)}`]]) {
+    assert.throws(() => createGate({ token: TOKEN, upstreamPort: 1, upstreamPath: UPSTREAM_PATH, metricsPort: 9464, metricsTokens }), /metricsTokens must be/, JSON.stringify(metricsTokens));
+  }
+});
+
+test('a metrics token file holds one or two tokens; anything else is refused without its text', () => {
+  assert.deepEqual(parseMetricsTokens(`${METRICS_TOKEN}\n`), [METRICS_TOKEN]);
+  assert.deepEqual(parseMetricsTokens(`\uFEFF${METRICS_TOKEN}\r\n${METRICS_TOKEN_NEXT}\r\n`), [METRICS_TOKEN, METRICS_TOKEN_NEXT]);
+  for (const text of ['', '\n', 'rpa_mt_short\n', `${METRICS_TOKEN}\n\n${METRICS_TOKEN_NEXT}\n`, `${METRICS_TOKEN}\n${METRICS_TOKEN_NEXT}\n${METRICS_TOKEN}\n`, `${METRICS_TOKEN} x\n`, HEALTH_TOKEN]) {
+    assert.throws(() => parseMetricsTokens(text), (err) => /one or two lines/.test(err.message) && !/test-|rpa_mt_short/.test(err.message), JSON.stringify(text));
+  }
 });
 
 test('the session limit must be 1-64', () => {
@@ -675,10 +750,22 @@ test('the session limit must be 1-64', () => {
   assert.equal(createGate({ token: TOKEN, upstreamPort: 1, upstreamPath: UPSTREAM_PATH }).stats().capacity, 4, 'the default is 4');
 });
 
-/** Runs the gate as the main module; resolves once it listens, with its port and a log reader. An env value of undefined unsets it. */
+/** A health token file path of the test's own, in a folder that does not exist yet (the gate makes it). */
+function healthFileIn(t) {
+  return join(tempDir(t), 'health', 'health-token');
+}
+
+/**
+ * Runs the gate as the main module; resolves once it listens, with its port, a log reader and the health token it wrote
+ * (healthToken(), read from its file). An env value of undefined unsets it.
+ */
 async function spawnGate(t, env) {
+  const healthFile = healthFileIn(t);
   const child = spawn(process.execPath, [GATE_FILE], {
-    env: { ...process.env, BROWSER_GATE_TOKEN: TOKEN, BROWSER_UPSTREAM_PATH: UPSTREAM_PATH, BROWSER_GATE_PORT: '0', BROWSER_GATE_METRICS_PORT: '0', ...env },
+    env: {
+      ...process.env, BROWSER_GATE_TOKEN: TOKEN, BROWSER_UPSTREAM_PATH: UPSTREAM_PATH, BROWSER_GATE_PORT: '0', BROWSER_GATE_METRICS_PORT: '0',
+      BROWSER_GATE_HEALTH_TOKEN_FILE: healthFile, ...env,
+    },
   });
   let log = '';
   child.stdout.on('data', (c) => { log += c; });
@@ -687,7 +774,13 @@ async function spawnGate(t, env) {
   t.after(() => child.kill('SIGKILL'));
   // "listening on :3000", or "listening on 127.0.0.1:3000" with BROWSER_GATE_HOST.
   await until(() => /listening on \S*:(\d+)/.test(log), 'the gate to listen', 10_000, () => log);
-  return { child, exited, port: Number(/listening on \S*:(\d+)/.exec(log)[1]), log: () => log };
+  const file = env?.BROWSER_GATE_HEALTH_TOKEN_FILE ?? healthFile;
+  return { child, exited, port: Number(/listening on \S*:(\d+)/.exec(log)[1]), log: () => log, healthFile: file, healthToken: () => readFileSync(file, 'utf8').trim() };
+}
+
+/** A metrics token file of the test's own with the test's metrics token; returns its path. */
+function metricsTokenFile(t, content = `${METRICS_TOKEN}\n`) {
+  return fileIn(tempDir(t), 'metrics-token', content);
 }
 
 /**
@@ -699,9 +792,10 @@ async function spawnGate(t, env) {
  * the same start.
  */
 async function spawnGateWithMetrics(t, env, where = '') {
+  const tokenFile = metricsTokenFile(t);
   for (let attempt = 1; ; attempt++) {
     const metricsPort = await freePort();
-    const g = await spawnGate(t, { ...env, BROWSER_GATE_METRICS_PORT: String(metricsPort) });
+    const g = await spawnGate(t, { BROWSER_GATE_METRICS_TOKEN_FILE: tokenFile, ...env, BROWSER_GATE_METRICS_PORT: String(metricsPort) });
     const line = `browser-gate: metrics on ${where}:${metricsPort}/metrics`;
     await until(() => g.log().includes(line) || g.log().includes('cannot listen for metrics'), 'the metrics line', 10_000, g.log);
     if (g.log().includes(line)) return Object.assign(g, { metricsPort });
@@ -742,21 +836,26 @@ test('on SIGTERM the main module drains: healthz 503, new sessions refused, exit
   t.after(() => close(up.server));
   const g = await spawnGateWithMetrics(t, { BROWSER_UPSTREAM_PORT: String(up.port), BROWSER_GATE_MAX_SESSIONS: '3' });
   const { metricsPort } = g;
-  assert.match((await get(metricsPort, '/metrics')).body, /^rpa_browser_sessions_capacity 3$/m);
+  assert.match((await get(metricsPort, '/metrics', METRICS)).body, /^rpa_browser_sessions_capacity 3$/m);
+  const healthFile = g.healthFile;
+  const health = { Authorization: `Bearer ${g.healthToken()}` };
+  assert.equal((await get(g.port, '/healthz', health)).status, 200);
   const open = await upgrade(g.port, AUTH);
   assert.equal(open.status, 101);
   t.after(() => open.socket.destroy());
   g.child.kill('SIGTERM');
   await until(() => /draining/.test(g.log()), 'the drain log line');
   assert.match(g.log(), /SIGTERM: draining, refusing new sessions; 1 session open, waiting up to 600 s/);
-  assert.equal((await get(g.port, '/healthz')).status, 503);
+  assert.equal((await get(g.port, '/healthz', health)).status, 503);
+  assert.equal((await get(g.port, '/healthz')).status, 401, 'without the health token the drain does not show');
   assert.equal(parseRaw(await raw(g.port, AUTHORISED_UPGRADE)).headers['x-rpa-browser'], 'draining');
   await sleep(100);
   assert.equal(g.child.exitCode, null, 'the gate stays up while a session is open');
   open.socket.destroy();
   const [code] = await g.exited;
   assert.equal(code, 0);
-  assert.doesNotMatch(g.log(), new RegExp(`${TOKEN}|${SECRET}`));
+  assert.equal(existsSync(healthFile), false, 'a clean stop removes the health token file');
+  assert.doesNotMatch(g.log(), new RegExp(`${TOKEN}|${SECRET}|${health.Authorization.slice(7)}`));
 });
 
 test('the main module exits 0 when the drain time passes, and at once on a second SIGTERM', NO_SIGTERM, async (t) => {
@@ -785,10 +884,10 @@ test('the main module exits 0 when the drain time passes, and at once on a secon
 
 // ---- Review round 2: a run-server that never accepts, 400/403 before busy and draining, HEAD /healthz, dual-stack. ----
 
-/** A plain request with any method and host; resolves with the status, headers and body. */
-function requestTo({ host = '127.0.0.1', port, path, method = 'GET' }) {
+/** A plain request with any method, host and headers; resolves with the status, headers and body. */
+function requestTo({ host = '127.0.0.1', port, path, method = 'GET', headers = {} }) {
   return new Promise((resolve, reject) => {
-    request({ host, port, path, method }, (res) => {
+    request({ host, port, path, method, headers }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (c) => { body += c; });
@@ -837,30 +936,31 @@ test('a run-server that never accepts: the client giving up or the connect timeo
   assert.deepEqual(timed.counts, [1, 0]);
 });
 
-test('400 and 403 still win over busy and draining', async (t) => {
+test('401, 400 and 403 still win over busy and draining', async (t) => {
   const { gate: g, port } = await ownGate(t, { maxSessions: 1 });
   const open = await upgrade(port, AUTH);
   t.after(() => open.socket.destroy());
   for (const phase of ['busy', 'draining']) {
     if (phase === 'draining') g.drain(10_000);
+    assert.equal((await upgrade(port, { Upgrade: 'h2c' })).status, 401, `${phase}: no token`);
     assert.equal((await upgrade(port, { ...AUTH, Upgrade: 'h2c' })).status, 400, `${phase}: not a WebSocket upgrade`);
     assert.equal((await upgrade(port, { ...AUTH, 'x-playwright-proxy': '*' })).status, 403, `${phase}: a refused option`);
     assert.equal((await upgrade(port, { ...AUTH, 'x-playwright-launch-options': '{"env":{}}' })).status, 403, `${phase}: a refused launch option`);
     assert.equal((await upgrade(port, AUTH)).status, 503, `${phase}: a good request gets 503`);
   }
-  assert.deepEqual(g.stats().refused, { capacity: 1, draining: 1, unauthorized: 0, forbidden: 4, bad_request: 2 });
+  assert.deepEqual(g.stats().refused, { capacity: 1, draining: 1, unauthorized: 2, forbidden: 4, bad_request: 2 });
 });
 
 test('HEAD /healthz answers like GET, without a body', async (t) => {
   const serving = await ownGate(t);
-  const ok = await requestTo({ port: serving.port, path: '/healthz', method: 'HEAD' });
+  const ok = await requestTo({ port: serving.port, path: '/healthz', method: 'HEAD', headers: HEALTH });
   assert.equal(ok.status, 200);
   assert.equal(ok.body, '');
-  assert.equal((await requestTo({ port: serving.port, path: '/healthz', method: 'POST' })).status, 404, 'other methods stay 404');
+  assert.equal((await requestTo({ port: serving.port, path: '/healthz', method: 'POST', headers: HEALTH })).status, 404, 'other methods stay 404');
   serving.gate.drain(1000);
-  assert.equal((await requestTo({ port: serving.port, path: '/healthz', method: 'HEAD' })).status, 503);
+  assert.equal((await requestTo({ port: serving.port, path: '/healthz', method: 'HEAD', headers: HEALTH })).status, 503);
   const down = await ownGate(t, { upstreamPort: CLOSED_PORT });
-  assert.equal((await requestTo({ port: down.port, path: '/healthz', method: 'HEAD' })).status, 503);
+  assert.equal((await requestTo({ port: down.port, path: '/healthz', method: 'HEAD', headers: HEALTH })).status, 503);
 });
 
 /** Whether this machine has an IPv6 loopback to test the dual-stack bind on. */
@@ -881,9 +981,10 @@ test('the main module listens on IPv4 and IPv6 (dual-stack) for sessions and met
   t.after(() => close(up.server));
   const g = await spawnGateWithMetrics(t, { BROWSER_UPSTREAM_PORT: String(up.port) });
   const { metricsPort } = g;
+  const health = { Authorization: `Bearer ${g.healthToken()}` };
   for (const host of ['127.0.0.1', '::1']) {
-    assert.equal((await requestTo({ host, port: g.port, path: '/healthz' })).status, 200, `healthz on ${host}`);
-    assert.equal((await requestTo({ host, port: metricsPort, path: '/metrics' })).status, 200, `metrics on ${host}`);
+    assert.equal((await requestTo({ host, port: g.port, path: '/healthz', headers: health })).status, 200, `healthz on ${host}`);
+    assert.equal((await requestTo({ host, port: metricsPort, path: '/metrics', headers: METRICS })).status, 200, `metrics on ${host}`);
   }
 });
 
@@ -928,10 +1029,16 @@ function rawUntilClosed(port, text) {
   });
 }
 
-/** Runs the gate as the main module with a start-up mistake in env and waits for it to exit. An env value of undefined unsets it. */
+/**
+ * Runs the gate as the main module with a start-up mistake in env and waits for it to exit. An env value of undefined
+ * unsets it. The health token file is in a folder of the system's temporary folder that the start never reaches.
+ */
 function startUp(env) {
   return spawnSync(process.execPath, [GATE_FILE], {
-    env: { ...process.env, BROWSER_GATE_TOKEN: TOKEN, BROWSER_UPSTREAM_PATH: UPSTREAM_PATH, BROWSER_GATE_PORT: '0', BROWSER_UPSTREAM_PORT: '1', BROWSER_GATE_METRICS_PORT: '0', ...env },
+    env: {
+      ...process.env, BROWSER_GATE_TOKEN: TOKEN, BROWSER_UPSTREAM_PATH: UPSTREAM_PATH, BROWSER_GATE_PORT: '0', BROWSER_UPSTREAM_PORT: '1', BROWSER_GATE_METRICS_PORT: '0',
+      BROWSER_GATE_HEALTH_TOKEN_FILE: join(tmpdir(), `rpa-gate-test-unused-${process.pid}`, 'health-token'), ...env,
+    },
     encoding: 'utf8', timeout: 10_000,
   });
 }
@@ -1092,10 +1199,10 @@ async function otherLocalAddresses() {
   return others;
 }
 
-/** A plain GET over TLS; resolves with the status and body. */
-function getTls(port, cert, path, host = '127.0.0.1') {
+/** A plain GET over TLS (with the health token unless headers say otherwise); resolves with the status and body. */
+function getTls(port, cert, path, host = '127.0.0.1', headers = HEALTH) {
   return new Promise((resolve, reject) => {
-    httpsRequest({ host, port, path, ca: cert, checkServerIdentity: () => undefined, agent: false }, (res) => {
+    httpsRequest({ host, port, path, ca: cert, checkServerIdentity: () => undefined, agent: false, headers }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (c) => { body += c; });
@@ -1118,8 +1225,8 @@ test('BROWSER_GATE_HOST=127.0.0.1 listens on loopback only', async (t) => {
   const g = await spawnGateWithMetrics(t, { BROWSER_GATE_HOST: '127.0.0.1', BROWSER_UPSTREAM_PORT: String(up.port) }, '127.0.0.1');
   const { metricsPort } = g;
   assert.match(g.log(), new RegExp(`browser-gate: listening on 127\\.0\\.0\\.1:${g.port} \\(max sessions 4\\)`));
-  assert.equal((await requestTo({ port: g.port, path: '/healthz' })).status, 200);
-  assert.equal((await requestTo({ port: metricsPort, path: '/metrics' })).status, 200);
+  assert.equal((await requestTo({ port: g.port, path: '/healthz', headers: { Authorization: `Bearer ${g.healthToken()}` } })).status, 200);
+  assert.equal((await requestTo({ port: metricsPort, path: '/metrics', headers: METRICS })).status, 200);
   const others = await otherLocalAddresses();
   if (others.length === 0) return t.skip('this machine has no address but 127.0.0.1');
   for (const host of others) {
@@ -1134,7 +1241,7 @@ test('BROWSER_GATE_HOST=::1 listens on the IPv6 loopback and the start line show
   t.after(() => close(up.server));
   const g = await spawnGate(t, { BROWSER_GATE_HOST: '::1', BROWSER_UPSTREAM_PORT: String(up.port) });
   assert.match(g.log(), new RegExp(`browser-gate: listening on \\[::1\\]:${g.port} \\(max sessions 4\\)`));
-  assert.equal((await requestTo({ host: '::1', port: g.port, path: '/healthz' })).status, 200);
+  assert.equal((await requestTo({ host: '::1', port: g.port, path: '/healthz', headers: { Authorization: `Bearer ${g.healthToken()}` } })).status, 200);
   assert.equal(await reachable('127.0.0.1', g.port), false, 'not on 127.0.0.1');
 });
 
@@ -1149,9 +1256,10 @@ test('healthz answers over TLS', async (t) => {
   const draining = await getTls(serving.port, cert, '/healthz');
   assert.equal(draining.status, 503);
   assert.equal(draining.body, 'draining\n');
+  assert.deepEqual(await getTls(serving.port, cert, '/healthz', '127.0.0.1', {}), { status: 401, body: 'unauthorized\n' });
 });
 
-// ---- Metrics are plain HTTP without a token: where the gate serves TLS itself, they stay on 127.0.0.1 unless told otherwise. ----
+// ---- Metrics are plain HTTP: where the gate serves TLS itself, they stay on 127.0.0.1 unless told otherwise. ----
 
 test('with TLS and BROWSER_GATE_HOST set to another address, metrics still listen on 127.0.0.1', async (t) => {
   const [other] = (await otherLocalAddresses()).reverse();
@@ -1161,10 +1269,10 @@ test('with TLS and BROWSER_GATE_HOST set to another address, metrics still liste
   const { env, cert } = tlsFiles(t);
   const g = await spawnGateWithMetrics(t, { ...env, BROWSER_GATE_HOST: other, BROWSER_UPSTREAM_PORT: String(up.port) }, '127.0.0.1');
   const { metricsPort } = g;
-  assert.equal((await requestTo({ port: metricsPort, path: '/metrics' })).status, 200);
+  assert.equal((await requestTo({ port: metricsPort, path: '/metrics', headers: METRICS })).status, 200);
   assert.equal(await reachable(other, metricsPort), false, `metrics on ${other}`);
   // The session port is on the named address, with TLS, and not on 127.0.0.1.
-  assert.equal((await getTls(g.port, cert, '/healthz', other)).status, 200);
+  assert.equal((await getTls(g.port, cert, '/healthz', other, { Authorization: `Bearer ${g.healthToken()}` })).status, 200);
   assert.equal(await reachable('127.0.0.1', g.port), false, 'sessions on 127.0.0.1');
 });
 
@@ -1175,7 +1283,7 @@ test('with TLS and no BROWSER_GATE_METRICS_HOST, metrics answer on 127.0.0.1 onl
   // An empty BROWSER_GATE_METRICS_HOST counts as unset.
   const g = await spawnGateWithMetrics(t, { ...env, BROWSER_GATE_METRICS_HOST: '', BROWSER_UPSTREAM_PORT: String(up.port) }, '127.0.0.1');
   const { metricsPort } = g;
-  const m = await requestTo({ port: metricsPort, path: '/metrics' });
+  const m = await requestTo({ port: metricsPort, path: '/metrics', headers: METRICS });
   assert.equal(m.status, 200);
   assert.match(m.body, /^rpa_browser_sessions_capacity 4$/m);
   const others = await otherLocalAddresses();
@@ -1191,24 +1299,26 @@ test('BROWSER_GATE_METRICS_HOST names the address of the metrics port, with or w
   const plain = await spawnGateWithMetrics(t, { BROWSER_GATE_METRICS_HOST: '127.0.0.1', BROWSER_UPSTREAM_PORT: String(up.port) }, '127.0.0.1');
   const plainPort = plain.metricsPort;
   assert.match(plain.log(), /browser-gate: listening on :\d+ \(max sessions 4\)/);
-  assert.equal((await requestTo({ port: plainPort, path: '/metrics' })).status, 200);
+  assert.equal((await requestTo({ port: plainPort, path: '/metrics', headers: METRICS })).status, 200);
   for (const host of others) assert.equal(await reachable(host, plainPort), false, `metrics on ${host}`);
-  if (others.includes('::1')) assert.equal((await requestTo({ host: '::1', port: plain.port, path: '/healthz' })).status, 200, 'sessions still on ::1');
+  if (others.includes('::1')) {
+    assert.equal((await requestTo({ host: '::1', port: plain.port, path: '/healthz', headers: { Authorization: `Bearer ${plain.healthToken()}` } })).status, 200, 'sessions still on ::1');
+  }
 
   // With TLS: the named address instead of 127.0.0.1.
   if (!others.includes('::1')) return t.skip('no IPv6 loopback on this machine for the TLS half');
   const { env } = tlsFiles(t);
   const withTls = await spawnGateWithMetrics(t, { ...env, BROWSER_GATE_METRICS_HOST: '::1', BROWSER_UPSTREAM_PORT: String(up.port) }, '[::1]');
   const tlsPort = withTls.metricsPort;
-  assert.equal((await requestTo({ host: '::1', port: tlsPort, path: '/metrics' })).status, 200);
+  assert.equal((await requestTo({ host: '::1', port: tlsPort, path: '/metrics', headers: METRICS })).status, 200);
   assert.equal(await reachable('127.0.0.1', tlsPort), false, 'not on 127.0.0.1');
 });
 
-// ---- TLS limits: a connection that never finishes the handshake, and the number of connections. ----
+// ---- Limits: a connection that never finishes the handshake, and the number of connections. ----
 
 test('with tls a connection that sends nothing is closed after the handshake timeout, and connections are capped', async (t) => {
   assert.equal(TLS_HANDSHAKE_TIMEOUT_MS, 10_000);
-  assert.equal(TLS_MAX_CONNECTIONS, 256);
+  assert.equal(MAX_CONNECTIONS, 256);
   const { key, cert } = selfSignedCert();
   const quick = await ownGate(t, { tls: { key, cert }, tlsHandshakeTimeoutMs: 200 });
   assert.equal(quick.gate.server.maxConnections, 256);
@@ -1224,22 +1334,55 @@ test('with tls a connection that sends nothing is closed after the handshake tim
   assert.equal(ok.status, 101);
   ok.socket.destroy();
 
-  // Without tls nothing changes: no connection cap, and a silent connection is not closed that soon.
+  // Without tls the same cap.
   const plain = await ownGate(t);
-  assert.equal(plain.gate.server.maxConnections, undefined);
-  const idle = connect({ host: '127.0.0.1', port: plain.port });
-  t.after(() => idle.destroy());
-  let closed = false;
-  idle.on('close', () => { closed = true; });
-  idle.on('error', () => {});
-  idle.resume();
-  await once(idle, 'connect');
-  await sleep(400);
-  assert.equal(closed, false, 'the plain gate has not closed the silent connection');
+  assert.equal(plain.gate.server.maxConnections, 256);
 });
 
-// ---- The request deadline: with TLS, a connection that has not been accepted as a session is closed one deadline after its
-// handshake. A peer can still reconnect; there is no per-address limit. ----
+// ---- The request deadline: a connection that has not been accepted as a session is closed one deadline after it was
+// opened (with TLS, after its handshake). A peer can still reconnect; there is no per-address limit. ----
+
+/** A plain connection to the gate; `closed` resolves with the milliseconds from the connect until the gate closed it. */
+async function plainClient(t, port) {
+  const socket = connect({ host: '127.0.0.1', port });
+  t.after(() => socket.destroy());
+  socket.on('error', () => {});
+  socket.resume();
+  await once(socket, 'connect');
+  const started = Date.now();
+  const closed = once(socket, 'close').then(() => Date.now() - started);
+  return { socket, closed };
+}
+
+test('without tls a connection that sends nothing, half a request, or one request and then nothing is closed within the request deadline', async (t) => {
+  assert.equal(REQUEST_DEADLINE_MS, 10_000);
+  const g = await ownGate(t, { tlsRequestDeadlineMs: 300 });
+  const silent = await plainClient(t, g.port);
+  const silentTook = await silent.closed;
+  assert.ok(silentTook >= 250 && silentTook < 3000, `nothing sent: closed after ${silentTook} ms`);
+  const half = await plainClient(t, g.port);
+  half.socket.write(`GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nAuthorization: Bearer ${TOKEN}\r\n`);
+  const halfTook = await half.closed;
+  assert.ok(halfTook >= 250 && halfTook < 3000, `half a request: closed after ${halfTook} ms`);
+  const idle = await plainClient(t, g.port);
+  idle.socket.write(`GET /healthz HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${HEALTH_TOKEN}\r\n\r\n`);
+  const idleTook = await idle.closed;
+  assert.ok(idleTook < 3000, `an idle kept-alive connection: closed after ${idleTook} ms`);
+  assert.equal(g.gate.stats().sessionsTotal, 0);
+});
+
+test('without tls an authorised session stays open past the request deadline', async (t) => {
+  const g = await ownGate(t, { tlsRequestDeadlineMs: 300 });
+  const { status, socket } = await upgrade(g.port, AUTH);
+  assert.equal(status, 101);
+  t.after(() => socket.destroy());
+  let closed = false;
+  socket.on('close', () => { closed = true; });
+  // Four deadlines, with nothing sent in either direction.
+  await sleep(1200);
+  assert.equal(closed, false, 'the session is still open');
+  assert.equal(g.gate.stats().active, 1);
+});
 
 /** A TLS connection to the gate that has finished the handshake; `closed` resolves with the milliseconds until the gate closed it. */
 async function tlsClient(t, port, cert) {
@@ -1254,7 +1397,6 @@ async function tlsClient(t, port, cert) {
 }
 
 test('a TLS connection that finishes the handshake and sends nothing is closed within the request deadline', async (t) => {
-  assert.equal(TLS_REQUEST_DEADLINE_MS, 10_000);
   const { key, cert } = selfSignedCert();
   const g = await ownGate(t, { tls: { key, cert }, tlsRequestDeadlineMs: 300 });
   const silent = await tlsClient(t, g.port, cert);
@@ -1349,7 +1491,7 @@ test('a TLS connection that sends one request per deadline is closed one deadlin
   // A whole request, answered and read, more often than once per deadline: the connection is never idle for a deadline.
   let answers = '';
   client.socket.on('data', (c) => { answers += c; });
-  const request = () => { if (!client.socket.destroyed) client.socket.write('GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n'); };
+  const request = () => { if (!client.socket.destroyed) client.socket.write(`GET /healthz HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${HEALTH_TOKEN}\r\n\r\n`); };
   request();
   const timer = setInterval(request, 120);
   t.after(() => clearInterval(timer));
@@ -1366,7 +1508,7 @@ test('an authorised session opened after a kept-alive /healthz on the same conne
   client.socket.on('data', (c) => { received += c.toString('latin1'); });
   let closed = false;
   client.socket.on('close', () => { closed = true; });
-  client.socket.write('GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n');
+  client.socket.write(`GET /healthz HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${HEALTH_TOKEN}\r\n\r\n`);
   // The whole answer: the body and the chunk that ends it.
   await until(() => received.includes('ok\n') && received.endsWith('0\r\n\r\n'), 'the healthz answer');
   client.socket.write(AUTHORISED_UPGRADE);
@@ -1389,16 +1531,10 @@ test('the request deadline changes no HTTP timeout, with or without tls', async 
     assert.equal(withTls.gate.server[name], stock[name], `tls ${name}`);
     assert.equal(plain.gate.server[name], stock[name], `plain ${name}`);
   }
-  // Without tls there is no deadline: a connection that sends nothing outlives the one passed in.
-  const idle = connect({ host: '127.0.0.1', port: plain.port });
-  t.after(() => idle.destroy());
-  let closed = false;
-  idle.on('close', () => { closed = true; });
-  idle.on('error', () => {});
-  idle.resume();
-  await once(idle, 'connect');
-  await sleep(1200);
-  assert.equal(closed, false);
+  // Without tls the deadline passed in applies too: a connection that sends nothing is closed by it.
+  const idle = await plainClient(t, plain.port);
+  const took = await idle.closed;
+  assert.ok(took >= 250 && took < 3000, `closed after ${took} ms`);
 });
 
 // ---- Requiring the policy hash (BROWSER_GATE_REQUIRE_POLICY). ----
@@ -1483,4 +1619,222 @@ test('BROWSER_GATE_REQUIRE_POLICY: 1 turns the rule on and says so at start, 0 o
     assert.equal(run.status, 1, value);
     assert.match(run.stderr, /browser-gate: BROWSER_GATE_REQUIRE_POLICY must be 1 or 0/, value);
   }
+});
+
+// ---- Every endpoint is authenticated: the health token file, the health command, the metrics token file, and the rule. ----
+
+/** The POSIX file-mode checks: Windows has no such modes. */
+const POSIX_MODES = { skip: process.platform === 'win32' ? 'Windows has no POSIX file modes' : false };
+
+test('the main module writes a health token of its form, for this user only, and replaces one an earlier start left', async (t) => {
+  const leftover = healthFileIn(t);
+  mkdirSync(join(leftover, '..'), { mode: 0o700 });
+  writeFileSync(leftover, `rpa_ht_${'left-by-an-earlier-start-'.padEnd(43, 'z')}\n`, { mode: 0o600 });
+  const g = await spawnGate(t, { BROWSER_UPSTREAM_PORT: '1', BROWSER_GATE_HEALTH_TOKEN_FILE: leftover });
+  const token = g.healthToken();
+  assert.match(token, /^rpa_ht_[A-Za-z0-9_-]{43}$/);
+  assert.doesNotMatch(token, /left-by/);
+  assert.equal(readFileSync(leftover, 'utf8'), `${token}\n`);
+  assert.doesNotMatch(g.log(), new RegExp(token));
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(leftover).mode & 0o777, 0o600);
+    assert.equal(statSync(join(leftover, '..')).mode & 0o777, 0o700);
+  }
+  // Answered with this token only: the one the earlier start left opens nothing.
+  assert.equal((await get(g.port, '/healthz', { Authorization: `Bearer rpa_ht_${'left-by-an-earlier-start-'.padEnd(43, 'z')}` })).status, 401);
+  assert.equal((await get(g.port, '/healthz', { Authorization: `Bearer ${token}` })).status, 503, 'upstream down, with the token');
+});
+
+test('a new folder for the health token is made for this user only', POSIX_MODES, async (t) => {
+  const g = await spawnGate(t, { BROWSER_UPSTREAM_PORT: '1' });
+  assert.equal(statSync(join(g.healthFile, '..')).mode & 0o777, 0o700);
+  assert.equal(statSync(g.healthFile).mode & 0o777, 0o600);
+});
+
+test('the main module refuses a relative health token path, an open folder and a link, before it listens', POSIX_MODES, (t) => {
+  const relative = startUp({ BROWSER_GATE_HEALTH_TOKEN_FILE: 'health-token' });
+  assert.equal(relative.status, 1);
+  assert.match(relative.stderr, /BROWSER_GATE_HEALTH_TOKEN_FILE must be an absolute path/);
+  const dir = tempDir(t);
+  const open = join(dir, 'open');
+  mkdirSync(open, { mode: 0o700 });
+  chmodSync(open, 0o755);
+  const link = join(dir, 'link');
+  symlinkSync(open, link);
+  for (const folder of [open, link]) {
+    const run = startUp({ BROWSER_GATE_HEALTH_TOKEN_FILE: join(folder, 'health-token') });
+    assert.equal(run.status, 1, folder);
+    assert.match(run.stderr, /BROWSER_GATE_HEALTH_TOKEN_FILE must be in a folder of this user's that only this user may use/);
+    assert.doesNotMatch(run.stdout, /listening/);
+    assert.equal(existsSync(join(open, 'health-token')), false);
+  }
+});
+
+/** Runs the health command with env (an env value of undefined unsets it); resolves with its exit code and output. */
+function healthCommand(env) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [HEALTHCHECK_FILE], {
+      env: { ...process.env, BROWSER_GATE_HOST: '127.0.0.1', BROWSER_GATE_TLS_CERT_FILE: '', ...env },
+    });
+    let output = '';
+    child.stdout.on('data', (c) => { output += c; });
+    child.stderr.on('data', (c) => { output += c; });
+    child.on('close', (code) => resolve({ code, output }));
+  });
+}
+
+test('the health command exits 0 on 200 and 1 on anything else, and prints nothing', async (t) => {
+  const dir = tempDir(t);
+  const file = fileIn(dir, 'health-token', `${HEALTH_TOKEN}\n`);
+  const serving = await ownGate(t);
+  const env = { BROWSER_GATE_HEALTH_TOKEN_FILE: file, BROWSER_GATE_PORT: String(serving.port) };
+  assert.deepEqual(await healthCommand(env), { code: 0, output: '' }, 'serving');
+  const down = await ownGate(t, { upstreamPort: CLOSED_PORT });
+  assert.deepEqual(await healthCommand({ ...env, BROWSER_GATE_PORT: String(down.port) }), { code: 1, output: '' }, 'upstream down');
+  const wrong = fileIn(dir, 'wrong-token', `${newHealthToken()}\n`);
+  assert.deepEqual(await healthCommand({ ...env, BROWSER_GATE_HEALTH_TOKEN_FILE: wrong }), { code: 1, output: '' }, 'another health token');
+  const notOne = fileIn(dir, 'not-a-token', `${TOKEN}\n`);
+  assert.deepEqual(await healthCommand({ ...env, BROWSER_GATE_HEALTH_TOKEN_FILE: notOne }), { code: 1, output: '' }, 'not a health token');
+  assert.deepEqual(await healthCommand({ ...env, BROWSER_GATE_HEALTH_TOKEN_FILE: join(dir, 'missing') }), { code: 1, output: '' }, 'no file yet');
+  assert.deepEqual(await healthCommand({ ...env, BROWSER_GATE_PORT: String(CLOSED_PORT) }), { code: 1, output: '' }, 'no gate');
+  serving.gate.drain(1000);
+  assert.deepEqual(await healthCommand(env), { code: 1, output: '' }, 'draining');
+});
+
+test('the health command asks over TLS when the gate serves it, trusting the gate certificate alone', async (t) => {
+  const { key, cert } = selfSignedCert();
+  const dir = tempDir(t);
+  const file = fileIn(dir, 'health-token', `${HEALTH_TOKEN}\n`);
+  const certFile = fileIn(dir, 'cert.pem', cert);
+  const g = await ownGate(t, { tls: { key, cert } });
+  const env = { BROWSER_GATE_HEALTH_TOKEN_FILE: file, BROWSER_GATE_PORT: String(g.port) };
+  assert.deepEqual(await healthCommand({ ...env, BROWSER_GATE_TLS_CERT_FILE: certFile }), { code: 0, output: '' });
+  // Another certificate: the token is not sent to a server that does not have the key of the one in the file.
+  const other = fileIn(dir, 'other.pem', selfSignedCert().cert);
+  assert.deepEqual(await healthCommand({ ...env, BROWSER_GATE_TLS_CERT_FILE: other }), { code: 1, output: '' });
+  assert.deepEqual(await healthCommand(env), { code: 1, output: '' }, 'plain HTTP to a TLS port');
+});
+
+test('the health command reads the default file of the image', () => {
+  assert.equal(DEFAULT_HEALTH_TOKEN_FILE, '/tmp/rpa-browser/health-token');
+});
+
+test('without a metrics token file the metrics port is not opened, whatever its setting says', async (t) => {
+  const metricsPort = await freePort();
+  const g = await spawnGate(t, { BROWSER_UPSTREAM_PORT: '1', BROWSER_GATE_METRICS_PORT: String(metricsPort), BROWSER_GATE_METRICS_TOKEN_FILE: undefined });
+  assert.match(g.log(), /BROWSER_GATE_METRICS_PORT is set but BROWSER_GATE_METRICS_TOKEN_FILE is not; metrics are off/);
+  assert.doesNotMatch(g.log(), /metrics on /);
+  assert.equal(await reachable('127.0.0.1', metricsPort), false);
+});
+
+test('a metrics token file that is not one or two metrics tokens stops the start without its content', (t) => {
+  const dir = tempDir(t);
+  for (const content of ['', 'rpa_mt_short\n', `${HEALTH_TOKEN}\n`, `${METRICS_TOKEN}\n${METRICS_TOKEN_NEXT}\n${METRICS_TOKEN}\n`]) {
+    const run = startUp({ BROWSER_GATE_METRICS_PORT: '9464', BROWSER_GATE_METRICS_TOKEN_FILE: fileIn(dir, 'metrics-token', content) });
+    assert.equal(run.status, 1, JSON.stringify(content));
+    assert.match(run.stderr, /BROWSER_GATE_METRICS_TOKEN_FILE must hold one or two lines/);
+    assert.doesNotMatch(run.stderr + run.stdout, /test-|short|rpa_ht_/);
+  }
+  const missing = startUp({ BROWSER_GATE_METRICS_TOKEN_FILE: join(dir, 'missing') });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /cannot read BROWSER_GATE_METRICS_TOKEN_FILE: ENOENT/);
+});
+
+test('a metrics token file with two tokens opens metrics to either', async (t) => {
+  const up = await fakeUpstream();
+  t.after(() => close(up.server));
+  const g = await spawnGateWithMetrics(t, {
+    BROWSER_UPSTREAM_PORT: String(up.port), BROWSER_GATE_METRICS_TOKEN_FILE: metricsTokenFile(t, `${METRICS_TOKEN}\n${METRICS_TOKEN_NEXT}\n`),
+  });
+  for (const token of [METRICS_TOKEN, METRICS_TOKEN_NEXT]) {
+    assert.equal((await get(g.metricsPort, '/metrics', { Authorization: `Bearer ${token}` })).status, 200);
+  }
+  assert.equal((await get(g.metricsPort, '/metrics')).status, 401);
+  assert.doesNotMatch(g.log(), /test-metrics-token/);
+});
+
+/** Any request, upgrade or not; resolves with the status, body and headers, or the status 'closed' when the connection ends without an answer. */
+function ask(port, { method = 'GET', path, headers = {}, upgrade: asUpgrade = false }) {
+  return new Promise((resolve) => {
+    const upgradeHeaders = asUpgrade ? { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==' } : { Connection: 'close' };
+    const req = request({ host: '127.0.0.1', port, method, path, agent: false, headers: { ...upgradeHeaders, ...headers } }, (res) => {
+      let body = '';
+      res.setEncoding('latin1');
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body, headers: res.headers }));
+      res.on('error', () => resolve({ status: 'closed', body: '', headers: {} }));
+    });
+    req.on('upgrade', (res, socket) => { socket.destroy(); resolve({ status: res.statusCode, body: '', headers: res.headers }); });
+    req.on('error', () => resolve({ status: 'closed', body: '', headers: {} }));
+    req.end();
+  });
+}
+
+test('the rule: on both listeners, in every state, a caller without the credential of its route gets a refusal and nothing more', async (t) => {
+  const options = { maxSessions: 1, metricsPort: 9464, metricsTokens: [METRICS_TOKEN] };
+  const serving = await ownGate(t, options);
+  const down = await ownGate(t, { ...options, upstreamPort: CLOSED_PORT });
+  const draining = await ownGate(t, options);
+  draining.gate.drain(10_000);
+  const full = await ownGate(t, options);
+  const held = await upgrade(full.port, AUTH);
+  assert.equal(held.status, 101);
+  t.after(() => held.socket.destroy());
+  const states = { serving, down, draining, full };
+
+  const randomHex = (n) => randomBytes(n).toString('hex');
+  // No header, other schemes, well-formed wrong credentials of every kind, and the credentials of the other routes.
+  const nobody = [undefined, `Basic ${Buffer.from(`user:${TOKEN}`).toString('base64')}`, `Bearer ${newHealthToken()}`, `Bearer rpa_mt_${randomHex(32)}`,
+    `Bearer ${randomHex(32)}`, `Bearer ${TOKEN.slice(0, -1)}x`, 'Bearer', 'Bearer  '];
+  const sessionPort = {
+    plain: [...nobody, `Bearer ${TOKEN}`, `Bearer ${METRICS_TOKEN}`],
+    healthz: [...nobody, `Bearer ${TOKEN}`, `Bearer ${METRICS_TOKEN}`],
+    upgrade: [...nobody, `Bearer ${HEALTH_TOKEN}`, `Bearer ${METRICS_TOKEN}`],
+  };
+  const metricsPort = {
+    plain: [...nobody, `Bearer ${TOKEN}`, `Bearer ${HEALTH_TOKEN}`, `Bearer ${METRICS_TOKEN}`],
+    metrics: [...nobody, `Bearer ${TOKEN}`, `Bearer ${HEALTH_TOKEN}`],
+  };
+  const methods = ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'];
+  const paths = ['/', '/healthz', '/healthz?probe=1', '/healthz/', '/HEALTHZ', '/metrics', '/metrics?x=1', '/json', '/json/version', UPSTREAM_PATH, '/pw?session=1'];
+  const isHealthz = (path) => path.split('?')[0] === '/healthz';
+  const isMetrics = (path) => path.split('?')[0] === '/metrics';
+
+  /** Every request of the rule for one gate, with the answer reduced to what a caller sees. */
+  const sweep = async (g) => {
+    const seen = new Map();
+    const record = async (listener, port, request) => {
+      const r = await ask(port, request);
+      seen.set(`${listener} ${request.upgrade ? 'UPGRADE' : request.method} ${request.path} ${request.headers.Authorization ?? '-'}`,
+        `${r.status} ${JSON.stringify(r.body)} ${r.headers['www-authenticate'] ?? ''} ${r.headers['x-rpa-browser'] ?? ''} ${r.headers['retry-after'] ?? ''}`);
+    };
+    const withAuth = (value) => (value === undefined ? {} : { Authorization: value });
+    for (const method of methods) {
+      for (const path of paths) {
+        const readOnly = method === 'GET' || method === 'HEAD';
+        const credentials = readOnly && isHealthz(path) ? sessionPort.healthz : sessionPort.plain;
+        for (const value of credentials) await record('session', g.port, { method, path, headers: withAuth(value) });
+        const metricsCredentials = readOnly && isMetrics(path) ? metricsPort.metrics : metricsPort.plain;
+        for (const value of metricsCredentials) await record('metrics', g.metricsPort, { method, path, headers: withAuth(value) });
+      }
+    }
+    for (const path of paths) {
+      for (const value of sessionPort.upgrade) await record('session', g.port, { path, headers: withAuth(value), upgrade: true });
+      // The metrics port has no upgrades: an upgrade request there is a plain GET, so the metrics token is left out on /metrics.
+      for (const value of isMetrics(path) ? metricsPort.metrics : metricsPort.plain) await record('metrics', g.metricsPort, { path, headers: withAuth(value), upgrade: true });
+    }
+    return seen;
+  };
+
+  const refusal = /^(400|401|403|404|405|429|closed) ("unauthorized\\n"|"not found\\n"|"") (Bearer)?  $/;
+  const answers = {};
+  for (const [name, g] of Object.entries(states)) answers[name] = await sweep(g);
+  for (const [request, answer] of answers.serving) {
+    assert.match(answer, refusal, `${request}: ${answer}`);
+    for (const name of Object.keys(states)) assert.equal(answers[name].get(request), answer, `${request}: the same answer when ${name}`);
+  }
+  assert.ok(answers.serving.size > 1000, `${answers.serving.size} requests`);
+  // None of it reached the run-server or opened a session.
+  assert.equal(serving.upstream.seen.connections, 0);
+  for (const g of Object.values(states)) assert.equal(g.gate.stats().active, g === full ? 1 : 0);
 });

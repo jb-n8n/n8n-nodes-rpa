@@ -2,8 +2,9 @@
 // `setup --control` on n8n's command line way, where the setup command tests the RPA Control credential with the
 // installed node's own test (setup/control.mts loads credential-tests.js and control.js from n8n's nodes folder, outside
 // n8n's process). The stack has no RPA Control (it is the `control` profile, with its own database and certificate), so a
-// stand-in on this container's loopback answers as RPA Control answers that test: /healthz 200, and the worker leg
-// /v1/connect 400 invalid_message to a request with a client key. The setup command must say "RPA Control is connected"
+// stand-in on this container's loopback answers as RPA Control answers that test: the worker leg
+// /v1/connect 400 invalid_message to a request with a client key, and 401 unauthorized to a request without one (as /healthz
+// answers a caller that has no health token). The test sends nothing without the key, and this fails when it does. The setup command must say "RPA Control is connected"
 // and never "Whether RPA Control is connected is not known" (what it said when the node's test could not load here).
 // The client key is made here, kept in a file only this user reads, and never printed. Exits 1 with the reason.
 import { spawn } from 'node:child_process';
@@ -27,12 +28,13 @@ function fail(message) {
 }
 
 // What the stand-in was asked: never the key itself, only whether the request carried it.
-const asked = { health: 0, connect: 0, keySent: false };
+const asked = { keyless: 0, connect: 0, keySent: false };
 const server = createServer((req, res) => {
   const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-  if (req.method === 'GET' && req.url === '/healthz') {
-    asked.health++;
-    return json(200, { status: 'ok' });
+  if (req.headers.authorization !== `Bearer ${key}`) {
+    asked.keyless++;
+    res.setHeader('www-authenticate', 'Bearer');
+    return json(401, { error: 'unauthorized', message: 'The credential is not valid.' });
   }
   if (req.method === 'GET' && req.url?.startsWith('/v1/connect')) {
     asked.connect++;
@@ -46,6 +48,7 @@ server.on('upgrade', (req, socket) => {
   if (!req.url?.startsWith('/v1/connect')) return socket.destroy();
   asked.connect++;
   if (req.headers.authorization === `Bearer ${key}`) asked.keySent = true;
+  else asked.keyless++;
   const body = JSON.stringify({ error: 'invalid_message', message: 'The stand-in takes no worker.' });
   socket.end(`HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
 });
@@ -69,6 +72,6 @@ if (out.text.includes(key)) fail('setup --control printed the client key');
 if (/Whether RPA Control is connected is not known/.test(out.text)) fail(`setup --control could not test RPA Control with the installed node's own test:\n${tail()}`);
 const connected = out.text.split('\n').find((l) => l.startsWith('RPA Control is connected (credential '));
 if (!connected) fail(`setup --control did not say that RPA Control is connected:\n${tail()}`);
-if (!asked.health || !asked.connect || !asked.keySent) fail(`the stand-in was not asked as RPA Control is (health ${asked.health}, connect ${asked.connect}, with the key ${asked.keySent})`);
+if (asked.keyless || !asked.connect || !asked.keySent) fail(`the stand-in was not asked as RPA Control is (without the key ${asked.keyless}, connect ${asked.connect}, with the key ${asked.keySent})`);
 rmSync(work, { recursive: true, force: true });
 console.log(`RPA Control: ${hidden(connected)}`);

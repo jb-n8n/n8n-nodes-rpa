@@ -605,7 +605,7 @@ describe('the RPA Control page for Kubernetes and Amazon ECS', () => {
 
   it('says how two replicas run: the one value, the balancer, the clients, the failover times of the lease, the upgrade order and what an operator sees', () => {
     const two = section(page, '## 8. Two replicas');
-    for (const text of ['`control.replicas: 2`', '`desired_count = 2`', '`networkPolicy.enabled`', 'round robin', 'never by least connections', '`GET /healthz`',
+    for (const text of ['`control.replicas: 2`', '`desired_count = 2`', '`networkPolicy.enabled`', 'round robin', 'never by least connections',
       '`not_leader`', 'its own high availability', '`control key rotate`', 'second line to the admin key file', '`leading`', '`stopped leading`',
       '`rpa_control_leader`', '`"event": "control.failover"`']) expect(two, text).toContain(text);
     // The times are the lease's constants, not measurements: the page states the numbers images/control/src/leader.mjs has.
@@ -1095,12 +1095,15 @@ describe('the operator guide', () => {
       'mcr.microsoft.com/playwright:v1.63.0', 'wss://', '.env.example', 'docker-compose.dev.yml', 'images/browser/gate', 'ws://browser:3000/', 'Playwright protocol',
       'show-trace', TOKEN_REFUSED, '(over CDP or a Browser Server, a live view attached to the page can also show the running step)',
       '`BROWSER_GATE_TOKEN_FILE`', '`BROWSER_GATE_TLS_KEY_FILE`', '`BROWSER_GATE_TLS_CERT_FILE`', '`BROWSER_GATE_HOST`', '`BROWSER_GATE_METRICS_HOST`',
-      'gets no HTTP answer', 'closed 10 s after its handshake', 'at most 256 connections', 'no limit per address', 'a new connection for each check',
-      'neither fits TLS mode as shipped', "n8n's Node.js process trusts", '`NODE_EXTRA_CA_CERTS`', "not one from the operating system's certificate store",
+      'gets no HTTP answer', 'closed 10 s after it opened', '10 s after its handshake', 'at most 256 connections', 'no limit per address', 'a new connection for each check',
+      'both work in TLS mode too', '`BROWSER_GATE_HEALTH_TOKEN_FILE`', '`BROWSER_GATE_METRICS_TOKEN_FILE`', 'node /opt/rpa-browser/gate/healthcheck.mjs',
+      'Without the file the gate opens no metrics port', "n8n's Node.js process trusts", '`NODE_EXTRA_CA_CERTS`', "not one from the operating system's certificate store",
       'which Node.js does not read by default', 'one whose name does not match the address', 'such as a certificate that is not yet valid', BROWSER_CERT_NOT_TRUSTED]) {
       expect(s, text).toContain(text);
     }
     expect(s).not.toContain('--use-system-ca');
+    // No browser server without the gate, and no unauthenticated /healthz or /metrics.
+    for (const gone of ['run-server --port', 'answers `200 ok`', '`0` turns them off']) expect(s, gone).not.toContain(gone);
   });
 
   it('prints the browser service from the real docker-compose.yml', () => {

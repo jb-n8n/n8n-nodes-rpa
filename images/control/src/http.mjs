@@ -16,7 +16,8 @@
 // JSON ({ error, message }, the protocol's error shape). A `message` names only what the caller already knows: no
 // path, query or header is echoed. A refusal before the body is read (404, 405, 413, 431) closes the connection, so a
 // declared body is never read. Requests are logged by method, path (redacted), status and duration only, never a
-// header or a query (see log.mjs); /healthz and /metrics are logged only when they fail. Every answer carries
+// header or a query (see log.mjs); /healthz and /metrics are logged only when they fail, and their 401 for a missing or
+// wrong token not here but by their check, at most once a minute (endpoint-tokens.mjs). Every answer carries
 // Cache-Control: no-store, so no cache in between serves it to another client: the answer helpers (sendJson, sendError,
 // refuseUpgrade) set it after the caller's headers, and a handler that writes its own head starts with it set.
 //
@@ -52,7 +53,10 @@ const SERVICE_PATHS = ['/v1/machine', '/v1/connect', '/v1/data/', '/v1/enroll', 
 const ADMIN_PATHS = ['/v1/admin', '/metrics', '/console'];
 /** On both listeners. */
 const SHARED_PATHS = ['/healthz'];
-/** Successful answers on these paths are not logged (probes and scrapes every few seconds). */
+/**
+ * Successful answers on these paths are not logged (probes and scrapes every few seconds), nor their 401, which their
+ * token's check logs at most once a minute (endpoint-tokens.mjs).
+ */
 const QUIET_PATHS = new Set(['/healthz', '/metrics']);
 /** Answered by every replica; every other route and upgrade only by the replica that leads (leader.mjs). */
 const ANY_REPLICA_PATHS = new Set(['/healthz', '/metrics']);
@@ -401,7 +405,7 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     res.on('finish', () => {
       // During the stop a keep-alive connection is closed once its answer is out.
       if (draining) setImmediate(() => server.closeIdleConnections());
-      if (res.statusCode < 400 && QUIET_PATHS.has(path)) return;
+      if ((res.statusCode < 400 || res.statusCode === 401) && QUIET_PATHS.has(path)) return;
       log.info('request', {
         listener: kind,
         method: req.method,
@@ -536,5 +540,18 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     for (const s of sockets) s.destroy();
   }
 
-  return { kind, server, route, upgrade, limits, drain, closeRemaining, shares, crowded, connections };
+  /**
+   * Every route and upgrade registered on this listener: { method, path } or { method, prefix }, with upgrade: true for
+   * an upgrade (GET). For the test that every one of them refuses a caller without a credential.
+   */
+  function routes() {
+    const out = [];
+    for (const [path, methods] of exact) for (const method of methods.keys()) out.push({ method, path });
+    for (const { prefix, methods } of prefixes) for (const method of methods.keys()) out.push({ method, prefix });
+    for (const path of upgradesExact.keys()) out.push({ method: 'GET', path, upgrade: true });
+    for (const { prefix } of upgradesPrefix) out.push({ method: 'GET', prefix, upgrade: true });
+    return out;
+  }
+
+  return { kind, server, route, upgrade, limits, drain, closeRemaining, shares, crowded, connections, routes };
 }

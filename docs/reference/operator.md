@@ -235,9 +235,20 @@ for a Free Browser Session** (300 s unless set, at most 600; Import Steps 60 s).
 a session. Still no session by then, the item fails `busy` (`no_free_session`) and nothing ran. Give the browser 1 GiB of memory per session: 4 GiB for the default 4, as the compose
 stack, the Helm chart and the ECS module do. A session on a light test page used about a quarter of that, and about
 0.4 of a CPU while it worked without pause ([Capacity: Browser service](capacity.md#browser-service)). The rest is
-room for heavier sites, because past its limit the container is stopped and every session in it ends. `GET /healthz`
-on port 3000 answers `200 ok`. Prometheus metrics are on port 9464
-(`BROWSER_GATE_METRICS_PORT`, `0` turns them off), counts only. On stop the gate drains: it refuses new sessions and
+room for heavier sites, because past its limit the container is stopped and every session in it ends.
+
+`GET /healthz` on port 3000 answers only with the health token. The gate makes a new one at each start and writes it to
+`BROWSER_GATE_HEALTH_TOKEN_FILE` (default `/tmp/rpa-browser/health-token`), a file only the gate's user can read.
+The image's health command, `node /opt/rpa-browser/gate/healthcheck.mjs`, reads that file, asks `/healthz` and exits 0
+when the gate serves. Docker runs it as the image's health check, so `docker ps` shows the browser healthy.
+To check the browser by hand, run it in the container: `docker compose exec browser node /opt/rpa-browser/gate/healthcheck.mjs`.
+
+Prometheus metrics, counts only, are on port 9464 (`BROWSER_GATE_METRICS_PORT`) when `BROWSER_GATE_METRICS_TOKEN_FILE`
+names a file with a metrics token. The file holds one or two lines, each `rpa_mt_` and at least 43 base64url
+characters. Two lines let you change the token without a gap. Every read sends `Authorization: Bearer <metrics token>`.
+Without the file the gate opens no metrics port.
+
+On stop the gate drains: it refuses new sessions and
 waits up to `BROWSER_GATE_DRAIN_SECONDS` (600) for open ones. Docker kills a container 10 s after `docker stop` unless
 you set `stop_grace_period`. On Amazon ECS, `BROWSER_GATE_ECS_PROTECTION=on` keeps a task with open sessions out of
 scale-in, and `BROWSER_GATE_EMF=on` prints CloudWatch metrics (needs `BROWSER_GATE_SERVICE_NAME`).
@@ -255,10 +266,11 @@ is not a secret and authenticates nobody: the token does. See
 - `BROWSER_GATE_HOST`: the one address the session port listens on. `BROWSER_GATE_METRICS_HOST`: the metrics port's
   address (`127.0.0.1` when TLS is on).
 
-With TLS on, a connection that is not a session is closed 10 s after its handshake, `/healthz` included, so a health
-checker opens a new connection for each check. The port holds at most 256 connections. There is no limit per address
-and no rate limit: limit the port to n8n's address with a firewall. The Helm chart's readiness probe and the ECS
-module's health check ask `/healthz` over plain HTTP, so neither fits TLS mode as shipped.
+A connection that is not a session is closed 10 s after it opened, or with TLS on 10 s after its handshake. That
+includes `/healthz`, so a health checker opens a new connection for each check. The port holds at most 256
+connections. There is no limit per address and no rate limit: limit the port to n8n's address with a firewall. The
+Helm chart's readiness probe and the ECS module's health check run the image's health command, which asks over HTTPS
+and trusts the gate's own certificate file when TLS is on. So both work in TLS mode too.
 
 **A server with its own certificate.** Use mode **Browser Server**, a `wss://` Endpoint URL, the token, and the
 server certificate's SHA-256 fingerprint in **Certificate Fingerprint (SHA-256)**. The node then connects only to a
@@ -274,13 +286,7 @@ message. Do not set `NODE_TLS_REJECT_UNAUTHORIZED=0`: it turns certificate check
 
 **Version matching.** This package uses `playwright-core` 1.63.0, so a self-run server is
 `mcr.microsoft.com/playwright:v1.63.0` with `playwright@1.63.0` (pinned in `images/browser/server/package-lock.json`).
-The credential test and every run report a mismatch and name the version they need. An ungated server for
-development only, bound to loopback:
-
-```bash
-docker run -d --name browser --init -p 127.0.0.1:3000:3000 mcr.microsoft.com/playwright:v1.63.0 \
-  /bin/sh -c "npx -y playwright@1.63.0 run-server --port 3000 --host 0.0.0.0"
-```
+The credential test and every run report a mismatch and name the version they need.
 
 **Hosted endpoints and other vendors.** Any hosted endpoint that runs a Playwright 1.63 server works in mode **Browser
 Server**. Vendors that only speak the Chrome DevTools Protocol connect in mode **Chrome DevTools Protocol (CDP)**. In

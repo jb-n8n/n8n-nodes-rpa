@@ -55,7 +55,7 @@ finish() {
     done
   fi
   if [ "${RPA_LOAD_KEEP:-}" != 1 ] && [ "$started" = 1 ]; then compose down -v --remove-orphans >/dev/null 2>&1; fi
-  rm -f "$env_file" "$work/secrets/database_password" "$work/secrets/admin_key" "$work/secrets/tls_key.pem" "$work/ca/rpa-ca-key.pem"
+  rm -f "$env_file" "$work/secrets/database_password" "$work/secrets/admin_key" "$work/secrets/metrics_token" "$work/secrets/tls_key.pem" "$work/ca/rpa-ca-key.pem"
   exit "$status"
 }
 trap finish EXIT
@@ -64,17 +64,19 @@ trap finish EXIT
 encryption_key="$(openssl rand -hex 32)"
 mask "$encryption_key"
 admin_expires="$(node -e 'process.stdout.write(new Date(Date.now() + 3 * 3600e3).toISOString())')"
-printf 'COMPOSE_PROJECT_NAME=%s\nN8N_ENCRYPTION_KEY=%s\nBROWSER_TOKEN=%s\nRPA_QUEUE_N8N_PORT=%s\nRPA_QUEUE_CONTROL_PORT=%s\nRPA_EXPORTS_DIR=%s\nRPA_CONTROL_SECRETS_DIR=%s\nRPA_CONTROL_HOST=%s\nRPA_CONTROL_ADMIN_KEY_FILE=/run/secrets/rpa-control/admin_key\nRPA_CONTROL_ADMIN_KEY_EXPIRES=%s\nRPA_E2E_UID=%s\nRPA_E2E_GID=%s\nRPA_E2E_REPO=%s\nRPA_E2E_WORK=%s\n' \
+printf 'COMPOSE_PROJECT_NAME=%s\nN8N_ENCRYPTION_KEY=%s\nBROWSER_TOKEN=%s\nRPA_QUEUE_N8N_PORT=%s\nRPA_QUEUE_CONTROL_PORT=%s\nRPA_EXPORTS_DIR=%s\nRPA_CONTROL_SECRETS_DIR=%s\nRPA_CONTROL_HOST=%s\nRPA_CONTROL_ADMIN_KEY_FILE=/run/secrets/rpa-control/admin_key\nRPA_CONTROL_ADMIN_KEY_EXPIRES=%s\nRPA_CONTROL_METRICS_TOKEN_FILE=/run/secrets/rpa-control/metrics_token\nRPA_E2E_UID=%s\nRPA_E2E_GID=%s\nRPA_E2E_REPO=%s\nRPA_E2E_WORK=%s\n' \
   "$project" "$encryption_key" "$(openssl rand -hex 32)" "$((control_port + 1))" "$control_port" "$work/exports" "$work/secrets" "$rpa_control_host" \
   "$admin_expires" "$(id -u)" "$(id -g)" "$root" "$work" >"$env_file"
 unset encryption_key
 secrets="$work/secrets"
 openssl rand -hex 32 | tr -d '\n' >"$secrets/database_password"
 printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$secrets/admin_key"
+printf 'rpa_mt_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$secrets/metrics_token"
 chmod 755 "$work" "$secrets"
-chmod 644 "$secrets/database_password" "$secrets/admin_key"
+chmod 644 "$secrets/database_password" "$secrets/admin_key" "$secrets/metrics_token"
 mask "$(cat "$secrets/database_password")"
 mask "$(cat "$secrets/admin_key")"
+mask "$(head -n 1 "$secrets/metrics_token")"
 ca="$work/ca"
 openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=RPA trial CA" -addext basicConstraints=critical,CA:TRUE -keyout "$ca/rpa-ca-key.pem" -out "$ca/rpa-ca.pem" 2>/dev/null
 openssl req -newkey rsa:2048 -nodes -subj "/CN=$rpa_control_host" -keyout "$secrets/tls_key.pem" -out "$ca/rpa.csr" 2>/dev/null

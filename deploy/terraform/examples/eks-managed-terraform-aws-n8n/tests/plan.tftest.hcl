@@ -48,6 +48,14 @@ run "plans_with_n8n_module_checks_passing" {
     condition     = output.n8n_settings.rpa_browser_credential.mode == "playwright"
     error_message = "Browser Server mode is stored as playwright."
   }
+  assert {
+    condition = (
+      kubernetes_secret_v1.browser_metrics_token.metadata[0].name == "rpa-browser-metrics" &&
+      kubernetes_secret_v1.browser_metrics_token.metadata[0].name != kubernetes_secret_v1.gate_token.metadata[0].name &&
+      kubernetes_secret_v1.browser_metrics_token.data_wo_revision == 1
+    )
+    error_message = "The browser's metrics token is in a Secret of its own, written write-only, never the gate token's Secret."
+  }
 }
 
 run "refuses_a_secret_in_n8n_extra_env" {

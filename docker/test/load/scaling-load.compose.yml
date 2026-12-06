@@ -7,7 +7,10 @@
 #   so that Compose can run any number of it. Its profile keeps it out of `up`: the test's scaler starts it, one more at
 #   a time (`--scale n8n-worker=<n>`), standing in for an autoscaler of n8n's workers.
 # - The browser service takes 4 sessions in all (BROWSER_GATE_MAX_SESSIONS, said here so that the size is fixed), and
-#   publishes its gate's metrics port on 127.0.0.1 only for the test to read; its session port is not published.
+#   publishes its gate's metrics port on 127.0.0.1 only for the test to read; its session port is not published. The
+#   gate opens the metrics port only with a metrics token: scaling-load.sh makes the file, mounted read-only.
+# - RPA Queue reads its metrics token from rpa-queue-secrets/metrics_token, which the test makes and removes, so that
+#   the test can read RPA Queue's /metrics with it.
 services:
   n8n:
     environment:
@@ -27,8 +30,15 @@ services:
     command: ["worker", "--concurrency=5"]
     profiles: [scaler]
 
+  rpa-queue:
+    environment:
+      RPA_QUEUE_METRICS_TOKEN_FILE: /run/secrets/rpa-queue/metrics_token
+
   browser:
     environment:
       BROWSER_GATE_MAX_SESSIONS: "4"
+      BROWSER_GATE_METRICS_TOKEN_FILE: /run/secrets/rpa-browser/metrics-token
+    volumes:
+      - ${SCALE_GATE_METRICS_TOKEN_FILE:?set by scaling-load.sh}:/run/secrets/rpa-browser/metrics-token:ro
     ports: !override
       - "127.0.0.1:${SCALE_GATE_METRICS_PORT:-39464}:9464" # the gate's metrics (session counts only), for the test

@@ -108,7 +108,7 @@ waiting() {
 replica() { printf '%s-control-%s' "$project" "$1"; }
 # Milliseconds since the epoch, on the clock the containers share.
 now_ms() { node -e 'process.stdout.write(String(Date.now()))'; }
-# Waits until replica <index> is healthy again (its image's health check of /healthz), for up to 90 s.
+# Waits until replica <index> is healthy again (its image's health command, which sends the health token), for up to 90 s.
 wait_healthy() {
   local status
   for _ in $(seq 1 90); do
@@ -168,7 +168,7 @@ finish() {
     done
   fi
   if [ "${RPA_E2E_KEEP:-}" != 1 ] && [ "$started" = 1 ]; then compose down -v --remove-orphans >/dev/null 2>&1; fi
-  rm -f "$env_file" "$jar" "$work/secrets/database_password" "$work/secrets/admin_key" "$work/machine/enroll_token" \
+  rm -f "$env_file" "$jar" "$work/secrets/database_password" "$work/secrets/admin_key" "$work/secrets/metrics_token" "$work/machine/enroll_token" \
     "$work/secrets/tls_key.pem" "$work/ca/rpa-ca-key.pem" "$out/token.json" "$out/client-key.json"
   exit "$status"
 }
@@ -179,7 +179,7 @@ step "0. secrets, the test CA and RPA Control's certificate"
 encryption_key="$(openssl rand -hex 32)"
 mask "$encryption_key"
 admin_expires="$(node -e 'process.stdout.write(new Date(Date.now() + 2 * 3600e3).toISOString())')"
-printf 'COMPOSE_PROJECT_NAME=%s\nN8N_ENCRYPTION_KEY=%s\nBROWSER_TOKEN=%s\nRPA_QUEUE_N8N_PORT=%s\nRPA_QUEUE_CONTROL_PORT=%s\nRPA_EXPORTS_DIR=%s\nRPA_CONTROL_SECRETS_DIR=%s\nRPA_CONTROL_HOST=%s\nRPA_CONTROL_ADMIN_KEY_FILE=/run/secrets/rpa-control/admin_key\nRPA_CONTROL_ADMIN_KEY_EXPIRES=%s\nRPA_E2E_UID=%s\nRPA_E2E_GID=%s\nRPA_E2E_REPO=%s\nRPA_E2E_WORK=%s\n' \
+printf 'COMPOSE_PROJECT_NAME=%s\nN8N_ENCRYPTION_KEY=%s\nBROWSER_TOKEN=%s\nRPA_QUEUE_N8N_PORT=%s\nRPA_QUEUE_CONTROL_PORT=%s\nRPA_EXPORTS_DIR=%s\nRPA_CONTROL_SECRETS_DIR=%s\nRPA_CONTROL_HOST=%s\nRPA_CONTROL_ADMIN_KEY_FILE=/run/secrets/rpa-control/admin_key\nRPA_CONTROL_ADMIN_KEY_EXPIRES=%s\nRPA_CONTROL_METRICS_TOKEN_FILE=/run/secrets/rpa-control/metrics_token\nRPA_E2E_UID=%s\nRPA_E2E_GID=%s\nRPA_E2E_REPO=%s\nRPA_E2E_WORK=%s\n' \
   "$project" "$encryption_key" "$(openssl rand -hex 32)" "$n8n_port" "$control_port" "$work/exports" "$work/secrets" "$rpa_control_host" \
   "$admin_expires" "$(id -u)" "$(id -g)" "$root" "$work" >"$env_file"
 unset encryption_key
@@ -187,10 +187,13 @@ unset encryption_key
 secrets="$work/secrets"
 openssl rand -hex 32 | tr -d '\n' >"$secrets/database_password"
 printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$secrets/admin_key"
+# The token /metrics asks for (control-e2e-waiting.mjs reads it inside the container), made for this run only.
+printf 'rpa_mt_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$secrets/metrics_token"
 chmod 755 "$work" "$secrets"
-chmod 644 "$secrets/database_password" "$secrets/admin_key"
+chmod 644 "$secrets/database_password" "$secrets/admin_key" "$secrets/metrics_token"
 mask "$(cat "$secrets/database_password")"
 mask "$(cat "$secrets/admin_key")"
+mask "$(head -n 1 "$secrets/metrics_token")"
 # The workers (uid 1000 in the n8n image) write the exports folder.
 chmod 777 "$work/exports"
 # A private CA and RPA Control's certificate for RPA_CONTROL_HOST, with the trial commands of docs/install/rpa-control.md
@@ -218,12 +221,15 @@ for _ in $(seq 1 60); do
 done
 curl -fsS "$base/healthz/readiness" >/dev/null || fail "n8n did not get ready on $base"
 # From n8n's container, at the address its credential names, trusting only the test CA (the name is checked). The
-# balancer takes a replica in after two health checks a second apart, so this is tried for up to 30 s.
+# balancer takes a replica in after two health checks a second apart, so this is tried for up to 30 s. /healthz answers
+# a request without the health token with 401 and WWW-Authenticate: Bearer, the same in every state: that refusal says
+# RPA Control answers through this route, and nothing more. Any other answer fails, a 200 above all.
 reach() {
   RPA_E2E_CA="$(cat "$work/machine/ca.pem")" compose exec -T -e RPA_E2E_CA n8n node -e '
     require("node:https").get(process.argv[1] + "/healthz", { ca: process.env.RPA_E2E_CA }, (r) => {
-      console.log(`n8n reaches RPA Control at ${process.argv[1]} over TLS ${r.socket.getProtocol()}: GET /healthz ${r.statusCode}`);
-      process.exit(r.statusCode === 200 ? 0 : 1);
+      r.resume();
+      console.log(`n8n reaches RPA Control at ${process.argv[1]} over TLS ${r.socket.getProtocol()}: GET /healthz without a credential ${r.statusCode}`);
+      process.exit(r.statusCode === 401 && /^Bearer\b/.test(r.headers["www-authenticate"] ?? "") ? 0 : 1);
     }).on("error", (e) => { console.error(`n8n does not reach RPA Control at ${process.argv[1]} yet: ${e.code ?? e.message}`); process.exit(1); });
   ' "$control_url"
 }

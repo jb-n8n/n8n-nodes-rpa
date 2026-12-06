@@ -526,7 +526,7 @@ The **RPA Queue** credential:
 - **CA Certificate**: only for an RPA Queue whose certificate comes from your own certificate authority. When it is
   filled, n8n trusts only that authority for RPA Queue.
 
-n8n tests the credential when you save it: RPA Queue answers `/healthz`, then reads the review list with the key. A
+n8n tests the credential when you save it: RPA Queue reads the review list with the key. A
 key RPA Queue does not accept fails with `refused the client key (unauthorized)`, an audit key or a read-only key
 fails saying it is not a key for queues, and any other answer says the address is not RPA Queue.
 

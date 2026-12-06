@@ -40,6 +40,8 @@ const ROOT = env.SCALE_ROOT;
 const PROJECT = env.SCALE_PROJECT;
 const N8N = `http://127.0.0.1:${env.SCALE_N8N_PORT || '35678'}`;
 const GATE_METRICS = `http://127.0.0.1:${env.SCALE_GATE_METRICS_PORT || '39464'}/metrics`;
+// The gate opens its metrics port only with a metrics token, and every read sends it (the file scaling-load.sh made).
+const GATE_METRICS_AUTH = { Authorization: `Bearer ${readFileSync(env.SCALE_GATE_METRICS_TOKEN_FILE, 'utf8').trim()}` };
 const QUEUE = env.SCALE_QUEUE;
 const JOBS = Number(env.SCALE_JOBS || 60);
 const SESSIONS = 4;
@@ -98,8 +100,8 @@ function prom(text, name, labels = {}) {
   }
   return undefined;
 }
-async function text(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+async function text(url, headers = {}) {
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error(`${url} answered ${res.status}`);
   return res.text();
 }
@@ -118,7 +120,8 @@ async function itemCounts() {
   }
   return counts;
 }
-const FEEDS_JS = "const r = await fetch('http://127.0.0.1:8081/metrics'); process.stdout.write(await r.text());";
+// With the metrics token from the file RPA_QUEUE_METRICS_TOKEN_FILE names (scaling-load.compose.yml), in the container.
+const FEEDS_JS = "const { readFileSync } = await import('node:fs'); const token = readFileSync(process.env.RPA_QUEUE_METRICS_TOKEN_FILE, 'utf8').split('\\n')[0]; const r = await fetch('http://127.0.0.1:8081/metrics', { headers: { authorization: `Bearer ${token}` } }); process.stdout.write(await r.text());";
 async function feedsMetrics() {
   const t = await docker(['exec', ids.queue, 'node', '--input-type=module', '-e', FEEDS_JS], 15_000);
   const labels = { feeds: 'browser' };
@@ -147,7 +150,7 @@ async function sample(t0) {
   const at = Date.now();
   const [n8nText, gateText, bull, items, workers, feeds] = await Promise.all([
     settled('n8n metrics', text(`${N8N}/metrics`)),
-    settled('gate metrics', text(GATE_METRICS)),
+    settled('gate metrics', text(GATE_METRICS, GATE_METRICS_AUTH)),
     settled('Bull lists', bullLengths()),
     settled('RPA Queue items', itemCounts()),
     settled('workers', workerCounts()),
