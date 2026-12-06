@@ -671,7 +671,7 @@ export async function checkRpaControl(endpoint: RpaControlEndpoint, protocol: Co
  * text. A pass names the key exchange of the connection that carried the key, when the runtime reports it.
  */
 export async function checkRpaQueue(endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<RpaControlCheck> {
-    const at = endpoint.origin;
+  const at = endpoint.origin;
   const fail = (message: string): RpaControlCheck => ({ status: 'Error', message: message.split(endpoint.clientKey).join('[client key]') });
   const max = protocol.queue.limits.maxReviewItems;
   const read = await readControlList(endpoint, protocol, protocol.paths.review, MAX_REVIEW_LIST_BYTES, (body) => reviewItemsOf(body, max), {
