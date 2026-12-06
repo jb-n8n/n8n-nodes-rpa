@@ -1,6 +1,8 @@
 // Runs inside the n8n main container of the scaling load test, as n8n's user, after the setup command made the
 // browser credential, the sample site's workflows and the RPA Queue credential (docker/test/load/scaling-load.sh pipes
-// it to `node -`, with the queue's name in SCALE_QUEUE). With n8n's own command line and webhooks only:
+// it to `node -`, with the queue's name in SCALE_QUEUE and the owner's API key in N8N_API_KEY). It reads with n8n's
+// command line, and makes and publishes workflows through n8n's public API (in queue mode the main process must take a
+// publish up):
 //   1. approves a bot of about 10 seconds on the sample site the way docker/test/n8n-compat-tables.mjs does: the import
 //      form's own Create steps table, Import steps, Sign steps and Save signed steps, in a workflow started by a webhook;
 //   2. makes the three workflows the measurement starts, from the Run steps node Import steps wrote:
@@ -24,6 +26,7 @@ const TRIGGER = 'n8n-nodes-rpa.rpaQueueTrigger';
 const FORM = 'RPA: Import and approve a bot';
 const READER = 'RPA: Approved steps';
 const QUEUE = process.env.SCALE_QUEUE ?? '';
+const API_KEY = process.env.N8N_API_KEY ?? '';
 const WAIT_FOR_SESSION_S = 60;
 const BOT = `scaling-load-${randomBytes(3).toString('hex')}`;
 // About 10 seconds on the sample site: two pages that answer after 5 and 4 seconds, then its public table.
@@ -45,6 +48,7 @@ function fail(message) {
   process.exit(1);
 }
 if (!/^[A-Za-z0-9._-]{1,63}$/.test(QUEUE)) fail(`SCALE_QUEUE is not a queue name: ${JSON.stringify(QUEUE)}`);
+if (!API_KEY) fail('N8N_API_KEY is not set: the owner\'s API key');
 
 /** One n8n command, beside the running n8n (its task broker on another port, as n8n-compat-run.mjs runs it). */
 function n8n(args) {
@@ -55,7 +59,6 @@ function n8n(args) {
     fail(`n8n ${args[0]} failed (exit ${e.status}):\n--- stderr ---\n${String(e.stderr || '').slice(-4000)}\n--- stdout ---\n${String(e.stdout || '').slice(-4000)}`);
   }
 }
-const newId = () => randomBytes(12).toString('base64url').replace(/[-_]/g, 'x').slice(0, 16);
 const hex = () => randomBytes(8).toString('hex');
 function exported(command) {
   const file = join(work, `${command.replace(':', '-')}-${hex()}.json`);
@@ -80,12 +83,23 @@ const webhook = (name, path, responseMode) => ({
 const chain = (names) => Object.fromEntries(names.slice(0, -1).map((name, i) => [name, { main: [[{ node: names[i + 1], type: 'main', index: 0 }]] }]));
 const code = (name, jsCode, more = {}) => ({ parameters: { jsCode }, id: randomUUID(), name, type: 'n8n-nodes-base.code', typeVersion: 2, position: [0, 0], ...more });
 
-function importAndPublish(workflow) {
-  const file = join(work, `${workflow.id}.json`);
-  writeFileSync(file, JSON.stringify({ active: false, ...workflow }));
-  n8n(['import:workflow', `--input=${file}`]);
-  n8n(['publish:workflow', `--id=${workflow.id}`]);
-  return workflow.id;
+/**
+ * Makes the workflow and publishes it through n8n's public API with the owner's API key (N8N_API_KEY): in queue mode the
+ * main process takes the publish up and registers its webhooks or starts its trigger. Returns its id.
+ */
+async function createAndPublish(workflow) {
+  const api = async (method, path, body) => {
+    const res = await fetch(`${BASE}/api/v1${path}`, {
+      method, headers: { 'X-N8N-API-KEY': API_KEY, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    if (!res.ok) fail(`n8n's API answered ${res.status} to ${method} ${path.replace(/\/[^/]+\/activate$/, '/<id>/activate')} for "${workflow.name}": ${text.slice(0, 1000)}`);
+    return text ? JSON.parse(text) : {};
+  };
+  const made = await api('POST', '/workflows', { name: workflow.name, nodes: workflow.nodes, connections: workflow.connections, settings: { executionOrder: 'v1' } });
+  if (typeof made.id !== 'string') fail(`n8n's API made no workflow "${workflow.name}"`);
+  await api('POST', `/workflows/${encodeURIComponent(made.id)}/activate`, typeof made.versionId === 'string' ? { versionId: made.versionId } : undefined);
+  return made.id;
 }
 /** Calls a published workflow's webhook and waits for its answer (n8n picks a publish up within seconds: 404 until then). */
 async function call(path, label) {
@@ -122,7 +136,7 @@ try {
   // 1. The approval, as n8n-compat-tables.mjs makes it on the owner's side.
   const approvePath = `rpa-scale-approve-${hex()}`;
   const approval = {
-    id: newId(), name: 'Scaling load: approve the bot', settings: { executionOrder: 'v1', availableInMCP: false },
+    name: 'Scaling load: approve the bot',
     nodes: [
       { ...webhook('Start', approvePath, 'lastNode'), position: [0, 0] },
       at(nodeOf(form, 'Create steps table'), 220, 0),
@@ -147,7 +161,7 @@ try {
       ...chain(['Sign steps', 'Save signed steps', 'Answer']),
     },
   };
-  importAndPublish(approval);
+  await createAndPublish(approval);
   const answered = await call(approvePath, approval.name);
   const approved = answered.find((item) => item?.row !== undefined);
   if (approved?.row?.name !== BOT || approved.row.status !== 'active' || approved.row.signed !== true) fail(`the approval answered ${JSON.stringify(answered).slice(0, 2000)}, not an active signed row of ${BOT}`);
@@ -167,14 +181,14 @@ try {
   // 2a. Direct: a webhook answered at once, then Run steps.
   const directPath = `rpa-scale-direct-${hex()}`;
   const direct = {
-    id: newId(), name: 'Scaling load: the bot, started directly', settings: { executionOrder: 'v1' },
+    name: 'Scaling load: the bot, started directly',
     nodes: [webhook('Burst', directPath, 'onReceived'), { ...structuredClone(runNode), id: randomUUID(), name: 'Run steps', position: [240, 0], parameters: runParameters(runNode.parameters), credentials: runCredentials }],
     connections: chain(['Burst', 'Run steps']),
   };
   // 2b. Through RPA Queue: a webhook answered at once, then one item per call.
   const addPath = `rpa-scale-add-${hex()}`;
   const add = {
-    id: newId(), name: 'Scaling load: add a queue item', settings: { executionOrder: 'v1' },
+    name: 'Scaling load: add a queue item',
     nodes: [
       webhook('Burst', addPath, 'onReceived'),
       {
@@ -207,9 +221,9 @@ try {
     }
   }
   if (triggers !== 1 || runs !== 1) fail(`queue-work-items-browser has ${triggers} RPA Queue Triggers and ${runs} Run steps, not one of each`);
-  const workflowWork = { ...workflowOf, id: newId(), name: 'Scaling load: work the queue', settings: { ...(workflowOf.settings ?? {}), executionOrder: 'v1' } };
+  const workflowWork = { ...workflowOf, name: 'Scaling load: work the queue' };
 
-  for (const w of [direct, add, workflowWork]) importAndPublish(w);
+  for (const w of [direct, add, workflowWork]) w.id = await createAndPublish(w);
   console.log(`scaling: published "${direct.name}", "${add.name}" and "${workflowWork.name}" (queue ${QUEUE}); Wait for a Free Browser Session ${WAIT_FOR_SESSION_S} s on Run steps`);
   console.log(`SCALING-LOAD-STATE ${JSON.stringify({
     bot: BOT, waitForSessionS: WAIT_FOR_SESSION_S, reader: reader.id,

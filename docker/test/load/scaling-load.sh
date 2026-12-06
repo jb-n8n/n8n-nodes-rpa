@@ -5,8 +5,8 @@
 # process, two workers, Redis, PostgreSQL, the browser service, RPA Queue, the sample site), plus scaling-load.compose.yml
 # here (n8n's queue metrics, workers of 5 executions at once, a worker the scaler can add, the browser at 4 sessions).
 # n8n is the image docker/n8n.Dockerfile builds on its pinned n8n, with the package packed from this checkout. Then, as
-# docker/test/n8n-compat.sh does it: n8n's owner account, the setup command (the browser credential and the sample
-# site's workflows), a queue that feeds the browser with the limit 4 and the RPA Queue credential
+# docker/test/n8n-compat.sh does it: n8n's owner account and an API key of the owner's, the setup command the API key way
+# (the browser credential and the sample site's workflows), a queue that feeds the browser with the limit 4 and the RPA Queue credential
 # (docs/install/rpa-queue.md, section 2), and scaling-load-setup.mjs inside n8n's container (the approved bot and the
 # three workflows the measurement starts). RPA Queue's admin key is turned on as section 7 of that page says, so that
 # the measurement can raise the limit with `control feeds set` for its last scenario.
@@ -15,8 +15,8 @@
 # runner's user id is not 1000, for the admin key file: RPA Queue reads it as user 1000)
 # Settings (environment): SCALE_OUT, where the table and the JSON go (default a temporary folder); SCALE_PROJECT, the
 # compose project (default rpa-scaling-load); SCALE_KEEP=1 leaves the stack running; the sizes of scaling-load.mjs
-# (SCALE_JOBS, SCALE_SCENARIOS). Secrets (the browser token, the encryption key, the owner's password, the client key,
-# the admin key) are made here, kept in files of a temporary folder or in variables, masked on GitHub Actions, and
+# (SCALE_JOBS, SCALE_SCENARIOS). Secrets (the browser token, the encryption key, the owner's password, n8n's API key,
+# the client key, the admin key) are made here, kept in files of a temporary folder or in variables, masked on GitHub Actions, and
 # never printed.
 set -euo pipefail
 
@@ -57,7 +57,7 @@ finish() {
   fi
   if [ "${SCALE_KEEP:-}" != 1 ] && [ -s "$env_file" ]; then compose --profile scaler down -v --remove-orphans >/dev/null 2>&1; fi
   if [ "$made_admin_key" = 1 ]; then rm -f "$admin_key_file" 2>/dev/null || sudo -n rm -f "$admin_key_file"; fi
-  rm -f "$env_file" "$jar" "$work/state.json"
+  rm -f "$env_file" "$jar" "$work/state.json" "$work/api-key"
   exit "$status"
 }
 trap finish EXIT
@@ -104,9 +104,24 @@ mask "$password"
 body="$(EMAIL=owner@example.com PASSWORD="$password" node -e 'process.stdout.write(JSON.stringify({ email: process.env.EMAIL, firstName: "CI", lastName: "Owner", password: process.env.PASSWORD }))')"
 curl -fsS -o /dev/null -c "$jar" -H 'content-type: application/json' -H 'browser-id: scaling-load' --data-binary @- "$base/rest/owner/setup" <<<"$body"
 unset password body
+# n8n runs in queue mode, so the setup command takes the API key way (its way through n8n's command line is not built
+# for queue mode): an API key of the owner's, with every scope n8n gives the owner, made through n8n's own page for it
+# as docker/test/n8n-compat.sh makes it. In a file only this user reads and in the environment of the commands that use
+# it; never printed.
+scopes="$(curl -fsS -b "$jar" -H 'browser-id: scaling-load' "$base/rest/api-keys/scopes")"
+SCOPES="$scopes" node -e 'const s = JSON.parse(process.env.SCOPES); process.stdout.write(JSON.stringify({ label: "scaling-load", expiresAt: null, scopes: s.data ?? s }))' \
+  | curl -fsS -b "$jar" -H 'content-type: application/json' -H 'browser-id: scaling-load' --data-binary @- "$base/rest/api-keys" \
+  | node -e 'let s = ""; process.stdin.on("data", (c) => { s += c; }).on("end", () => {
+      const k = JSON.parse(s).data?.rawApiKey;
+      if (typeof k !== "string" || !k) { console.error("n8n made no API key"); process.exit(1); }
+      process.stdout.write(k);
+    });' >"$work/api-key"
 rm -f "$jar"
+unset scopes
+mask "$(cat "$work/api-key")"
+api() { N8N_API_KEY="$(cat "$work/api-key")" compose exec -T -e N8N_API_KEY "$@"; }
 cli=/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs
-RPA_BROWSER_TOKEN="$browser_token" compose exec -T -e RPA_BROWSER_TOKEN n8n node "$cli" setup --browser-url ws://browser:3000/ --sample-site --no-api-key
+RPA_BROWSER_TOKEN="$browser_token" api -e RPA_BROWSER_TOKEN n8n node "$cli" setup --api-key --url http://127.0.0.1:5678 --browser-url ws://browser:3000/ --sample-site
 unset browser_token
 
 queue_id="$(compose ps -q rpa-queue)"
@@ -117,7 +132,7 @@ done
 queue_key="$(compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key "$queue_name" --feeds browser --limit 4)"
 mask "$queue_key"
 [[ "$queue_key" =~ ^rpa_ck_[A-Za-z0-9_-]+@rpa-queue$ ]] || { echo "FAIL: queue-key printed no client key bound to rpa-queue" >&2; exit 1; }
-queue_out="$(RPA_QUEUE_KEY="$queue_key" compose exec -T -e RPA_QUEUE_KEY n8n node "$cli" setup --no-api-key --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem 2>&1)" \
+queue_out="$(RPA_QUEUE_KEY="$queue_key" api -e RPA_QUEUE_KEY n8n node "$cli" setup --api-key --url http://127.0.0.1:5678 --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem 2>&1)" \
   || { echo "FAIL: setup --queue did not make the RPA Queue credential:" >&2; tail -n 20 <<<"${queue_out//"${queue_key%@*}"/[client key]}" >&2; exit 1; }
 unset queue_key
 connected="$(grep -m 1 '^RPA Queue is connected (credential ' <<<"$queue_out" || true)"
@@ -126,7 +141,7 @@ echo "scaling: $connected"
 unset queue_out connected
 
 echo "== scaling: the approved bot and the workflows"
-setup_log="$(SCALE_QUEUE="$queue_name" compose exec -T -e SCALE_QUEUE n8n node --input-type=module - <"$here/scaling-load-setup.mjs")" \
+setup_log="$(SCALE_QUEUE="$queue_name" api -e SCALE_QUEUE n8n node --input-type=module - <"$here/scaling-load-setup.mjs")" \
   || { printf '%s\n' "$setup_log" >&2; exit 1; }
 grep -v '^SCALING-LOAD-STATE ' <<<"$setup_log" || true
 grep -m 1 '^SCALING-LOAD-STATE ' <<<"$setup_log" | sed 's/^SCALING-LOAD-STATE //' >"$work/state.json"
