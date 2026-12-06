@@ -120,7 +120,7 @@ describe('instance policy: the node', () => {
     vi.stubEnv('RPA_POLICY', json({ version: 1, desktop: { direct: false } }));
     const { desktopRuns } = engineFor();
     const desktop = { surface: 'desktop', name: 'erp-orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Click', click: { uia: { path: [{ controlType: 'Button', automationId: 'ok' }] } } }] };
-    const ctx = ctxOf({ ...RUN_STEPS, steps: desktop, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: { connectionLine: 'not read' } } });
+    const ctx = ctxOf({ ...RUN_STEPS, runsOn: 'desktop', steps: desktop, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: { connectionLine: 'not read' } } });
     const read = vi.spyOn(ctx, 'getCredentials');
     const [items] = await exec(ctx);
     expect(items[0].json.message).toContain('instance policy: direct desktop runners are turned off on this n8n instance');
@@ -139,8 +139,8 @@ describe('instance policy: the node', () => {
     for (const [params, message] of [
       [RUN_STEPS, off],
       [{ ...RUN_STEPS, ...withWrites }, writes],
-      [{ ...RUN_STEPS, steps: desktop, startUrl: '' }, off],
-      [{ ...RUN_STEPS, steps: desktop, startUrl: '', ...withWrites }, writes],
+      [{ ...RUN_STEPS, runsOn: 'desktop', steps: desktop, startUrl: '' }, off],
+      [{ ...RUN_STEPS, runsOn: 'desktop', steps: desktop, startUrl: '', ...withWrites }, writes],
       // A first run too: Require Signed Steps off is refused whatever the steps.
       [{ ...RUN_STEPS, steps: '', aiRepair: true, goal: 'Read the items' }, off],
     ] as const) {
@@ -162,7 +162,7 @@ describe('instance policy: the node', () => {
     const { requireSignedSteps: _default, ...unsaved } = RUN_STEPS;
     await exec(ctxOf(unsaved, { credentials: { playwrightBrowserApi: LISTED } }));
     expect(engine.calls).toHaveLength(2);
-    await exec(ctxOf({ ...RUN_STEPS, steps: desktop, startUrl: '', requireSignedSteps: true }, { credentials: { rpaDesktopRunnerApi: runner } }));
+    await exec(ctxOf({ ...RUN_STEPS, runsOn: 'desktop', steps: desktop, startUrl: '', requireSignedSteps: true }, { credentials: { rpaDesktopRunnerApi: runner } }));
     expect(desktopRuns).toHaveBeenCalledTimes(1);
   });
 
@@ -287,7 +287,7 @@ describe('Require Instance Policy: a secret is not used on a process without a v
   it('desktop steps: Secret Variables with the switch on are refused before the runner credential is read', async () => {
     const { desktopRuns } = engineFor();
     const vars = secretVariables(true);
-    const ctx = ctxOf({ ...RUN_STEPS, steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: { connectionLine: 'not read' }, rpaSecretVariablesApi: vars.proxy } });
+    const ctx = ctxOf({ ...RUN_STEPS, runsOn: 'desktop', steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: { connectionLine: 'not read' }, rpaSecretVariablesApi: vars.proxy } });
     const read = vi.spyOn(ctx, 'getCredentials');
     const [items] = await exec(ctx);
     refusedWith(items[0], REQUIRED_VARS);

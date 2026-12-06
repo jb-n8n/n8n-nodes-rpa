@@ -10,7 +10,7 @@ import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import { Workflow, type INodeParameters, type INodeProperties, type INodeTypes } from 'n8n-workflow';
 import { afterAll, describe, expect, it } from 'vitest';
 import { LOG_FAILED_ROW, LOG_RUN_ROW, STOP_MESSAGE } from '../nodes/Playwright/import/workflow.js';
-import { PAYLOAD_HINT_QUEUE, SUBMITTED_DEFAULT } from '../nodes/Playwright/description/queues.js';
+import { PAYLOAD_HINT, SUBMITTED_DEFAULT } from '../nodes/Playwright/description/queues.js';
 import { loadControlProtocol } from '../nodes/Playwright/control.js';
 import { causeOf, GUIDANCE, NO_FREE_MACHINE_GUIDANCE } from '../nodes/Playwright/guidance.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
@@ -560,7 +560,7 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     const message = evaluate(String(byName(w, 'Stop and Error').parameters.errorMessage), { $json: { error: 'queue_not_found: no queue named work.' }, $input: { all: () => [{}, {}] } });
     expect(message).toBe('Add queue items did not add 2 of the rows. The first: queue_not_found: no queue named work. Running the workflow again is safe: a row whose reference the queue holds already is skipped, not added twice.');
     // The payload fill warns of secrets as the node does.
-    expect(PATTERNS.find((p) => p.name === 'queue-add-items')!.fill.find((f) => f.field === 'payload')!.why).toContain(PAYLOAD_HINT_QUEUE);
+    expect(PATTERNS.find((p) => p.name === 'queue-add-items')!.fill.find((f) => f.field === 'payload')!.why).toContain(PAYLOAD_HINT);
   });
 
   it.each(WORKERS)('%s: the RPA Queue Trigger claims one item per execution; Extend lock, then Run steps with the approved steps', (name) => {

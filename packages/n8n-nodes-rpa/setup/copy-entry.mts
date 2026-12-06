@@ -15,7 +15,7 @@
 // input)`), so no branch depends on how a chain is read. It refuses an entry whose Sign Steps node signs: a copy signs
 // nothing (Check Only on).
 import { randomUUID } from 'node:crypto';
-import { CREDENTIALS, HIDDEN_BY_RUNS_ON, RUNS_ON_OPERATIONS, runsOnDefault, SHARE_ACROSS_WORKERS } from '../nodes/Playwright/config.js';
+import { CREDENTIALS, HIDDEN_BY_RUNS_ON, RUNS_ON_DEFAULT, RUNS_ON_OPERATIONS, SHARE_ACROSS_WORKERS } from '../nodes/Playwright/config.js';
 import { STEP_VERIFY_CREDENTIAL } from '../nodes/Playwright/step-credentials.js';
 import { ENTRY_NODE, loadEntryTemplate } from './entry.mjs';
 import { failure, isObj, parseJson, readArgs, readStdinText, readTextFile, toolAnswer, usageAnswer, writeNewFile, type Obj } from './command.mjs';
@@ -97,10 +97,10 @@ function shownSlots(x: WorkflowNode): string[] {
     : op === 'importSteps' ? [browser, siteLogin, redis, verify, desktopRunner]
       : op === 'runSteps' ? [browser, siteLogin, signing, redis, desktopRunner, secretVariables, verify] : [browser];
   if (!RUNS_ON_OPERATIONS.includes(op)) return slots;
-  const runsOn = typeof p.runsOn === 'string' ? p.runsOn : runsOnDefault(x.typeVersion);
+  const runsOn = typeof p.runsOn === 'string' ? p.runsOn : RUNS_ON_DEFAULT;
   const hidden: string[] = runsOn === 'browser' || runsOn === 'desktop' ? [...HIDDEN_BY_RUNS_ON[runsOn]] : [];
-  // Version 2 shows RPA Redis only with Share Login Breaker Across Workers on (its default is off).
-  if (x.typeVersion >= 2 && p[SHARE_ACROSS_WORKERS] !== true) hidden.push(redis);
+  // RPA Redis shows only with Share Login Breaker Across Workers on (its default is off).
+  if (p[SHARE_ACROSS_WORKERS] !== true) hidden.push(redis);
   return slots.filter((t) => !hidden.includes(t));
 }
 

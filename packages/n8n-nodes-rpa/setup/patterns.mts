@@ -25,7 +25,7 @@ import queueWorkBrowserJson from '../template-src/patterns/queue-work-items-brow
 import { readArgs, usageAnswer, writeNewFile } from './command.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
 import { WORKFLOW_NEW_USAGE } from './options.mjs';
-import { PAYLOAD_HINT_QUEUE } from '../nodes/Playwright/description/queues.js';
+import { PAYLOAD_HINT } from '../nodes/Playwright/description/queues.js';
 import { nameAndWas, SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 
 const COMMAND = 'workflow new';
@@ -124,8 +124,7 @@ const QUEUE = (other: string, node = 'Add queue items'): Fill => ({
   decidedBy: 'person',
 });
 /**
- * The RPA Queue credential of a queue pattern: what the RPA Queue Trigger (version 1.1) and the work queue nodes
- * (version 2.1) read. npx n8n-nodes-rpa setup --queue makes it.
+ * The RPA Queue credential of a queue pattern: what the RPA Queue Trigger and the work queue nodes read. npx n8n-nodes-rpa setup --queue makes it.
  */
 const QUEUE_CREDENTIAL = (node: string, what: string): Fill => ({ node, field: 'credentials.rpaQueueApi', why: bindById('rpaQueueApi', what), decidedBy: 'agent' });
 /** What every queue pattern's Items at Once is: the trigger's most, so that the queue's limit on runs at once decides. */
@@ -289,7 +288,7 @@ export const PATTERNS: readonly Pattern[] = [
       {
         node: 'Add queue items',
         field: 'payload',
-        why: `What the bot needs from the row, as a JSON object: the whole row as it comes, or only its columns the bot reads. ${PAYLOAD_HINT_QUEUE}`,
+        why: `What the bot needs from the row, as a JSON object: the whole row as it comes, or only its columns the bot reads. ${PAYLOAD_HINT}`,
         decidedBy: 'agent',
       },
       QUEUE_CREDENTIAL('Add queue items', 'The RPA Queue credential whose client key names the queue.'),

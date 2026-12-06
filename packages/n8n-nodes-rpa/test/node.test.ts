@@ -26,9 +26,8 @@ const testContext = {} as ICredentialTestFunctions;
 const exec = (ctx: NodeContext) => node.execute.call(ctx as unknown as IExecuteFunctions);
 
 describe('RPA node', () => {
-  it('is the generic RPA node: versions 1, 2 and 2.1, RPA icon, self-hosted only, not an AI tool', () => {
-    expect(d).toMatchObject({ displayName: 'RPA', name: 'playwright', version: [1, 2, 2.1], icon: { light: 'file:rpa.svg', dark: 'file:rpa.svg' } });
-    // No defaultVersion: a new node gets the last version.
+  it('is the generic RPA node: one version, 2.1, RPA icon, self-hosted only, not an AI tool', () => {
+    expect(d).toMatchObject({ displayName: 'RPA', name: 'playwright', version: 2.1, icon: { light: 'file:rpa.svg', dark: 'file:rpa.svg' } });
     expect(d.defaultVersion).toBeUndefined();
     expect(d.description).toMatch(/Self-hosted only\.$/);
     expect(d.usableAsTool).toBeUndefined();
@@ -107,10 +106,14 @@ describe('RPA node', () => {
       await new Promise<void>((resolve) => control.close(() => resolve()));
     }
   });
-  it('the RPA Control slot shows on Run Steps Through RPA Control unless Runs On is A browser; the RPA Desktop Runner slot when Direct', () => {
+  it('the RPA Control slot shows on Run Steps Through RPA Control unless Runs On is A browser, and on List Machines; the RPA Desktop Runner slot when Direct; RPA Queue on the work queue operations', () => {
     expect(d.credentials?.find((c) => c.name === RPA_CONTROL_CREDENTIAL)).toEqual({
       name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest',
-      displayOptions: { show: { operation: ['runSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'], queueCredential: ['rpaQueueApi'] } },
+      displayOptions: { show: { operation: ['runSteps', 'listMachines'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } },
+    });
+    expect(d.credentials?.find((c) => c.name === 'rpaQueueApi')).toEqual({
+      name: 'rpaQueueApi', displayName: 'RPA Queue', required: false, testedBy: 'rpaQueueTest',
+      displayOptions: { show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] } },
     });
     expect(d.credentials?.find((c) => c.name === CREDENTIALS.desktopRunner)?.displayOptions).toEqual({ show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'], desktopConnection: ['control'] } });
   });

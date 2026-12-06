@@ -6,10 +6,12 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GUIDANCE, PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
-import { QUEUE_CREDENTIAL_VERSION } from '../nodes/Playwright/config.js';
+import { NODE_VERSION } from '../nodes/Playwright/config.js';
 import { CONTROL_REVIEW_FIELDS, RPA_QUEUE } from '../nodes/Playwright/control.js';
 import { LIST_MACHINES_NEEDS_CONTROL_CREDENTIAL } from '../nodes/Playwright/operations/listMachines.js';
-import { LIST_REVIEW_NEEDS_CONTROL_CREDENTIAL, listReviewNeedsCredential } from '../nodes/Playwright/operations/listReviewItems.js';
+import { LIST_REVIEW_NEEDS_CREDENTIAL } from '../nodes/Playwright/operations/listReviewItems.js';
+/** What the review node of RPA Control's queues said without its credential (the node goes in the next change). */
+const LIST_REVIEW_NEEDS_CONTROL_CREDENTIAL = 'This operation reads RPA Control: attach an RPA Control credential.';
 import { RUN_TABLE, STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { API_KEY, n8n, run, type Cred, type Wf } from './fixtures/fake-n8n-api.js';
@@ -89,8 +91,8 @@ describe('operations.json: one workflow, three parts, one alert node', () => {
     expect(byName(t, 'List machines')).toMatchObject({ type: 'n8n-nodes-rpa.playwright', typeVersion: 2, parameters: { operation: 'listMachines' }, onError: 'continueRegularOutput', alwaysOutputData: true });
     // List review items reads RPA Queue (node version 2.1); List review items (RPA Control), at version 2, the queues RPA
     // Control made on 0.3.0. Each goes on with an error item when its credential is missing, so nothing runs red.
-    expect(QUEUE_CREDENTIAL_VERSION).toBe(2.1);
-    expect(byName(t, 'List review items')).toMatchObject({ type: 'n8n-nodes-rpa.playwright', typeVersion: QUEUE_CREDENTIAL_VERSION, parameters: { operation: 'listReviewItems' }, onError: 'continueRegularOutput', alwaysOutputData: true });
+    expect(NODE_VERSION).toBe(2.1);
+    expect(byName(t, 'List review items')).toMatchObject({ type: 'n8n-nodes-rpa.playwright', typeVersion: NODE_VERSION, parameters: { operation: 'listReviewItems' }, onError: 'continueRegularOutput', alwaysOutputData: true });
     expect(byName(t, 'List review items (RPA Control)')).toMatchObject({ type: 'n8n-nodes-rpa.playwright', typeVersion: 2, parameters: { operation: 'listReviewItems' }, onError: 'continueRegularOutput', alwaysOutputData: true });
     // It asks once, whatever List machines gave: Approved versions after it still reads the table once.
     expect(byName(t, 'Approved versions')).toMatchObject({ executeOnce: true, alwaysOutputData: true });
@@ -456,7 +458,7 @@ describe('the check every 5 minutes: each state mailed once when it begins and o
   });
 
   it('no RPA Queue credential on List review items: its review checks are off, without an alert; the machine checks go on', async () => {
-    const noQueue = listReviewNeedsCredential(RPA_QUEUE);
+    const noQueue = LIST_REVIEW_NEEDS_CREDENTIAL;
     expect(noQueue).toBe('This operation reads RPA Queue: attach an RPA Queue credential.');
     await one([machine('win-01')], undefined, [inReview('42')]);
     expect(await one([machine('win-01')], undefined, [listFailed(noQueue)])).toBeUndefined();

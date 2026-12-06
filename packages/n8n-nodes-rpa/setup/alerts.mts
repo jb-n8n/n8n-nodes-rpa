@@ -9,7 +9,7 @@
 // items (RPA Control) does. It makes no credential, and reads no secret. One an older version shipped is first brought up to
 // this version (sync.mts), as every setup run does; one somebody changed is asked about first.
 import { readFileSync } from 'node:fs';
-import { QUEUE_CREDENTIAL_VERSION } from '../nodes/Playwright/config.js';
+import { NODE_VERSION } from '../nodes/Playwright/config.js';
 import { RPA_CONTROL_CREDENTIAL, RPA_QUEUE_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { APPROVAL_NAMES } from './entry.mjs';
@@ -128,7 +128,7 @@ export async function setupAlerts(inputs: Inputs, check: () => Promise<void>): P
   // empty slot there gets the project's only RPA Queue credential.
   const machines = nodeIn({ nodes }, MACHINES_NODE);
   const reviews = [REVIEW_NODE, CONTROL_REVIEW_NODE].map((name) => nodeIn({ nodes }, name)).filter((n) => n !== undefined);
-  const readsQueue = (n: any) => Number(n.typeVersion) >= QUEUE_CREDENTIAL_VERSION;
+  const readsQueue = (n: any) => Number(n.typeVersion) >= NODE_VERSION;
   const queueReviews = reviews.filter(readsQueue);
   const controlReviews = reviews.filter((n) => !readsQueue(n));
   const queues = projectCredentials(credentials.items, RPA_QUEUE_CREDENTIAL, home);
