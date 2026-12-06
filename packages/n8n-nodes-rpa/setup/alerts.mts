@@ -3,13 +3,10 @@
 // there it sets only the address, and fills an empty credential slot; everything else stays as the operator left it
 // (retentionDays, poolsThatFollowDemand, a Send alert replaced by another node). The credentials it puts in place are
 // ones the project already uses with the shipped workflows: the SMTP account on the mail nodes of RPA: Approve by email,
-// the project's only RPA Control credential on List machines and List review items (RPA Control) (on the latter, the one
-// List machines has), and the project's only RPA Queue credential on List review items, which reads RPA Queue from node
-// version 2.1 on. A review node below 2.1 (List review items as 0.3.0 shipped it) reads RPA Control, as List review
-// items (RPA Control) does. It makes no credential, and reads no secret. One an older version shipped is first brought up to
-// this version (sync.mts), as every setup run does; one somebody changed is asked about first.
+// the project's only RPA Control credential on List machines, and the project's only RPA Queue credential on List review
+// items, which reads RPA Queue. It makes no credential, and reads no secret. One an older version shipped is first
+// brought up to this version (sync.mts), as every setup run does; one somebody changed is asked about first.
 import { readFileSync } from 'node:fs';
-import { QUEUE_CREDENTIAL_VERSION } from '../nodes/Playwright/config.js';
 import { RPA_CONTROL_CREDENTIAL, RPA_QUEUE_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { APPROVAL_NAMES } from './entry.mjs';
@@ -25,8 +22,6 @@ export const OPERATIONS_NAME = SHIPPED_WORKFLOWS.operations.name;
 export const ALERT_NODE = 'Send alert';
 const MACHINES_NODE = 'List machines';
 const REVIEW_NODE = 'List review items';
-/** The review list of the queues RPA Control made on 0.3.0: a node of version 2, which reads RPA Control. */
-export const CONTROL_REVIEW_NODE = 'List review items (RPA Control)';
 const SMTP = 'smtp';
 const isMail = (n: any) => /\.emailSend$/.test(String(n?.type));
 
@@ -122,48 +117,31 @@ export async function setupAlerts(inputs: Inputs, check: () => Promise<void>): P
     notes.push(`${ALERT_NODE} is not a mail node, so the address was not set there: it sends where you set it.`);
   }
 
-  // List machines and the review nodes below version 2.1 (List review items (RPA Control), and List review items as
-  // 0.3.0 shipped it) read RPA Control with one credential: an empty slot gets the project's only one, or on a review
-  // node the one List machines has. A review node of version 2.1 or later reads RPA Queue (QUEUE_CREDENTIAL_VERSION): an
-  // empty slot there gets the project's only RPA Queue credential.
+  // List machines reads RPA Control and List review items RPA Queue: an empty slot gets the project's only credential of
+  // that type.
   const machines = nodeIn({ nodes }, MACHINES_NODE);
-  const reviews = [REVIEW_NODE, CONTROL_REVIEW_NODE].map((name) => nodeIn({ nodes }, name)).filter((n) => n !== undefined);
-  const readsQueue = (n: any) => Number(n.typeVersion) >= QUEUE_CREDENTIAL_VERSION;
-  const queueReviews = reviews.filter(readsQueue);
-  const controlReviews = reviews.filter((n) => !readsQueue(n));
+  const review = nodeIn({ nodes }, REVIEW_NODE);
   const queues = projectCredentials(credentials.items, RPA_QUEUE_CREDENTIAL, home);
-  for (const reviewNode of queueReviews.filter((n) => !refOf(n.credentials?.[RPA_QUEUE_CREDENTIAL]))) {
+  if (review && !refOf(review.credentials?.[RPA_QUEUE_CREDENTIAL])) {
     if (queues.length === 1) {
-      reviewNode.credentials = { ...reviewNode.credentials, [RPA_QUEUE_CREDENTIAL]: { id: String(queues[0].id), name: String(queues[0].name) } };
+      review.credentials = { ...review.credentials, [RPA_QUEUE_CREDENTIAL]: { id: String(queues[0].id), name: String(queues[0].name) } };
       changed = true;
     } else {
-      const name = reviewNode.name as string;
       notes.push(queues.length > 1
-        ? `${name} has no RPA Queue credential, and your project has ${queues.length}, so the review checks are off: pick one on ${name} in n8n.`
-        : `${name} has no RPA Queue credential, so the review checks are off: pick one on ${name} in n8n, or run setup --queue first.`);
+        ? `${REVIEW_NODE} has no RPA Queue credential, and your project has ${queues.length}, so the review checks are off: pick one on ${REVIEW_NODE} in n8n.`
+        : `${REVIEW_NODE} has no RPA Queue credential, so the review checks are off: pick one on ${REVIEW_NODE} in n8n, or run setup --queue first.`);
     }
   }
   const controls = projectCredentials(credentials.items, RPA_CONTROL_CREDENTIAL, home);
-  const only = controls.length === 1 ? { id: String(controls[0].id), name: String(controls[0].name) } : undefined;
-  if (machines && !refOf(machines.credentials?.[RPA_CONTROL_CREDENTIAL]) && only) {
-    machines.credentials = { ...machines.credentials, [RPA_CONTROL_CREDENTIAL]: only };
-    changed = true;
-  }
-  const machinesControl = machines ? refOf(machines.credentials?.[RPA_CONTROL_CREDENTIAL]) : undefined;
-  for (const review of controlReviews.filter((n) => !refOf(n.credentials?.[RPA_CONTROL_CREDENTIAL]) && (machinesControl ?? only))) {
-    review.credentials = { ...review.credentials, [RPA_CONTROL_CREDENTIAL]: machinesControl ?? only };
-    changed = true;
-  }
-  const missing = [machines, ...controlReviews].filter((n) => n && !refOf(n.credentials?.[RPA_CONTROL_CREDENTIAL]));
-  if (missing.length > 0) {
-    const names = missing.map((n) => n.name as string).join(' and ');
-    // What is off without it: the machine checks; the review checks of RPA Control's queues (List review items (RPA
-    // Control)); or all review checks (a List review items as 0.3.0 shipped it, the one review node then).
-    const what = (n: any) => (n === machines ? 'machine checks' : n.name === CONTROL_REVIEW_NODE ? "review checks of RPA Control's queues" : 'review checks');
-    const off = `the ${missing.map(what).join(' and the ')} are`;
-    notes.push(controls.length > 1
-      ? `${names} ${missing.length > 1 ? 'have' : 'has'} no RPA Control credential, and your project has ${controls.length}, so ${off} off: pick one on ${names} in n8n.`
-      : `${names} ${missing.length > 1 ? 'have' : 'has'} no RPA Control credential, so ${off} off: pick one on ${names} in n8n, or run setup --control first.`);
+  if (machines && !refOf(machines.credentials?.[RPA_CONTROL_CREDENTIAL])) {
+    if (controls.length === 1) {
+      machines.credentials = { ...machines.credentials, [RPA_CONTROL_CREDENTIAL]: { id: String(controls[0].id), name: String(controls[0].name) } };
+      changed = true;
+    } else {
+      notes.push(controls.length > 1
+        ? `${MACHINES_NODE} has no RPA Control credential, and your project has ${controls.length}, so the machine checks are off: pick one on ${MACHINES_NODE} in n8n.`
+        : `${MACHINES_NODE} has no RPA Control credential, so the machine checks are off: pick one on ${MACHINES_NODE} in n8n, or run setup --control first.`);
+    }
   }
 
   let w: any = old;

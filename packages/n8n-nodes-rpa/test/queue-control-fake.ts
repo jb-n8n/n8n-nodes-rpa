@@ -1,4 +1,4 @@
-// A stand-in RPA Control for the work queue tests: plain http on 127.0.0.1, one handler that answers each request (or
+// A stand-in RPA Queue for the work queue tests: plain http on 127.0.0.1, one handler that answers each request (or
 // drops its connection, or never answers), and a record of every request with its body as sent.
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -17,7 +17,7 @@ export interface FakeQueueControl {
   seen: QueueSeen[];
   /** How many requests left without an answer ('hang') were closed by the client. */
   readonly closedUnanswered: number;
-  /** An RPA Control credential for this address, its key bound to it. */
+  /** An RPA Queue credential for this address, its key bound to it. */
   credential: (key: string) => { url: string; clientKey: string };
   close: () => Promise<void>;
 }
@@ -30,7 +30,7 @@ const readJson = (text: string): unknown => {
   }
 };
 
-/** Starts the stand-in. A handler that returns undefined gives 404 not_found, as RPA Control's listener does. */
+/** Starts the stand-in. A handler that returns undefined gives 404 not_found, as RPA Queue's listener does. */
 export async function fakeQueueControl(handler: QueueHandler): Promise<FakeQueueControl> {
   const seen: QueueSeen[] = [];
   let closedUnanswered = 0;
@@ -66,19 +66,19 @@ export async function fakeQueueControl(handler: QueueHandler): Promise<FakeQueue
   };
 }
 
-/** RPA Control's time format: RFC 3339 in UTC with milliseconds. */
+/** RPA Queue's time format: RFC 3339 in UTC with milliseconds. */
 export const at = (iso: string) => new Date(iso).toISOString();
 
-/** A claimed item as a claim answer holds it. */
+/** A claimed item as a claim answer holds it, with its deferrals (RPA Queue always sends them). */
 export const claimed = (id: string, over: Record<string, unknown> = {}) => ({
-  id, reference: `INV-${id}`, payload: { invoice: `INV-${id}`, amount: 12.5 }, attempt: 1,
+  id, reference: `INV-${id}`, payload: { invoice: `INV-${id}`, amount: 12.5 }, attempt: 1, deferrals: 0,
   lockToken: `tok_${id}`, lockedUntil: at('2026-12-03T10:15:00Z'), lockSeconds: 900, ...over,
 });
 
 /** A peeked item: no lock fields. */
-export const peeked = (id: string) => ({ id, reference: `INV-${id}`, payload: { invoice: `INV-${id}` }, attempt: 1 });
+export const peeked = (id: string) => ({ id, reference: `INV-${id}`, payload: { invoice: `INV-${id}` }, attempt: 1, deferrals: 0 });
 
 export const ok = (body: unknown): QueueReply => ({ status: 200, body });
-export const refusedWith = (status: number, error: string, message = 'RPA Control text that the node must not show', headers?: Record<string, string>): QueueReply => ({
+export const refusedWith = (status: number, error: string, message = 'RPA Queue text that the node must not show', headers?: Record<string, string>): QueueReply => ({
   status, body: { error, message }, ...(headers ? { headers } : {}),
 });

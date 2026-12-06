@@ -1,16 +1,16 @@
 // The work queue operations of the RPA node: Add Queue Items, Get Next Queue Item, Complete Queue Item, Extend Queue
-// Item Lock and Defer Queue Item, against a stand-in RPA Control over http on 127.0.0.1. Every body the node sends is
-// read back with RPA Control's own parsers (its protocol module), so a body RPA Control would refuse fails here.
+// Item Lock and Defer Queue Item, against a stand-in RPA Queue over http on 127.0.0.1. Every body the node sends is
+// read back with the service's own parsers (its protocol module), so a body RPA Queue would refuse fails here.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IDataObject, INodeExecutionData } from 'n8n-workflow';
 import { DISPATCH } from '../nodes/Playwright/Playwright.node.js';
-import { loadControlProtocol, RPA_CONTROL_LEADER_WAIT_MS, rpaControlConfig } from '../nodes/Playwright/control.js';
+import { loadControlProtocol, RPA_CONTROL_LEADER_WAIT_MS, RPA_QUEUE, rpaControlConfig } from '../nodes/Playwright/control.js';
 import { MAX_DEFERRALS_FIELD, PAYLOAD_HINT, QUEUE_OPERATIONS, queueProperties, SUBMITTED_DEFAULT, SUBMITTED_RULE, COMPLETE_EVERY_ITEM, type QueueOperation } from '../nodes/Playwright/description/queues.js';
 import {
-  executeQueueOperation, MAX_DEFERRALS_IGNORED, NO_ITEM_ID, NO_LOCK_TOKEN, OUTCOME_UNKNOWN_QUEUE_GUIDANCE, QUEUES_NEED_CONTROL_CREDENTIAL,
+  executeQueueOperation, NO_ITEM_ID, NO_LOCK_TOKEN, OUTCOME_UNKNOWN_QUEUE_GUIDANCE, QUEUES_NEED_CREDENTIAL,
 } from '../nodes/Playwright/operations/queues.js';
 import {
-  completeQueueItem, deferQueueItem, extendQueueItem, LOCK_LOST_QUEUE_GUIDANCE, lockLost, QUEUE_NODE_CODES, QUEUE_RESEND_TRIES, QueueError, watcherOf, type QueueClient,
+  completeQueueItem, deferQueueItem, extendQueueItem, lockLost, lockLostQueueGuidance, QUEUE_NODE_CODES, QUEUE_RESEND_TRIES, QueueError, watcherOf, type QueueClient,
 } from '../nodes/Playwright/queue-client.js';
 import { harness } from './harness.js';
 import { at, claimed, fakeQueueControl, newClientKey, ok, refusedWith, type FakeQueueControl, type QueueHandler } from './queue-control-fake.js';
@@ -26,9 +26,12 @@ const control = async (handler: QueueHandler) => {
   return c;
 };
 
-const SERVER_TEXT = 'RPA Control text that the node must not show';
+const SERVER_TEXT = 'RPA Queue text that the node must not show';
+/** What a lock_lost says on these operations, and what to do. */
+const LOCK_LOST_GUIDANCE = lockLostQueueGuidance(RPA_QUEUE);
+const lockLostOf = (id: string, op: Parameters<typeof lockLost>[1]) => lockLost(id, op, RPA_QUEUE);
 
-/** Runs a queue operation as the node would, with the RPA Control credential of `c` unless `credential` is null. */
+/** Runs a queue operation as the node would, with the RPA Queue credential of `c` unless `c` is undefined. */
 function run(
   operation: QueueOperation,
   c: FakeQueueControl | undefined,
@@ -39,7 +42,7 @@ function run(
   const perItem = typeof params === 'function' ? params : undefined;
   const all = perItem ? (i: number) => ({ operation, ...perItem(i) }) : { operation, ...(params as Record<string, unknown>) };
   return executeQueueOperation(
-    harness({ params: all, ...(c ? { credentials: { rpaControlApi: c.credential(key) } } : {}), items: over.items, continueOnFail: over.continueOnFail ?? false }),
+    harness({ params: all, ...(c ? { credentials: { rpaQueueApi: c.credential(key) } } : {}), items: over.items, continueOnFail: over.continueOnFail ?? false }),
     operation,
   );
 }
@@ -54,10 +57,17 @@ describe('the queue operations are operations of the RPA node', () => {
     for (const op of QUEUE_OPERATIONS) expect(Object.keys(DISPATCH)).toContain(op);
   });
 
+  it('Queue and Payload are one definition each, naming RPA Queue', () => {
+    const queue = queueProperties.filter((p) => p.name === 'queue');
+    expect(queue).toHaveLength(1);
+    expect(queue[0].description).toBe("The work queue's name in RPA Queue: 1 to 63 letters, digits, dots, underscores or hyphens. The RPA Queue credential's client key must name it.");
+    expect(queueProperties.filter((p) => p.name === 'payload')).toHaveLength(1);
+  });
+
   it('the Payload says never to put a secret in it; the Result says it too', () => {
     const payload = queueProperties.find((p) => p.name === 'payload');
     expect(payload?.hint).toBe(PAYLOAD_HINT);
-    expect(PAYLOAD_HINT).toMatch(/^Never put a secret \(a password, a token, a key\) in a payload/);
+    expect(PAYLOAD_HINT).toMatch(/^Never put a secret \(a password, a token, a key\) in a payload: RPA Queue stores it as given/);
     expect(queueProperties.find((p) => p.name === 'result')?.description).toContain('Never put a secret in it.');
   });
 
@@ -69,14 +79,19 @@ describe('the queue operations are operations of the RPA node', () => {
     expect(submitted?.description).toContain(SUBMITTED_RULE);
   });
 
-  it('needs the RPA Control credential, before anything connects', async () => {
-    await expect(run('getNextQueueItem', undefined, '', { queue: 'invoices' })).rejects.toThrow(QUEUES_NEED_CONTROL_CREDENTIAL);
+  it('needs the RPA Queue credential, before anything connects: an RPA Control credential is not read', async () => {
+    await expect(run('getNextQueueItem', undefined, '', { queue: 'invoices' })).rejects.toThrow(QUEUES_NEED_CREDENTIAL);
+    expect(QUEUES_NEED_CREDENTIAL).toBe('Work queues live in RPA Queue: attach an RPA Queue credential.');
+    const c = await control(() => ok({ items: [] }));
+    const h = harness({ params: { operation: 'getNextQueueItem', queue: 'invoices' }, credentials: { rpaControlApi: c.credential(newClientKey()) } });
+    await expect(executeQueueOperation(h, 'getNextQueueItem')).rejects.toThrow(QUEUES_NEED_CREDENTIAL);
+    expect(c.seen).toEqual([]);
   });
 
   it('sends the client key only to the address it is bound to: a key bound elsewhere is refused before anything connects', async () => {
     const c = await control(() => ok({ items: [] }));
     const key = newClientKey();
-    const h = harness({ params: { operation: 'getNextQueueItem', queue: 'invoices' }, credentials: { rpaControlApi: { url: c.url, clientKey: `${key}@rpa.example.com` } } });
+    const h = harness({ params: { operation: 'getNextQueueItem', queue: 'invoices' }, credentials: { rpaQueueApi: { url: c.url, clientKey: `${key}@rpa.example.com` } } });
     await expect(executeQueueOperation(h, 'getNextQueueItem')).rejects.toThrow();
     expect(c.seen).toEqual([]);
   });
@@ -139,7 +154,7 @@ describe('Add Queue Items', () => {
     expect(out.map((o) => (o.pairedItem as { item: number }[])[0].item)).toEqual([...Array(20_000).keys()]);
   });
 
-  it('a Defer Until in another zone is sent as RPA Control\'s time (UTC with milliseconds)', async () => {
+  it('a Defer Until in another zone is sent as RPA Queue\'s time (UTC with milliseconds)', async () => {
     const c = await control(() => ok({ added: [{ index: 0, id: 'q_a' }], skipped: [] }));
     await run('addQueueItems', c, newClientKey(), { queue: 'invoices', payload: '{}', queueOptions: { deferUntil: '2026-12-10T10:00:00+01:00' } });
     expect((c.seen[0].body as { items: IDataObject[] }).items[0].deferUntil).toBe('2026-12-10T09:00:00.000Z');
@@ -172,12 +187,13 @@ describe('Add Queue Items', () => {
     expect(c.seen).toHaveLength(1);
     expect(out[0].json.details).toMatchObject({ code: QUEUE_NODE_CODES.outcomeUnknown, guidance: OUTCOME_UNKNOWN_QUEUE_GUIDANCE, queue: 'invoices' });
     expect(String(out[0].json.message)).toContain('With a Reference on each item, adding them again skips the ones that were added.');
+    expect(OUTCOME_UNKNOWN_QUEUE_GUIDANCE).toContain('check the item in RPA Queue.');
   });
 
-  it('403 forbidden names the queue, and nothing of RPA Control\'s own text', async () => {
+  it('403 forbidden names the queue, and nothing of RPA Queue\'s own text', async () => {
     const c = await control(() => refusedWith(403, 'forbidden'));
     const p = run('addQueueItems', c, newClientKey(), { queue: 'payroll', payload: '{}' });
-    await expect(p).rejects.toThrow(`forbidden: RPA Control at ${c.url} refused queue payroll (forbidden): the client key does not name this queue`);
+    await expect(p).rejects.toThrow(`forbidden: RPA Queue at ${c.url} refused queue payroll (forbidden): the client key does not name this queue, or the queue does not exist. Ask an RPA Queue administrator to add the queue to the key's list of queues.`);
     await expect(p).rejects.not.toThrow(SERVER_TEXT);
     const [out] = await run('addQueueItems', c, newClientKey(), { queue: 'payroll', payload: '{}' }, { continueOnFail: true });
     expect(out[0].json.details).toMatchObject({ code: 'forbidden', queue: 'payroll' });
@@ -194,17 +210,16 @@ describe('Get Next Queue Item', () => {
     expect(c.seen.map((s) => [s.method, s.path, s.authorization])).toEqual([['POST', '/v1/queues/invoices/next', `Bearer ${key}`]]);
     expect(protocol.queue.parseClaim(c.seen[0].text)).toEqual({ max: 2, waitMs: 0, lockSeconds: 900, watcher: 'wf-1:node-1', limit: 100 });
     expect(out.map((o) => o.json)).toEqual([
-      { id: 'a1', queue: 'invoices', reference: 'INV-a1', attempt: 1, lockToken: 'tok_a1', lockedUntil: at('2026-12-03T10:15:00Z'), lockSeconds: 900, payload: { invoice: 'INV-a1', amount: 12.5 } },
-      { id: 'a2', queue: 'invoices', reference: null, attempt: 2, lockToken: 'tok_a2', lockedUntil: at('2026-12-03T10:15:00Z'), lockSeconds: 900, payload: { invoice: 'INV-a2', amount: 12.5 } },
+      { id: 'a1', queue: 'invoices', reference: 'INV-a1', attempt: 1, deferrals: 0, lockToken: 'tok_a1', lockedUntil: at('2026-12-03T10:15:00Z'), lockSeconds: 900, payload: { invoice: 'INV-a1', amount: 12.5 } },
+      { id: 'a2', queue: 'invoices', reference: null, attempt: 2, deferrals: 0, lockToken: 'tok_a2', lockedUntil: at('2026-12-03T10:15:00Z'), lockSeconds: 900, payload: { invoice: 'INV-a2', amount: 12.5 } },
     ]);
   });
 
-  it('an item\'s deferrals come out after its attempt, as RPA Control sends them; an RPA Control older than the count sends none', async () => {
-    const c = await control(() => ok({ items: [claimed('d1', { deferrals: 30 }), claimed('d2', { deferrals: 0 }), claimed('d3')] }));
-    const [out] = await run('getNextQueueItem', c, newClientKey(), { queue: 'invoices', maxItems: 3 });
-    expect(out.map((o) => o.json.deferrals)).toEqual([30, 0, undefined]);
+  it('an item\'s deferrals come out after its attempt, as RPA Queue sends them', async () => {
+    const c = await control(() => ok({ items: [claimed('d1', { deferrals: 30 }), claimed('d2', { deferrals: 0 })] }));
+    const [out] = await run('getNextQueueItem', c, newClientKey(), { queue: 'invoices', maxItems: 2 });
+    expect(out.map((o) => o.json.deferrals)).toEqual([30, 0]);
     expect(Object.keys(out[0].json).slice(0, 5)).toEqual(['id', 'queue', 'reference', 'attempt', 'deferrals']);
-    expect(out[2].json).not.toHaveProperty('deferrals');
   });
 
   it('an empty queue gives no item', async () => {
@@ -219,7 +234,7 @@ describe('Get Next Queue Item', () => {
     expect(watcherOf('w'.repeat(200), 'n')).toHaveLength(128);
   });
 
-  it('asks again while RPA Control\'s replicas change over (503 not_leader), then claims', async () => {
+  it('asks again while RPA Queue\'s replicas change over (503 not_leader), then claims', async () => {
     const c = await control((_, n) => (n === 1 ? refusedWith(503, 'not_leader', 'x', { 'retry-after': '0' }) : ok({ items: [claimed('b1')] })));
     const [out] = await run('getNextQueueItem', c, newClientKey(), { queue: 'invoices' });
     expect(c.seen).toHaveLength(2);
@@ -229,15 +244,15 @@ describe('Get Next Queue Item', () => {
   it('does not follow a redirect: the address it points to sees nothing', async () => {
     const other = await control(() => ok({ items: [claimed('x1')] }));
     const c = await control(() => ({ status: 302, body: '', headers: { location: `${other.url}/v1/queues/invoices/next` } }));
-    await expect(run('getNextQueueItem', c, newClientKey(), { queue: 'invoices' })).rejects.toThrow(`The service at ${c.url} did not answer as RPA Control (no redirect is followed)`);
+    await expect(run('getNextQueueItem', c, newClientKey(), { queue: 'invoices' })).rejects.toThrow(`The service at ${c.url} did not answer as RPA Queue (no redirect is followed): is the RPA Queue URL of the credential RPA Queue's own address?`);
     expect(c.seen).toHaveLength(1);
     expect(other.seen).toEqual([]);
   });
 
-  it('an answer that is not RPA Control\'s, or a refusal, never shows its text', async () => {
+  it('an answer that is not RPA Queue\'s, or a refusal, never shows its text', async () => {
     const html = await control(() => ({ status: 200, body: `<html>${SERVER_TEXT}</html>` }));
     const p = run('getNextQueueItem', html, newClientKey(), { queue: 'invoices' });
-    await expect(p).rejects.toThrow(`not_rpa_control: The service at ${html.url} did not answer as RPA Control`);
+    await expect(p).rejects.toThrow(`not_rpa_control: The service at ${html.url} did not answer as RPA Queue`);
     await expect(p).rejects.not.toThrow(SERVER_TEXT);
     const bad = await control(() => refusedWith(400, 'invalid_message'));
     const [out] = await run('getNextQueueItem', bad, newClientKey(), { queue: 'invoices' }, { continueOnFail: true });
@@ -285,7 +300,7 @@ describe('Complete Queue Item', () => {
     expect(evaluate({ id: 'a1', payload: {} })).toBe(true);
   });
 
-  it('cuts the error text at RPA Control\'s length and drops U+0000, never refusing it', async () => {
+  it('cuts the error text at RPA Queue\'s length and drops U+0000, never refusing it', async () => {
     const c = await control(done);
     await run('completeQueueItem', c, newClientKey(), { ...held, outcome: 'system', errorText: `a\u0000b${'x'.repeat(9000)}`, submitted: false });
     const error = (c.seen[0].body as { error: string }).error;
@@ -293,7 +308,7 @@ describe('Complete Queue Item', () => {
     expect(error.startsWith('abx')).toBe(true);
   });
 
-  it('passes on a status or failure kind this version does not know', async () => {
+  it('passes on a status or failure kind this node does not know', async () => {
     const c = await control(() => ok({ id: ITEM, status: 'archived', failureKind: 'policy', attempt: 3 }));
     const [out] = await run('completeQueueItem', c, newClientKey(), { ...held, outcome: 'business', errorText: 'x' });
     expect(out[0].json).toEqual({ id: ITEM, status: 'archived', failureKind: 'policy', attempt: 3 });
@@ -302,22 +317,23 @@ describe('Complete Queue Item', () => {
   it('lock_lost is its own error: what it means and what to do, never the service\'s text', async () => {
     const c = await control(() => refusedWith(409, 'lock_lost'));
     const p = run('completeQueueItem', c, newClientKey(), { ...held, outcome: 'done' });
-    await expect(p).rejects.toThrow(`lock_lost: ${lockLost(ITEM, 'Complete Queue Item')}`);
-    await expect(p).rejects.toMatchObject({ description: LOCK_LOST_QUEUE_GUIDANCE, context: { code: 'lock_lost', itemId: ITEM } });
+    await expect(p).rejects.toThrow(`lock_lost: ${lockLostOf(ITEM, 'Complete Queue Item')}`);
+    await expect(p).rejects.toMatchObject({ description: LOCK_LOST_GUIDANCE, context: { code: 'lock_lost', itemId: ITEM } });
     const [out] = await run('completeQueueItem', c, newClientKey(), { ...held, outcome: 'done' }, { continueOnFail: true });
     expect(out[0].json).toEqual({
-      error: `lock_lost: ${lockLost(ITEM, 'Complete Queue Item')}`,
-      message: lockLost(ITEM, 'Complete Queue Item'),
-      details: { code: 'lock_lost', message: lockLost(ITEM, 'Complete Queue Item'), guidance: LOCK_LOST_QUEUE_GUIDANCE, itemId: ITEM },
+      error: `lock_lost: ${lockLostOf(ITEM, 'Complete Queue Item')}`,
+      message: lockLostOf(ITEM, 'Complete Queue Item'),
+      details: { code: 'lock_lost', message: lockLostOf(ITEM, 'Complete Queue Item'), guidance: LOCK_LOST_GUIDANCE, itemId: ITEM },
     });
+    expect(LOCK_LOST_GUIDANCE).toBe("Do not run this item's work again: RPA Queue may have handed it to a person (review) or to another claimer. Check it in RPA Queue. If it happens often, choose a longer Lock Time, or extend the lock while the bot runs (Extend Queue Item Lock).");
     expect(JSON.stringify(out)).not.toContain(SERVER_TEXT);
   });
 
   it('lock_lost names the operation that got it: Extend Queue Item Lock, Defer Queue Item', async () => {
     const c = await control(() => refusedWith(409, 'lock_lost'));
-    await expect(run('extendQueueItem', c, newClientKey(), { ...held, lockSeconds: 600 })).rejects.toThrow(`lock_lost: ${lockLost(ITEM, 'Extend Queue Item Lock')}`);
-    await expect(run('deferQueueItem', c, newClientKey(), { ...held, deferUntil: '2026-12-10T10:00:00Z' })).rejects.toThrow(`lock_lost: ${lockLost(ITEM, 'Defer Queue Item')}`);
-    expect(lockLost(ITEM, 'Defer Queue Item')).toContain('its lock ran out before this Defer Queue Item reached RPA Control.');
+    await expect(run('extendQueueItem', c, newClientKey(), { ...held, lockSeconds: 600 })).rejects.toThrow(`lock_lost: ${lockLostOf(ITEM, 'Extend Queue Item Lock')}`);
+    await expect(run('deferQueueItem', c, newClientKey(), { ...held, deferUntil: '2026-12-10T10:00:00Z' })).rejects.toThrow(`lock_lost: ${lockLostOf(ITEM, 'Defer Queue Item')}`);
+    expect(lockLostOf(ITEM, 'Defer Queue Item')).toContain('its lock ran out before this Defer Queue Item reached RPA Queue.');
   });
 
   it('refuses an item with no lock token (a test run\'s peeked item) or no id, before anything is sent', async () => {
@@ -341,7 +357,7 @@ describe('a complete or an extend whose answer is lost, or answered with a serve
       waits.push(ms);
       t += ms;
     };
-    return { endpoint: rpaControlConfig(c.credential(key), protocol), protocol, options: { random: () => 0.5, now: () => t, sleep } };
+    return { endpoint: rpaControlConfig(c.credential(key), protocol, RPA_QUEUE), protocol, options: { random: () => 0.5, now: () => t, sleep } };
   };
   const doneState = ok({ id: ITEM, status: 'done', attempt: 1 });
   const complete = async (c: FakeQueueControl, waits: number[]) => completeQueueItem(await client(c, newClientKey(), waits), ITEM, { lockToken: TOKEN, outcome: 'done' });
@@ -396,7 +412,7 @@ describe('a complete or an extend whose answer is lost, or answered with a serve
     const c = await control((_, n) => (n === 1 ? 'drop' : refusedWith(409, 'lock_lost')));
     const p = complete(c, waits);
     await expect(p).rejects.toMatchObject({ code: QUEUE_NODE_CODES.outcomeUnknown, transient: false });
-    await expect(p).rejects.toThrow(`RPA Control answered lock_lost when the complete of queue item ${ITEM} was sent again`);
+    await expect(p).rejects.toThrow(`RPA Queue answered lock_lost when the complete of queue item ${ITEM} was sent again`);
     expect(c.seen).toHaveLength(2);
   });
 
@@ -445,7 +461,7 @@ describe('a complete or an extend whose answer is lost, or answered with a serve
     const p = completeQueueItem(await client(c, newClientKey(), waits), ITEM, { lockToken: TOKEN, outcome: 'done' });
     await expect(p).rejects.toBeInstanceOf(QueueError);
     await expect(p).rejects.toMatchObject({ code: QUEUE_NODE_CODES.outcomeUnknown, transient: false });
-    await expect(p).rejects.toThrow(`RPA Control did not answer ${QUEUE_RESEND_TRIES} tries to complete queue item ${ITEM}`);
+    await expect(p).rejects.toThrow(`RPA Queue did not answer ${QUEUE_RESEND_TRIES} tries to complete queue item ${ITEM}`);
     expect(c.seen).toHaveLength(QUEUE_RESEND_TRIES);
     expect(waits).toHaveLength(QUEUE_RESEND_TRIES - 1);
   });
@@ -488,22 +504,15 @@ describe('Extend Queue Item Lock and Defer Queue Item', () => {
     expect(c.seen).toEqual([]);
   });
 
-  it('Send to Review After (Deferrals): sent as maxDeferrals; the output says what RPA Control did, deferred or review', async () => {
-    // One definition per version: before 2.1 its text names RPA Control, from 2.1 RPA Queue. Name, type, default and
-    // limits are the same in both, so a stored value means the same on every version.
+  it('Send to Review After (Deferrals): sent as maxDeferrals; the output says what RPA Queue did, deferred or review', async () => {
+    // One definition, its text naming RPA Queue.
     const fields = queueProperties.filter((p) => p.name === 'maxDeferrals');
-    expect(fields).toHaveLength(2);
-    for (const field of fields) {
-      expect(field).toMatchObject({ displayName: 'Send to Review After (Deferrals)', type: 'number', default: 0, typeOptions: { minValue: 0, maxValue: MAX_DEFERRALS_FIELD, numberPrecision: 0 } });
-    }
-    expect(fields.map((f) => f.displayOptions)).toEqual([
-      { show: { operation: ['deferQueueItem'], '@version': [{ _cnd: { lt: 2.1 } }] } },
-      { show: { operation: ['deferQueueItem'], '@version': [{ _cnd: { gte: 2.1 } }] } },
-    ]);
-    expect(fields.map((f) => f.description)).toEqual([
-      'When the item was deferred this often already, RPA Control does not defer it again: it puts the item in review, where a person decides, with the reason that it was deferred too often, and gives its attempt back (nothing ran). 0: never. Needs RPA Control of this version or later.',
-      'When the item was deferred this often already, RPA Queue does not defer it again: it puts the item in review, where a person decides, with the reason that it was deferred too often, and gives its attempt back (nothing ran). 0: never.',
-    ]);
+    expect(fields).toHaveLength(1);
+    expect(fields[0]).toMatchObject({
+      displayName: 'Send to Review After (Deferrals)', type: 'number', default: 0, typeOptions: { minValue: 0, maxValue: MAX_DEFERRALS_FIELD, numberPrecision: 0 },
+      displayOptions: { show: { operation: ['deferQueueItem'] } },
+      description: 'When the item was deferred this often already, RPA Queue does not defer it again: it puts the item in review, where a person decides, with the reason that it was deferred too often, and gives its attempt back (nothing ran). 0: never.',
+    });
     const protocol = await loadControlProtocol();
     expect(MAX_DEFERRALS_FIELD).toBe(protocol.queue.limits.maxDeferrals);
     // Below the limit: deferred.
@@ -511,7 +520,7 @@ describe('Extend Queue Item Lock and Defer Queue Item', () => {
     const [first] = await run('deferQueueItem', deferred, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: 30 });
     expect(protocol.queue.parseDefer(deferred.seen[0].text)).toEqual({ lockToken: TOKEN, until: '2026-12-10T09:00:00.000Z', maxDeferrals: 30 });
     expect(first[0].json).toEqual({ id: ITEM, status: 'deferred', attempt: 0, deferrals: 4, deferUntil: at('2026-12-10T09:00:00Z') });
-    // At the limit: RPA Control put it in review, and the output says so; nothing fails.
+    // At the limit: RPA Queue put it in review, and the output says so; nothing fails.
     const review = await control(() => ok({ id: ITEM, status: 'review', attempt: 0, deferrals: 30 }));
     const [second] = await run('deferQueueItem', review, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: 30 });
     expect(second[0].json).toEqual({ id: ITEM, status: 'review', attempt: 0, deferrals: 30 });
@@ -529,27 +538,12 @@ describe('Extend Queue Item Lock and Defer Queue Item', () => {
       expect(c.seen).toEqual([]);
     }
   });
-
-  it('Send to Review After with an RPA Control older than the field: it deferred the item and ignored the field, and the node says to update RPA Control', async () => {
-    // An older RPA Control ignores a field it does not know (its parser reads lockToken and until only), and its answer
-    // has no deferrals: it is older than the count too.
-    const old = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferUntil: at('2026-12-10T09:00:00Z') }));
-    await expect(run('deferQueueItem', old, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z', maxDeferrals: 30 })).rejects.toThrow(MAX_DEFERRALS_IGNORED(ITEM));
-    expect(old.seen).toHaveLength(1);
-    expect(MAX_DEFERRALS_IGNORED(ITEM)).toBe(
-      `RPA Control deferred queue item ${ITEM} but does not know Send to Review After (Deferrals): it is older than this node, so it will defer the item however often it is refused and never send it to review. Update RPA Control to the version of this node's package to use this field, or set the field to 0.`,
-    );
-    // Without the field, the same answer is a plain defer.
-    const plain = await control(() => ok({ id: ITEM, status: 'deferred', attempt: 0, deferUntil: at('2026-12-10T09:00:00Z') }));
-    const [out] = await run('deferQueueItem', plain, newClientKey(), { ...held, deferUntil: '2026-12-10T09:00:00Z' });
-    expect(out[0].json).toEqual({ id: ITEM, status: 'deferred', attempt: 0, deferUntil: at('2026-12-10T09:00:00Z') });
-  });
 });
 
 describe('the instance policy decides first', () => {
-  it('an address services.control does not list is refused before anything connects, for every queue operation', async () => {
+  it('an address services.queue does not list is refused before anything connects, for every queue operation', async () => {
     const c = await control(() => ok({ items: [] }));
-    vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, services: { control: [{ url: 'https://control.example.com' }] } }));
+    vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, services: { queue: [{ url: 'https://queue.example.com' }] } }));
     const params: Record<QueueOperation, Record<string, unknown>> = {
       addQueueItems: { queue: 'invoices', payload: '{}' },
       getNextQueueItem: { queue: 'invoices' },
@@ -558,7 +552,9 @@ describe('the instance policy decides first', () => {
       deferQueueItem: { ...held, deferUntil: '2026-12-10T09:00:00Z' },
     };
     for (const op of QUEUE_OPERATIONS) {
-      await expect(run(op, c, newClientKey(), params[op])).rejects.toThrow(`instance policy: the RPA Control credential's address ${c.url} is not one of the services.control addresses`);
+      await expect(run(op, c, newClientKey(), params[op])).rejects.toThrow(
+        `instance policy: the RPA Queue credential's address ${c.url} is not one of the services.queue addresses this n8n instance allows. Use an RPA Queue credential for an allowed address, or ask the n8n administrator.`,
+      );
       const [items] = await run(op, c, newClientKey(), params[op], { items: inputs(2), continueOnFail: true });
       expect(items.map((i) => (i.json.details as IDataObject).configError)).toEqual([true, true]);
     }

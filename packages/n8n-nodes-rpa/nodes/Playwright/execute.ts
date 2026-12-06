@@ -3,7 +3,7 @@ import type { ErrorCode, TaskInput, TaskResult } from 'n8n-rpa-engine';
 import type { SiteLogin } from './config.js';
 import type { NodeContext } from './context.js';
 import type { Engine } from './engine.js';
-import { legacySiteLoginKey, loginCorrected, loginFingerprints, openBreaker, resetBreaker, siteLoginKey, tripBreaker, type BreakerCode, type BreakerRecord, type LoginFingerprints } from './guard.js';
+import { loginCorrected, loginFingerprints, openBreaker, resetBreaker, siteLoginKey, tripBreaker, type BreakerCode, type BreakerRecord, type LoginFingerprints } from './guard.js';
 import type { GuardStore } from './guard-store.js';
 import { codeRefused, totpRefused } from './errors.js';
 import { isObject } from './operations/common.js';
@@ -17,18 +17,12 @@ export const LOCK_GRACE_MS = 60_000;
  */
 export interface GuardSpec {
   key: string;
-  /**
-   * Where an older version kept this Site Login's breaker (legacySiteLoginKey). A breaker still open there stops this
-   * run too, and gets the same one try for a corrected login. Only read: trips, the lock and the execution's maps use `key`.
-   */
-  legacyKey?: string;
   resetKey: string;
   /** Where the breaker and the lock live. runOne closes it when the run ends. */
   store: GuardStore;
   /** How long the lock is held at most (run budget plus LOCK_GRACE_MS). */
   ttlMs: number;
-  /** `beforeUpgrade`: the breaker is one an older version kept under legacyKey without a login fingerprint (siteLoginLockedOut). */
-  lockedOutMessage: (b: BreakerRecord, beforeUpgrade: boolean) => string;
+  lockedOutMessage: (b: BreakerRecord) => string;
   busyMessage: string;
   /**
    * The Site Login's fingerprints. With them, a login_failed record whose fingerprint is not of the current login lets
@@ -43,14 +37,8 @@ export interface GuardSpec {
  */
 export const siteLoginLockedOut = (loginHost: string): string =>
   `A previous login of this account on ${loginHost} failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.`;
-/**
- * Golden `locked_out` message for a breaker RPA 0.1.0 opened: kept under the Site Login alone (legacySiteLoginKey, the
- * static-data key `site-login:<credential id>` without an account part) and without a login fingerprint, it stops every
- * account of the Site Login, and only a new Login Breaker Reset Key clears it (LOCKED_BEFORE_UPGRADE_GUIDANCE).
- */
 /** Golden `locked_out` message when an earlier run of this account typed a one-time code the site refused (breaker code auth_blocked). */
 export const siteLoginLockedOutAfterCode = (loginHost: string): string => `A previous login of this account on ${loginHost} failed on a one-time code the site refused, so no login was tried.`;
-export const siteLoginLockedOutBeforeUpgrade = (loginHost: string): string => `A login failure on ${loginHost} before the upgrade stopped every account of this Site Login, so no login was tried.`;
 /**
  * Golden `locked_out` message for a Site Login whose password a run changed earlier in this execution: the credential
  * still holds the old one, so no later item or node of the execution signs in with it.
@@ -179,24 +167,15 @@ async function guardedCall<T>(ctx: NodeContext, opts: GuardedOptions<T>): Promis
   if (!guard) return { kind: 'ran', result: await opts.call(), tripped: false };
   if (changedInExecution(ctx)[guard.key]) return { kind: 'blocked', code: 'locked_out', message: SITE_LOGIN_PASSWORD_CHANGED, passwordChanged: true };
   const staticData = ctx.getWorkflowStaticData('global');
-  /**
-   * The breaker that turns this call away (`beforeUpgrade`: one an older version kept under the legacy key, with no
-   * login fingerprint, which a corrected login never clears), or the ones a corrected login gets past (`passed`: this
-   * key's, the legacy key's).
-   */
-  const breaker = async (): Promise<{ open: BreakerRecord; beforeUpgrade: boolean } | { passed: { key: string; record: BreakerRecord }[] }> => {
+  /** The breaker that turns this call away, or the open one a corrected login gets past (`passed`). */
+  const breaker = async (): Promise<{ open: BreakerRecord } | { passed?: BreakerRecord }> => {
     const tripped = trippedInExecution(ctx)[guard.key];
-    if (tripped) return { open: tripped, beforeUpgrade: false };
-    const passed: { key: string; record: BreakerRecord }[] = [];
-    for (const key of guard.legacyKey ? [guard.key, guard.legacyKey] : [guard.key]) {
-      const record = await openBreaker(guard.store, staticData, key, guard.resetKey);
-      if (!record) continue;
-      if (!(await loginCorrected(record, guard.fingerprints))) return { open: record, beforeUpgrade: key === guard.legacyKey && !record.login };
-      passed.push({ key, record });
-    }
-    return { passed };
+    if (tripped) return { open: tripped };
+    const record = await openBreaker(guard.store, staticData, guard.key, guard.resetKey);
+    if (!record) return {};
+    return (await loginCorrected(record, guard.fingerprints)) ? { passed: record } : { open: record };
   };
-  const lockedOut = (b: { open: BreakerRecord; beforeUpgrade: boolean }): GuardedResult<T> => ({ kind: 'blocked', code: 'locked_out', message: guard.lockedOutMessage(b.open, b.beforeUpgrade) });
+  const lockedOut = (b: { open: BreakerRecord }): GuardedResult<T> => ({ kind: 'blocked', code: 'locked_out', message: guard.lockedOutMessage(b.open) });
 
   const before = await breaker();
   if ('open' in before) return lockedOut(before);
@@ -215,7 +194,7 @@ async function guardedCall<T>(ctx: NodeContext, opts: GuardedOptions<T>): Promis
     if (!login) {
       // The corrected login was typed and not rejected: clear the breaker it got past. A failed clear only means the next
       // run compares the login again.
-      if (opts.typedLogin?.(result) !== false) for (const p of after.passed) await resetBreaker(guard.store, staticData, p.key, p.record).catch(() => undefined);
+      if (opts.typedLogin?.(result) !== false && after.passed) await resetBreaker(guard.store, staticData, guard.key, after.passed).catch(() => undefined);
       return { kind: 'ran', result, tripped: false };
     }
     // Without a fingerprint (none could be computed) the record opens only with a new reset key.
@@ -260,7 +239,7 @@ export function noteRepairRan(ctx: NodeContext): void {
 export function siteLoginGuard(siteLogin: SiteLogin, id: string, resetKey: string, budgetMs: number): (store: GuardStore) => GuardSpec {
   const loginHost = new URL(siteLogin.policy.startUrl).host;
   return (store) => ({
-    key: siteLoginKey(id, siteLogin.secrets.username), legacyKey: legacySiteLoginKey(id), resetKey, store, ttlMs: budgetMs + LOCK_GRACE_MS,
-    lockedOutMessage: (b, beforeUpgrade) => (beforeUpgrade ? siteLoginLockedOutBeforeUpgrade(loginHost) : b.code === 'auth_blocked' ? siteLoginLockedOutAfterCode(loginHost) : siteLoginLockedOut(loginHost)), busyMessage: SITE_LOGIN_BUSY, fingerprints: loginFingerprints(siteLogin.secrets),
+    key: siteLoginKey(id, siteLogin.secrets.username), resetKey, store, ttlMs: budgetMs + LOCK_GRACE_MS,
+    lockedOutMessage: (b) => (b.code === 'auth_blocked' ? siteLoginLockedOutAfterCode(loginHost) : siteLoginLockedOut(loginHost)), busyMessage: SITE_LOGIN_BUSY, fingerprints: loginFingerprints(siteLogin.secrets),
   });
 }

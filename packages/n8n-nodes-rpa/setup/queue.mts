@@ -53,6 +53,6 @@ export async function setupQueue(inputs: Inputs, check: () => Promise<void>): Pr
   if (!found.mine) say(`Made "${QUEUE.name}".`);
   for (const line of closingControl(made.test, made.ref, QUEUE_SETUP)) say(line);
   if (!inputs.cli) say(keyAdvice(inputs.keyExpires));
-  say(`Next: pick ${nameAndId(made.ref)} on the RPA Queue Trigger and the work queue nodes of your new workflows. Workflows saved on 0.3.0 keep RPA Control on theirs.`);
+  say(`Next: pick ${nameAndId(made.ref)} on the RPA Queue Trigger and the work queue nodes of your workflows.`);
   return 0;
 }

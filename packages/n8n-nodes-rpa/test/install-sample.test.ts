@@ -114,10 +114,8 @@ describe('the install guide\'s sample flow', () => {
     expect(apps.map((a) => a.exe)).toContain((steps.app as { exe: string }).exe);
   });
 
-  it('the sample workflow\'s RPA node has the version the import and the templates write', () => {
-    // NODE_VERSION, one of the node's versions. Version 2.1 differs from 2 only on the work queue operations, which the
-    // sample does not use; the sample moves to it with the templates.
-    expect([new Playwright().description.version].flat()).toContain(NODE_VERSION);
+  it('the sample workflow\'s RPA node has the node\'s one version, which the import and the templates write too', () => {
+    expect(new Playwright().description.version).toBe(NODE_VERSION);
     expect(runNode().typeVersion).toBe(NODE_VERSION);
   });
 

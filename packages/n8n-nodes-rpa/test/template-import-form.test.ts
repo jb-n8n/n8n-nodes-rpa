@@ -24,7 +24,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
 
   it('the import template wires the form, Settings, Import steps, the review page and Sign steps; approval by email is a switched-off hand-off', () => {
     expect(form).toMatchObject({ type: 'n8n-nodes-base.formTrigger', typeVersion: 2.6 });
-    expect(imp).toMatchObject({ type: NODE_TYPE, typeVersion: 2, onError: 'continueErrorOutput' });
+    expect(imp).toMatchObject({ type: NODE_TYPE, typeVersion: 2.1, onError: 'continueErrorOutput' });
     // An address that carries values for the form's fields ends the run before anything is read.
     expect(targets(t, 'Import a bot')).toEqual([['Plain address?']]);
     expect(targets(t, 'Plain address?')).toEqual([['Settings'], ['Address with values']]);

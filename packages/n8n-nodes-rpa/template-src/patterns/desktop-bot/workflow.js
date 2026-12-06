@@ -58,7 +58,7 @@ const APPROVED_STEPS_WORKFLOW = { __rl: true, mode: 'list', value: '', cachedRes
 
 const runSteps = node({
   type: 'n8n-nodes-rpa.playwright',
-  version: 2,
+  version: 2.1,
   config: {
     name: 'Run steps',
     parameters: {

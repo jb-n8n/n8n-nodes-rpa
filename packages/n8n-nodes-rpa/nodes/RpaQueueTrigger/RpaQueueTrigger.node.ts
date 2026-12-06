@@ -4,12 +4,10 @@ import {
 } from 'n8n-workflow';
 import { auditPolicyRefusal } from '../Playwright/audit/event.js';
 import type { CredentialData } from '../Playwright/config.js';
-import {
-  attempt, loadControlProtocol, RPA_CONTROL, RPA_QUEUE, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint, type RpaService,
-} from '../Playwright/control.js';
-import { rpaControlTestResult, rpaQueueTestResult } from '../Playwright/credential-tests.js';
+import { attempt, loadControlProtocol, RPA_QUEUE, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint } from '../Playwright/control.js';
+import { rpaQueueTestResult } from '../Playwright/credential-tests.js';
 import { COMPLETE_EVERY_ITEM, DEFAULT_LOCK_SECONDS } from '../Playwright/description/queues.js';
-import { noQueue } from '../Playwright/operations/queues.js';
+import { NO_QUEUE } from '../Playwright/operations/queues.js';
 import { POLICY_INVALID, readInstancePolicy, type PolicyState } from '../Playwright/policy.js';
 import { checkServiceAddress } from '../Playwright/policy-gate.js';
 import { claimQueueItems, deferQueueItem, fieldProblem, QueueError, queueItemJson, watcherOf, type QueueClaim, type QueueClient, type QueueItem } from '../Playwright/queue-client.js';
@@ -21,24 +19,17 @@ import { claimQueueItems, deferQueueItem, fieldProblem, QueueError, queueItemJso
 // own: the service hands out at most Items at Once items in progress for this workflow's trigger (its watcher: the
 // workflow's id and the node's id), counted by the client key and the watcher, on any main.
 //
-// Version 1.1 claims from RPA Queue with the RPA Queue credential; version 1, as saved on 0.3.0, from RPA Control with
-// the RPA Control credential (triggerServiceOf). The loop is the same for both.
+// It claims from RPA Queue with the RPA Queue credential, and reads no other credential.
 //
 // The client key goes only to the address it is bound to: every request goes through control.ts send(), as the RPA
-// node's own, with no proxy and no redirect followed. The instance policy (services.queue, or services.control for
-// version 1) is checked when the trigger starts, before any request, and again before every poll. Log lines hold the
+// node's own, with no proxy and no redirect followed. The instance policy (services.queue) is checked when the trigger
+// starts, before any request, and again before every poll. Log lines hold the
 // queue, the item ids, the service's code and the HTTP status: never a payload or any other text of an answer.
 
 /** How long a claim waits for an item (the protocol's most). */
 export const QUEUE_TRIGGER_WAIT_MS = 25_000;
 /** A test run in the editor peeks this often until an item is there or the test stops. */
 export const QUEUE_TRIGGER_PEEK_EVERY_MS = 2_000;
-/** The trigger's versions: 1.1 reads the RPA Queue credential, 1 the RPA Control credential. A new node gets the last. */
-export const TRIGGER_VERSIONS = [1, 1.1];
-/** The first trigger version that claims from RPA Queue. */
-export const TRIGGER_QUEUE_CREDENTIAL_VERSION = 1.1;
-/** The service whose credential a trigger of this version reads (a node without a version is version 1). */
-export const triggerServiceOf = (typeVersion: number | undefined): RpaService => ((typeVersion ?? 1) >= TRIGGER_QUEUE_CREDENTIAL_VERSION ? RPA_QUEUE : RPA_CONTROL);
 /**
  * Giving back the items of a claim answered while the trigger stops: how long it may take in all. It runs beside n8n's
  * shutdown, never in its way (closeFunction does not wait for it).
@@ -70,10 +61,7 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/**
- * The policy's refusal of this credential's address, as its sentence, or undefined when it allows it: services.queue for
- * an RPA Queue credential, services.control for an RPA Control credential (the endpoint says whose it is).
- */
+/** The policy's refusal of the RPA Queue credential's address, as its sentence, or undefined when it allows it. */
 async function policyRefusal(read: () => Promise<PolicyState>, data: CredentialData, endpoint: RpaControlEndpoint): Promise<string | undefined> {
   const state = await read();
   if (state.state === 'invalid') return `${POLICY_INVALID}: ${state.reason}`;
@@ -120,7 +108,7 @@ export async function giveBackQueueItems(
 }
 
 /**
- * Starts the trigger: reads and checks its parameters and the credential its version names (triggerServiceOf), checks
+ * Starts the trigger: reads and checks its parameters and the RPA Queue credential, checks
  * the instance policy, and starts the claim loop (production) or the peek loop (a test in the editor). A problem found
  * here refuses to start, with its sentence, before any request.
  */
@@ -128,7 +116,6 @@ export async function startQueueTrigger(ctx: ITriggerFunctions, deps: QueueTrigg
   const node = ctx.getNode();
   const refuse = (message: string) => new NodeOperationError(node, message, { description: COMPLETE_EVERY_ITEM });
   const read = deps.policy ?? (() => readInstancePolicy());
-  const service = triggerServiceOf(node.typeVersion);
   let queue: string;
   let limit: number;
   let lockSeconds: number;
@@ -136,12 +123,12 @@ export async function startQueueTrigger(ctx: ITriggerFunctions, deps: QueueTrigg
   let data: CredentialData;
   try {
     queue = String(ctx.getNodeParameter('queue', '')).trim();
-    if (!queue) throw new Error(noQueue(service));
+    if (!queue) throw new Error(NO_QUEUE);
     limit = wholeIn(ctx.getNodeParameter('itemsAtOnce', 1), 1, 100, 'Items at Once');
     lockSeconds = wholeIn(ctx.getNodeParameter('lockSeconds', DEFAULT_LOCK_SECONDS), 30, 3600, 'Lock Time (Seconds)');
-    data = await ctx.getCredentials(service.credential);
+    data = await ctx.getCredentials(RPA_QUEUE.credential);
     const protocol = await loadControlProtocol();
-    const endpoint = rpaControlConfig(data, protocol, service);
+    const endpoint = rpaControlConfig(data, protocol, RPA_QUEUE);
     if (attempt(() => protocol.queue.queuePath(queue, 'next')) === undefined) throw new Error(fieldProblem('queue', 'invalid_message'));
     client = { endpoint, protocol, options: deps };
   } catch (error) {
@@ -228,23 +215,15 @@ export class RpaQueueTrigger implements INodeType {
     name: 'rpaQueueTrigger',
     icon: { light: 'file:rpa.svg', dark: 'file:rpa.svg' },
     group: ['trigger'],
-    // Version 1.1 claims from RPA Queue (TRIGGER_VERSIONS); a stored version 1 node keeps RPA Control. Literal, as the
-    // credentials below: the lint rules read literals.
-    version: [1, 1.1],
+    // One version.
+    version: 1.1,
     subtitle: '={{ $parameter["queue"] }}',
-    // One text for every version (n8n has one per node type): a new node is version 1.1, which works an RPA Queue work queue.
     description: 'Starts the workflow for each item of an RPA Queue work queue',
     eventTriggerDescription: 'Waiting for an item in the queue',
     defaults: { name: 'RPA Queue Trigger' },
     inputs: [],
     outputs: [NodeConnectionTypes.Main],
-    // One slot per version, never two: version 1 (as saved on 0.3.0) RPA Control, version 1.1 RPA Queue. n8n's type for a
-    // credential's '@version' takes exact versions only (no condition), so a later version is added to both lists here;
-    // RPA Control is narrowed by `hide`, so a node saved without a version still shows and reads it.
-    credentials: [
-      { name: 'rpaControlApi', displayName: 'RPA Control', required: true, testedBy: 'rpaControlTest', displayOptions: { hide: { '@version': [1.1] } } },
-      { name: 'rpaQueueApi', displayName: 'RPA Queue', required: true, testedBy: 'rpaQueueTest', displayOptions: { show: { '@version': [1.1] } } },
-    ],
+    credentials: [{ name: 'rpaQueueApi', displayName: 'RPA Queue', required: true, testedBy: 'rpaQueueTest' }],
     properties: [
       { displayName: COMPLETE_EVERY_ITEM, name: 'completeEveryItem', type: 'notice', default: '' },
       {
@@ -255,21 +234,8 @@ export class RpaQueueTrigger implements INodeType {
         required: true,
         noDataExpression: true,
         placeholder: 'invoices',
-        description: "The work queue's name in RPA Control. The RPA Control credential's client key must name it.",
-        builderHint: { propertyHint: COMPLETE_EVERY_ITEM },
-        displayOptions: { show: { '@version': [{ _cnd: { lt: 1.1 } }] } },
-      },
-      {
-        displayName: 'Queue',
-        name: 'queue',
-        type: 'string',
-        default: '',
-        required: true,
-        noDataExpression: true,
-        placeholder: 'invoices',
         description: "The work queue's name in RPA Queue. The RPA Queue credential's client key must name it.",
         builderHint: { propertyHint: COMPLETE_EVERY_ITEM },
-        displayOptions: { show: { '@version': [{ _cnd: { gte: 1.1 } }] } },
       },
       {
         displayName: 'Items at Once',
@@ -295,9 +261,6 @@ export class RpaQueueTrigger implements INodeType {
 
   methods = {
     credentialTest: {
-      async rpaControlTest(this: ICredentialTestFunctions, credential: ICredentialsDecrypted): Promise<INodeCredentialTestResult> {
-        return await rpaControlTestResult(credential.data ?? {}, await loadControlProtocol());
-      },
       async rpaQueueTest(this: ICredentialTestFunctions, credential: ICredentialsDecrypted): Promise<INodeCredentialTestResult> {
         return await rpaQueueTestResult(credential.data ?? {}, await loadControlProtocol());
       },

@@ -87,7 +87,7 @@ describe('example-scheduled-bot.json', () => {
     expect(n.parameters).toEqual(approvedStepsCall(undefined, `={{ ${BOT_NAME} }}`, 'versions'));
   });
   it('Run steps runs an approved bot: Bot Name typed, RPA: Approved steps to pick, nothing mapped from a row, once per run, AI Repair off while a version holds it', () => {
-    expect(run).toMatchObject({ type: NODE_TYPE, typeVersion: 2, onError: 'continueErrorOutput', executeOnce: true });
+    expect(run).toMatchObject({ type: NODE_TYPE, typeVersion: 2.1, onError: 'continueErrorOutput', executeOnce: true });
     expect(run.parameters).toEqual({
       ...stamp('scheduledBot'),
       operation: 'runSteps',

@@ -710,8 +710,7 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
   let audit = auditKey === undefined ? undefined : auditFrom(auditKey);
   if (audit?.via === 'control' && (allowed.control || allowed.queue)) {
     // The audit key goes to RPA Control or RPA Queue as their credentials' client keys do: to an address the policy
-    // allows. Only the lists that are set count: with services.control alone it must be one of those, as before
-    // services.queue existed, so a policy written for RPA Control alone is not loosened.
+    // allows. Only the lists that are set count: with services.control alone it must be one of those.
     const host = new URL(audit.url).host;
     const listed = (list: readonly AllowedService[] | undefined) => list?.find((e) => e.origin === `https://${host}` || e.origin === `wss://${host}`);
     const entry = listed(allowed.control) ?? listed(allowed.queue);
@@ -891,31 +890,27 @@ export function checkControlAddress(state: PolicyState, address: { url: string; 
   checkService(s.policy.services.control, 'control', 'RPA Control', address.url, address.caFingerprints ?? []);
 }
 
-/** What is said of an RPA Queue address when services.queue is absent and services.control is set and does not list it. */
-export const queueAddressNotListed = (origin: string | undefined) =>
-  `the RPA Queue credential's address${origin ? ` ${origin}` : ''} is not one this n8n instance allows: with services.control set, an RPA Queue address must be listed in services.queue of the instance policy.`;
+/**
+ * The refusal of every RPA Queue credential when services.control is set and services.queue is absent: a policy that
+ * limits where client keys go names RPA Queue's addresses too, so its absence there allows none.
+ */
+export const QUEUE_LIST_MISSING =
+  "the instance policy sets services.control but no services.queue, so it allows no RPA Queue address: add services.queue with RPA Queue's address to the instance policy, or ask the n8n administrator.";
 
 /**
- * Refuses an RPA Queue address the policy does not allow, before anything connects. It never fails open on an upgrade:
- * on 0.3.0 the work queues lived at RPA Control, so services.control also pinned where queue keys and payloads went.
+ * Refuses an RPA Queue address the policy does not allow, before anything connects.
  * - services.queue set: the address must be one it lists (with pins on the address, every CA certificate the RPA Queue
  *   credential trusts must be pinned), as checkControlAddress checks RPA Control.
- * - services.queue absent and services.control set: the address must be one services.control lists, with its pins.
+ * - services.queue absent and services.control set: refused (QUEUE_LIST_MISSING), whatever the address. RPA Queue never
+ *   takes an entry of services.control.
  * - neither set: any address.
  */
 export function checkQueueAddress(state: PolicyState, address: { url: string; caFingerprints?: readonly string[] }): void {
   const s = usable(state);
   if (s.state !== 'valid') return;
   const { queue, control } = s.policy.services;
-  const pinned = address.caFingerprints ?? [];
-  if (queue || !control) return checkService(queue, 'queue', 'RPA Queue', address.url, pinned);
-  // An RPA Queue address is https:// (http:// for localhost); services.control may list the same host as wss:// (ws://),
-  // as a 0.3.0 install may have written it for its RPA Control credential. Either form allows it, with that entry's pins.
-  const origin = originOf(address.url);
-  const twin = origin?.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
-  const entry = origin === undefined ? undefined : control.find((e) => e.origin === origin) ?? control.find((e) => e.origin === twin);
-  if (!entry) throw new InstancePolicyError(queueAddressNotListed(origin));
-  checkService([{ origin: origin!, fingerprints: entry.fingerprints }], 'control', 'RPA Queue', address.url, pinned);
+  if (!queue && control) throw new InstancePolicyError(QUEUE_LIST_MISSING);
+  checkService(queue, 'queue', 'RPA Queue', address.url, address.caFingerprints ?? []);
 }
 
 /** The two settings of Run Steps that let unapproved steps run, as the node shows them. */

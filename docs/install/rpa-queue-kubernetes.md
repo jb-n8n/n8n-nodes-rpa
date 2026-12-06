@@ -171,8 +171,8 @@ The setup command makes the same credential and tests it: `setup --queue <addres
 key in the environment variable `RPA_QUEUE_KEY` ([The setup command](../reference/operator.md#the-setup-command)).
 
 If n8n has an instance policy with `services.queue` or `services.control`, add RPA Queue's address to `services.queue`
-before you connect n8n: with `services.control` alone, the credential's test fails on an address that list does not
-hold ([RPA Queue addresses](../reference/instance-policy.md#rpa-queue-addresses)). Build the workflows that add and work the items as
+before you connect n8n: with `services.control` alone, every RPA Queue credential is refused, even at an address that
+list holds ([RPA Queue addresses](../reference/instance-policy.md#rpa-queue-addresses)). Build the workflows that add and work the items as
 [Many items and long work](../guides/long-work.md#work-queues) says.
 
 ## 7. Upgrade

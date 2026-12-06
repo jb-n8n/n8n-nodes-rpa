@@ -7,7 +7,7 @@ import { fillFormProperties } from './fillForm.js';
 import { optionsProperty, QUICK_OPERATIONS } from './options.js';
 import { pdfProperties } from './pdf.js';
 import { QUEUE_OPERATION_OPTIONS, QUEUE_OPERATIONS, queueProperties } from './queues.js';
-import { RUNS_ON_PROPERTY, RUNS_ON_PROPERTY_V2, runStepsProperties, SHARE_ACROSS_WORKERS_PROPERTY, SHARE_ACROSS_WORKERS_V1_PROPERTY } from './runSteps.js';
+import { definedTwice, RUNS_ON_PROPERTY, runStepsProperties, SHARE_ACROSS_WORKERS_PROPERTY } from './runSteps.js';
 import { screenshotProperties } from './screenshot.js';
 import { signStepsProperties } from './signSteps.js';
 import { SHIPPED_WORKFLOW_PARAMETER } from '../shipped-workflows.js';
@@ -85,14 +85,13 @@ export const OPERATION_OPTIONS: INodePropertyOptions[] = [
     name: 'List Review Items',
     value: 'listReviewItems',
     action: 'List the work queue items waiting for a person',
-    // One text for every version: the key is RPA Queue's from version 2.1 on, RPA Control's before.
     description: 'List the items in review of the work queues the client key names, where a person decides each: their queue, id, reference, attempt and why',
   },
 ];
 
 /**
  * The operations that talk only to a service of their own (no browser, no Options): List Machines (RPA Control), the work
- * queue operations and List Review Items (RPA Queue from version 2.1 on, RPA Control before).
+ * queue operations and List Review Items (RPA Queue).
  */
 export const RPA_CONTROL_OPERATIONS: string[] = ['listMachines', ...QUEUE_OPERATIONS, 'listReviewItems'];
 
@@ -113,7 +112,7 @@ export const SUBTITLE = `={{ (${JSON.stringify(SUBTITLE_NAMES)})[$parameter["ope
  * of those workflows, and the setup command reads it to bring them up to date after an upgrade. The node never reads it,
  * and n8n never shows a hidden field. It is declared because n8n's editor saves only the parameters a node declares
  * (getNodeParameters in serializeNode, n8n 2.45 and 2.49): an undeclared one would be gone after the first save. No
- * displayOptions, so every operation and version keeps it; its default (empty) is left out of a saved node.
+ * displayOptions, so every operation keeps it; its default (empty) is left out of a saved node.
  */
 export const SHIPPED_WORKFLOW_PROPERTY: INodeProperties = {
   displayName: 'Shipped Workflow',
@@ -123,6 +122,6 @@ export const SHIPPED_WORKFLOW_PROPERTY: INodeProperties = {
 };
 
 export const properties: INodeProperties[] = [
-  OPERATIONS, RUNS_ON_PROPERTY, RUNS_ON_PROPERTY_V2, URL_PROPERTY, ...QUICK_PROPERTIES, ...runStepsProperties, ...signStepsProperties, ...importStepsProperties, ...queueProperties,
-  SHARE_ACROSS_WORKERS_V1_PROPERTY, SHARE_ACROSS_WORKERS_PROPERTY, optionsProperty, SHIPPED_WORKFLOW_PROPERTY,
+  OPERATIONS, ...definedTwice(RUNS_ON_PROPERTY, 'operation', ['importSteps']), URL_PROPERTY, ...QUICK_PROPERTIES, ...runStepsProperties, ...signStepsProperties, ...importStepsProperties,
+  ...queueProperties, ...definedTwice(SHARE_ACROSS_WORKERS_PROPERTY, 'runsOn', ['browserAndDesktop']), optionsProperty, SHIPPED_WORKFLOW_PROPERTY,
 ];

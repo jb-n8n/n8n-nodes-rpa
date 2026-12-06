@@ -122,9 +122,10 @@ runs looser on an older node.
 
 ### RPA Queue addresses
 
-With `services.queue` set, an RPA Queue credential's address must be one it lists. Without it, and with
-`services.control` set, the address must be one `services.control` lists, so a policy written for 0.3.0, when the work
-queues were in RPA Control, does not start allowing any address. With neither list, any address is allowed.
+With `services.queue` set, an RPA Queue credential's address must be one it lists. With `services.control` set and
+`services.queue` left out, every RPA Queue credential is refused, even one at an address `services.control` lists: a
+policy that limits where client keys go must name RPA Queue's addresses too. Add `services.queue` with RPA Queue's
+address. With neither list, any address is allowed.
 
 `services.control` keeps its own meaning when `services.queue` is set: left out, it allows any RPA Control address,
 as before. An installation with RPA Queue and no RPA Control that wants no RPA Control reached sets `"control": []`,
@@ -262,7 +263,7 @@ instance policy: the RPA Browser credential's Endpoint URL holds a query (?) or 
 instance policy: the RPA Browser credential uses Local Browser, and this n8n instance allows only the browser services its policy lists (services.browser). Use an RPA Browser credential for one of them.
 instance policy: the RPA Browser credential must pin one of the certificate fingerprints services.browser lists for wss://browser.example.com:3000, and it pins none.
 instance policy: the RPA Queue credential's address https://queue.other.example is not one of the services.queue addresses this n8n instance allows. Use an RPA Queue credential for an allowed address, or ask the n8n administrator.
-instance policy: the RPA Queue credential's address https://queue.example.com is not one this n8n instance allows: with services.control set, an RPA Queue address must be listed in services.queue of the instance policy.
+instance policy: the instance policy sets services.control but no services.queue, so it allows no RPA Queue address: add services.queue with RPA Queue's address to the instance policy, or ask the n8n administrator.
 instance policy: direct desktop runners are turned off on this n8n instance (desktop.direct is false), so the RPA Desktop Runner credential is not used. Ask the n8n administrator how desktop steps run here.
 instance policy: signing.required is true on this n8n instance, so Run Steps runs only approved steps, and Require Signed Steps is off on this node. Turn on Require Signed Steps on this node, or have an administrator change the instance policy.
 instance policy: signing.required is true on this n8n instance, so Run Steps runs only approved steps, and Allow Unsigned Writes is on in this node's Options. Turn off Allow Unsigned Writes on this node, or have an administrator change the instance policy.

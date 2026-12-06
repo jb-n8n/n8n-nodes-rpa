@@ -1,24 +1,33 @@
 import type { INodeProperties } from 'n8n-workflow';
-import { RUNS_ON_DEFAULT, RUNS_ON_DEFAULT_V2, RUNS_ON_NAMES, RUNS_ON_OPERATIONS, SHARE_ACROSS_WORKERS, type RunsOn } from '../config.js';
+import { RUNS_ON_DEFAULT, RUNS_ON_NAMES, RUNS_ON_OPERATIONS, SHARE_ACROSS_WORKERS, type RunsOn } from '../config.js';
 
 const runSteps = { show: { operation: ['runSteps'] } };
-/** displayOptions keys for a field that differs between the node's versions (n8n reads @version from the node's typeVersion). */
-export const VERSION_1 = { '@version': [1] };
-export const VERSION_2_ON = { '@version': [{ _cnd: { gte: 2 } }] };
 
-type Show = NonNullable<NonNullable<INodeProperties['displayOptions']>['show']>;
-/** Before version 2 and from it on: every version is in exactly one of the two. */
-export const SPLIT_AT_VERSION_2: [Show, Show] = [{ '@version': [{ _cnd: { lt: 2 } }] }, { '@version': [{ _cnd: { gte: 2 } }] }];
+type Conditions = NonNullable<NonNullable<INodeProperties['displayOptions']>['show']>;
 
 /**
- * A field that a credential slot's displayOptions name, as two definitions that never show together (each adds one of
- * `apart` to the field's `show`, and together they show exactly where the field did). n8n's rule for which credentials a
- * node uses (getActiveCredentialTypes) fills in the default of a field defined once even where it does not show, but a
- * field defined more than once only where one of its definitions shows, as a run sees it; so with two definitions n8n's
- * rule for which credentials a node uses agrees with what the node reads, and merging them into one would undo that.
+ * A field that a credential slot's displayOptions name, as two definitions that never show together and together show
+ * exactly where the field did: the second where `key` is one of `values`, the first everywhere else the field shows (its
+ * `show` of `key` without them, or its `hide` of `key` with them). n8n's rule for which credentials a node uses
+ * (getActiveCredentialTypes) fills in the default of a field defined once even where it does not show, but a field
+ * defined more than once only where one of its definitions shows, as a run sees it; so with two definitions n8n's rule
+ * for which credentials a node uses agrees with what the node reads, and merging them into one would undo that. Name,
+ * type and default are the same in both. `values` must not be among the field's own `hide` of `key`.
  */
-export function definedTwice(field: INodeProperties, apart: [Show, Show]): INodeProperties[] {
-  return apart.map((show) => ({ ...field, displayOptions: { ...field.displayOptions, show: { ...field.displayOptions?.show, ...show } } }));
+export function definedTwice(field: INodeProperties, key: string, values: string[]): INodeProperties[] {
+  const show: Conditions = { ...field.displayOptions?.show };
+  const hide: Conditions = { ...field.displayOptions?.hide };
+  const shownOn = show[key];
+  const first = shownOn
+    ? { show: { ...show, [key]: shownOn.filter((v) => typeof v !== 'string' || !values.includes(v)) }, hide }
+    : { show, hide: { ...hide, [key]: [...(hide[key] ?? []), ...values] } };
+  // Where `key` is one of `values`, the field's own hide of `key` (other values) can no longer match.
+  const { [key]: _hiddenOn, ...hideElse } = hide;
+  const second = { show: { ...show, [key]: values }, hide: hideElse };
+  const tidy = (o: { show: Conditions; hide: Conditions }): INodeProperties['displayOptions'] => ({
+    ...(Object.keys(o.show).length ? { show: o.show } : {}), ...(Object.keys(o.hide).length ? { hide: o.hide } : {}),
+  });
+  return [{ ...field, displayOptions: tidy(first) }, { ...field, displayOptions: tidy(second) }];
 }
 
 export const UNSIGNED_NOTICE = 'Unsigned steps run as written. Only turn this off for steps you typed here.';
@@ -89,9 +98,10 @@ export function expectedFileProperty(displayOptions: INodeProperties['displayOpt
 
 /**
  * Runs On (Run Steps and Import Steps): which credential slots the node shows, and on Run Steps A Windows desktop app
- * also hides Start URL, which only browser steps read. The default shows everything, so a node saved before this field
- * keeps every credential and value it holds. Typed, never an expression: n8n reads it to decide which credentials to keep.
- * It only ever hides (n8n drops a hidden field's value), and only what a desktop run never reads.
+ * also hides Start URL, which only browser steps read. It starts at A browser, so a new node shows the browser's slots
+ * only. Typed, never an expression: n8n reads it to decide which credentials to keep. It only ever hides (n8n drops a
+ * hidden field's value), and only what a desktop run never reads. Two definitions, Run Steps and Import Steps, as
+ * definedTwice says why.
  */
 export const RUNS_ON_PROPERTY: INodeProperties = {
   displayName: 'Runs On',
@@ -101,23 +111,16 @@ export const RUNS_ON_PROPERTY: INodeProperties = {
   default: RUNS_ON_DEFAULT,
   options: (['browserAndDesktop', 'browser', 'desktop'] as RunsOn[]).map((value) => ({ name: RUNS_ON_NAMES[value], value })),
   description: 'This only chooses which credentials and fields the node asks for, and the steps themselves decide where they run',
-  hint: 'Choosing A browser or A Windows desktop app removes a credential whose slot it hides',
-  displayOptions: { show: { operation: [...RUNS_ON_OPERATIONS], ...VERSION_1 } },
-};
-
-/** Runs On in version 2: the same field, starting at A browser, so a new node shows the browser's slots only. */
-export const RUNS_ON_PROPERTY_V2: INodeProperties = {
-  ...RUNS_ON_PROPERTY,
-  default: RUNS_ON_DEFAULT_V2,
   // Read first on a new node, before anything is chosen (W6-12): what the choice does, then what changing it costs.
   hint: 'The node shows only the credentials this choice uses. Changing it later removes a credential from a slot it hides',
-  displayOptions: { show: { operation: [...RUNS_ON_OPERATIONS], ...VERSION_2_ON } },
+  displayOptions: { show: { operation: [...RUNS_ON_OPERATIONS] } },
 };
 
 /**
- * Version 2 only (Run Steps and Import Steps): whether the RPA Redis slot shows. Typed, never an expression: n8n reads it
- * to decide which credentials to keep. Off (the default) the node runs as a version 1 node without RPA Redis
- * (guard-store.ts redisAttached). A Windows desktop app hides it, as it hides RPA Redis.
+ * Run Steps and Import Steps: whether the RPA Redis slot shows. Typed, never an expression: n8n reads it to decide which
+ * credentials to keep. Off (the default) the node runs without RPA Redis (guard-store.ts redisAttached). A Windows
+ * desktop app hides it, as it hides RPA Redis. Two definitions, Runs On Browser and desktop apps and the rest, as
+ * definedTwice says why.
  */
 export const SHARE_ACROSS_WORKERS_PROPERTY: INodeProperties = {
   displayName: 'Share Login Breaker Across Workers (RPA Redis)',
@@ -127,60 +130,44 @@ export const SHARE_ACROSS_WORKERS_PROPERTY: INodeProperties = {
   noDataExpression: true,
   description:
     'Whether the login breaker, the run lock and the record of a failed AI repair are kept in Redis, so that every n8n worker shares them. Turn it on when n8n runs in queue mode and the node has a Site Login or AI Repair, then attach an RPA Redis credential.',
-  displayOptions: { show: { operation: [...RUNS_ON_OPERATIONS], ...VERSION_2_ON }, hide: { runsOn: ['desktop'] } },
+  displayOptions: { show: { operation: [...RUNS_ON_OPERATIONS] }, hide: { runsOn: ['desktop'] } },
 };
-
-/**
- * The same switch in version 1: never shown, always on, so a version 1 node shows and keeps RPA Redis as it always did.
- * Without it n8n would read version 2's default (off) when it works out which credentials a version 1 node keeps
- * (getActiveCredentialTypes fills in the defaults of fields that are not shown, except for a name used twice).
- */
-export const SHARE_ACROSS_WORKERS_V1_PROPERTY: INodeProperties = {
-  displayName: SHARE_ACROSS_WORKERS_PROPERTY.displayName,
-  name: SHARE_ACROSS_WORKERS,
-  type: 'hidden',
-  default: true,
-  displayOptions: { show: { operation: [...RUNS_ON_OPERATIONS], ...VERSION_1 } },
-};
-
-/**
- * Signature and Approved By, as each version shows them: on the Parameters tab in version 1, on the node's Settings tab in
- * version 2 (isNodeSetting). Names and stored values are the same in both: n8n keeps a Settings tab field in the node's
- * parameters, and the run reads it as before.
- */
-function signedFields(): INodeProperties[] {
-  const fields: INodeProperties[] = [
-    {
-      displayName: 'Signature',
-      name: 'signature',
-      type: 'string',
-      default: '',
-      description: 'The signature Sign Steps recorded, for example {{ $json.signature }}. A non-empty signature is always checked, even with Require Signed Steps off.',
-    },
-    {
-      displayName: 'Approved By',
-      name: 'approvedBy',
-      type: 'string',
-      default: '',
-      description: 'Who approved the steps, as Sign Steps recorded it, for example {{ $json.approvedBy }}',
-    },
-  ];
-  return [
-    ...fields.map((f) => ({ ...f, displayOptions: { show: { ...runSteps.show, ...VERSION_1 }, ...FROM_INPUT } })),
-    ...fields.map((f) => ({ ...f, isNodeSetting: true, displayOptions: { show: { ...runSteps.show, ...VERSION_2_ON }, ...FROM_INPUT } })),
-  ];
-}
 
 /**
  * Steps From → An Approved Bot hides what the node then fills in itself from the approved row (operations/approvedBot.ts):
- * Steps, Require Signed Steps (always on), its notice, Signature and Approved By (both versions), and Options → Name,
+ * Steps, Require Signed Steps (always on), its notice, Signature and Approved By, and Options → Name,
  * Expected Version and Allow Unsigned Writes (always off). The run reads none of them in that mode.
  */
 const FROM_INPUT = { hide: { stepsFrom: ['approved'] } };
 const fromApprovedBot = { show: { operation: ['runSteps'], stepsFrom: ['approved'] } };
+/**
+ * Signature and Approved By, on the node's Settings tab (isNodeSetting). n8n keeps a Settings tab field in the node's
+ * parameters, and the run reads it there.
+ */
+const signedFields: INodeProperties[] = [
+  {
+    displayName: 'Signature',
+    name: 'signature',
+    type: 'string',
+    default: '',
+    description: 'The signature Sign Steps recorded, for example {{ $json.signature }}. A non-empty signature is always checked, even with Require Signed Steps off.',
+    isNodeSetting: true,
+    displayOptions: { ...runSteps, ...FROM_INPUT },
+  },
+  {
+    displayName: 'Approved By',
+    name: 'approvedBy',
+    type: 'string',
+    default: '',
+    description: 'Who approved the steps, as Sign Steps recorded it, for example {{ $json.approvedBy }}',
+    isNodeSetting: true,
+    displayOptions: { ...runSteps, ...FROM_INPUT },
+  },
+];
+
 /** Steps From and the two fields An Approved Bot shows. Typed, never an expression: item data never picks the bot. */
 const stepsFromProperties: INodeProperties[] = [
-  // The RPA Step Signing slot hides on it (Playwright.node.ts).
+  // The RPA Step Signing slot hides on it (Playwright.node.ts): two definitions, Runs On A Windows desktop app and the rest.
   ...definedTwice({
     displayName: 'Steps From',
     name: 'stepsFrom',
@@ -201,7 +188,7 @@ const stepsFromProperties: INodeProperties[] = [
     ],
     description: 'Where the steps this node runs come from',
     displayOptions: runSteps,
-  }, SPLIT_AT_VERSION_2),
+  }, 'runsOn', ['desktop']),
   {
     displayName: 'Bot Name',
     name: 'botName',
@@ -241,7 +228,8 @@ export const ONE_SESSION = 'oneSessionForAllItems';
  */
 const desktopConnection = (show: Record<string, string[]> = {}): INodeProperties['displayOptions'] => ({ show: { operation: ['runSteps'], ...show }, hide: { runsOn: ['browser'] } });
 export const desktopConnectionProperties: INodeProperties[] = [
-  // The RPA Desktop Runner and RPA Control slots hide on it (Playwright.node.ts).
+  // The RPA Desktop Runner and RPA Control slots hide on it (Playwright.node.ts): two definitions, Runs On A Windows desktop
+  // app and Browser and desktop apps.
   ...definedTwice({
     displayName: 'Desktop Connection',
     name: 'desktopConnection',
@@ -254,7 +242,7 @@ export const desktopConnectionProperties: INodeProperties[] = [
     ],
     description: 'How desktop steps reach a Windows machine. Browser steps do not use it.',
     displayOptions: desktopConnection(),
-  }, SPLIT_AT_VERSION_2),
+  }, 'runsOn', ['desktop']),
   {
     displayName: 'Machine or Pool',
     name: 'controlTarget',
@@ -355,7 +343,7 @@ export const runStepsProperties: INodeProperties[] = [
     default: '',
     displayOptions: { show: { operation: ['runSteps'], requireSignedSteps: [false] }, ...FROM_INPUT },
   },
-  ...signedFields(),
+  ...signedFields,
   {
     displayName: 'AI Repair',
     name: 'aiRepair',

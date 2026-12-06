@@ -75,7 +75,6 @@ describe('the shipped workflows\' names', () => {
       'CHANGELOG.md',
       // What each release shipped, as its tag has it (0.2.0's workflows carry their names up to 0.2.0).
       'packages/n8n-nodes-rpa/setup/shipped-versions.json',
-      'packages/n8n-nodes-rpa/test/fixtures/node-v1-description.json',
     ]);
     const old = new RegExp(`RPA: ?\\d|${TABLE.flatMap(([was]) => (was === null ? [] : [was])).map((was) => was.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')}`);
     const files = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter((f) => f && !ALLOWED.has(f) && !/\.(png|jpe?g|gif|ico|webp|mp4|zip|pdf|woff2?|ttf|exe|dll|nupkg)$/i.test(f));

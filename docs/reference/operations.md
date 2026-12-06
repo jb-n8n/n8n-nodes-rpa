@@ -27,12 +27,9 @@ Control, and six work with the [work queues](#work-queues) of RPA Queue, beside 
 Each input item is one run in a fresh browser context. Nothing (cookies, storage, the open page) carries over between
 items, nodes or executions. Failures and their codes are in [Errors](errors.md).
 
-The node has three versions. A node you add gets version 2.1. Version 2 and later show less than version 1: **Runs
-On** starts at **A browser**, **RPA Redis** shows only with **Share Login Breaker Across Workers (RPA Redis)** on, and
-**Signature** and **Approved By** are on the node's **Settings** tab. In version 2.1 the work queue operations and List
-Review Items use the RPA Queue credential, and nothing else changes. A workflow saved with an earlier version keeps it
-and shows, keeps and runs what it did: a workflow saved on 0.3.0 (version 2) keeps the RPA Control credential on its
-queue nodes. The node's version is not part of what is signed. The node's **Settings** tab names its version.
+**Runs On** starts at **A browser**, **RPA Redis** shows only with **Share Login Breaker Across Workers (RPA Redis)**
+on, and **Signature** and **Approved By** are on the node's **Settings** tab. The work queue operations and List Review
+Items use the RPA Queue credential.
 
 ## What every quick operation has
 
@@ -463,7 +460,7 @@ Login. A step found by a row position (`Vendor Row 1`) is reported, because a la
   reads. With RPA Control in its slot, each desktop **Run steps** gets RPA Control and the RPA Step Verification
   instead, with **Desktop Connection** Through RPA Control, **Machine or Pool** A Pool and **Pool Name** from **Pool Name
   for the Workflow File** (left empty to fill in when that is empty), and no RPA Desktop Runner, even when that slot is
-  set too. The work queue nodes read the **RPA Queue** credential (node version 2.1), which is left to pick. A slot left empty is left to pick. Imported into another n8n, or once a picked credential is deleted, n8n
+  set too. The work queue nodes read the **RPA Queue** credential, which is left to pick. A slot left empty is left to pick. Imported into another n8n, or once a picked credential is deleted, n8n
   takes the only credential of that type with the same name, and otherwise asks for one on the node.
 - **Error output** (output 2): a configuration problem, nothing imported, or every step list failed.
   The first failed step list's trace and screenshot are binary `trace` and `screenshot`; each other failed list's
@@ -508,13 +505,12 @@ RPA Queue keeps work queues: named lists of items, each with a payload, that bot
 a lock that runs out ([protocol](rpa-control-protocol.md#work-queues)). One workflow adds items; another gets one
 execution per item from the [RPA Queue Trigger](#rpa-queue-trigger), runs its bot, and completes the item. The six
 operations and the trigger use the **RPA Queue** credential only, and no browser: the node's browser **Options** do
-not apply (Add Queue Items has its own **Options**: **Priority** and **Defer Until**). Its
-client key must name each queue it uses; a queue the key does not name and a queue that does not exist both fail
-`forbidden`. When an [instance policy](instance-policy.md#rpa-queue-addresses) has `services.queue`, that list must
-hold the URL. Without it, `services.control` must, when it is set.
-
-A workflow saved on 0.3.0 (node version 2, trigger version 1) keeps its **RPA Control** credential on these nodes,
-with the client key from `control key create --queues invoices,payroll`, and works as before.
+not apply (Add Queue Items has its own **Options**: **Priority** and **Defer Until**). Its client key comes from
+`queue-key` in the RPA Queue container, or from `control key create --queues invoices,payroll` through RPA Queue's
+admin listener ([Install RPA Queue](../install/rpa-queue.md)), and must name each queue it uses: a queue the key does
+not name and a queue that does not exist both fail `forbidden`. When an [instance
+policy](instance-policy.md#rpa-queue-addresses) has `services.queue`, that list must hold the URL. With
+`services.control` set and no `services.queue`, every RPA Queue credential is refused.
 
 The **RPA Queue** credential:
 
@@ -580,7 +576,7 @@ node's id. A claim whose answer was lost is not sent again: the items it took go
 | `queue` | The queue it came from. |
 | `reference` | Its reference, or `null`. |
 | `attempt` | Which attempt this is: 1 on its first claim. |
-| `deferrals` | How often the item was deferred: 0 until its first defer. Absent with a service older than the count. |
+| `deferrals` | How often the item was deferred: 0 until its first defer. |
 | `lockToken` | What Complete, Extend and Defer send back. Never shown in a log. |
 | `lockedUntil`, `lockSeconds` | When its lock runs out (UTC), and the lock RPA Queue granted. |
 | `payload` | The payload: the JSON value that was added (an object's names can come back in another order, a number as `1` for `1.0`). |
@@ -642,9 +638,7 @@ the ones a person must decide. An item goes to review when its claimer reported 
 have gone out, when its workflow deferred it as often as it allows, or when its lock ran out with no result. It asks RPA Queue once, however many items come in, and has
 no field of its own: the queues come from the key. It reads the oldest 100 at most; none in review gives no item, and
 the nodes after it do not run. No item holds a payload, a result or an error text. **RPA: Operations** uses it to
-mail each item once when it goes to review ([RPA: Operations](templates.md#rpa-operations)). Its **List review items**
-reads RPA Queue. Its **List review items (RPA Control)**, a node of version 2, reads the queues RPA Control made on
-0.3.0 with the **RPA Control** credential.
+mail each item once when it goes to review ([RPA: Operations](templates.md#rpa-operations)).
 
 | Field | What it is |
 |---|---|
@@ -652,7 +646,7 @@ reads RPA Queue. Its **List review items (RPA Control)**, a node of version 2, r
 | `id` | The item's id. |
 | `reference` | The item's reference, or `null` when it has none. |
 | `attempt` | The attempt the item was on. |
-| `deferrals` | How often the item was deferred, or `null` from a service older than the count. |
+| `deferrals` | How often the item was deferred. |
 | `reason` | `submitted`: its claimer reported a system failure after a write may have gone out, so running it again may make that write twice. `deferred`: its workflow deferred it as often as **Send to Review After** allows, so nothing ran on its last try and there is nothing to check first. `lock_expired`: its lock ran out before its claimer reported a result. |
 | `since` | When the item went to review, or when its claimer last reported on it since (UTC). |
 | `total` | How many items of the key's queues are in review, listed or not. |

@@ -34,7 +34,7 @@
       "id": "5a1b2c3d-4e5f-4a60-8b70-000000000503",
       "name": "Screenshot example.com",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [240, 0]
     },
     {
@@ -52,7 +52,7 @@
       "id": "5a1b2c3d-4e5f-4a60-8b70-000000000504",
       "name": "Extract the sandbox table",
       "type": "n8n-nodes-rpa.playwright",
-      "typeVersion": 2,
+      "typeVersion": 2.1,
       "position": [480, 0]
     }
   ],
