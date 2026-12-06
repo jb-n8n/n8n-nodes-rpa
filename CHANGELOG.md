@@ -208,6 +208,11 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - Windows: `RpaPolicy.exe` takes `--yes` and `--policy` when it runs as the SYSTEM account, so a management tool can
   allow an application without anyone at a console. As SYSTEM with nobody to answer and without `--yes`, it changes
   nothing and ends with exit code 1.
+- Windows: the MSI takes the enrollment token from a file, `ENROLLMENT_TOKEN_FILE=<full path>`, so the token is on
+  no command line. The file holds the token and nothing else: one line, at most 4 KiB, on a local drive, in a folder
+  only administrators can change. The MSI reads it once as the account that started the install, never shows it in
+  a log, and does not delete it. Both properties given, or a file that cannot be used, stops the install with 1603
+  and a log line that names the property. An upgrade needs no token file. The fleet page leads with the file form.
 
 ### Changed
 
