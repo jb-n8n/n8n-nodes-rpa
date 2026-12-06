@@ -779,9 +779,13 @@ test("key rotate without expiresAt keeps the key's expiry, with it the time give
 
 test('a rotated value stops working at the expiry it kept; a key whose value has expired is rotated only with an expiry given', { skip: dbSkip }, async () => {
   await withDatabaseControl(async ({ admin, pool }) => {
-    // The lookup uses the database's clock: the times are moved back rather than waiting for them.
+    // The lookup uses the database's clock: every time of the row is moved back by the same interval rather than waiting,
+    // so the row stays as valid as it was (each expiry after its creation).
     const later = (id, interval) => pool.query(
-      `UPDATE client_keys SET expires_at = expires_at - $2::interval, next_expires_at = next_expires_at - $2::interval WHERE id = $1`, [id, interval],
+      `UPDATE client_keys SET created_at = created_at - $2::interval, value_created_at = value_created_at - $2::interval,
+              expires_at = expires_at - $2::interval, next_created_at = next_created_at - $2::interval,
+              next_expires_at = next_expires_at - $2::interval
+        WHERE id = $1`, [id, interval],
     );
     const ends = new Date(Date.now() + 3_600_000).toISOString();
     const k = await madeKey(admin, { name: 'n8n-prod', pools: ['Finance'], expiresAt: ends });
