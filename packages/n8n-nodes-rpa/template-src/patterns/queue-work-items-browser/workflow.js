@@ -260,6 +260,8 @@ const whatToTell = node({
   version: 3.4,
   config: {
     name: 'What to tell',
+    // Above the line from Is this the end?'s false output to A system failure?, which runs under them.
+    position: [1344, 96],
     parameters: {
       mode: 'manual',
       assignments: {
@@ -290,6 +292,7 @@ const tellTheRequester = node({
   version: 1.2,
   config: {
     name: 'Tell the requester',
+    position: [1568, 96],
     parameters: {
       source: 'database',
       workflowId: { __rl: true, mode: 'list', value: '' },

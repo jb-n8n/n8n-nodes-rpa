@@ -330,7 +330,7 @@
       "typeVersion": 3.4,
       "position": [
         1344,
-        224
+        96
       ],
       "parameters": {
         "mode": "manual",
@@ -397,7 +397,7 @@
       "typeVersion": 1.2,
       "position": [
         1568,
-        224
+        96
       ],
       "parameters": {
         "source": "database",
