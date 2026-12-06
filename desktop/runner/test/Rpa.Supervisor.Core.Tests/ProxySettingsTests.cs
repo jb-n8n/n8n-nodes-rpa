@@ -656,6 +656,87 @@ public sealed class ProxySettingsTests : IDisposable
         Assert.Equal($"the proxy {new Uri(proxy.Address).Authority} refused to open a connection to RPA Control (HTTP 403). Check that it lets this machine reach RPA Control's host and port", problem);
     }
 
+    // ---- what counts as RPA Control's answer: its refusal of a call without a credential
+
+    private const string NotControl = "RPA Control did not answer at this address: something else answered /healthz";
+    private const string Marker = "body-marker-7c2d";
+
+    [Fact]
+    public async Task RPA_Control_s_refusal_of_a_call_without_a_credential_says_it_answers_and_the_check_sends_none()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        await using var server = TlsServer.Start(ca);
+        var transport = new ControlTransport(new ProxySettings(null, null, new FakeMachine()), PinnedCa.Parse(ca.Certificate.ExportCertificatePem()));
+
+        var problem = await ControlReach.CheckAsync(transport, server.Url, null, CancellationToken.None).WaitAsync(Patience.Limit);
+
+        Assert.Null(problem);
+        Assert.Equal(1, server.Requests);
+        Assert.StartsWith("GET /healthz ", server.Headers);
+        Assert.DoesNotContain("authorization", server.Headers, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task A_200_is_something_else_at_that_address_and_its_body_is_never_shown()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        await using var server = TlsServer.Start(ca, Http.Answer(200, $"{{\"status\":\"{Marker}\"}}"));
+        var transport = new ControlTransport(new ProxySettings(null, null, new FakeMachine()), PinnedCa.Parse(ca.Certificate.ExportCertificatePem()));
+
+        var problem = await ControlReach.CheckAsync(transport, server.Url, null, CancellationToken.None).WaitAsync(Patience.Limit);
+
+        Assert.NotNull(problem);
+        Assert.Equal($"{NotControl} (HTTP 200)", problem.Reason);
+        Assert.Equal($"Check that 127.0.0.1 port {server.Url.Port} is RPA Control's address, and that RPA Control has started.", problem.Advice);
+        Assert.DoesNotContain(Marker, problem.ToString());
+    }
+
+    [Theory]
+    [InlineData("{\"error\":\"forbidden\",\"message\":\"" + Marker + "\"}")]
+    [InlineData("{\"error\":\"unauthorized\"}")]
+    [InlineData("{\"error\":\"unauthorized\",\"message\":\"" + Marker + "\"} and more")]
+    [InlineData("<html><body>" + Marker + "</body></html>")]
+    [InlineData("")]
+    public async Task A_401_without_RPA_Control_s_refusal_in_its_body_is_something_else(string body)
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        await using var server = TlsServer.Start(ca, Http.Answer(401, body, "WWW-Authenticate: Bearer\r\n"));
+
+        var problem = await ReachAsync(new ProxySettings(null, null, new FakeMachine()), PinnedCa.Parse(ca.Certificate.ExportCertificatePem()), server.Url);
+
+        Assert.Equal($"{NotControl} (HTTP 401)", problem);
+        Assert.Equal(1, server.Requests);
+    }
+
+    [Fact]
+    public async Task Another_status_is_said_as_it_is()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        await using var server = TlsServer.Start(ca, Http.Answer(503, $"{{\"error\":\"not_leader\",\"message\":\"{Marker}\"}}"));
+
+        var problem = await ReachAsync(new ProxySettings(null, null, new FakeMachine()), PinnedCa.Parse(ca.Certificate.ExportCertificatePem()), server.Url);
+
+        Assert.Equal("/healthz answered HTTP 503", problem);
+    }
+
+    // With a Content-Length, and without one (the body ends with the connection): a refusal of exactly MaxBodyBytes is
+    // RPA Control's, one byte more is not, whatever it holds.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_body_longer_than_the_limit_is_not_RPA_Control_s(bool length)
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        var pinned = PinnedCa.Parse(ca.Certificate.ExportCertificatePem());
+        var direct = new ProxySettings(null, null, new FakeMachine());
+        var refusal = "{\"error\":\"unauthorized\",\"message\":\"This call needs a credential.\"}".PadRight(ControlReach.MaxBodyBytes);
+        await using var atLimit = TlsServer.Start(ca, Http.Answer(401, refusal, "WWW-Authenticate: Bearer\r\n", length));
+        await using var overLimit = TlsServer.Start(ca, Http.Answer(401, refusal + " ", "WWW-Authenticate: Bearer\r\n", length));
+
+        Assert.Null(await ReachAsync(direct, pinned, atLimit.Url));
+        Assert.Equal($"{NotControl} (HTTP 401)", await ReachAsync(direct, pinned, overLimit.Url));
+    }
+
     // ---- what the reach check says to do, by the route and the kind of failure
 
     [Fact]
@@ -807,17 +888,20 @@ internal sealed class TestCa : IDisposable
     }
 }
 
-/// <summary>A TLS server on 127.0.0.1 with a certificate of a test CA, answering 200 "ok" to each request and closing.</summary>
+/// <summary>A TLS server on 127.0.0.1 with a certificate of a test CA, giving each request the same answer and closing:
+/// by default RPA Control's refusal of a call without a credential (Http.ControlRefusal).</summary>
 internal sealed class TlsServer : IAsyncDisposable
 {
     private readonly TcpListener _listener;
     private readonly X509Certificate2 _certificate;
+    private readonly byte[] _answer;
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _serving;
     private int _requests;
 
-    private TlsServer(TestCa ca)
+    private TlsServer(TestCa ca, string answer)
     {
+        _answer = Encoding.UTF8.GetBytes(answer);
         _certificate = ca.Issue("127.0.0.1");
         _listener = new TcpListener(IPAddress.Loopback, 0);
         _listener.Start();
@@ -831,7 +915,7 @@ internal sealed class TlsServer : IAsyncDisposable
     /// <summary>The headers of the last request, as received inside TLS.</summary>
     public string Headers { get; private set; } = "";
 
-    public static TlsServer Start(TestCa ca) => new(ca);
+    public static TlsServer Start(TestCa ca, string? answer = null) => new(ca, answer ?? Http.ControlRefusal);
 
     private async Task ServeAsync()
     {
@@ -860,7 +944,7 @@ internal sealed class TlsServer : IAsyncDisposable
                 await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = _certificate }, _stop.Token);
                 Headers = await Http.ReadHeadAsync(tls, _stop.Token);
                 Interlocked.Increment(ref _requests);
-                await tls.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"u8.ToArray(), _stop.Token);
+                await tls.WriteAsync(_answer, _stop.Token);
                 await tls.FlushAsync(_stop.Token);
             }
             catch (Exception e) when (e is IOException or System.Security.Authentication.AuthenticationException or OperationCanceledException or ObjectDisposedException)
@@ -881,7 +965,8 @@ internal sealed class TlsServer : IAsyncDisposable
 
 /// <summary>A forward proxy on 127.0.0.1 that takes CONNECT only. With credential it answers 407 (Basic) until the
 /// request carries that user name and password; with refuseWith it answers that status; with inspectWith it does not
-/// tunnel but answers TLS itself with a certificate of that CA for 127.0.0.1, as a TLS-inspecting proxy does.</summary>
+/// tunnel but answers TLS itself with a certificate of that CA for 127.0.0.1, as a TLS-inspecting proxy does, and passes
+/// on RPA Control's refusal (Http.ControlRefusal).</summary>
 internal sealed class ForwardProxy : IAsyncDisposable
 {
     private readonly TcpListener _listener;
@@ -966,7 +1051,7 @@ internal sealed class ForwardProxy : IAsyncDisposable
                     await using var tls = new SslStream(stream);
                     await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = _inspect }, _stop.Token);
                     await Http.ReadHeadAsync(tls, _stop.Token);
-                    await tls.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"u8.ToArray(), _stop.Token);
+                    await tls.WriteAsync(Encoding.UTF8.GetBytes(Http.ControlRefusal), _stop.Token);
                     return;
                 }
                 var hostPort = target[1].Split(':');
@@ -998,6 +1083,25 @@ internal sealed class ForwardProxy : IAsyncDisposable
 
 internal static class Http
 {
+    /// <summary>What RPA Control answers to /healthz without its health token: 401 with its error body, code
+    /// unauthorized.</summary>
+    public static readonly string ControlRefusal = Answer(401, "{\"error\":\"unauthorized\",\"message\":\"This call needs a credential.\"}", "WWW-Authenticate: Bearer\r\n");
+
+    /// <summary>An HTTP answer with status and a JSON body, closing the connection; without length no Content-Length, so
+    /// the body ends where the connection does.</summary>
+    public static string Answer(int status, string body, string headers = "", bool length = true)
+    {
+        var reason = status switch
+        {
+            200 => "OK",
+            401 => "Unauthorized",
+            _ => "Answer",
+        };
+        var contentLength = length ? "Content-Length: " + Encoding.UTF8.GetByteCount(body).ToString(CultureInfo.InvariantCulture) + "\r\n" : "";
+        return "HTTP/1.1 " + status.ToString(CultureInfo.InvariantCulture) + " " + reason + "\r\nContent-Type: application/json; charset=utf-8\r\n" +
+            headers + contentLength + "Connection: close\r\n\r\n" + body;
+    }
+
     /// <summary>A request's head up to the empty line, at most 16 KiB.</summary>
     public static async Task<string> ReadHeadAsync(Stream stream, CancellationToken ct)
     {

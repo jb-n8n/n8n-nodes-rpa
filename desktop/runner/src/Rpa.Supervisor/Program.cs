@@ -181,9 +181,9 @@ internal static class Program
     /// set-route [--proxy [--proxy-credential]] [--ca &lt;CA certificate file&gt;], and on standard input the lines of
     /// enroll's input after its token (RouteInput: the proxy, then its user name and password): replaces the route of
     /// this enrolled machine to RPA Control (RouteChange) whole, without an enrollment: RPA Control at the enrolled URL
-    /// must answer /healthz by the new route first; then connection.json is written once with the same URL, machine id
-    /// and key, and the new proxy, credentials (DPAPI, machine scope) and CA. The proxy is the one given (none without
-    /// --proxy); a machine that pins a CA must be given --ca (RouteChange.PinRefusal, exit 2 before anything is read or
+    /// must answer /healthz by the new route first (ControlReach: its refusal of a call without a credential); then
+    /// connection.json is written once with the same URL, machine id and key, and the new proxy, credentials (DPAPI,
+    /// machine scope) and CA. The proxy is the one given (none without --proxy); a machine that pins a CA must be given --ca (RouteChange.PinRefusal, exit 2 before anything is read or
     /// checked), so set-route never stops pinning. Says what changed. Exit 0 when connection.json was
     /// written (rpa set-route then restarts the RPA Supervisor), 1 when nothing was changed (not enrolled, or RPA Control
     /// did not answer by the new route, or the file could not be written), 2 for wrong arguments or settings.
@@ -251,9 +251,9 @@ internal static class Program
     /// <summary>
     /// check --url &lt;RPA Control's URL&gt; [--proxy [--proxy-credential]] [--ca &lt;file&gt;], and on standard input the
     /// lines of enroll's input after its token (RouteInput: the proxy, then its user name and password): GET /healthz
-    /// (ControlReach) by the route and with the certificate rule rpa enroll would give the RPA Supervisor, so the
-    /// installer refuses before its first step exactly when the supervisor could not connect. It sends nothing else and
-    /// writes nothing. Prints the route on standard output; exit 0 when RPA Control answered, 1 when not, with the
+    /// without a credential (ControlReach: RPA Control answers with its refusal) by the route and with the certificate
+    /// rule rpa enroll would give the RPA Supervisor, so the installer refuses before its first step exactly when the
+    /// supervisor could not connect. It sends nothing else and writes nothing. Prints the route on standard output; exit 0 when RPA Control answered, 1 when not, with the
     /// reason on the first line of standard error and, on the next, what to do for that failure and the route taken
     /// (none when the reason says it); 2 for wrong arguments or settings (the reason on standard error).
     /// </summary>

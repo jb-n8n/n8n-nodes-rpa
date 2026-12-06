@@ -2359,10 +2359,11 @@ function Invoke-RpaSupervisorProgram([string]$Exe, [string]$Arguments, [object[]
 # Whether RPA Control answers at -Url (one Test-RpaControlUrl accepted), before the install changes anything, by the
 # route and the certificate rule the RPA Supervisor will use: -Exe (the package's RpaSupervisor.exe) check, with
 # -Proxy and -Credential (on its input) and -CaFile as the install will hand them to its enrollment. A GET of
-# <-Url>/healthz within 10 s; nothing else is sent: no token. Returns @{ Problem; Advice; Settings }: Problem why it
-# did not answer 200 (nothing when it did), Advice what to do about it, which the program says for that kind of
-# failure and the route it took (nothing when the reason says it), Settings what is wrong with -Proxy, its credentials
-# or -CaFile (the program's exit code 2), or nothing.
+# <-Url>/healthz within 10 s; nothing else is sent: no token. RPA Control answers it with its refusal (401
+# unauthorized), which says it answers; anything else, a 200 too, does not. Returns @{ Problem; Advice; Settings }:
+# Problem why it did not answer (nothing when it did), Advice what to do about it, which the program says for that
+# kind of failure and the route it took (nothing when the reason says it), Settings what is wrong with -Proxy, its
+# credentials or -CaFile (the program's exit code 2), or nothing.
 function Get-RpaControlProblem([string]$Url, [string]$Exe, $Proxy, [Management.Automation.PSCredential]$Credential, [string]$CaFile) {
   if (-not $Exe -or -not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return @{ Problem = ('the package has no {0} to check it with' -f $Exe); Advice = $null; Settings = $null } }
   try {
