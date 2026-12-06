@@ -6,13 +6,14 @@ import { repairedStepsJson } from '../nodes/Playwright/output.js';
 import * as engineModule from 'n8n-rpa-engine';
 import { rowTargetWords, shownUrl } from 'n8n-rpa-engine';
 import { APPROVER } from './fixtures.js';
+import { verifiesWithStepKey } from './step-keys.js';
 import { type IDataObject, type INodeExecutionData } from 'n8n-workflow';
-import { adoptDraft as realAdoptDraft, buildProposal, createMasker, IMPORT_NOT_ADOPTABLE, IMPORT_ROWS_NEED_ID, notReplayedProposal, parseScript, partlyReplayedProposal, verifyScript, proposalDigest, validateScript, type AdoptInput, type AdoptResult, type Script } from 'n8n-rpa-engine';
+import { adoptDraft as realAdoptDraft, buildProposal, createMasker, IMPORT_NOT_ADOPTABLE, IMPORT_ROWS_NEED_ID, notReplayedProposal, parseScript, partlyReplayedProposal, proposalDigest, validateScript, type AdoptInput, type AdoptResult, type Script } from 'n8n-rpa-engine';
 import { nodeOutputs } from '../nodes/Playwright/description/io.js';
 import { APPROVER_NEEDED } from '../nodes/Playwright/operations/signSteps.js';
 import { STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
-import { template5 as t, CHROME, COMPARED, COMPLETION, type FormField, LEFT_OUT_HEADING, NODE_TYPE, NOT_ADOPTABLE, NOT_REPLAYED_LINE, REVIEW, SITE, STICKY, byName, changePath, changedUpload, compared, completion, escapeHtml, evaluate, failure, fields, form, formItem, imp, importedRecording, jsonFormFields, line, load, loadInN8n, nodesRan, render, resolved, review, reviewFields, runImport, settingsJson, signAfterReview, signedIn, sticky, table, targets, uipathZip } from './template-harness.js';
+import { SIGNED_AT, template5 as t, CHROME, COMPARED, COMPLETION, type FormField, LEFT_OUT_HEADING, NODE_TYPE, NOT_ADOPTABLE, NOT_REPLAYED_LINE, REVIEW, SITE, STICKY, byName, changePath, changedUpload, compared, completion, escapeHtml, evaluate, failure, fields, form, formItem, imp, importedRecording, jsonFormFields, line, load, loadInN8n, nodesRan, render, resolved, review, reviewFields, runImport, settingsJson, signAfterReview, signedIn, sticky, table, targets, uipathZip } from './template-harness.js';
 
 /** The one option of the review page's AI Repair and Pictures tick boxes: what each allows, in plain words. */
 const AI_REPAIR = 'Allowed. When a step no longer finds what it needs a chat model may propose changed steps; they run only after a person approves them';
@@ -1433,7 +1434,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const signedSteps = JSON.parse(String(rec.steps)) as Script;
     expect(signedSteps.steps[1].runIf).toBe('exportSales');
     expect(signedSteps.steps[2].allow).toEqual([{ method: 'POST', host, path: '/export' }, { method: 'POST', host, path: '/export/done' }]);
-    expect(verifyScript(signedSteps, 'k'.repeat(32), { approvedBy: APPROVER, signature: String(rec.signature) })).toBe(true);
+    expect(verifiesWithStepKey(signedSteps, String(rec.signature), { approvedBy: APPROVER, now: SIGNED_AT })).toBe(true);
     // Nothing ticked or typed: signed as reviewed, the request stays blocked.
     const plain = await signAfterReview(ran, { decision_0: 'Approve and sign' });
     expect(plain.errors).toEqual([]);

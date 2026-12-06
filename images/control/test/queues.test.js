@@ -1,4 +1,5 @@
-// Work queues (src/queues.mjs) against a fresh, migrated database, through the service and admin listeners: adding,
+// Work queues (src/queues.mjs, RPA Queue's: the queue role) against a fresh, migrated database, through the service and
+// admin listeners, each queue feeding a target with room to spare (helpers.js makeQueues): adding,
 // claiming (with the long poll, the watcher's limit and the cap per key), complete (and its repeat), extend, defer,
 // peek, the sweeper, the review routes of the admin API, and what is never recorded. Without a database: the refusal
 // of an audit key, and the adds' turns (a stand-in database that answers inserts).
@@ -15,20 +16,21 @@ import { migrate } from '../src/db.mjs';
 import { issueSecret } from '../src/secrets.mjs';
 import { ADD_TURNS, createQueues, createTurns, QUEUE_MESSAGES, reviewReason } from '../src/queues.mjs';
 import { createListener, proxyList } from '../src/http.mjs';
+import { ROLES } from '../src/role.mjs';
 import { createControl } from '../src/server.mjs';
-import { dbSkip, withDatabase } from './helpers.js';
+import { dbSkip, makeQueues, withDatabase } from './helpers.js';
 import { LOOPBACK, memoryLog, raw, TEST_PASSWORD } from './service-helpers.js';
 
 const ADMIN_KEY = issueSecret('adminKey').secret;
 const DB_URL = `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`;
 const config = () => loadConfig(
   {
-    RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com',
-    RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url',
-    RPA_CONTROL_ADMIN_KEY_FILE: '/run/secrets/admin-key',
-    RPA_CONTROL_ADMIN_KEY_EXPIRES: '2999-01-01T00:00:00Z',
+    RPA_QUEUE_PUBLIC_HOSTS: 'rpa.example.com',
+    RPA_QUEUE_DATABASE_URL_FILE: '/run/secrets/db-url',
+    RPA_QUEUE_ADMIN_KEY_FILE: '/run/secrets/admin-key',
+    RPA_QUEUE_ADMIN_KEY_EXPIRES: '2999-01-01T00:00:00Z',
   },
-  { readFile: (path) => ({ '/run/secrets/db-url': DB_URL, '/run/secrets/admin-key': ADMIN_KEY })[path] },
+  { readFile: (path) => ({ '/run/secrets/db-url': DB_URL, '/run/secrets/admin-key': ADMIN_KEY })[path], role: ROLES.queue },
 );
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -42,13 +44,14 @@ const until = async (check, ms = 10_000) => {
 const ahead = (seconds) => new Date(Date.now() + seconds * 1000).toISOString();
 
 /**
- * A control on a fresh database with the queues `invoices` and `orders`, a client key for `invoices` (and `Orders` in
- * another case), one for `orders` only, and helpers that call the routes.
+ * RPA Queue on a fresh database with the queues `invoices` (feeding the browser service) and `orders` (feeding a pool of
+ * its own, so the two never share a target's places), a client key for `invoices` (and `Orders` in another case), one
+ * for `orders` only, and helpers that call the routes.
  */
 async function withQueues(fn) {
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });
-    await pool.query("INSERT INTO queues (name) VALUES ('invoices'), ('orders')");
+    await makeQueues(pool, ['invoices', ['orders', 'pool:orders']]);
     const key = (await createClientKey(pool, { name: 'n8n', queues: ['Invoices', 'ORDERS'], by: ADMIN_KEY_ACTOR })).secret;
     const other = (await createClientKey(pool, { name: 'other', queues: ['orders'], by: ADMIN_KEY_ACTOR })).secret;
     const auditKey = (await createClientKey(pool, { name: 'siem', audit: true, by: ADMIN_KEY_ACTOR })).secret;
@@ -667,7 +670,6 @@ test('a header given more than once is refused: two Authorization headers on a c
       + `Content-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
     const routes = [
       ['POST', '/v1/queues/invoices/items', key, { type: 'application/json', body: JSON.stringify({ items: [{ payload: { n: 1 } }] }) }],
-      ['GET', '/v1/machines', key, {}],
       ['GET', '/v1/review', key, {}],
       ['POST', '/v1/audit', auditKey, { type: 'application/x-ndjson', body: `${JSON.stringify(event)}\n` }],
     ];
@@ -701,7 +703,7 @@ test('an audit key is refused 403 by name on every queue route, before its path 
   const untouched = { query: () => assert.fail('no database read'), connect: () => assert.fail('no database write') };
   const looked = [];
   const queues = createQueues({
-    pool: untouched, writes: untouched, log: memoryLog().log, audit: { emit: () => assert.fail('no event') }, sweepMs: 0,
+    pool: untouched, writes: untouched, log: memoryLog().log, audit: { emit: () => assert.fail('no event') }, sweepMs: 0, role: ROLES.queue,
     // Its lists name a queue all the same: the refusal is by kind, not by an empty list.
     lookupClientKey: async (k) => {
       looked.push(k);
@@ -738,7 +740,7 @@ test('an audit key is refused 403 by name on every queue route, before its path 
 test('a read-only key is refused 403 by name on every queue route, before its path or body is read', async () => {
   const untouched = { query: () => assert.fail('no database read'), connect: () => assert.fail('no database write') };
   const queues = createQueues({
-    pool: untouched, writes: untouched, log: memoryLog().log, audit: { emit: () => assert.fail('no event') }, sweepMs: 0,
+    pool: untouched, writes: untouched, log: memoryLog().log, audit: { emit: () => assert.fail('no event') }, sweepMs: 0, role: ROLES.queue,
     // Its lists name a queue all the same (the database never holds such a key): the refusal is by kind, not by an empty list.
     lookupClientKey: async () => ({ id: '00000000-0000-4000-8000-000000000002', name: 'scaler', pools: [], queues: ['invoices'], audit: false, readOnly: true, readPools: ['finance'] }),
   });
@@ -801,10 +803,10 @@ async function withAddRoute(fn, limits = {}) {
       return client;
     },
   };
-  const pool = { query: async () => ({ rows: [{ name: 'invoices', max_attempts: 3, visibility_s: 3600 }] }) };
+  const pool = { query: async () => ({ rows: [{ name: 'invoices', max_attempts: 3, visibility_s: 3600, target: 'browser' }] }) };
   const { log } = memoryLog();
   const queues = createQueues({
-    pool, writes, log, audit: { emit: () => {} }, sweepMs: 0, lookupClientKey: async (k) => ({ id: idOf.get(k), queues: ['invoices'] }),
+    pool, writes, log, audit: { emit: () => {} }, sweepMs: 0, role: ROLES.queue, lookupClientKey: async (k) => ({ id: idOf.get(k), queues: ['invoices'] }),
   });
   const service = createListener('service', { log, proxies: proxyList([]), limits });
   service.route('POST', { prefix: '/v1/queues/' }, queues.queueRoute);

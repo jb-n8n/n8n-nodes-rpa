@@ -14,10 +14,11 @@
 // for the first to commit, then sees the migration as applied and moves on.
 //
 // A database belongs to one service, RPA Queue or RPA Control (role.mjs): the row service.owner of settings names it.
-// The runner writes it once, under its lock: with the role of the image that migrates an empty database first (in the
-// transaction of 0001), or as control on a database that had migrations applied before this version (an install of
-// 0.3.0, the only service there was). 0016_service_owner.sql keeps the row from being changed or deleted. migrate and
-// verifySchema refuse a database of the other service (MigrationError `owner`) before they do anything else.
+// The runner writes it once, under its lock: with the role of the image that migrates an empty database first, in the
+// transaction of 0001. 0016_service_owner.sql keeps the row from being changed or deleted. migrate and verifySchema
+// refuse a database of the other service (MigrationError `owner`) before they do anything else, and a database of an
+// earlier release, which has migrations applied and no owner row (MigrationError `earlier`): this release does not
+// upgrade one.
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -37,7 +38,7 @@ const NAME_CLASH_SQLSTATE = 'RPA01';
 const KEY_CLASH_SQLSTATE = 'RPA02';
 
 export class MigrationError extends Error {
-  /** @param {'gap'|'name'|'checksum'|'ahead'|'behind'|'lock'|'name_clash'|'key_clash'|'owner'} code */
+  /** @param {'gap'|'name'|'checksum'|'ahead'|'behind'|'lock'|'name_clash'|'key_clash'|'owner'|'earlier'} code */
   constructor(code, message) {
     super(message);
     this.name = 'MigrationError';
@@ -178,29 +179,35 @@ export function ownerMessage(owner, role) {
   return `the database belongs to ${theirs}, and this is ${role.product}: ${ROLES.queue.product} and ${ROLES.control.product} each need a database of their own`;
 }
 
+/** The refusal of a database of an earlier release (migrations applied, no owner row). */
+export function earlierMessage(role) {
+  return `the database is from an earlier release that this one does not upgrade: start ${role.product} on an empty database`;
+}
+
 /**
- * The service the database belongs to, read in the caller's transaction: { name, recorded }, or undefined while there
- * is no settings table (an empty database, or migrations of a test that has none). A database with migrations applied
- * and no row was migrated before this version: RPA Control's (recorded false: the runner writes it).
+ * The service the database belongs to, read in the caller's transaction: the name its owner row holds, or undefined
+ * while there is no settings table (an empty database, or migrations of a test that has none). A database with
+ * migrations applied, a settings table and no owner row is of an earlier release, whose runner wrote none: refused
+ * (MigrationError `earlier`), by either role.
  */
-async function ownerOf(c, applied) {
+async function ownerOf(c, applied, role) {
   if ((await c.query("SELECT to_regclass('settings') AS t")).rows[0].t === null) return undefined;
   const { rows } = await c.query("SELECT value #>> '{}' AS owner FROM settings WHERE key = $1", [OWNER_KEY]);
-  if (rows.length > 0) return { name: rows[0].owner, recorded: true };
-  return applied > 0 ? { name: ROLES.control.name, recorded: false } : undefined;
+  if (rows.length > 0) return rows[0].owner;
+  if (applied > 0) throw new MigrationError('earlier', earlierMessage(role));
+  return undefined;
 }
 
 function refuseOther(owner, role) {
-  if (owner !== undefined && owner.name !== role.name) throw new MigrationError('owner', ownerMessage(owner.name, role));
+  if (owner !== undefined && owner !== role.name) throw new MigrationError('owner', ownerMessage(owner, role));
 }
 
-/** Writes the owner row when it is not there yet and the settings table is (after 0001 on an empty database). */
-async function recordOwner(c, owner, role) {
-  if (owner?.recorded) return;
+/** Writes the owner row, with the role that migrates, when the settings table is there (after 0001 on an empty database). */
+async function recordOwner(c, role) {
   if ((await c.query("SELECT to_regclass('settings') AS t")).rows[0].t === null) return;
   await c.query("INSERT INTO settings (key, value, updated_by) VALUES ($1, to_jsonb($2::text), 'migration') ON CONFLICT (key) DO NOTHING", [
     OWNER_KEY,
-    owner?.name ?? role.name,
+    role.name,
   ]);
 }
 
@@ -248,7 +255,7 @@ export async function migrate(pool, options = {}) {
           await c.query('SELECT id FROM schema_migrations_lock WHERE id FOR UPDATE');
           holdingLock = true;
           const { rows } = await c.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version');
-          const owner = await ownerOf(c, rows.length);
+          const owner = await ownerOf(c, rows.length, role);
           refuseOther(owner, role);
           await c.query(READ_ONLY_BOOKKEEPING);
           await c.query(`SET LOCAL lock_timeout = '${Math.trunc(migrationLockTimeoutMs)}ms'`);
@@ -256,14 +263,12 @@ export async function migrate(pool, options = {}) {
           await c.query('SET LOCAL idle_in_transaction_session_timeout = 0');
           const ahead = check(files, rows, allowAhead);
           const next = files[rows.length];
-          if (!next) {
-            await recordOwner(c, owner, role);
-            return { done: true, current: rows.length, ahead };
-          }
+          if (!next) return { done: true, current: rows.length, ahead };
           name = next.name;
           await c.query(next.sql);
-          // Applied migrations without a settings table (a test's own files) record no owner.
-          if (owner !== undefined || rows.length === 0) await recordOwner(c, owner, role);
+          // The first migration of an empty database makes the settings table: the owner row is written in its
+          // transaction. Applied migrations without a settings table (a test's own files) record no owner.
+          if (rows.length === 0) await recordOwner(c, role);
           await c.query('INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)', [next.version, next.name, next.checksum]);
           return { done: false, migration: { version: next.version, name: next.name } };
         });
@@ -298,7 +303,7 @@ export async function migrate(pool, options = {}) {
  * the same rules as migrate. Returns { current, ahead } when the database matches the files (or is ahead and
  * allowAhead is set); throws MigrationError `behind` when it has fewer versions than the files or no
  * schema_migrations table, and `ahead`, `gap`, `name` or `checksum` as migrate does; `owner`, before any of those, when
- * the database belongs to the other service.
+ * the database belongs to the other service, and `earlier` when it is of an earlier release.
  * @param {{connect(): Promise<any>}} pool
  * @param {{dir?: string, schema?: string, allowAhead?: boolean, log?: (message: string) => void,
  *   role?: typeof ROLES.queue}} [options]
@@ -312,7 +317,7 @@ export async function verifySchema(pool, options = {}) {
     const t = await c.query("SELECT to_regclass('schema_migrations') AS t");
     if (t.rows[0].t === null) return null;
     const { rows } = await c.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version');
-    return { rows, owner: await ownerOf(c, rows.length) };
+    return { rows, owner: await ownerOf(c, rows.length, role) };
   });
   const behind = (have) =>
     new MigrationError('behind', `the database schema is behind this build (${have} of ${files.length} migrations applied): run the migration step with the owner role's connection string, once per release, before starting the service`);

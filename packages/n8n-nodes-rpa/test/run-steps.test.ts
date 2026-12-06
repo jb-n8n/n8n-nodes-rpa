@@ -6,7 +6,7 @@ import {
 import { APPROVER } from './fixtures.js';
 import { NodeHelpers, NodeOperationError, type ICredentialDataDecryptedObject, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
 import {
-  checkTrust, describeStep, isEmptySteps, MAX_BUDGET_MS, proposalDigest, scriptHash, signScript, signStatement, statementFor, type Proposal, type Script, type StatementFields, type TaskInput,
+  checkTrust, describeStep, isEmptySteps, MAX_BUDGET_MS, proposalDigest, scriptHash, signStatement, statementFor, type Proposal, type Script, type StatementFields, type TaskInput,
 } from 'n8n-rpa-engine';
 import { ConfigError, MAX_SECONDS } from '../nodes/Playwright/config.js';
 import { memoryGuardStore, type GuardStore } from '../nodes/Playwright/guard-store.js';
@@ -16,21 +16,21 @@ import { parseStepsParam, readRunStepsParams, SIGNING_NOT_USED } from '../nodes/
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { agentOk, fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { harness, type HarnessOptions } from './harness.js';
+import { STEP_PUBLIC_KEY, STEP_SIGNING_DATA, STEP_VERIFY_DATA, stepSignature } from './step-keys.js';
 
 afterEach(() => resetGuardsForTests());
 
 // Golden strings are written out here on purpose (tests assert them verbatim, not through the constants).
-const KEY = 'run-steps-signing-key-0123456789abcdef';
 const TOKEN = 'tok-5d8e3a71';
 const USER = 'site-user-7c1';
 const PASS = 'site-pass-9f2';
-const SIGNATURE = 'ab'.repeat(32);
 const GOAL = 'Read every item; IDs look like SKU-1001.';
 const BROWSER = { mode: 'playwright', wsUrl: 'wss://browser.example.net/pw', token: TOKEN };
 const SITE_LOGIN = { loginUrl: 'https://example.com/login', username: USER, password: PASS };
 const BROWSER_ONLY = { playwrightBrowserApi: BROWSER };
-const ALL = { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: SITE_LOGIN, playwrightScriptSigningApi: { secretKey: KEY } };
-const IDS = { playwrightBrowserApi: 'browser-1', playwrightSiteLoginApi: 'site-a', playwrightScriptSigningApi: 'sign-1' };
+/** The browser, the Site Login 'site-a' and RPA Step Verification with the test public key: what a signed run checks its approval with. */
+const ALL = { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: SITE_LOGIN, rpaStepVerifyApi: STEP_VERIFY_DATA };
+const IDS = { playwrightBrowserApi: 'browser-1', playwrightSiteLoginApi: 'site-a', playwrightScriptSigningApi: 'sign-1', rpaStepVerifyApi: 'verify-1' };
 const STEPS: Script = {
   name: 'items', version: 3, startUrl: 'https://example.com/list',
   steps: [
@@ -44,12 +44,31 @@ const PROPOSAL: Proposal = {
   // The engine flags only what is new compared with the base: nothing, on an unchanged host. Run Steps lists every host.
   safetyFlags: [], screenshots: { before: Buffer.from('before'), after: Buffer.from('after') }, trace: Buffer.from('trace'),
 };
+/** When every approval params() gives is made: one time for the file, so the same steps always get the same signature. */
+const SIGNED_AT = new Date();
+/** A key-pair approval of `doc` with the test key pair, for the Site Login 'site-a' on the harness's instance. */
+const approvalOf = (doc: unknown): string => stepSignature(doc, { approvedBy: APPROVER, siteLoginId: 'site-a', at: SIGNED_AT });
+const SIGNATURE = approvalOf(STEPS);
+/**
+ * The Signature params() gives Steps: their own approval when they can carry one (a document with a name and a
+ * version), else SIGNATURE. So AI repair, which a run allows only as far as the approval does, is allowed for the steps
+ * a test gives.
+ */
+function signatureFor(steps: unknown): string {
+  const doc = typeof steps === 'object' && steps !== null ? (steps as { name?: unknown; version?: unknown }) : undefined;
+  if (typeof doc?.name !== 'string' || typeof doc.version !== 'number') return SIGNATURE;
+  try {
+    return approvalOf(doc);
+  } catch {
+    return SIGNATURE;
+  }
+}
 const STUB_MODEL = { bindTools: () => ({ invoke: async () => ({ content: 'done', tool_calls: [] }) }) };
 const NO_MODEL = 'AI repair is on but no chat model is connected. Connect one to the Model input.';
 
 function params(over: Record<string, unknown> = {}, options: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    operation: 'runSteps', steps: STEPS, startUrl: '', requireSignedSteps: true, signature: SIGNATURE, approvedBy: APPROVER, aiRepair: false, goal: '',
+    operation: 'runSteps', steps: STEPS, startUrl: '', requireSignedSteps: true, signature: signatureFor('steps' in over ? over.steps : STEPS), approvedBy: APPROVER, aiRepair: false, goal: '',
     options: { saveTrace: 'never', ...options }, ...over,
   };
 }
@@ -148,7 +167,8 @@ describe('Run Steps: trust and engine input', () => {
     await executeRunSteps(ctx({ params: params({}, { name: 'items', expectedVersion: 3 }) }), engine);
     const input = engine.calls[0];
     expect(input.trust).toEqual({
-      required: true, signature: SIGNATURE, approvedBy: APPROVER, key: KEY, allowUnsignedWrites: false,
+      required: true, signature: SIGNATURE, approvedBy: APPROVER, allowUnsignedWrites: false,
+      verify: { keys: [STEP_PUBLIC_KEY], trusted: 'any-candidate', instance: 'instance-1' },
       expect: { name: 'items', version: 3, siteLoginId: 'site-a' },
     });
     expect(input.script).toEqual(STEPS);
@@ -244,15 +264,23 @@ describe('Run Steps: trust and engine input', () => {
     expect(errorOf(long[0])).toBe('ID Pattern is longer than 500 characters.');
     expect(engine.calls).toHaveLength(0);
   });
-  it('an HMAC Signature without a key to check it reaches the engine with no key, and the engine refuses it', async () => {
-    const engine = gateEngine();
-    const [data] = await executeRunSteps(ctx({ continueOnFail: true, credentials: { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: SITE_LOGIN } }), engine);
-    expect('key' in engine.calls[0].trust).toBe(false);
-    expect(engine.calls[0].trust.signature).toBe(SIGNATURE);
-    expect(errorOf(data[0])).toBe(
-      'script_untrusted: an HMAC signature (pw-steps/2) is present but no key to check it is attached: fill the Legacy HMAC Key of the RPA Step Verification credential, or attach the HMAC RPA Step Signing credential that approved the steps',
-    );
-    expect(details(data[0])).toMatchObject({ code: 'script_untrusted', name: 'items', version: 3, hash: scriptHash(STEPS) });
+  it('a Signature that is not a key-pair approval (64 hex, as 0.2 wrote) reaches the engine with no keys, and the engine refuses it, an RPA Step Signing credential attached or not', async () => {
+    const OLD = 'ab'.repeat(32);
+    for (const credentials of [ALL, { ...ALL, playwrightScriptSigningApi: STEP_SIGNING_DATA }]) {
+      const reads: string[] = [];
+      const engine = gateEngine();
+      const [data] = await executeRunSteps(ctx({ continueOnFail: true, credentials, params: params({ signature: OLD }), itemCredentials: (type) => { reads.push(type); return undefined; } }), engine);
+      expect('key' in engine.calls[0].trust).toBe(false);
+      expect('verify' in engine.calls[0].trust).toBe(false);
+      expect(engine.calls[0].trust.signature).toBe(OLD);
+      // Neither credential that holds a key is read for it.
+      expect(reads).not.toContain('playwrightScriptSigningApi');
+      expect(reads).not.toContain('rpaStepVerifyApi');
+      expect(errorOf(data[0])).toBe(
+        "script_untrusted: The approval of these steps is not accepted (not_key_pair): it is not signed with a key pair. Approve the bot again: open the import form, leave Bot file empty and type the bot's name, or sign its steps with Sign Steps.",
+      );
+      expect(details(data[0])).toMatchObject({ code: 'script_untrusted', name: 'items', version: 3, hash: scriptHash(STEPS) });
+    }
   });
 });
 
@@ -1530,7 +1558,7 @@ describe('no message carries a token, a query string or a username', () => {
     };
     const text = JSON.stringify([...unsignedOut, ...siteOut].map(withoutAccount));
     expect(accounts).toEqual([undefined, undefined, undefined, undefined, USER, USER]);
-    for (const leak of [TOKEN, 'abc123', USER, PASS, KEY, '?token=']) expect(text).not.toContain(leak);
+    for (const leak of [TOKEN, 'abc123', USER, PASS, '?token=']) expect(text).not.toContain(leak);
     expect(unsignedOut.map(errorOf)).toEqual([
       undefined,
       'site_down: HTTP 503 at https://example.com/list',
@@ -1765,7 +1793,7 @@ const pw3Run = async (signature: string, o: { credentials?: Record<string, Cred>
 describe('Run Steps: key-pair approvals (pw-steps/3) need only the RPA Step Verification credential', () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  it('runs with the verify credential alone: its keys, any key it lists (no policy), the instance id; no HMAC key and no hint', async () => {
+  it('runs with the verify credential alone: its keys, any key it lists (no policy), the instance id; no signing key and no hint', async () => {
     const { data, engine, reads, hints } = await pw3Run(pw3Of(STEPS));
     expect(errorOf(data[0])).toBeUndefined();
     expect(engine.calls[0].trust).toEqual({
@@ -1775,8 +1803,8 @@ describe('Run Steps: key-pair approvals (pw-steps/3) need only the RPA Step Veri
     expect(reads).not.toContain(SIGNING_TYPE);
     expect(hints).toEqual([]);
   });
-  it('never reads RPA Step Signing for a pw3 row, even when it is attached (an HMAC or an Ed25519 one)', async () => {
-    for (const signing of [{ secretKey: KEY }, { keyType: 'ed25519', keyId: 'approvals-2026', privateKey: 'not read' }] as Cred[]) {
+  it('never reads RPA Step Signing for a pw3 row, even when it is attached (one that could sign, or one whose data does not parse)', async () => {
+    for (const signing of [STEP_SIGNING_DATA, { keyId: 'approvals-2026', privateKey: 'not read' }] as Cred[]) {
       const { data, engine, reads } = await pw3Run(pw3Of(STEPS), { credentials: { [SIGNING_TYPE]: signing } });
       expect(errorOf(data[0])).toBeUndefined();
       expect(reads).not.toContain(SIGNING_TYPE);
@@ -1785,18 +1813,19 @@ describe('Run Steps: key-pair approvals (pw-steps/3) need only the RPA Step Veri
   });
   it('with RPA Step Signing attached, one hint per execution says this run did not use it and to take it off; the credential is still not read', async () => {
     const UNUSED = { message: SIGNING_NOT_USED, type: 'warning', location: 'outputPane' };
-    for (const signing of [{ keyType: 'ed25519', keyId: 'approvals-2026', privateKey: 'not read' }, { secretKey: KEY }] as Cred[]) {
+    for (const signing of [{ keyId: 'approvals-2026', privateKey: 'not read' }, STEP_SIGNING_DATA] as Cred[]) {
       const { data, reads, hints } = await pw3Run(pw3Of(STEPS), { credentials: { [SIGNING_TYPE]: signing }, items: 2 });
       expect(data.map(errorOf)).toEqual([undefined, undefined]);
       expect(reads).not.toContain(SIGNING_TYPE);
       expect(hints).toEqual([UNUSED]);
     }
     expect(SIGNING_NOT_USED).toBe(
-      'This run did not use the RPA Step Signing credential attached to Run Steps: approvals are checked with RPA Step Verification. Take the credential off this node, so that the workflow that runs a bot does not hold a key that approves steps. If steps approved with an HMAC (0.2) key still run here, first put that Signing Key in the Legacy HMAC Key of an RPA Step Verification credential and attach that one.',
+      'This run did not use the RPA Step Signing credential attached to Run Steps: approvals are checked with RPA Step Verification. Take the credential off this node, so that the workflow that runs a bot does not hold a key that approves steps.',
     );
   });
-  it('without the verify credential a pw3 row refuses, and an HMAC key on the node is no fallback', async () => {
-    const { data, reads } = await pw3Run(pw3Of(STEPS), { noVerify: true, credentials: { [SIGNING_TYPE]: { secretKey: KEY } } });
+  it('without the verify credential a pw3 row refuses, and the RPA Step Signing credential that approved it is no fallback', async () => {
+    const approved = stepSignature(STEPS, { approvedBy: APPROVER, siteLoginId: 'site-a' });
+    const { data, reads } = await pw3Run(approved, { noVerify: true, credentials: { [SIGNING_TYPE]: STEP_SIGNING_DATA } });
     expect(errorOf(data[0])).toBe(
       'script_untrusted: The steps carry a key-pair approval (pw-steps/3), and no RPA Step Verification credential is attached: attach the one that holds the public key of the RPA Step Signing credential that approved them.',
     );
@@ -1820,79 +1849,6 @@ describe('Run Steps: key-pair approvals (pw-steps/3) need only the RPA Step Veri
     const past = Math.floor(Date.now() / 1000) - 10 * 86_400;
     expect(await reason(pw3Of(STEPS, { at: past, exp: past + 86_400 }))).toBe('statement_expired');
     expect(await reason(pw3Of(STEPS), { [VERIFY_TYPE]: verifyCredential({ revokedVersions: 'items: below 4' }) })).toBe('version_revoked');
-  });
-});
-
-describe('Run Steps: HMAC approvals (pw-steps/2) until acceptHmacUntil', () => {
-  afterEach(() => vi.unstubAllEnvs());
-  const hmac = (doc: unknown) => signScript(doc, KEY, { approvedBy: APPROVER, siteLoginId: 'site-a' }).signature;
-  const HINT = {
-    message: 'These steps run on an HMAC approval (pw-steps/2), accepted until 2027-06-30 (acceptHmacUntil). Approve them again with a key pair (an RPA Step Signing credential with Key Type Ed25519) before then.',
-    type: 'warning', location: 'outputPane',
-  };
-
-  it("run with the verify credential's Legacy HMAC Key, with one deprecation hint per execution", async () => {
-    const reads: string[] = [];
-    const h = harness({
-      params: params({ signature: hmac(STEPS) }), items: many(2), continueOnFail: true, itemCredentials: (type) => { reads.push(type); return undefined; },
-      credentials: { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: SITE_LOGIN, [VERIFY_TYPE]: verifyCredential({ legacySecretKey: KEY }) }, credentialIds: IDS,
-    });
-    const engine = gateEngine();
-    const [data] = await executeRunSteps(h, engine);
-    expect(data.map(errorOf)).toEqual([undefined, undefined]);
-    expect(engine.calls[0].trust).toMatchObject({ key: KEY });
-    expect('verify' in engine.calls[0].trust).toBe(false);
-    expect(reads).not.toContain(SIGNING_TYPE);
-    expect(h.hints).toEqual([HINT]);
-  });
-  it("with the verify credential's Legacy HMAC Key, an RPA Step Signing credential beside it is not used, and a hint says to take it off", async () => {
-    const reads: string[] = [];
-    const h = harness({
-      params: params({ signature: hmac(STEPS) }), continueOnFail: true, itemCredentials: (type) => { reads.push(type); return undefined; },
-      credentials: { ...ALL, [VERIFY_TYPE]: verifyCredential({ legacySecretKey: KEY }) }, credentialIds: IDS,
-    });
-    const [data] = await executeRunSteps(h, gateEngine());
-    expect(errorOf(data[0])).toBeUndefined();
-    expect(reads).not.toContain(SIGNING_TYPE);
-    expect(h.hints.map((x) => x.message)).toEqual([HINT.message, SIGNING_NOT_USED]);
-  });
-  it('with only RPA Step Signing (the 0.2 layout) still runs, with a second hint to move the key to the verify credential', async () => {
-    const h = harness({ params: params({ signature: hmac(STEPS) }), credentials: ALL, credentialIds: IDS, continueOnFail: true });
-    const [data] = await executeRunSteps(h, gateEngine());
-    expect(errorOf(data[0])).toBeUndefined();
-    expect(h.hints.map((x) => x.message)).toEqual([
-      HINT.message,
-      'Run Steps checked an HMAC approval (pw-steps/2) with the RPA Step Signing credential attached to it. Put that Signing Key in the Legacy HMAC Key of an RPA Step Verification credential and attach that one instead: Run Steps then holds no key that can approve steps.',
-    ]);
-  });
-  it('an Ed25519 RPA Step Signing credential holds no HMAC key: an HMAC row refuses without one', async () => {
-    const ed = { [SIGNING_TYPE]: { keyType: 'ed25519', keyId: 'approvals-2026', privateKey: 'not read' } };
-    const h = harness({ params: params({ signature: hmac(STEPS) }), credentials: { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: SITE_LOGIN, ...ed }, credentialIds: IDS, continueOnFail: true });
-    const engine = gateEngine();
-    const [data] = await executeRunSteps(h, engine);
-    expect('key' in engine.calls[0].trust).toBe(false);
-    expect(errorOf(data[0])).toMatch(/^script_untrusted: an HMAC signature \(pw-steps\/2\) is present but no key to check it is attached/);
-    // This run did not use it: the same hint as beside a key-pair approval.
-    expect(h.hints.map((x) => x.message)).toEqual([HINT.message, SIGNING_NOT_USED]);
-  });
-  it("refuse from the day after the policy's acceptHmacUntil, whatever the key, and the policy may not move the day later", async () => {
-    vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, acceptHmacUntil: '2026-01-31' }));
-    const h = harness({ params: params({ signature: hmac(STEPS) }), credentials: ALL, credentialIds: IDS, continueOnFail: true });
-    const [data] = await executeRunSteps(h, gateEngine());
-    expect(errorOf(data[0])).toBe(
-      'script_untrusted: The steps carry an HMAC approval (pw-steps/2), which this n8n instance accepted until 2026-01-31 (acceptHmacUntil). Approve them again with a key pair: an RPA Step Signing credential with Key Type Ed25519.',
-    );
-    expect(h.hints.map((x) => x.message)).not.toContain(HINT.message);
-    vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, acceptHmacUntil: '2027-07-01' }));
-    const [later] = await executeRunSteps(harness({ params: params({ signature: hmac(STEPS) }), credentials: ALL, credentialIds: IDS, continueOnFail: true }), gateEngine());
-    expect(errorOf(later[0])).toMatch(/^policy_invalid: .*acceptHmacUntil must be a day written as YYYY-MM-DD, no later than 2027-06-30/);
-  });
-  it('a pw3 row is never checked as HMAC: a 64-hex signature with "pw3." before it is not an HMAC approval', async () => {
-    const h = harness({ params: params({ signature: `pw3.${hmac(STEPS)}` }), credentials: ALL, credentialIds: IDS, continueOnFail: true });
-    const engine = gateEngine();
-    const [data] = await executeRunSteps(h, engine);
-    expect('key' in engine.calls[0].trust).toBe(false);
-    expect(errorOf(data[0])).toMatch(/^script_untrusted: The steps carry a key-pair approval \(pw-steps\/3\), and no RPA Step Verification credential is attached/);
   });
 });
 
@@ -1920,7 +1876,7 @@ describe('Run Steps: desktop steps take the same approval keys', () => {
     };
     expect(await run(pw3Of(DESKTOP, { siteLogin: '' }))).toBe('incomplete: approval accepted');
     expect(seen[0]).toMatchObject({ verify: { keys: [PAIR_A.pem], trusted: 'any-candidate', instance: 'instance-1' } });
-    expect(seen[0].key).toBeUndefined();
+    expect('key' in seen[0]).toBe(false);
     expect(await run(pw3Of(DESKTOP, { siteLogin: '', instance: 'instance-2' }))).toMatch(/^script_untrusted: The approval of these steps is not accepted \(bind_mismatch\)/);
   });
 });

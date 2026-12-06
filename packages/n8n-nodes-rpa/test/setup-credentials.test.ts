@@ -5,17 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { checkTrust, signScript, type Script, type TaskInput } from 'n8n-rpa-engine';
-import { SIGNATURE_WITHOUT_KEY } from '../../engine/src/messages.js';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
-import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
-import { fakeEngine, scriptOk, taskFail } from './fake-engine.js';
-import { APPROVER } from './fixtures.js';
-import { harness } from './harness.js';
 import { QUEUE_EXAMPLE, readOptions, USAGE, WITH_QUEUE_ONLY } from '../setup/options.mjs';
 import { QUEUE_NO_PROJECT } from '../setup/queue.mjs';
 import { BROWSER_TOKEN, BROWSER_CONNECTED, BROWSER_REFUSED, CONTROL_CONNECTED, CONTROL_REFUSED, QUEUE_CONNECTED, QUEUE_REFUSED, Cred, Wf, HOME, n8n, run, runAtTerminal, type Options as FakeOptions } from './fixtures/fake-n8n-api.js';
-import { ENV, setup, Fake, formsOf, credsOf, cliCreds, credOf, keyParts, publicOf, keyIdOf, KEY_ID_TODAY, count, expectNoSecrets, cliRoots, cleanCliRoots, cliN8n, imports, expectFilesGone, plain, lines } from './setup-helpers.js';
+import { ENV, setup, Fake, formsOf, credsOf, cliCreds, credOf, expectKeyPair, keyParts, publicOf, keyIdOf, KEY_ID_TODAY, count, expectNoSecrets, cliRoots, cleanCliRoots, cliN8n, imports, expectFilesGone, plain, lines } from './setup-helpers.js';
 
 afterEach(cleanCliRoots);
 
@@ -556,22 +550,14 @@ describe('--queue: the RPA Queue credential from RPA_QUEUE_KEY or a key file, st
   });
 });
 
-// The documented upgrade from 0.2 to key-pair approvals on a 0.2 layout: an HMAC RPA Step Signing that a bot's Run
-// Steps node holds, and a pw-steps/2 approval in playwright_steps. Step 1 is setup --replace-signing-key, step 2 the 0.2
-// key pasted by hand as the Legacy HMAC Key, step 3 check layout --fix.
-describe('--replace-signing-key on a 0.2 layout: the upgrade to key-pair approvals', () => {
+// --replace-signing-key on a project whose RPA Step Signing still holds the shared key of release 0.2, which no longer
+// signs, and whose bots' Run Steps nodes hold it: each node gets RPA Step Verification first, then the key pair is
+// written in place of the shared key. Nothing asks for the old key; check layout then finds nothing left to move.
+describe('--replace-signing-key on a shared key of release 0.2: the nodes moved to RPA Step Verification, then a key pair', () => {
   // As 0.2's setup made it: 32 random bytes, hex.
   const KEY02 = 'e7'.repeat(32);
-  const WRONG = 'f0'.repeat(32);
-  const HMAC_KEY: Cred = { id: 'c7', name: 'RPA Step Signing', type: 'playwrightScriptSigningApi', data: { secretKey: KEY02 } };
+  const SHARED_KEY: Cred = { id: 'c7', name: 'RPA Step Signing', type: 'playwrightScriptSigningApi', data: { secretKey: KEY02 } };
   const SITE1: Cred = { id: 'site1', name: 'Portal login', type: 'playwrightSiteLoginApi', data: { username: 'u', password: 'made-up-site-pw' } };
-  const STEPS: Script = { name: 'orders', version: 3, startUrl: 'https://example.com/list', steps: [{ intent: 'Open the list', goto: 'https://example.com/list' }] };
-  const SIGNED = signScript(STEPS, KEY02, { approvedBy: APPROVER, siteLoginId: 'site1' });
-  const row = (id: number, steps: Script, signature: string) => ({ id, name: steps.name, version: steps.version, steps: JSON.stringify(steps), signature, approvedBy: APPROVER, status: 'active' });
-  // Two pages (the fake lists two a page): a key-pair row and a row another HMAC key signed first (neither KEY02 nor
-  // WRONG), the 0.2 approval last.
-  const OTHER: Script = { ...STEPS, name: 'invoices' };
-  const ROWS = [row(1, OTHER, 'pw3.made-up-key-pair-approval'), row(2, OTHER, signScript(OTHER, 'd5'.repeat(32), { approvedBy: APPROVER }).signature), row(3, STEPS, SIGNED.signature)];
   const RUN_STEPS = 'n8n-nodes-rpa.playwright';
   const bot = (id: string, name: string, projectId = HOME): Wf => ({
     id, name, projectId, active: true, versionId: `${id}-1`, activeVersionId: `${id}-1`, settings: { executionOrder: 'v1' },
@@ -581,37 +567,17 @@ describe('--replace-signing-key on a 0.2 layout: the upgrade to key-pair approva
       { id: 'n2', name: 'Run steps', type: RUN_STEPS, typeVersion: 2, position: [200, 0], parameters: { operation: 'runSteps', steps: '={{ $json.steps }}' }, credentials: { playwrightScriptSigningApi: { id: 'c7', name: 'RPA Step Signing' }, playwrightSiteLoginApi: { id: 'site1', name: 'Portal login' } } },
     ],
   });
-  const layout02 = (o: { tables?: boolean; workflows?: Wf[]; credentials?: Cred[]; echo?: 'credentials'; onRequest?: FakeOptions['onRequest'] } = {}) => n8n({
-    credentials: o.credentials ?? [structuredClone(HMAC_KEY), SITE1], workflows: o.workflows ?? [bot('w-bot', 'Orders bot')], projects: 'unlicensed', ...(o.echo ? { echo: o.echo } : {}),
+  const layout02 = (o: { workflows?: Wf[]; credentials?: Cred[]; echo?: 'credentials'; onRequest?: FakeOptions['onRequest'] } = {}) => n8n({
+    credentials: o.credentials ?? [structuredClone(SHARED_KEY), SITE1], workflows: o.workflows ?? [bot('w-bot', 'Orders bot')], projects: 'unlicensed', ...(o.echo ? { echo: o.echo } : {}),
     ...(o.onRequest ? { onRequest: o.onRequest } : {}),
-    ...(o.tables === false ? {} : { dataTables: [{ id: 't1', name: 'playwright_steps', projectId: HOME, rows: ROWS }] }),
   });
   const REPLACE: [RegExp, string] = [/Type REPLACE/, 'REPLACE'];
-  const KEY_QUESTION = /The 0\.2 signing key, for the Legacy HMAC Key \(not shown; Enter: go on without it\): /;
-  const AGAIN = /Again, the 0\.2 signing key \(not shown; Enter: go on without it\): /;
+  /** The hidden question for the old key that earlier versions asked after REPLACE: never asked any more. */
+  const OLD_KEY_QUESTION = /0\.2 signing key|not shown; Enter/;
   const replace = (fake: Fake, answers: [RegExp, string][]) => runAtTerminal(setup(fake.url, '--replace-signing-key'), ENV, [REPLACE, ...answers]);
   const wfOf = (fake: Fake, id: string) => fake.state.workflows.find((w) => w.id === id)!;
-  /** The bot's 0.2 approval run by Run Steps (version 2 node) with the credentials its node holds now, through the trust gate. */
-  async function runRow(fake: Fake): Promise<string | undefined> {
-    const node = wfOf(fake, 'w-bot').nodes[1];
-    const engine = fakeEngine((input: TaskInput) => {
-      const gate = checkTrust(input.script, input.trust, { policy: input.policy, firstRun: false });
-      return gate.ok ? scriptOk({ name: 'orders', version: 3 }) : taskFail('script_untrusted', gate.message);
-    });
-    const data = (type: string) => fake.state.credentials.find((c) => c.id === node.credentials[type].id)!.data;
-    const h = harness({
-      params: { operation: 'runSteps', steps: STEPS, startUrl: '', requireSignedSteps: true, signature: SIGNED.signature, approvedBy: APPROVER, aiRepair: false, goal: '', options: { saveTrace: 'never' } },
-      typeVersion: 2, continueOnFail: true,
-      credentials: {
-        playwrightBrowserApi: { mode: 'playwright', wsUrl: 'wss://browser.example.net/pw', token: 'tok-5d8e3a71' },
-        playwrightSiteLoginApi: { loginUrl: 'https://example.com/login', username: 'u', password: 'p' },
-        ...Object.fromEntries(Object.keys(node.credentials).filter((t) => t !== 'playwrightSiteLoginApi').map((t) => [t, data(t)])),
-      },
-      credentialIds: { playwrightBrowserApi: 'browser-1', ...Object.fromEntries(Object.entries(node.credentials).map(([t, c]: [string, any]) => [t, c.id])) },
-    });
-    const [ran] = await executeRunSteps(h, engine);
-    return ran[0].json.error as string | undefined;
-  }
+  /** The public key of the key pair in RPA Step Signing, as RPA Step Verification holds it for this instance. */
+  const instanceKeyOf = (privateKey: string) => ({ keys: { values: [{ keyId: keyIdOf(privateKey), publicKey: publicOf(privateKey), use: 'instance' }] } });
   /** Step 3: what check layout finds on Run Steps nodes (its --json answer through this package's own bin). */
   async function step3(fake: Fake) {
     const r = await run(['check', 'layout', '--url', fake.url, '--json'], ENV);
@@ -621,21 +587,44 @@ describe('--replace-signing-key on a 0.2 layout: the upgrade to key-pair approva
   const writeAt = (fake: Fake, method: string, path: string, type?: string) => fake.state.requests.filter((q) => q.method !== 'GET')
     .findIndex((q) => q.method === method && q.path === path && (type === undefined || JSON.parse(q.body).type === type));
 
-  it('the full sequence with the 0.2 key pasted at step 1: Verification made, then the node moved, then the key pair written; the 0.2 approval runs on', async () => {
-    const fake = await layout02();
-    const r = await replace(fake, [[KEY_QUESTION, KEY02]]);
+  it('an RPA Step Signing with an old shared key that no bot holds: no question for that key, a key pair in its place, and the RPA Step Verification it makes holds only the new public key', async () => {
+    // A shared key of 40 characters, as a person may have typed one in 0.2.
+    const OLD = '5a'.repeat(20);
+    const fake = await n8n({ credentials: [{ ...SHARED_KEY, data: { secretKey: OLD } }] });
+    const r = await replace(fake, []);
     expect(r.code, r.out).toBe(0);
-    // Before REPLACE: what is lost, in one sentence, that the key is asked for next, and the node it moves.
+    // Before REPLACE: what a new key means, and that this option is for such a key; no node to move, nothing asked after.
     const before = r.out.slice(0, r.out.indexOf('Type REPLACE'));
-    expect(before).toContain('This overwrites the 0.2 (HMAC) signing key in "RPA Step Signing" (id c7): nothing can show it again afterwards, and without it every bot approved in 0.2 must be approved again, as an HMAC approval cannot be re-signed.\n');
-    expect(before).toContain('After REPLACE, paste that key when asked (it is not shown): it becomes the Legacy HMAC Key of the RPA Step Verification this run makes, so those bots go on running. Enter goes on without it.\n');
+    expect(before).toContain("unless RPA Step Verification still holds the old key pair's public key. This option is for a lost key, or a shared key of release 0.2, which no longer signs: ");
+    expect(before).not.toContain('these Run Steps nodes get RPA Step Verification');
+    expect(r.out).not.toMatch(OLD_KEY_QUESTION);
+    // The key pair in place of the shared key, in the same credential; its public key alone in the new Verification.
+    const { signing, verify } = expectKeyPair(fake);
+    expect(signing).toMatchObject({ id: 'c7', name: 'RPA Step Signing' });
+    expect(signing.data).not.toHaveProperty('secretKey');
+    expect(verify.data).not.toHaveProperty('legacySecretKey');
+    expect(credsOf(fake).filter((c) => c.type === 'rpaStepVerifyApi')).toHaveLength(1);
+    // One write of RPA Step Signing, with the whole data (never merged into the shared key's).
+    const writes = fake.state.requests.filter((q) => q.method === 'PATCH' && q.path === '/api/v1/credentials/c7').map((q) => JSON.parse(q.body));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).not.toHaveProperty('isPartialData');
+    expect(Object.keys(writes[0].data).sort()).toEqual(['keyId', 'privateKey']);
+    expectNoSecrets(r.out, [OLD, ...keyParts(signing.data.privateKey)]);
+  });
+
+  it('the full sequence: RPA Step Verification made with the new public key only, then the node moved, then the key pair written; nothing asks for the old key', async () => {
+    const fake = await layout02();
+    const r = await replace(fake, []);
+    expect(r.code, r.out).toBe(0);
+    // Before REPLACE: the node it moves.
+    const before = r.out.slice(0, r.out.indexOf('Type REPLACE'));
     expect(before).toContain('these Run Steps nodes get RPA Step Verification in place of RPA Step Signing, so that no workflow that runs bots holds the new private key (each workflow is read again first; a published one is published again):\n  "Orders bot" (id w-bot), node "Run steps"\n');
-    // The key checks the stored 0.2 approval (on the second page).
-    expect(r.out).toContain('This key checks the stored 0.2 approval of "orders" version 3: it becomes the Legacy HMAC Key.');
+    expect(r.out).not.toMatch(OLD_KEY_QUESTION);
     const signing = credOf(fake, 'playwrightScriptSigningApi');
     const verify = credOf(fake, 'rpaStepVerifyApi');
-    expect(signing).toMatchObject({ id: 'c7', name: 'RPA Step Signing', data: { keyType: 'ed25519', keyId: keyIdOf(signing.data.privateKey) } });
-    expect(verify.data).toEqual({ keys: { values: [{ keyId: keyIdOf(signing.data.privateKey), publicKey: publicOf(signing.data.privateKey), use: 'instance' }] }, legacySecretKey: KEY02 });
+    expect(signing).toMatchObject({ id: 'c7', name: 'RPA Step Signing' });
+    expect(signing.data).toEqual({ keyId: keyIdOf(signing.data.privateKey), privateKey: signing.data.privateKey });
+    expect(verify.data).toEqual(instanceKeyOf(signing.data.privateKey));
     expect(r.out).toContain(`moved    "Orders bot" (id w-bot), node "Run steps": RPA Step Verification "RPA Step Verification" (id ${verify.id}) in place of RPA Step Signing: changed, and published again.`);
     // The order of the writes: the Verification, then the bot, then the key.
     const made = writeAt(fake, 'POST', '/api/v1/credentials', 'rpaStepVerifyApi');
@@ -648,101 +637,59 @@ describe('--replace-signing-key on a 0.2 layout: the upgrade to key-pair approva
     const w = wfOf(fake, 'w-bot');
     expect(w.nodes[1].credentials).toEqual({ playwrightSiteLoginApi: { id: 'site1', name: 'Portal login' }, rpaStepVerifyApi: { id: verify.id, name: 'RPA Step Verification' } });
     expect(w.activeVersionId).toBe(w.versionId);
-    expect(await runRow(fake)).toBeUndefined();
-    // Step 2 is not needed; step 3 finds nothing left on Run Steps nodes.
+    // Step 3 finds nothing left on Run Steps nodes.
     expect(await step3(fake)).toEqual([]);
     expectNoSecrets(r.out, [KEY02, ...keyParts(signing.data.privateKey)]);
-  });
-
-  it('the same sequence without the 0.2 key: the node is moved and the approval refused with the existing message, until the key is pasted by hand (step 2)', async () => {
-    const fake = await layout02();
-    const r = await replace(fake, [[KEY_QUESTION, '']]);
-    expect(r.code, r.out).toBe(0);
-    expect(r.out).toContain('Without the 0.2 signing key, the bots approved in 0.2 stop until each is approved again, or until you paste the right key as the Legacy HMAC Key of RPA Step Verification in n8n.');
-    const verify = credOf(fake, 'rpaStepVerifyApi');
-    expect(verify.data).not.toHaveProperty('legacySecretKey');
-    expect(Object.keys(wfOf(fake, 'w-bot').nodes[1].credentials).sort()).toEqual(['playwrightSiteLoginApi', 'rpaStepVerifyApi']);
-    expect(writeAt(fake, 'PATCH', '/api/v1/credentials/c7')).toBeGreaterThan(writeAt(fake, 'PUT', '/api/v1/workflows/w-bot'));
-    expect(await runRow(fake)).toBe(`script_untrusted: ${SIGNATURE_WITHOUT_KEY}`);
-    // Step 2: the 0.2 key pasted by hand as the Legacy HMAC Key; step 3 has nothing left to move.
-    verify.data.legacySecretKey = KEY02;
-    expect(await runRow(fake)).toBeUndefined();
-    expect(await step3(fake)).toEqual([]);
-  });
-
-  it('a key that checks no stored 0.2 approval is asked for once more; twice, it is not used; no approval to read: not checked, said so', async () => {
-    const fake = await layout02();
-    const once = await replace(fake, [[KEY_QUESTION, WRONG], [AGAIN, KEY02]]);
-    expect(once.code, once.out).toBe(0);
-    expect(once.out).toContain('This key does not check any stored 0.2 approval.\n');
-    expect(credOf(fake, 'rpaStepVerifyApi').data.legacySecretKey).toBe(KEY02);
-    expectNoSecrets(once.out, [KEY02, WRONG]);
-
-    const twice = await layout02();
-    const no = await replace(twice, [[KEY_QUESTION, WRONG], [AGAIN, WRONG]]);
-    expect(no.code, no.out).toBe(0);
-    expect(no.out).toContain('This key does not check any stored 0.2 approval either, so it is not used: the bots approved in 0.2 stop until each is approved again');
-    expect(credOf(twice, 'rpaStepVerifyApi').data).not.toHaveProperty('legacySecretKey');
-    expectNoSecrets(no.out, [WRONG]);
-
-    const unread = await layout02({ tables: false });
-    const used = await replace(unread, [[KEY_QUESTION, KEY02]]);
-    expect(used.code, used.out).toBe(0);
-    expect(used.out).toMatch(/No stored 0\.2 approval could be read to check this key against \(n8n would not list its Data Tables \(.*; the API key needs the scopes dataTable:list and dataTableRow:read\)\), so it was not checked: it becomes the Legacy HMAC Key as you pasted it\./);
-    expect(credOf(unread, 'rpaStepVerifyApi').data.legacySecretKey).toBe(KEY02);
-    expectNoSecrets(used.out, [KEY02]);
   });
 
   /** The writes to RPA Step Signing itself: none until the key pair is written. */
   const signingWrites = (fake: Fake) => fake.state.requests.filter((q) => q.method === 'PATCH' && q.path === '/api/v1/credentials/c7');
   const NOT_REPLACED = 'The key in "RPA Step Signing" (id c7) was NOT replaced: it is still the old one, and no workflow that runs bots holds a new private key.';
 
-  it('a node it cannot move: the key is NOT replaced, the run stops naming it; the moved node keeps working; the second run, once it is fixed, completes', async () => {
+  it('a node it cannot move: the key is NOT replaced, the run stops naming it and what the moved node checks now; the second run, once it is fixed, completes', async () => {
     // A second bot in the team project "Ops", which has no RPA Step Verification (the key is shared into it).
-    const fake = await layout02({ credentials: [{ ...structuredClone(HMAC_KEY), sharedWith: ['P-team'] }, SITE1], workflows: [bot('w-bot', 'Orders bot'), bot('w-team', 'Team bot', 'P-team')] });
-    const r = await replace(fake, [[KEY_QUESTION, KEY02]]);
+    const fake = await layout02({ credentials: [{ ...structuredClone(SHARED_KEY), sharedWith: ['P-team'] }, SITE1], workflows: [bot('w-bot', 'Orders bot'), bot('w-team', 'Team bot', 'P-team')] });
+    const r = await replace(fake, []);
     expect(r.code, r.out).toBe(1);
+    expect(r.out).not.toMatch(OLD_KEY_QUESTION);
     const verify = credOf(fake, 'rpaStepVerifyApi');
     const v = `RPA Step Verification "RPA Step Verification" (id ${verify.id})`;
     expect(r.out).toContain('moved    "Orders bot" (id w-bot), node "Run steps"');
     expect(r.out).toContain('NOT MOVED "Team bot" (id w-team), node "Run steps": the project "Ops" has no RPA Step Verification: make one there');
     expect(r.out).toContain(NOT_REPLACED);
-    expect(r.out).toContain('These Run Steps nodes still hold it: "Team bot" (id w-team), node "Run steps" (the project "Ops" has no RPA Step Verification: make one there (with the 0.2 Signing Key as its Legacy HMAC Key) or share one with it, then run this again).');
+    expect(r.out).toContain('These Run Steps nodes still hold it: "Team bot" (id w-team), node "Run steps" (the project "Ops" has no RPA Step Verification: make one there (with the public key of your RPA Step Signing) or share one with it, then run this again).');
     expect(r.out).toContain(`Already changed by this run: ${v} made; "Orders bot" (id w-bot), node "Run steps" moved to ${v}.`);
-    expect(r.out).toContain(`The nodes moved to ${v} keep working: it holds the 0.2 key as its Legacy HMAC Key.`);
+    expect(r.out).toContain(`On the nodes moved to ${v}, the bots approved with the old key stop until approved again: it does not hold that key's public key.`);
     // That key pair was never stored: its Key ID is the printed one, of today's form.
     const neverStored = KEY_ID_TODAY.exec(r.out)?.[0];
     expect(neverStored).toBeDefined();
-    expect(r.out).toContain(`${v} keeps only its Legacy HMAC Key: the public key of the key pair this run made (Key ID ${neverStored}) was taken out again, as that key pair was never written.`);
+    expect(r.out).toContain(`${v} keeps no key: the public key of the key pair this run made (Key ID ${neverStored}) was taken out again, as that key pair was never written.`);
     expect(r.out).toContain(`Fix that node (each reason says how), then run the same command again. That run finds ${v} and does not change it; it prints the public key of the key pair it makes, to add there (Use This Instance).`);
     expect(r.out).not.toMatch(/now holds the new private key|Left for step 3/);
-    // RPA Step Signing never written: the 0.2 key is its data; the moved node holds the Verification, the other one the key.
+    // RPA Step Signing never written: the shared key is its data; the moved node holds the Verification, the other one the key.
     expect(signingWrites(fake)).toEqual([]);
     expect(credOf(fake, 'playwrightScriptSigningApi').data).toEqual({ secretKey: KEY02 });
     expect(Object.keys(wfOf(fake, 'w-bot').nodes[1].credentials).sort()).toEqual(['playwrightSiteLoginApi', 'rpaStepVerifyApi']);
     expect(wfOf(fake, 'w-team').nodes[1].credentials).toHaveProperty('playwrightScriptSigningApi');
-    // The Verification keeps the 0.2 key only: no public key of a key pair nobody holds. The moved bot runs on.
-    expect(verify.data).toEqual({ legacySecretKey: KEY02 });
-    expect(await runRow(fake)).toBeUndefined();
+    // The Verification keeps no key: no public key of a key pair nobody holds.
+    expect(verify.data).toEqual({});
     expectNoSecrets(r.out, [KEY02]);
 
-    // The cause fixed (the Verification shared with "Ops"), the same command again: no question for the 0.2 key (the
-    // Verification is there), the team bot moved, then the key pair written, and the new public key to add.
+    // The cause fixed (the Verification shared with "Ops"), the same command again: the team bot moved, then the key
+    // pair written, and the new public key to add to the Verification that was there.
     verify.sharedWith = ['P-team'];
     const again = await replace(fake, []);
     expect(again.code, again.out).toBe(0);
-    expect(again.out).toContain(`${v} is there already, and this run does not change it: paste that key there as its Legacy HMAC Key, if it is not there yet`);
-    expect(again.out).not.toMatch(KEY_QUESTION);
+    expect(again.out).not.toMatch(OLD_KEY_QUESTION);
     expect(again.out).toContain('moved    "Team bot" (id w-team), node "Run steps"');
     const signing = credOf(fake, 'playwrightScriptSigningApi');
-    expect(signing.data).toMatchObject({ keyType: 'ed25519', keyId: keyIdOf(signing.data.privateKey) });
+    expect(signing.data).toEqual({ keyId: keyIdOf(signing.data.privateKey), privateKey: signing.data.privateKey });
     expect(writeAt(fake, 'PATCH', '/api/v1/credentials/c7')).toBeGreaterThan(writeAt(fake, 'PUT', '/api/v1/workflows/w-team'));
     expect(again.out).toContain(`  Public key: add it to "RPA Step Verification" (id ${verify.id}) → Public Keys in n8n (Key ID ${keyIdOf(signing.data.privateKey)}, Use This Instance)`);
-    expect(verify.data).toEqual({ legacySecretKey: KEY02 });
+    expect(verify.data).toEqual({});
     expect(Object.keys(wfOf(fake, 'w-team').nodes[1].credentials).sort()).toEqual(['playwrightSiteLoginApi', 'rpaStepVerifyApi']);
-    // Added as the line says (no Key ID taken already), the Verification is valid and the 0.2 approval still runs.
-    verify.data.keys = { values: [{ keyId: keyIdOf(signing.data.privateKey), publicKey: publicOf(signing.data.privateKey), use: 'instance' }] };
-    expect(await runRow(fake)).toBeUndefined();
+    // Added as the line says (no Key ID taken already): step 3 finds nothing left on Run Steps nodes.
+    verify.data = instanceKeyOf(signing.data.privateKey);
     expect(await step3(fake)).toEqual([]);
     expectNoSecrets(again.out, [KEY02, ...keyParts(signing.data.privateKey)]);
   });
@@ -758,7 +705,7 @@ describe('--replace-signing-key on a 0.2 layout: the upgrade to key-pair approva
         }
       },
     });
-    const r = await replace(fake, [[KEY_QUESTION, KEY02]]);
+    const r = await replace(fake, []);
     expect(r.code, r.out).toBe(1);
     expect(added).toBe(true);
     expect(r.out).toContain(NOT_REPLACED);
@@ -766,14 +713,15 @@ describe('--replace-signing-key on a 0.2 layout: the upgrade to key-pair approva
     expect(signingWrites(fake)).toEqual([]);
     expect(credOf(fake, 'playwrightScriptSigningApi').data).toEqual({ secretKey: KEY02 });
     expect(Object.keys(wfOf(fake, 'w-bot').nodes[1].credentials).sort()).toEqual(['playwrightSiteLoginApi', 'rpaStepVerifyApi']);
-    expect(credOf(fake, 'rpaStepVerifyApi').data).toEqual({ legacySecretKey: KEY02 });
+    // The Verification this run made keeps no key: the public key of the key pair never written was taken out again.
+    expect(credOf(fake, 'rpaStepVerifyApi').data).toEqual({});
     expectNoSecrets(r.out, [KEY02]);
   });
 
   it('a Verification that cannot be made: nothing moved, the key kept', async () => {
-    // n8n refuses the new RPA Step Verification (and echoes the request, the pasted key with it): nothing moved, key kept.
+    // n8n refuses the new RPA Step Verification (and echoes the request): nothing moved, key kept.
     const refused = await layout02({ echo: 'credentials' });
-    const stop = await replace(refused, [[KEY_QUESTION, KEY02]]);
+    const stop = await replace(refused, []);
     expect(stop.code, stop.out).toBe(1);
     expect(stop.out).toContain('Could not create the credential "RPA Step Verification"');
     expect(refused.state.requests.filter((q) => q.method === 'PUT' || q.method === 'PATCH')).toEqual([]);
@@ -783,7 +731,7 @@ describe('--replace-signing-key on a 0.2 layout: the upgrade to key-pair approva
   });
 
   it("through n8n's command line, with a Run Steps node that holds the key: lists it and stops before anything changes, with --api-key", async () => {
-    const f = await cliN8n({ credentials: [HMAC_KEY, SITE1], workflows: [bot('w-bot', 'Orders bot')] });
+    const f = await cliN8n({ credentials: [SHARED_KEY, SITE1], workflows: [bot('w-bot', 'Orders bot')] });
     const r = await runAtTerminal(['setup', '--verbose', '--url', f.url, '--approver', 'ops@example.com', '--replace-signing-key'], f.env, []);
     expect(r.code, r.out).toBe(2);
     expect(r.out).toContain('These Run Steps nodes hold "RPA Step Signing" (id c7), the key this would replace: "Orders bot" (id w-bot), node "Run steps". Through n8n\'s command line this run cannot change a workflow it did not make, so they would hold the new private key. Run this with an API key (--api-key): it moves them to RPA Step Verification before the new key is written. Nothing was changed.');

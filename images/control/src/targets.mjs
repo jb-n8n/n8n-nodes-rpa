@@ -7,8 +7,8 @@
 // first limit (to, no from) where the first queue that feeds the thing is made, a change (from, to) where it is set. A
 // limit lowered below what is in progress cancels nothing: claims hand out nothing until the count has fallen under it.
 //
-// In code a thing fed is a target (queue_targets, queues.target); in words a person reads it is what a queue feeds.
-// RPA Control makes no queue, so it has no target: the queues it made on 0.3.0 feed nothing and are claimed as before.
+// In code a thing fed is a target (queue_targets, queues.target, which every queue has: migration 0018); in words a
+// person reads it is what a queue feeds. RPA Control has no work queues, so it has no target.
 //
 // The functions here take the database (for a change, the leader's checked writes) and are shared by the admin API
 // (admin.mjs, queues.mjs), the console (console/pages/queues.mjs) and queue-key (queue-key.mjs). A refused request

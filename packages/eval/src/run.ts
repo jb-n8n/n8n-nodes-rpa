@@ -1,8 +1,8 @@
 import {
-  proposalDigest, runTask, signScript, signSteps, type ChatModel, type ModelMessage, type SaveTrace, type Script, type TaskInput, type TaskResult, type ToolDef,
+  proposalDigest, runTask, signApproval, signSteps, type ChatModel, type ModelMessage, type SaveTrace, type Script, type TaskInput, type TaskResult, type ToolDef,
 } from 'n8n-rpa-engine';
 import { SANDBOX, type SandboxPortal } from 'n8n-rpa-sandbox/testing.js';
-import { APPROVER, baselineScript, bootstrapBaseline, GOAL, LOCAL, OUTPUT, policyFor, SECRETS, SIGNING_KEY } from './fixtures.js';
+import { APPROVER, baselineScript, bootstrapBaseline, GOAL, LOCAL, OUTPUT, policyFor, SECRETS, SIGNER, SIGNING_KEY_BODY, VERIFY } from './fixtures.js';
 import { traceLeaks, valueLeaks, type Secrets } from './leaks.js';
 
 export const PASS_CYCLE_RATE = 0.9;
@@ -31,7 +31,7 @@ export function runStepsInput(
   return {
     script: signed.steps,
     trust: {
-      required: true, signature: signed.signature, approvedBy: signed.approvedBy, key: SIGNING_KEY, allowUnsignedWrites: false,
+      required: true, signature: signed.signature, approvedBy: signed.approvedBy, verify: VERIFY, allowUnsignedWrites: false,
       expect: { name: NAME, version: signed.version, siteLoginId: SITE_LOGIN_ID },
     },
     policy: { ...policyFor(portal), writeMode: 'fatal' },
@@ -144,7 +144,7 @@ const median = (xs: number[]) => {
 };
 
 export async function runEval(opts: EvalOptions): Promise<EvalReport> {
-  const secrets: Secrets = { username: SECRETS.username, password: SECRETS.password, totpSecret: SECRETS.totpSecret ?? '', signingKey: SIGNING_KEY };
+  const secrets: Secrets = { username: SECRETS.username, password: SECRETS.password, totpSecret: SECRETS.totpSecret ?? '', signingKey: SIGNING_KEY_BODY };
   const expected = JSON.stringify([...SANDBOX.bulletins].sort());
   const idsOf = (r: TaskResult) => (r.ok ? JSON.stringify(r.rows.map((x) => x.id).sort()) : '');
   const auth = opts.adminAuth ?? `${process.env.PORTAL_ADMIN_USER ?? 'admin'}:${process.env.PORTAL_ADMIN_PASSWORD ?? 'change-me'}`;
@@ -160,7 +160,7 @@ export async function runEval(opts: EvalOptions): Promise<EvalReport> {
       release = await shuffle(opts.portal, seed, auth);
     }
     const v1 = { ...(opts.baseline ?? bootstrapBaseline)(opts.portal.url), name: NAME, version: 1 };
-    const { signature } = signScript(v1, SIGNING_KEY, { approvedBy: APPROVER, siteLoginId: SITE_LOGIN_ID });
+    const { signature } = signApproval(v1, SIGNER, { approvedBy: APPROVER, siteLoginId: SITE_LOGIN_ID, at: new Date() });
     const firstInput = runStepsInput(opts.portal, { steps: v1, version: 1, signature, approvedBy: APPROVER }, opts.model, {
       saveTrace: 'always', ...(opts.driftStepTimeoutMs !== undefined ? { defaultStepTimeoutMs: opts.driftStepTimeoutMs } : {}),
     });
@@ -174,7 +174,7 @@ export async function runEval(opts: EvalOptions): Promise<EvalReport> {
     let followingRunLlmCalls = 0;
     if (proposal) {
       const a = signSteps({
-        proposal, key: SIGNING_KEY, approverId: APPROVER, policy: firstInput.policy, secrets: SECRETS, siteLoginId: SITE_LOGIN_ID, reviewedDigest: proposalDigest(proposal),
+        proposal, key: SIGNER, approverId: APPROVER, policy: firstInput.policy, secrets: SECRETS, siteLoginId: SITE_LOGIN_ID, reviewedDigest: proposalDigest(proposal),
       });
       if (a.ok) {
         approved = true;

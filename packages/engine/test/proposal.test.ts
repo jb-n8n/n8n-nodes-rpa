@@ -5,9 +5,9 @@ import { oneLine } from '../src/proposal/describe.js';
 import { buildProposal, changeListMatches, describeCheck, describeInterrupt, describeStep, NO_REVIEW_DIGEST, proposalDigest, signSteps, stepChanges, UNVERIFIED_COUNT_FLAG, type FileEvidence, type Proposal } from '../src/proposal/proposal.js';
 import type { ProveResult } from '../src/prove/prove.js';
 import { createMasker } from '../src/secrets/mask.js';
-import { scriptHash, verifyScript } from '../src/sign.js';
+import { scriptHash } from '../src/sign.js';
 import type { Script, Step } from '../src/types.js';
-import { APPROVER, baselineScript, policyFor, SECRETS, TEST_KEY } from './helpers.js';
+import { APPROVER, baselineScript, policyFor, SECRETS, TEST_KEY, verifiesWithTestKey } from './helpers.js';
 
 const portal = { url: 'http://127.0.0.1:9999', host: '127.0.0.1:9999' };
 const policy = policyFor(portal);
@@ -138,9 +138,9 @@ describe('signSteps', () => {
     const r = signSteps({ proposal: p, key: TEST_KEY, approverId: APPROVER, policy, secrets: SECRETS, now: new Date('2026-10-05T12:00:00Z'), reviewedDigest: proposalDigest(p) });
     if (!r.ok) throw new Error(r.reasons.join('; '));
     expect(r.row).toMatchObject({ name: 'demo-sandbox', version: 2, approvedBy: APPROVER, approvedAt: '2026-10-05T12:00:00.000Z', status: 'active', hash: scriptHash(repaired()) });
-    expect(verifyScript(r.row.steps, TEST_KEY, { approvedBy: APPROVER, signature: r.row.signature })).toBe(true);
+    expect(verifiesWithTestKey(r.row.steps, r.row.signature, { now: new Date('2026-10-05T12:00:00Z') })).toBe(true);
   });
-  it('refuses a script changed after review, an unsafe script, an old version and missing approver or key', () => {
+  it('refuses a script changed after review, an unsafe script, an old version and a missing approver', () => {
     const tampered = proposal();
     tampered.steps.steps.push({ intent: 'Leave', goto: 'https://evil.example/x' });
     const t = signSteps({ proposal: tampered, key: TEST_KEY, approverId: APPROVER, policy, secrets: SECRETS, reviewedDigest: proposalDigest(tampered) });
@@ -150,8 +150,8 @@ describe('signSteps', () => {
     const old = { ...proposal(), baseVersion: 2 };
     const o = signSteps({ proposal: old, key: TEST_KEY, approverId: APPROVER, policy, secrets: SECRETS, reviewedDigest: proposalDigest(old) });
     expect(o.ok ? [] : o.reasons).toContain('version 2 is not newer than the base version 2');
-    const nobody = signSteps({ proposal: proposal(), key: '', approverId: '', policy, secrets: SECRETS, reviewedDigest: proposalDigest(proposal()) });
-    expect(nobody.ok ? [] : nobody.reasons).toEqual(['approver id is empty', 'signing key is empty']);
+    const nobody = signSteps({ proposal: proposal(), key: TEST_KEY, approverId: '', policy, secrets: SECRETS, reviewedDigest: proposalDigest(proposal()) });
+    expect(nobody.ok ? [] : nobody.reasons).toEqual(['approver id is empty']);
   });
 });
 
@@ -191,9 +191,9 @@ describe('review binding and input hardening', () => {
     expect(ok({ reviewedDigest: '' })).toEqual({ ok: false, reasons: [NO_REVIEW_DIGEST] });
     expect(ok({ reviewedDigest: '   ' })).toEqual({ ok: false, reasons: [NO_REVIEW_DIGEST] });
   });
-  it('treats blank approver/key as empty and refuses an invalid time', () => {
-    const r = ok({ key: '  ', approverId: ' ' });
-    expect(r.ok ? [] : r.reasons).toEqual(['approver id is empty', 'signing key is empty']);
+  it('treats a blank approver as empty and refuses an invalid time', () => {
+    const r = ok({ approverId: ' ' });
+    expect(r.ok ? [] : r.reasons).toEqual(['approver id is empty']);
     const n = ok({ now: new Date('nope') });
     expect(n.ok ? [] : n.reasons).toEqual(['approval time is invalid']);
   });
@@ -215,9 +215,10 @@ describe('signSteps with name and steps', () => {
     const r = sign(p);
     if (!r.ok) throw new Error(r.reasons.join('; '));
     expect(r.row).toEqual({
-      name: 'demo-sandbox', version: 2, steps: repaired(), hash: scriptHash(repaired()), signature: expect.stringMatching(/^[0-9a-f]{64}$/),
+      name: 'demo-sandbox', version: 2, steps: repaired(), hash: scriptHash(repaired()), signature: expect.stringMatching(/^pw3\./),
       approvedBy: APPROVER, approvedAt: '2026-10-06T12:00:00.000Z', status: 'active',
     });
+    expect(verifiesWithTestKey(r.row.steps, r.row.signature, { now: new Date('2026-10-06T12:00:00Z') })).toBe(true);
   });
   it('signing refuses a renamed, renumbered, edited or re-reviewed proposal, each with its own reason', () => {
     const renamed = { ...mk(), name: 'other-steps' };
@@ -238,9 +239,9 @@ describe('signSteps binds the Site Login', () => {
     const proposal = buildProposal({ base: baselineScript(portal.url, 1), script: repaired(), prove: proved(), safetyFlags: [], masker });
     const r = signSteps({ proposal, key: TEST_KEY, approverId: APPROVER, policy, secrets: SECRETS, reviewedDigest: proposalDigest(proposal), siteLoginId: 'cred-1' });
     if (!r.ok) throw new Error(r.reasons.join('; '));
-    expect(verifyScript(r.row.steps, TEST_KEY, { approvedBy: APPROVER, siteLoginId: 'cred-1', signature: r.row.signature })).toBe(true);
-    expect(verifyScript(r.row.steps, TEST_KEY, { approvedBy: APPROVER, signature: r.row.signature })).toBe(false);
-    expect(verifyScript(r.row.steps, TEST_KEY, { approvedBy: APPROVER, siteLoginId: 'cred-2', signature: r.row.signature })).toBe(false);
+    expect(verifiesWithTestKey(r.row.steps, r.row.signature, { siteLoginId: 'cred-1' })).toBe(true);
+    expect(verifiesWithTestKey(r.row.steps, r.row.signature)).toBe(false);
+    expect(verifiesWithTestKey(r.row.steps, r.row.signature, { siteLoginId: 'cred-2' })).toBe(false);
   });
 });
 

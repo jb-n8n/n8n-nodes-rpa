@@ -14,7 +14,7 @@ import { installInterrupts } from '../src/steps/interrupts.js';
 import { runSteps } from '../src/steps/run.js';
 import type { FileCheck, PortalPolicy, PortalSecrets, Script } from '../src/types.js';
 import { clickNamed, done, fakeModel, refByName, type FakeTurn } from './fake-model.js';
-import { APPROVER, LOCAL, signedLaneInput, TEST_KEY } from './helpers.js';
+import { APPROVER, LOCAL, signedLaneInput, TEST_KEY, TEST_VERIFY } from './helpers.js';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
 beforeAll(async () => { portal = await startPortal({ sap: 'realistic' }); });
@@ -122,7 +122,7 @@ describe('a reused session opens the work entry page, not the moved window', () 
     const signed = signSteps({ proposal: healed.proposal, key: TEST_KEY, approverId: APPROVER, policy: policy(), secrets: SECRETS, reviewedDigest: healed.digest ?? '' });
     if (!signed.ok) throw new Error(signed.reasons.join('; '));
     const next = await runTask({
-      script: signed.row.steps, trust: { required: true, signature: signed.row.signature, approvedBy: signed.row.approvedBy, key: TEST_KEY },
+      script: signed.row.steps, trust: { required: true, signature: signed.row.signature, approvedBy: signed.row.approvedBy, verify: TEST_VERIFY },
       policy: policy(), secrets: SECRETS, endpoint: LOCAL, defaultStepTimeoutMs: 3000, repair: { model: noModel, goal: GOAL, deliverUnconfirmed: true },
     });
     expect(next).toMatchObject({ ok: true, lane: 'script', version: 2 });

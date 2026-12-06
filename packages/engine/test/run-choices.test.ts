@@ -8,7 +8,7 @@ import { effectivePolicy } from '../src/policy/derive.js';
 import { signSteps } from '../src/proposal/proposal.js';
 import { parseScript } from '../src/steps/parse.js';
 import type { PortalPolicy, Script, Step } from '../src/types.js';
-import { APPROVER, LOCAL, publicPolicy, signedLaneInput, TEST_KEY } from './helpers.js';
+import { APPROVER, LOCAL, publicPolicy, signedLaneInput, TEST_KEY, TEST_VERIFY } from './helpers.js';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
 beforeAll(async () => { portal = await startPortal(); });
@@ -132,7 +132,7 @@ describe('the import\'s test run learns the writes its steps send, and never sen
     expect(refused.ok).toBe(false);
 
     const run = await runScriptLane({
-      script: signedRow.row.steps, trust: { required: true, signature: signedRow.row.signature, approvedBy: APPROVER, key: TEST_KEY },
+      script: signedRow.row.steps, trust: { required: true, signature: signedRow.row.signature, approvedBy: APPROVER, verify: TEST_VERIFY },
       endpoint: LOCAL, defaultStepTimeoutMs: 4000, policy: own,
     });
     if (!run.ok) throw new Error(run.message);

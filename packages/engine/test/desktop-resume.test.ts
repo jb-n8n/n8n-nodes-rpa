@@ -15,12 +15,12 @@ import { controlOutcomeUnknown, ControlTransport, type ControlClock, type Contro
 import { RESUME_FEATURE, RESUME_LIMITS, ResumeBudget, resumeBackoffMs } from '../src/desktop/resumable.js';
 import { runDesktopTask, type DesktopTaskInput, type DesktopTaskInternal, type DesktopTaskResult } from '../src/desktop/task.js';
 import { FrameReader, OPCODE } from '../src/desktop/ws.js';
-import { scriptHash, signScript } from '../src/sign.js';
+import { scriptHash } from '../src/sign.js';
 import type { DesktopLocator } from '../src/types.js';
 import { FakeControl, type FakeControlOptions } from './fake-control.js';
 import { DEMO_PASSWORD, DEMO_USER, FakeRunner } from './fake-runner.js';
+import { signedTrust } from './helpers.js';
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const WHO = 'ops@example.com';
 const POLICY = 'e'.repeat(64);
 const uia = (automationId: string, controlType = 'Edit'): DesktopLocator => ({ uia: { path: [{ controlType, automationId }] } });
@@ -41,7 +41,7 @@ const WITH_WRITE = {
     { intent: 'Type a search', fill: { field: uia('txtSearch'), value: 'abc' } },
   ],
 };
-const signed = (d: unknown) => ({ required: true, signature: signScript(d, KEY, { approvedBy: WHO }).signature, approvedBy: WHO, key: KEY });
+const signed = (d: unknown) => signedTrust(d, {}, { approvedBy: WHO });
 
 let fakes: { close(): Promise<void> }[] = [];
 afterEach(async () => {

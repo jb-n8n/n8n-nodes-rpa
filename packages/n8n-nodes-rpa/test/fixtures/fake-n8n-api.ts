@@ -38,8 +38,8 @@ export const QUEUE_REFUSED = 'RPA Queue at https://queue.example.com:443 refused
 export const FIELDS: Record<string, string[]> = {
   rpaControlApi: ['about', 'url', 'clientKey', 'ca'],
   rpaQueueApi: ['about', 'url', 'clientKey', 'ca'],
-  playwrightScriptSigningApi: ['keyType', 'ed25519Notice', 'notice', 'keyId', 'privateKey', 'secretKey'],
-  rpaStepVerifyApi: ['about', 'keys', 'revokedVersions', 'legacySecretKey', 'legacyNotice'],
+  playwrightScriptSigningApi: ['ed25519Notice', 'keyId', 'privateKey'],
+  rpaStepVerifyApi: ['about', 'keys', 'revokedVersions'],
   rpaDesktopRunnerApi: ['about', 'connectionLine', 'url', 'token', 'fingerprint'],
   playwrightBrowserApi: ['notice', 'mode', 'wsUrl', 'token', 'fingerprint', 'privateNetwork', 'headless', 'slowMo'],
   httpBasicAuth: ['user', 'password'],

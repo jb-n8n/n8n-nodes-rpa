@@ -7,8 +7,6 @@
   a Run Steps node, and the quick operations (Fill and Submit Form and the others) run without approved steps. The
   instance policy's `signing.required` refuses both ([Instance policy](instance-policy.md#the-keys));
   with it, a desktop bot whose window changed stops instead of repairing itself.
-- **Approvals made with 0.2's shared key (HMAC) are accepted until 2027-06-30.** A workflow that holds that key can
-  approve; [upgrading from 0.2.0](../../CHANGELOG.md#upgrading-from-020) moves a bot to the key pair.
 - **Windows apps:** Citrix and other remote displays, Java Swing and AWT apps, on-screen text recognition and SAP GUI
   for Windows have no equivalent; a bot runs on the desktop of a bot user of its own. The recorder is verified on
   WinForms and Win32 apps; the runner drives WPF and WebView2 apps with gaps ([Desktop support](desktop-support.md#not-supported)).

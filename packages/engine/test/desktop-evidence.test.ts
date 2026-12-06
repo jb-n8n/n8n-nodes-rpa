@@ -11,14 +11,13 @@ import { runDesktopTask, type DesktopTaskInput, type DesktopTaskResult } from '.
 import { desktopProposal, signDesktopSteps } from '../src/proposal/desktop.js';
 import { proposalDigest } from '../src/proposal/proposal.js';
 import { createMasker } from '../src/secrets/mask.js';
-import { signScript } from '../src/sign.js';
 import type { DesktopLocator, DesktopScript } from '../src/types.js';
 import { call, V2_TURNS } from './erp-v2-turns.js';
 import { fakeModel } from './fake-model.js';
 import { DEMO_PASSWORD, DEMO_USER, ERP_POLICY, FAKE_PNG, FakeRunner, type FakeRunnerOptions } from './fake-runner.js';
 import { EXPECTED, VARS as ERP_VARS } from './fixtures/erp-steps.js';
+import { signedTrust, TEST_KEY, TEST_VERIFY } from './helpers.js';
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const WHO = 'ops@example.com';
 const uia = (automationId: string, controlType = 'Edit'): DesktopLocator => ({ uia: { path: [{ controlType, automationId }] } });
 const doc = (steps: unknown[]) => ({ surface: 'desktop', name: 'erp-orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps });
@@ -36,7 +35,7 @@ afterEach(async () => {
   runner = undefined;
 });
 
-const signed = (d: unknown) => ({ required: true, signature: signScript(d, KEY, { approvedBy: WHO }).signature, approvedBy: WHO, key: KEY });
+const signed = (d: unknown) => signedTrust(d, {}, { approvedBy: WHO });
 async function run(more: Partial<DesktopTaskInput> = {}, opts: Partial<FakeRunnerOptions> = {}, d: unknown = FAILS_AFTER_TYPING): Promise<DesktopTaskResult> {
   runner ??= await FakeRunner.start(opts);
   return runDesktopTask({ script: d, trust: signed(d), runner: runner.endpoint, vars: VARS, secretVars: ['password'], defaultStepTimeoutMs: 2000, budgetMs: 60_000, ...more });
@@ -62,10 +61,9 @@ describe('desktop failure evidence', () => {
     const looks = runner!.requests.filter((q) => q.method === 'look');
     expect(looks).toHaveLength(1);
     expect(methods().indexOf('look')).toBeLessThan(methods().lastIndexOf('run.end'));
-    // The runner is told every value to cover: the secret variable and each typed value; never the step-signing key.
+    // The runner is told every value to cover: the secret variable and each typed value.
     const mask = looks[0]!.params.mask as string[];
     expect(mask).toEqual(expect.arrayContaining([DEMO_PASSWORD, DEMO_USER, runner!.token]));
-    expect(mask).not.toContain(KEY);
     // Nothing of the evidence holds a typed value or the secret.
     const text = JSON.stringify({ ...r, screenshot: undefined });
     expect(text).not.toContain(DEMO_PASSWORD);
@@ -180,7 +178,6 @@ describe('failureEvidence limits', () => {
 });
 
 describe('failure evidence and AI repair', () => {
-  const ERP_KEY = 'desktop-signing-key-0123456789abcdef';
   const CLICK_SIGN_IN: DesktopScript = (() => {
     const d = structuredClone(EXPECTED);
     d.steps[3] = { intent: 'Click Sign in', click: { uia: { window: { exe: 'erpdemo.exe', title: 'ERP Demo - Sign in' }, path: [{ controlType: 'Button', automationId: 'btnSignIn', name: 'Sign in' }] } } };
@@ -188,9 +185,9 @@ describe('failure evidence and AI repair', () => {
   })();
   const erpSigned = () => {
     const p = desktopProposal(CLICK_SIGN_IN);
-    const s = signDesktopSteps({ proposal: p, key: ERP_KEY, approverId: 'owner@example.com', reviewedDigest: proposalDigest(p), writeSteps: [16] });
+    const s = signDesktopSteps({ proposal: p, key: TEST_KEY, approverId: 'owner@example.com', reviewedDigest: proposalDigest(p), writeSteps: [16] });
     if (!s.ok) throw new Error(s.reasons.join('; '));
-    return { script: JSON.parse(JSON.stringify(s.row.steps)) as unknown, trust: { required: true, signature: s.row.signature, approvedBy: 'owner@example.com', key: ERP_KEY } };
+    return { script: JSON.parse(JSON.stringify(s.row.steps)) as unknown, trust: { required: true, signature: s.row.signature, approvedBy: 'owner@example.com', verify: TEST_VERIFY } };
   };
   const repairRun = async (model: ChatModel) => {
     runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });

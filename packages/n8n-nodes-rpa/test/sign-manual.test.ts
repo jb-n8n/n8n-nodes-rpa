@@ -4,14 +4,14 @@
 // mode.
 import { describe, expect, it } from 'vitest';
 import { NodeOperationError, type IDataObject, type WorkflowExecuteMode } from 'n8n-workflow';
-import { verifyScript, type Script } from 'n8n-rpa-engine';
+import type { Script } from 'n8n-rpa-engine';
 import { executeSignSteps, NO_SIGNING_IN_MCP, noSigningIn } from '../nodes/Playwright/operations/signSteps.js';
 import { fakeEngine } from './fake-engine.js';
 import { repairedItem } from './feed-fixtures.js';
 import { APPROVER } from './fixtures.js';
 import { harness } from './harness.js';
+import { STEP_SIGNING_DATA, verifiesWithStepKey } from './step-keys.js';
 
-const KEY = 'sign-manual-signing-key-0123456789abcdef';
 const NOW = new Date('2026-11-30T09:30:00.000Z');
 const STEPS: Script = {
   name: 'items', version: 2, startUrl: 'https://example.com/list',
@@ -26,7 +26,7 @@ const engine = fakeEngine(() => {
 const item = (): IDataObject => repairedItem(STEPS, 1);
 const params = (over: Record<string, unknown> = {}) => ({ operation: 'signSteps', approved: true, approverId: APPROVER, approverAllowlist: APPROVER, ...over });
 const sign = (mode: string, over: Record<string, unknown> = {}, continueOnFail = true, availableInMCP?: boolean) => executeSignSteps(harness({
-  params: params(over), items: [{ json: item() }], credentials: { playwrightScriptSigningApi: { secretKey: KEY } }, continueOnFail, mode: mode as WorkflowExecuteMode,
+  params: params(over), items: [{ json: item() }], credentials: { playwrightScriptSigningApi: STEP_SIGNING_DATA }, continueOnFail, mode: mode as WorkflowExecuteMode,
   ...(availableInMCP === undefined ? {} : { workflowSettings: { availableInMCP } }),
 }), engine, () => NOW);
 
@@ -44,7 +44,7 @@ describe('Sign Steps signs only in the approval paths\' execution modes', () => 
   it.each(['webhook', 'integrated'])('signs in a %s execution, as before', async (mode) => {
     const rec = (await sign(mode))[0][0].json;
     expect(rec).toMatchObject({ name: 'items', version: 2, approvedBy: APPROVER, status: 'active' });
-    expect(verifyScript(JSON.parse(String(rec.steps)), KEY, { approvedBy: APPROVER, signature: String(rec.signature) })).toBe(true);
+    expect(verifiesWithStepKey(JSON.parse(String(rec.steps)), String(rec.signature), { approvedBy: APPROVER, now: NOW })).toBe(true);
   });
 
   it.each(REFUSED)('a %s execution signs nothing: a configuration error item, with no record or signature', async (mode) => {
@@ -93,7 +93,7 @@ describe('Sign Steps never signs in a workflow the n8n MCP can see', () => {
 
   it('an n8n that cannot say whether the MCP sees the workflow (no getWorkflowSettings): signs nothing, as if it did', async () => {
     const ctx = harness({
-      params: params(), items: [{ json: item() }], credentials: { playwrightScriptSigningApi: { secretKey: KEY } }, continueOnFail: true, mode: 'webhook',
+      params: params(), items: [{ json: item() }], credentials: { playwrightScriptSigningApi: STEP_SIGNING_DATA }, continueOnFail: true, mode: 'webhook',
     });
     delete (ctx as { getWorkflowSettings?: unknown }).getWorkflowSettings;
     const json = (await executeSignSteps(ctx, engine, () => NOW))[0][0].json;

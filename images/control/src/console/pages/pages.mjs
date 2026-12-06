@@ -17,7 +17,7 @@ import { tokenPages } from './tokens.mjs';
  *   pool: the console's database handle (the leader's checked writes in the service); queues: the work queues
  *   (queues.mjs createQueues): the Queues page is registered with them only. config.role (the image's when the config
  *   has none): RPA Queue has no Machines and no Enrollment tokens page, and its Client keys page makes keys for queues
- *   only; RPA Control's Client keys page makes keys for pools only, and its Queues page is there while a queue exists
+ *   only; RPA Control has no Queues page, and its Client keys page makes keys for pools only
  */
 export function consolePages(deps) {
   const role = deps.config.role ?? IMAGE_ROLE;
@@ -26,6 +26,6 @@ export function consolePages(deps) {
     tokenPages(deps);
   }
   keyPages(deps);
-  if (deps.queues !== undefined) queuePages({ ...deps, newQueues: role.newQueues });
+  if (role.workQueues && deps.queues !== undefined) queuePages(deps);
   sessionPages(deps);
 }

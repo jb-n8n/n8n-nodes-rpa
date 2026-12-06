@@ -4,7 +4,6 @@
 // items of a node run carry it.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IDataObject, NodeOperationError } from 'n8n-workflow';
-import * as engine from 'n8n-rpa-engine';
 import type { DesktopTaskInput } from 'n8n-rpa-engine';
 import { DEMO_PASSWORD, DEMO_USER, FAKE_PNG, FakeRunner } from '../../engine/test/fake-runner.js';
 import { MAX_EVIDENCE_ITEMS } from '../nodes/Playwright/evidence.js';
@@ -12,8 +11,8 @@ import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { APPROVER } from './fixtures.js';
 import { fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { harness } from './harness.js';
+import { STEP_VERIFY_DATA, stepSignature } from './step-keys.js';
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const uia = (automationId: string, controlType = 'Edit') => ({ uia: { path: [{ controlType, automationId }] } });
 const FAILS = {
   surface: 'desktop', name: 'erp-orders', version: 2, app: { exe: 'ErpDemo.exe' },
@@ -23,10 +22,13 @@ const FAILS = {
     { intent: 'Click Help', click: uia('btnHelp', 'Button'), timeoutMs: 300 },
   ],
 };
+/** When every approval here was made: one time for the file, so the same steps always get the same signature. */
+const SIGNED_AT = new Date();
 const VARIABLES = { values: [{ name: 'user', value: DEMO_USER }, { name: 'password', value: DEMO_PASSWORD }] };
 
 function params(steps: unknown): Record<string, unknown> {
-  const { signature } = engine.signScript(steps, KEY, { approvedBy: APPROVER });
+  // A key-pair approval for the harness's instance; desktop approvals bind no Site Login.
+  const signature = stepSignature(steps, { approvedBy: APPROVER, at: SIGNED_AT });
   return {
     operation: 'runSteps', steps, startUrl: '', requireSignedSteps: true, signature, approvedBy: APPROVER, aiRepair: false, goal: '',
     options: { saveTrace: 'never', variables: VARIABLES, timeout: 2000 },
@@ -40,7 +42,7 @@ afterEach(async () => {
   await runner?.close();
   runner = undefined;
 });
-const creds = () => ({ rpaDesktopRunnerApi: { ...runner!.endpoint }, playwrightScriptSigningApi: { secretKey: KEY } });
+const creds = () => ({ rpaDesktopRunnerApi: { ...runner!.endpoint }, rpaStepVerifyApi: STEP_VERIFY_DATA });
 const methods = () => runner!.requests.map((q) => q.method);
 
 describe('desktop failure evidence on the failed item', () => {
@@ -101,7 +103,7 @@ describe('desktop failure evidence on the failed item', () => {
       },
     };
     const items = Array.from({ length: MAX_EVIDENCE_ITEMS + 2 }, () => ({ json: {} }));
-    const [data] = await executeRunSteps(harness({ params: params(FAILS), items, credentials: { rpaDesktopRunnerApi: { url: 'wss://runner.example.com:8765', token: 'runner-token-0123456789abcdef', fingerprint: 'ab'.repeat(32) }, playwrightScriptSigningApi: { secretKey: KEY } }, continueOnFail: true }), eng);
+    const [data] = await executeRunSteps(harness({ params: params(FAILS), items, credentials: { rpaDesktopRunnerApi: { url: 'wss://runner.example.com:8765', token: 'runner-token-0123456789abcdef', fingerprint: 'ab'.repeat(32) }, rpaStepVerifyApi: STEP_VERIFY_DATA }, continueOnFail: true }), eng);
     expect(asked.map((a) => a.evidence)).toEqual([...Array(MAX_EVIDENCE_ITEMS).fill('take'), 'limit', 'limit']);
     expect(data.map((d) => details(d.json).evidence)).toEqual([...Array(MAX_EVIDENCE_ITEMS).fill('text'), 'limit', 'limit']);
     expect(details(data[0]!.json).noPicture).toBe('a window title shows a value the run masks');

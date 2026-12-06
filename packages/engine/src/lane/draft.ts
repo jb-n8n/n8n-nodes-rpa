@@ -58,7 +58,7 @@ function nothingDelivered(r: TaskResult): TaskResult {
 /** The draft-mode run of runDraft and tryRun, as it ran (rows and files still on it). */
 async function draftRun(input: DraftTaskInput, offerRoles: boolean): Promise<TaskResult> {
   const t0 = Date.now();
-  // The run masker, without a signing key: draft mode has no trust input.
+  // The run masker: draft mode has no trust input.
   const masker = laneMasker({ secrets: input.secrets, endpoint: input.endpoint });
   const refuse = (message: string): TaskFailure => ({ ...laneFailure(t0, masker, 'policy_violation', masker.mask(message)), lane: 'script', configError: true });
   if (isEmptySteps(input.script)) return refuse(IMPORT_EMPTY);

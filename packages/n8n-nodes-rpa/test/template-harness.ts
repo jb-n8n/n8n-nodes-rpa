@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import { NOT_REPLAYED_EVIDENCE_LINE } from '../nodes/Playwright/format.js';
 import { APPROVER } from './fixtures.js';
-import { NodeHelpers, Workflow, type IDataObject, type INodeExecutionData, type INodeParameters } from 'n8n-workflow';
+import { NodeHelpers, Workflow, type ICredentialDataDecryptedObject, type IDataObject, type INodeExecutionData, type INodeParameters } from 'n8n-workflow';
 import { IMPORT_NOT_ADOPTABLE, importSource as realImportSource, type AdoptInput, type AdoptResult } from 'n8n-rpa-engine';
 import { zip } from '../../engine/test/zip-fixtures.js';
 import type { Engine } from '../nodes/Playwright/engine.js';
@@ -19,6 +19,7 @@ import { fakeEngine } from './fake-engine.js';
 import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
 import { harness } from './harness.js';
 import { nodeTypes } from './n8n-harness.js';
+import { STEP_SIGNING_DATA } from './step-keys.js';
 import { expect } from 'vitest';
 
 /** A review entry as the page shows it: the sentence, then the author's description under the page's own label. */
@@ -248,12 +249,18 @@ export async function importedRecording() {
 }
 /** The n8n user on a form page's output, as n8n 2.45 writes it for a signed-in submitter (after the page's fields). */
 export const signedIn = (email: string) => ({ id: 'user-1', email, firstName: 'Ann', lastName: 'Approver' });
+/** When signAfterReview's Sign steps approves (a second after the review page was submitted): its approvals last 30 days from then. */
+export const SIGNED_AT = new Date('2026-11-11T10:00:01.000Z');
 /**
  * The review page answered with `answer` (n8n gives each field under its fieldName) by `user` (the signed-in n8n user:
  * the approver by default; null for none, as with Basic Auth), then Step lists, Step lists to sign (one item per list,
- * Split Out) and Sign steps with its parameters resolved per item, as n8n resolves them.
+ * Split Out) and Sign steps with its parameters resolved per item, as n8n resolves them, at SIGNED_AT, with the RPA
+ * Step Signing credential `signing` (the test key pair by default).
  */
-export async function signAfterReview(ran: Record<string, INodeExecutionData[][]>, answer: IDataObject, over: IDataObject = {}, withSiteLogin = false, user: IDataObject | null = signedIn(APPROVER), formAuthentication?: string, key = 'k'.repeat(32)) {
+export async function signAfterReview(
+  ran: Record<string, INodeExecutionData[][]>, answer: IDataObject, over: IDataObject = {}, withSiteLogin = false, user: IDataObject | null = signedIn(APPROVER), formAuthentication?: string,
+  signing: ICredentialDataDecryptedObject = STEP_SIGNING_DATA,
+) {
   const after = { ...ran, [REVIEW]: [[{ json: { ...answer, submittedAt: '2026-11-11T10:00:00.000Z', formMode: 'production', ...(user ? { user } : {}) } }]] };
   // The form's Authentication as the user set it (the template's own when not given).
   const ran_ = nodesRan(after);
@@ -266,12 +273,12 @@ export async function signAfterReview(ran: Record<string, INodeExecutionData[][]
   const sign = { ...byName(t, 'Sign steps').parameters, ...over };
   const params = (i: number) => Object.fromEntries(Object.entries(sign).map(([k, v]) => [k, typeof v === 'string' && v.startsWith('=') ? evaluate(v, { $, $itemIndex: i }) : v]));
   const ctx = harness({
-    params, rawParameters: sign, items: lists.map((json) => ({ json })), credentials: { playwrightScriptSigningApi: { secretKey: key }, ...(withSiteLogin ? { playwrightSiteLoginApi: siteLoginData(SITE) } : {}) }, continueOnFail: true,
+    params, rawParameters: sign, items: lists.map((json) => ({ json })), credentials: { playwrightScriptSigningApi: signing, ...(withSiteLogin ? { playwrightSiteLoginApi: siteLoginData(SITE) } : {}) }, continueOnFail: true,
     // The same Site Login as Import steps (runImport: nodeContext's), by id, as the setup command picks it on both.
     ...(withSiteLogin ? { credentialIds: { playwrightSiteLoginApi: SITE_LOGIN_ID } } : {}),
     evaluateExpression: (expression, i) => evaluate(expression, { $, $itemIndex: i }),
   });
-  const out = await executeSignSteps(ctx, importEngine(() => NOT_ADOPTABLE), () => new Date('2026-11-11T10:00:01.000Z'));
+  const out = await executeSignSteps(ctx, importEngine(() => NOT_ADOPTABLE), () => SIGNED_AT);
   const items = out[0].map((i) => i.json);
   return { lists, signed: items.filter((j) => j.error === undefined), errors: items.filter((j) => j.error !== undefined) };
 }

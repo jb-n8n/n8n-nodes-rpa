@@ -43,8 +43,6 @@ graph LR
 ```
 
 The direct connection to one Windows machine is left out of this picture; it has [its own section](#the-direct-connection).
-A workflow saved on 0.3.0 keeps its RPA Control credential on the queue nodes and the trigger, and reaches the queues
-RPA Control made on 0.3.0. That arrow is left out too.
 
 **A person** approves every version of a bot, on the import form or by email, before it runs as an approved version
 ([Steps, approval and self-healing](#steps-approval-and-self-healing)). With **Require Signed Steps** off (it is on by
@@ -75,8 +73,8 @@ them can take it. It is built from the same code as RPA Control, as a second ima
 certificate, keys and settings (`RPA_QUEUE_*`). Its two listeners are those of RPA Control below, without the
 machines ([RPA Queue and RPA Control](../images/control/README.md)).
 
-**RPA Control** connects the Windows machines: enrollment, pools and the runs n8n opens on them. It makes no new work
-queue. It still serves the queues it made on 0.3.0, and this release is the last that does. It has two listeners:
+**RPA Control** connects the Windows machines: enrollment, pools and the runs n8n opens on them. It has no work
+queues: its service listener answers their paths as paths that do not exist. It has two listeners:
 
 ```mermaid
 graph LR
@@ -128,8 +126,8 @@ first look on one machine on n8n's network ([The direct connection](#the-direct-
 |---|---|---|
 | Browser token | The **RPA Browser** credential, and the gate's setting (`BROWSER_GATE_TOKEN_FILE` or `BROWSER_GATE_TOKEN`) | Open browser sessions |
 | Signing key (Ed25519 private key) | The **RPA Step Signing** credential, in the project that holds the approvals | Approve steps |
-| Public keys | The **RPA Step Verification** credential, on every workflow that runs bots | Check a key-pair approval, never make one. While its Legacy HMAC Key is filled, whoever can use it can also make 0.2 approvals |
-| Client key (`rpa_ck_…`) | The **RPA Control** credential | Runs on its pools, and items of its queues for a workflow saved on 0.3.0, sent only to the address it is bound to |
+| Public keys | The **RPA Step Verification** credential, on every workflow that runs bots | Check an approval, never make one |
+| Client key (`rpa_ck_…`) | The **RPA Control** credential | Runs on its pools, sent only to the address it is bound to |
 | Queue client key (`rpa_ck_…`, from `queue-key`) | The **RPA Queue** credential, on the work queue nodes and the RPA Queue Trigger of new workflows | Items of its queues, sent only to the address it is bound to |
 | Read-only client key (`rpa_ck_…`, from `control key create --read-only`) | A file RPA Queue reads (`RPA_QUEUE_CONTROL_KEY_FILE`), only with pool following, or a scaling tool of yours | Read the machines and the capacity of the pools it names, nothing else |
 | Audit key | A file the instance policy names (`audit.clientKeyFile`) | Post the node's audit events to RPA Queue or RPA Control, nothing else |
@@ -248,11 +246,9 @@ flowchart TD
 
 - **The key pair.** **RPA Step Signing** holds the private key and stays in the project that holds the approvals.
   Run Steps checks an approval with the public keys in **RPA Step Verification** and n8n's instance id, so the
-  workflows that run bots hold no key that can approve, once the Legacy HMAC Key of **RPA Step Verification** is empty
-  and no HMAC **RPA Step Signing** credential is on the Run Steps node (Run Steps checks a 0.2 approval with either).
-  An approval names the steps, their version, the approver, when it ends, and
-  the approver's choice of **AI Repair** and **Pictures**. A 0.2 HMAC key can stay for 0.2 approvals while you sign
-  them again ([Security](reference/security.md#signing-and-approval)).
+  workflows that run bots hold no key that can approve. An approval names the steps, their version, the approver,
+  when it ends, and the approver's choice of **AI Repair** and **Pictures**. Run Steps refuses a signature that is not
+  a key-pair approval ([Security](reference/security.md#signing-and-approval)).
 - **Before approval**, browser steps are tried only with every write blocked. Desktop steps are not replayed by an
   import; a desktop repair acts only in the runner's repair and probe modes, and never changes a declared write step
   ([Desktop runs](reference/security.md#desktop-runs)).
@@ -265,8 +261,7 @@ Every step and its fields: [Steps](reference/steps.md); the shipped workflows: [
 ## Work queues
 
 A work queue is a named list of items in RPA Queue, each with a payload. The RPA Queue Trigger (or **Get Next Queue
-Item**) claims items under a lock, and the workflow completes each one with **Complete Queue Item**. The queues RPA
-Control made on 0.3.0 work the same way, for this release.
+Item**) claims items under a lock, and the workflow completes each one with **Complete Queue Item**.
 
 ```mermaid
 stateDiagram-v2
@@ -358,7 +353,6 @@ the Run Steps nodes to RPA Control ([Moving from a direct runner](reference/oper
 Only AI repair (in Run Steps and in Import Steps' test run) and a browser first run with empty steps call a model,
 through the model node you connect. A secret the run knows is masked before anything is sent. A desktop repair sends a
 screenshot only when **Show the Model Screenshots** is on and the approval allows **Pictures**, with black boxes over
-password fields, typed values and secrets. Only a key-pair approval can allow **Pictures**: with an HMAC (0.2) approval
-no screenshot goes. The instance policy's `ai` turns AI off (`"off"`), allows desktop repair
+password fields, typed values and secrets. The instance policy's `ai` turns AI off (`"off"`), allows desktop repair
 from the text view only (`"text"`), or allows it (`"on"`, the default); a run takes the strictest of the policy, the
 node and the approval. Every call, what it holds and where it goes: [What the node sends to an AI model](reference/ai-data.md).

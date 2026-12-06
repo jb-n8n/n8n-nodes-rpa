@@ -11,8 +11,8 @@
 // set), 2 refused (a setting, the schema, the database, or the role). A queue that exists needs no --feeds. It never
 // changes a limit that is set: that is `control feeds set`, with its audit event.
 //
-// RPA Control makes no new queue and no key for queues (role.mjs newQueues): there it refuses at once with QUEUES_MOVED
-// and exit 2, before it reads a setting or opens a connection.
+// RPA Control has no work queues (role.mjs workQueues): there it refuses at once with NO_QUEUES and exit 2, before it
+// reads a setting or opens a connection.
 //
 // What it may make: queues, what they feed when nothing fed it yet (with its limit), and a key for queues only. Never a
 // pool, a read-only key, an audit key, an enrollment token, a machine, an item or a revocation: those stay with the admin
@@ -54,7 +54,7 @@ import { MigrationError, verifySchema } from './db.mjs';
 import { QUEUE_TARGETS } from '../protocol/limits.mjs';
 import { createLogger } from './log.mjs';
 import { foldName, foldSql } from './names.mjs';
-import { IMAGE_ROLE, QUEUES_MOVED } from './role.mjs';
+import { IMAGE_ROLE, NO_QUEUES } from './role.mjs';
 import { createPool } from './server.mjs';
 import { ensureTarget, FEEDS_FORMS, FeedsRefusal, parseFeeds, parseLimit, recordFirstLimit } from './targets.mjs';
 
@@ -66,7 +66,7 @@ const LIMIT_FLAG = '--limit <n>';
 /** The refusals queue-key says itself, after the database was read (exit 1, nothing made). */
 export const QUEUE_KEY_TEXTS = Object.freeze({
   feedsNeeded: (queue) => `${queue} does not exist yet, so queue-key needs --feeds browser or --feeds pool:<name>: what the queue feeds, the browser service or a Windows pool.`,
-  feedsDiffer: (queue, feeds, asked) => `${queue} feeds ${feeds ?? 'nothing'}, not ${asked}: what a queue feeds does not change.`,
+  feedsDiffer: (queue, feeds, asked) => `${queue} feeds ${feeds}, not ${asked}: what a queue feeds does not change.`,
 });
 /** The key's name when --name is not given, as `control key create` names a key. */
 export const DEFAULT_KEY_NAME = 'n8n';
@@ -168,8 +168,8 @@ async function makeQueues(client, { queues: names, feeds, limit }, { made, kept,
  */
 export async function runQueueKey(argv, { env = process.env, readFile, out = (line) => process.stdout.write(`${line}\n`), err = (line) => process.stderr.write(`${line}\n`), now = Date.now, role = IMAGE_ROLE } = {}) {
   // RPA Control: refused before anything else, so nothing is read and no transaction is opened.
-  if (!role.newQueues) {
-    err(QUEUES_MOVED);
+  if (!role.workQueues) {
+    err(NO_QUEUES);
     return EXIT.refused;
   }
   let request;
@@ -207,7 +207,7 @@ export async function runQueueKey(argv, { env = process.env, readFile, out = (li
       expiresAt: request.expiresAt,
       now: now(),
       machines: role.machines,
-      newQueues: role.newQueues,
+      workQueues: role.workQueues,
       // queuesMade is filled by the guard, which runs first inside the transaction; the event, its last statement,
       // is written after it with these fields.
       by: { fields: { actor: QUEUE_KEY_ACTOR, queuesMade }, createdBy: QUEUE_KEY_ACTOR },

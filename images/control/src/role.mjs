@@ -6,14 +6,14 @@
 //
 // Everything that names the service follows the role from here, in one place: the product name in texts, the prefix of
 // the settings (config.mjs reads only names with it), the prefix of the metrics, the audit source, the folders and
-// the default host name of `init`, and what the service runs (the machine side; whether new work queues may be made).
+// the default host name of `init`, and what the service runs (the machine side or the work queues).
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /**
  * The two roles. machines: the machine side runs (enrollment, machine and worker connections, data channels, pools).
- * newQueues: a work queue, or a client key that reaches one, may be made (RPA Control serves the queues an install made
- * on 0.3.0, for one release, and makes no new ones).
+ * workQueues: the work queues run (queues, items, the review list, what queues feed, and client keys that reach them).
+ * Each role runs one of the two and refuses the other.
  */
 export const ROLES = Object.freeze({
   queue: Object.freeze({
@@ -26,7 +26,7 @@ export const ROLES = Object.freeze({
     dataRoot: '/var/lib/rpa-queue',
     defaultHost: 'rpa-queue',
     machines: false,
-    newQueues: true,
+    workQueues: true,
   }),
   control: Object.freeze({
     name: 'control',
@@ -38,7 +38,7 @@ export const ROLES = Object.freeze({
     dataRoot: '/var/lib/rpa-control',
     defaultHost: 'rpa-control',
     machines: true,
-    newQueues: false,
+    workQueues: false,
   }),
 });
 
@@ -70,12 +70,9 @@ export const IMAGE_ROLE = readRole();
 export const PRODUCT = IMAGE_ROLE.product;
 /** A setting's full name in this image, from the part after the prefix (ADMIN_KEY_FILE). */
 export const setting = (suffix) => `${IMAGE_ROLE.settingsPrefix}${suffix}`;
-/** The one line RPA Control says about the work queues it still holds. */
-export const QUEUES_DEPRECATED =
-  `Work queues inside ${ROLES.control.product} are deprecated: new queues are made in ${ROLES.queue.product}, and this release is the last that serves them.`;
-/** RPA Control's one sentence when asked for a new work queue or a client key that reaches one. */
-export const QUEUES_MOVED =
-  `Work queues live in ${ROLES.queue.product} now: ${ROLES.control.product} makes no new queue and no client key that reaches one, and serves the queues made before for this release only.`;
+/** RPA Control's one sentence when asked for work queues, their items, what they feed or a key for them. */
+export const NO_QUEUES =
+  `${ROLES.control.product} connects Windows machines only, so it has no work queues: those are in ${ROLES.queue.product}.`;
 /** RPA Queue's one sentence when asked for enrollment tokens, machines, pools or a key for them. */
 export const NO_MACHINES =
   `${ROLES.queue.product} holds the work queues only, so it has no enrollment tokens, machines or pools: those are in ${ROLES.control.product}.`;

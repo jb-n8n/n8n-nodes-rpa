@@ -21,9 +21,13 @@ import { CONTROL_TARGET_EMPTY, WAIT_FOR_MACHINE_INVALID } from '../nodes/Playwri
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { fakeEngine, scriptOk } from './fake-engine.js';
 import { harness, type HarnessOptions } from './harness.js';
+import { STEP_SIGNING_DATA, STEP_VERIFY_DATA, stepSignature } from './step-keys.js';
 
 // Golden strings are written out here on purpose (tests assert them verbatim, not through the constants).
-const KEY = 'desktop-signing-key-0123456789abcdef';
+/** When every approval here was made: one time for the file, so the same steps always get the same signature. */
+const SIGNED_AT = new Date();
+/** RPA Step Verification with the test public key: what a run of signed steps checks their approval with. */
+const VERIFY = STEP_VERIFY_DATA;
 const uia = (automationId: string, controlType = 'Edit') => ({ uia: { path: [{ controlType, automationId }] } });
 const DESKTOP_STEPS = {
   surface: 'desktop', name: 'erp-orders', version: 2, app: { exe: 'ErpDemo.exe' },
@@ -53,7 +57,8 @@ afterEach(async () => {
 const track = <T extends { close(): Promise<void> }>(f: T): T => { fakes.push(f); return f; };
 
 function params(steps: unknown, over: Record<string, unknown> = {}): Record<string, unknown> {
-  const { signature } = engine.signScript(steps, KEY, { approvedBy: APPROVER });
+  // A key-pair approval for the harness's instance; desktop approvals bind no Site Login.
+  const signature = stepSignature(steps, { approvedBy: APPROVER, at: SIGNED_AT });
   return {
     operation: 'runSteps', steps, startUrl: '', requireSignedSteps: true, signature, approvedBy: APPROVER, aiRepair: false, goal: '',
     options: { saveTrace: 'never', variables: VARIABLES, timeout: 2000 }, ...over,
@@ -145,7 +150,7 @@ describe('Run Steps routes by the steps\' surface', () => {
     runner = await FakeRunner.start();
     const eng = fakeEngine(() => scriptOk());
     const [data] = await executeRunSteps(
-      ctx({ rpaDesktopRunnerApi: { ...runner.endpoint }, playwrightScriptSigningApi: { secretKey: KEY } }, params(DESKTOP_STEPS)), eng,
+      ctx({ rpaDesktopRunnerApi: { ...runner.endpoint }, rpaStepVerifyApi: VERIFY }, params(DESKTOP_STEPS)), eng,
     );
     expect(eng.calls).toHaveLength(0); // the browser lane never ran
     expect(data).toHaveLength(1);
@@ -164,7 +169,7 @@ describe('Run Steps routes by the steps\' surface', () => {
       steps: [...DESKTOP_STEPS.steps.slice(0, 6), { intent: 'Read every order', readTable: { target: uia('gridResults', 'DataGrid'), as: 'orders' } }],
     };
     const [data] = await executeRunSteps(
-      ctx({ rpaDesktopRunnerApi: { ...runner.endpoint }, playwrightScriptSigningApi: { secretKey: KEY } }, params(steps)), fakeEngine(() => scriptOk()),
+      ctx({ rpaDesktopRunnerApi: { ...runner.endpoint }, rpaStepVerifyApi: VERIFY }, params(steps)), fakeEngine(() => scriptOk()),
     );
     const json = data[0].json;
     expect(json.error).toBeUndefined();
@@ -185,7 +190,7 @@ describe('Run Steps routes by the steps\' surface', () => {
   it('desktop steps without the RPA Desktop Runner credential are refused, naming it, before anything connects', async () => {
     runner = await FakeRunner.start();
     const eng = fakeEngine(() => scriptOk());
-    const [data] = await executeRunSteps(ctx({ playwrightBrowserApi: { mode: 'local' }, playwrightScriptSigningApi: { secretKey: KEY } }, params(DESKTOP_STEPS)), eng);
+    const [data] = await executeRunSteps(ctx({ playwrightBrowserApi: { mode: 'local' }, rpaStepVerifyApi: VERIFY }, params(DESKTOP_STEPS)), eng);
     expect(data[0].json.error).toBe('These are desktop steps (surface "desktop"): they run on a desktop runner. Attach an RPA Desktop Runner credential.');
     expect(details(data[0].json)).toMatchObject({ configError: true });
     expect(eng.calls).toHaveLength(0);
@@ -195,7 +200,7 @@ describe('Run Steps routes by the steps\' surface', () => {
   it('browser steps with only the RPA Desktop Runner credential are refused, naming RPA Browser', async () => {
     runner = await FakeRunner.start();
     const eng = fakeEngine(() => scriptOk());
-    const [data] = await executeRunSteps(ctx({ rpaDesktopRunnerApi: { ...runner.endpoint }, playwrightScriptSigningApi: { secretKey: KEY } }, params(BROWSER_STEPS)), eng);
+    const [data] = await executeRunSteps(ctx({ rpaDesktopRunnerApi: { ...runner.endpoint }, rpaStepVerifyApi: VERIFY }, params(BROWSER_STEPS)), eng);
     expect(data[0].json.error).toBe('These are browser steps: they run in a browser. Attach an RPA Browser credential.');
     expect(eng.calls).toHaveLength(0);
     expect(runner.tcpConnections).toBe(0);
@@ -204,7 +209,7 @@ describe('Run Steps routes by the steps\' surface', () => {
   it('Runs On only chooses the slots: the steps still decide where they run, and a slot it hides is named in the message', async () => {
     runner = await FakeRunner.start();
     const eng = fakeEngine(() => scriptOk());
-    const both = { rpaDesktopRunnerApi: { ...runner.endpoint }, playwrightBrowserApi: { mode: 'local' }, playwrightScriptSigningApi: { secretKey: KEY } };
+    const both = { rpaDesktopRunnerApi: { ...runner.endpoint }, playwrightBrowserApi: { mode: 'local' }, rpaStepVerifyApi: VERIFY };
     // Desktop steps on a node set to A browser: n8n hides (and drops) the runner slot, so the node does not use it.
     const [onBrowser] = await executeRunSteps(ctx(both, params(DESKTOP_STEPS, { runsOn: 'browser' })), eng);
     expect(onBrowser[0].json.error).toBe(
@@ -218,7 +223,7 @@ describe('Run Steps routes by the steps\' surface', () => {
     expect(eng.calls).toHaveLength(0);
     expect(runner.tcpConnections).toBe(0);
     // When the slot shows, the message stands as it was.
-    const [missing] = await executeRunSteps(ctx({ playwrightScriptSigningApi: { secretKey: KEY } }, params(DESKTOP_STEPS, { runsOn: 'desktop' })), eng);
+    const [missing] = await executeRunSteps(ctx({ rpaStepVerifyApi: VERIFY }, params(DESKTOP_STEPS, { runsOn: 'desktop' })), eng);
     expect(missing[0].json.error).toBe('These are desktop steps (surface "desktop"): they run on a desktop runner. Attach an RPA Desktop Runner credential.');
     // Desktop steps on a node set to A Windows desktop app run on the runner, never in a browser.
     const [ran] = await executeRunSteps(ctx(both, params(DESKTOP_STEPS, { runsOn: 'desktop' })), eng);
@@ -230,7 +235,7 @@ describe('Run Steps routes by the steps\' surface', () => {
   it('desktop steps refuse a Site Login, and Deliver Unconfirmed Rows with AI Repair', async () => {
     runner = await FakeRunner.start();
     const eng = fakeEngine(() => scriptOk());
-    const desktopCreds = { rpaDesktopRunnerApi: { ...runner.endpoint }, playwrightScriptSigningApi: { secretKey: KEY } };
+    const desktopCreds = { rpaDesktopRunnerApi: { ...runner.endpoint }, rpaStepVerifyApi: VERIFY };
     const [withLogin] = await executeRunSteps(
       ctx({ ...desktopCreds, playwrightSiteLoginApi: { loginUrl: 'https://example.com/login', username: 'u', password: 'p' } }, params(DESKTOP_STEPS)), eng,
     );
@@ -245,7 +250,7 @@ describe('Run Steps routes by the steps\' surface', () => {
   it('unsigned or tampered desktop steps are script_untrusted; a runner failure is a run error item', async () => {
     runner = await FakeRunner.start();
     const eng = fakeEngine(() => scriptOk());
-    const creds = { rpaDesktopRunnerApi: { ...runner.endpoint }, playwrightScriptSigningApi: { secretKey: KEY } };
+    const creds = { rpaDesktopRunnerApi: { ...runner.endpoint }, rpaStepVerifyApi: VERIFY };
     const tampered = { ...params(DESKTOP_STEPS), steps: { ...DESKTOP_STEPS, app: { exe: 'Other.exe' } } };
     const [bad] = await executeRunSteps(ctx(creds, tampered), eng);
     expect(details(bad[0].json)).toMatchObject({ code: 'script_untrusted', lane: 'script' });
@@ -259,7 +264,7 @@ describe('Run Steps routes by the steps\' surface', () => {
 
 describe('desktop steps with the RPA Secret Variables credential', () => {
   const secretCreds = (runnerEndpoint: object) => ({
-    rpaDesktopRunnerApi: { ...runnerEndpoint }, playwrightScriptSigningApi: { secretKey: KEY },
+    rpaDesktopRunnerApi: { ...runnerEndpoint }, rpaStepVerifyApi: VERIFY,
     rpaSecretVariablesApi: { variables: { values: [{ name: 'password', value: DEMO_PASSWORD }] } },
   });
   const onlyUser = { saveTrace: 'never', variables: { values: [{ name: 'user', value: DEMO_USER }] }, timeout: 2000 };
@@ -297,7 +302,7 @@ describe('desktop steps with the RPA Secret Variables credential', () => {
   });
   it('a password nobody supplied fails as a missing variable, and the message says where a secret goes', async () => {
     runner = await FakeRunner.start();
-    const creds = { rpaDesktopRunnerApi: { ...runner.endpoint }, playwrightScriptSigningApi: { secretKey: KEY } };
+    const creds = { rpaDesktopRunnerApi: { ...runner.endpoint }, rpaStepVerifyApi: VERIFY };
     const [data] = await executeRunSteps(ctx(creds, { ...params(DESKTOP_STEPS), options: onlyUser }), fakeEngine(() => scriptOk()));
     expect(data[0].json.error).toContain('missing input "password" (a secret goes in an RPA Secret Variables credential, any other value in Options → Variables)');
   });
@@ -314,7 +319,7 @@ describe('desktop steps elsewhere in the node', () => {
       evidence: { count: 0, total: null, diff: { missing: [], extra: [] } }, safetyLine: safetyFlags.join('; '), changeList: 'No step changes',
     };
     const p = { operation: 'signSteps', approved: true, approverId: APPROVER, approverAllowlist: APPROVER };
-    const out = await executeSignSteps(harness({ params: p, items: [{ json: item }], credentials: { playwrightScriptSigningApi: { secretKey: KEY } }, continueOnFail: true }), engine);
+    const out = await executeSignSteps(harness({ params: p, items: [{ json: item }], credentials: { playwrightScriptSigningApi: STEP_SIGNING_DATA }, continueOnFail: true }), engine);
     const error = String(out[0][0].json.error);
     expect(error).toContain('the repaired steps changed after they were reviewed');
     expect(error).toContain('a desktop proposal without the proof of an AI repair must be a first version');
@@ -324,7 +329,7 @@ describe('desktop steps elsewhere in the node', () => {
   it('Run Steps with desktop steps refuses configured row checks', async () => {
     runner = await FakeRunner.start();
     const p = params(DESKTOP_STEPS);
-    const [data] = await executeRunSteps(ctx({ rpaDesktopRunnerApi: { ...runner.endpoint }, playwrightScriptSigningApi: { secretKey: KEY } }, { ...p, options: { ...(p.options as object), idPattern: 'ORD-\\d+' } }), fakeEngine(() => scriptOk()));
+    const [data] = await executeRunSteps(ctx({ rpaDesktopRunnerApi: { ...runner.endpoint }, rpaStepVerifyApi: VERIFY }, { ...p, options: { ...(p.options as object), idPattern: 'ORD-\\d+' } }), fakeEngine(() => scriptOk()));
     expect(data[0].json.error).toBe('Row checks (ID Pattern, Stated Total Pattern, Required Fields, Text That Means No Results) do not apply to desktop steps: clear them.');
     expect(runner.tcpConnections).toBe(0);
   });
@@ -342,7 +347,7 @@ describe('desktop steps through RPA Control', () => {
   const credential = (c: FakeControl, over: IDataObject = {}) => ({ url: `https://localhost:${c.port}`, clientKey: `${c.clientKey}@localhost:${c.port}`, ca: c.ca, ...over });
   const throughControl = (over: Record<string, unknown> = {}) =>
     params(DESKTOP_STEPS, { runsOn: 'desktop', desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', waitForMachine: 30, ...over });
-  const creds = (c: FakeControl, over: IDataObject = {}) => ({ rpaControlApi: credential(c, over), playwrightScriptSigningApi: { secretKey: KEY } });
+  const creds = (c: FakeControl, over: IDataObject = {}) => ({ rpaControlApi: credential(c, over), rpaStepVerifyApi: VERIFY });
 
   it('runs on a free machine of the pool: Data names the machine; RPA Control gets the pool, the wait and the run; the client key is in no output', async () => {
     const { control, runners } = await service();
@@ -393,7 +398,7 @@ describe('desktop steps through RPA Control', () => {
   it('without the RPA Control credential, with an empty name or a wait out of range: a configuration error that says what to fix, nothing sent', async () => {
     const { control } = await service();
     const run = async (c: HarnessOptions['credentials'], p: Record<string, unknown>) => String((await executeRunSteps(ctx(c, p), fakeEngine(() => scriptOk())))[0][0].json.error);
-    expect(await run({ playwrightScriptSigningApi: { secretKey: KEY } }, throughControl())).toBe(DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL);
+    expect(await run({ rpaStepVerifyApi: VERIFY }, throughControl())).toBe(DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL);
     expect(DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL).toBe('These are desktop steps (surface "desktop") and Desktop Connection is Through RPA Control: attach an RPA Control credential.');
     expect(await run(creds(control), throughControl({ pool: '  ' }))).toBe(CONTROL_TARGET_EMPTY('Pool Name'));
     expect(CONTROL_TARGET_EMPTY('Pool Name')).toBe('Pool Name is empty: type the name RPA Control knows it by.');
@@ -646,7 +651,7 @@ describe('One Session for All Items', () => {
   };
   const sessionCtx = (credentials: HarnessOptions['credentials'], users: { user: string; password: string }[], over?: (i: number) => Record<string, unknown>, continueOnFail = true) =>
     harness({ params: sessionParams(users, over), items: users.map(() => ({ json: {} })), credentials, continueOnFail });
-  const creds = () => ({ rpaDesktopRunnerApi: { ...runner!.endpoint }, playwrightScriptSigningApi: { secretKey: KEY } });
+  const creds = () => ({ rpaDesktopRunnerApi: { ...runner!.endpoint }, rpaStepVerifyApi: VERIFY });
   const count = (r: FakeRunner, method: string) => r.methods().filter((m) => m === method).length;
 
   it('three items, one session: one Data item per input item, in order and paired; the runner began one run and launched the app once', async () => {
@@ -752,7 +757,7 @@ describe('One Session for All Items', () => {
     const cases: [string, (i: number) => Record<string, unknown>, HarnessOptions['credentials']?][] = [
       ['steps', (i) => (i === 2 ? params(otherSteps, { runsOn: 'desktop', oneSessionForAllItems: true }) : {})],
       ['approval settings (Require Signed Steps, Signature, Approved By, Options → Name, Expected Version, Allow Unsigned Writes)', (i) => (i === 2 ? { approvedBy: 'someone@example.com' } : {})],
-      ['Desktop Connection, Machine or Pool, or Wait for a Free Machine', (i) => ({ desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', waitForMachine: i === 2 ? 60 : 30 }), { rpaControlApi: { url: 'https://rpa.example.com', clientKey: `rpa_ck_${'A'.repeat(43)}@rpa.example.com` }, playwrightScriptSigningApi: { secretKey: KEY } }],
+      ['Desktop Connection, Machine or Pool, or Wait for a Free Machine', (i) => ({ desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', waitForMachine: i === 2 ? 60 : 30 }), { rpaControlApi: { url: 'https://rpa.example.com', clientKey: `rpa_ck_${'A'.repeat(43)}@rpa.example.com` }, rpaStepVerifyApi: VERIFY }],
       ['Max Seconds or Step Timeout', (i) => (i === 2 ? { options: { saveTrace: 'never', timeout: 3, variables: { values: [{ name: 'user', value: 'x' }, { name: 'password', value: 'y' }] } } } : {})],
     ];
     for (const [what, over, credentials] of cases) {
@@ -791,7 +796,7 @@ describe('One Session for All Items', () => {
     const machine = track(await FakeRunner.start());
     const control = track(await FakeControl.start({ machines: [{ name: 'win-01', pool: 'erp', runner: machine }], heartbeatMs: 60_000 }));
     const credential = { url: `https://localhost:${control.port}`, clientKey: `${control.clientKey}@localhost:${control.port}`, ca: control.ca };
-    const h = sessionCtx({ rpaControlApi: credential, playwrightScriptSigningApi: { secretKey: KEY } }, USERS, () => ({ desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', waitForMachine: 30 }));
+    const h = sessionCtx({ rpaControlApi: credential, rpaStepVerifyApi: VERIFY }, USERS, () => ({ desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', waitForMachine: 30 }));
     const [data] = await executeRunSteps(h, fakeEngine(() => scriptOk()));
     expect(data.map((d) => [d.json.error, d.json.machine, d.json.channel])).toEqual(Array(3).fill([undefined, 'win-01', control.channels[0].channel]));
     expect(control.requests).toHaveLength(1);

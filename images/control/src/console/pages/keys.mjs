@@ -26,9 +26,8 @@
 //   POST /console/client-keys/<id>/revoke                       ends the key (admin)
 //
 // RPA Queue (no machine side) has no Pools field and no Read-only key box in the form, refuses a key that names pools or
-// is read-only (client-keys.mjs machines_off), and shows no open connection for any value. RPA Control (no new queues)
-// has no Queues field, and refuses a key that names queues (client-keys.mjs queues_moved); the keys it made before
-// with queues stay listed and keep working.
+// is read-only (client-keys.mjs machines_off), and shows no open connection for any value. RPA Control (no work queues)
+// has no Queues field and no Queues column, and refuses a key that names queues (client-keys.mjs queues_off).
 import { consoleActor, endClientKeyConnections } from '../../admin.mjs';
 import {
   boundClientKey, ClientKeyError, ClientKeyRequestError, createClientKey, findClientKey, MAX_KEY_SCOPE, pageClientKeys,
@@ -140,7 +139,7 @@ export function keysBody({ keys, total, query, session, connections, nowMs = Dat
   const rows = keys.map((k) => {
     const s = keyState(k, nowMs);
     return html`<tr>
-<th scope="row">${k.name}</th><td><code>${k.id}</code></td><td>${k.audit ? 'audit events only' : k.readOnly ? html`${list(k.pools)}<br><span class="muted">read-only</span>` : list(k.pools)}</td><td>${list(k.queues)}</td>
+<th scope="row">${k.name}</th><td><code>${k.id}</code></td><td>${k.audit ? 'audit events only' : k.readOnly ? html`${list(k.pools)}<br><span class="muted">read-only</span>` : list(k.pools)}</td>${queues ? html`<td>${list(k.queues)}</td>` : ''}
 <td>${time(k.createdAt)}<br><span class="muted">by ${k.createdBy}</span></td><td>${valuesCell(k, connections, session, nowMs)}</td>
 <td><span class="state ${s.tone}">${s.word}</span>${s.since ? html`<br><span class="muted">${time(s.since)}</span>` : ''}</td>
 ${canChange ? html`<td class="actions">${keyActions(k, session, nowMs)}</td>` : ''}
@@ -151,7 +150,7 @@ ${canChange ? html`<td class="actions">${keyActions(k, session, nowMs)}</td>` : 
     ? empty(filtered, `There are no client keys yet. n8n needs one to run desktop bots through ${product}.`, 'No client key matches this search.', total)
     : html`<div class="scroll"><table>
 <caption>Client keys, newest first${filtered ? ', matching the search' : ''}. A key itself is never shown here: only the ids of its values.</caption>
-<thead><tr><th scope="col">Name</th><th scope="col">ID</th><th scope="col">Pools</th><th scope="col">Queues</th><th scope="col">Made</th><th scope="col">Values</th><th scope="col">State</th>${canChange ? html`<th scope="col">Actions</th>` : ''}</tr></thead>
+<thead><tr><th scope="col">Name</th><th scope="col">ID</th><th scope="col">Pools</th>${queues ? html`<th scope="col">Queues</th>` : ''}<th scope="col">Made</th><th scope="col">Values</th><th scope="col">State</th>${canChange ? html`<th scope="col">Actions</th>` : ''}</tr></thead>
 <tbody>${rows}</tbody>
 </table></div>`;
   const make = canChange ? keyForm({ csrf: session.csrf, machines, queues, product }) : html`<p class="muted">You can look; making client keys, adding and ending their values and ending them needs the admin role.</p>`;
@@ -162,12 +161,12 @@ ${canChange ? html`<td class="actions">${keyActions(k, session, nowMs)}</td>` : 
 const namesOf = (text) => (text === null || text.trim() === '' ? [] : text.split(',').map((s) => s.trim()).slice(0, MAX_KEY_SCOPE + 1));
 
 /** The page that shows a new key or value, this once. */
-export function keyShown(made, bound, { rotated = false, product = IMAGE_ROLE.product } = {}) {
+export function keyShown(made, bound, { rotated = false, product = IMAGE_ROLE.product, queues = true } = {}) {
   const what = rotated
     ? html`The client key <strong>${made.name}</strong> has a second value now (<code>${made.value.id}</code>${made.value.expiresAt ? html`, until ${time(made.value.expiresAt)}` : ''}). Both values work until one of them ends.`
     : made.audit ? html`The audit key <strong>${made.name}</strong> is made: it posts the RPA node's audit events and nothing else. Put it in the file the instance policy's audit.clientKeyFile names.`
     : made.readOnly ? html`The read-only key <strong>${made.name}</strong> is made, for pools ${list(made.pools)}${made.expiresAt ? html`, until ${time(made.expiresAt)}` : ''}: it reads their machines and capacity and nothing else.`
-    : html`The client key <strong>${made.name}</strong> is made, for pools ${list(made.pools)} and queues ${list(made.queues)}${made.expiresAt ? html`, until ${time(made.expiresAt)}` : ''}.`;
+    : html`The client key <strong>${made.name}</strong> is made, for pools ${list(made.pools)}${queues ? html` and queues ${list(made.queues)}` : ''}${made.expiresAt ? html`, until ${time(made.expiresAt)}` : ''}.`;
   const next = rotated
     ? html`<p>Put it into n8n's ${product} credential in place of the old one. When the list shows no open connection for the old value (<code>${made.oldValue.id}</code>), end it there.</p>`
     : made.readOnly ? html`<p>Give it to the tool that reads these pools: it sends the part before the @ as a bearer token to the address after it (GET /v1/pools, GET /v1/machines).</p>`
@@ -207,7 +206,7 @@ export function keyPages({ route, pool, config, log, workerLeg, now }) {
   const role = config.role ?? IMAGE_ROLE;
   const machines = role.machines;
   const product = role.product;
-  const queues = role.newQueues;
+  const queues = role.workQueues;
   // In RPA Queue there is no worker leg, and so no open connection.
   const connections = (valueId) => (workerLeg === undefined ? 0 : workerLeg.valueConnections(valueId));
   const keyConnections = (k) => k.values.reduce((n, v) => n + connections(v.id), 0);
@@ -231,18 +230,18 @@ export function keyPages({ route, pool, config, log, workerLeg, now }) {
       made = await createClientKey(pool, {
         name: f.get('name') ?? '', pools: namesOf(f.get('pools')), queues: namesOf(f.get('queues')), audit: f.get('audit') === 'on', readOnly: f.get('readOnly') === 'on',
         expiresAt: expiryOf(expires),
-        by: consoleActor(ctx.session), guard: (client) => spendFormId(client, ctx.secret, f.get('once')), now: now(), machines, newQueues: queues,
+        by: consoleActor(ctx.session), guard: (client) => spendFormId(client, ctx.secret, f.get('once')), now: now(), machines, workQueues: queues,
       });
     } catch (err) {
       if (err instanceof ClientKeyError && err.code === 'form_used') return sentAlready(ctx, 'key');
-      // The role's refusals (machines_off, queues_moved) are shown with the form, as a wrong field is.
-      const roleRefused = err instanceof ClientKeyError && (err.code === 'machines_off' || err.code === 'queues_moved');
+      // The role's refusals (machines_off, queues_off) are shown with the form, as a wrong field is.
+      const roleRefused = err instanceof ClientKeyError && (err.code === 'machines_off' || err.code === 'queues_off');
       if (!(err instanceof ClientKeyRequestError) && !roleRefused) throw err;
       const message = err.field === 'expiresAt' ? 'The expiry must be a day after today.' : err.message;
       return ctx.page(roleRefused ? err.status : 400, 'The key was not made', html`${problem(html`<p>${message} Nothing was made.</p>`)}${keyForm({ csrf: ctx.session.csrf, values: { name: f.get('name'), pools: f.get('pools'), queues: f.get('queues'), audit: f.get('audit'), readOnly: f.get('readOnly'), expires }, machines, queues, product })}${back}`, { current: BASE });
     }
     log.info('client key made', { clientKeyId: made.id, pools: made.pools.length, queues: made.queues.length });
-    return ctx.page(201, 'Client key made', keyShown(made, boundClientKey(made.secret, config.publicHosts[0]), { product }), { current: BASE });
+    return ctx.page(201, 'Client key made', keyShown(made, boundClientKey(made.secret, config.publicHosts[0]), { product, queues }), { current: BASE });
   });
 
   route('GET', { prefix: `${BASE}/` }, { role: CONSOLE_RIGHTS['client-keys.revoke'] }, async (req, res, ctx) => {

@@ -59,9 +59,9 @@ line published on its own cycle. Anywhere else, or with `--api-key`, it uses n8n
 credential slot, **Allow Private Network**) and never replaces what is set: it says what to set by hand instead. After an
 upgrade it offers to bring the form up to date (`Update this form to this version? (y/N)`). It uses your project's
 RPA Step Signing and RPA Browser whatever their names; with several, it asks at a terminal, or takes `--signing-key
-"<its name>"`. A signing key it finds is kept, an HMAC key (0.2) too. `--replace-signing-key` makes a key pair in its
-place, for two cases only: an HMAC key made by 0.2 ([From 0.2 to key-pair approvals](security.md#from-02-to-key-pair-approvals))
-and a key that is lost ([If the signing key is lost or changed](security.md#if-the-signing-key-is-lost-or-changed)). To
+"<its name>"`. A signing key it finds is kept. `--replace-signing-key` makes a key pair in its place, for two cases only: a key
+that is lost, and a shared key of release 0.2, which no longer signs
+([If the signing key is lost or changed](security.md#if-the-signing-key-is-lost-or-changed)). To
 rotate a key pair, use the `keys` commands: [Rotate the signing key](security.md#rotate-the-signing-key). There is no
 copy of the private key to keep: n8n's own backup protects it ([Backup and restore](backup-and-restore.md#the-signing-key-pair-and-the-instance-policy)).
 
@@ -88,8 +88,7 @@ is empty: the workflow the form hands over then runs each desktop bot **Through 
 Runner. `--control-pool <name>` gives the pool your client key was made for: it goes in **Options → Pool Name for the
 Workflow File**, only where that is empty, and the handed-over bots run on a free machine of that pool. Without it,
 **Pool Name** is left for you to fill in on that workflow's **Run steps**. The closing lines say which of these the
-form does ([Templates](templates.md#rpa-import-and-approve-a-bot)). Work queue nodes saved on 0.3.0 keep reaching their
-queues through this credential.
+form does ([Templates](templates.md#rpa-import-and-approve-a-bot)).
 
 **RPA Queue, for work queues: `--queue`.** `setup --queue <url>` makes the **RPA Queue** credential, which the RPA
 Queue Trigger (version 1.1) and the work queue nodes (version 2.1) of new workflows read. The client key comes from
@@ -137,7 +136,7 @@ this way.
 
 1. In n8n, make an API key: **Settings → n8n API → Create API key**. Leave **Scopes** on **All**, and set
    **Expiration** to **7 days**, the shortest in its list. The stricter way: under **Scopes**, choose **Custom** and
-   tick only `workflow:create`, `workflow:read`, `workflow:update`, `workflow:delete`, `workflow:list`, `workflow:activate`, `credential:create`, `credential:read`, `credential:update`, `credential:delete`, `credential:list`, `user:read`, `dataTable:list`, `dataTableRow:read` (the last two only check a 0.2 signing key against the stored approvals when `--replace-signing-key` replaces it).
+   tick only `workflow:create`, `workflow:read`, `workflow:update`, `workflow:delete`, `workflow:list`, `workflow:activate`, `credential:create`, `credential:read`, `credential:update`, `credential:delete`, `credential:list` and `user:read`.
 2. Run the command and paste the key when it asks `n8n API key (not shown):`.
 3. Revoke the key when the command is done: **Settings → n8n API**, the key's **⋯**, **Revoke**. Its last lines say so.
 
@@ -156,9 +155,8 @@ version stamp the RPA nodes carry, or by its name for a copy from 0.2.0. It keep
 credentials, and what its **Set once** note has you set. When the update gives a **Run steps** the setting **Steps
 From** → **An Approved Bot**, as in the scheduled bot example and **RPA: One-time sign-in code**, it keeps the workflow
 picked and the bot's name, and takes an **RPA Step Signing** credential off that node, which no longer reads it. It
-says so in a `Note:` line. A bot approved with a key pair needs nothing more. A bot approved in 0.2 (an HMAC approval)
-runs only once the **Legacy HMAC Key** of the **RPA Step Verification** credential on that **Run steps** holds its
-Signing Key, or once it is approved again with a key pair. The update copies no key. Whatever else it could not keep,
+says so in a `Note:` line. A bot approved with a key pair needs nothing more. A bot whose approval is not signed with
+a key pair does not run until it is approved again. The update copies no key. Whatever else it could not keep,
 it names in a `Note:` line too. A copy nobody changed is updated without a question. For a
 copy somebody changed in n8n, it names the nodes that differ and asks first. Without a terminal it does not ask and
 keeps that copy as it is. It makes the import form, **RPA: Coding agent access** and **RPA: Approved steps** when the
@@ -168,15 +166,6 @@ project has none (an upgrade from 0.2 gets **RPA: Approved steps** this way, mad
 From 0.1.0, run the setup command of 0.3.0 first (`npx n8n-nodes-rpa@0.3.0 setup`, with the same options), which
 brings 0.1.0's import form up to date, or make a new form with `--new-workflow`. This version no longer updates a form
 0.1.0 made: it stops on it and changes nothing.
-
-From 0.3.0, the work queues move to RPA Queue, a service of its own. Install it first:
-[with the compose stack](../install/rpa-queue.md#6-upgrade-from-030), [on Kubernetes](../install/rpa-queue-kubernetes.md)
-or [on Amazon ECS](../install/rpa-queue-ecs.md). Install the new package on every n8n process, the main instance and
-every worker, and run the setup command once as above. With an instance policy, then put RPA Queue's address on it
-([Upgrade from 0.3.0](instance-policy.md#upgrade-from-030)). Then `setup --queue` makes the **RPA Queue** credential
-([above](#the-setup-command)), and `setup --alerts <address>` picks it on **RPA: Operations**
-([From 0.3.0](templates.md#rpa-operations)). The order of every component:
-[Compatibility](compatibility.md#upgrade-from-030).
 
 ## Where the browser runs
 
@@ -354,7 +343,8 @@ session or machine. These n8n settings matter for runs that last minutes.
 - **Concurrency.** A worker runs up to 10 executions at once by default (`n8n worker --concurrency`, or
   `N8N_CONCURRENCY_PRODUCTION_LIMIT` when it is set). Workers times concurrency is how many RPA runs can be in flight.
   When that is more than the browser sessions or machines you have, the runs above it wait inside their worker's slot
-  for as long as the wait option allows, and then fail `busy` with nothing written.
+  for as long as the wait option allows, and then fail `busy` with nothing written. A freed browser session goes to
+  the waiting run that asks next, not to the one that waited longest.
 - **More workers do not add sessions.** If your n8n adds workers when its queue grows, the new workers start more RPA
   runs, and those wait for the same sessions or machines. Bound the runs in flight with a
   [work queue](../guides/long-work.md), with its limit on runs at once at or below the sessions or machines you have,

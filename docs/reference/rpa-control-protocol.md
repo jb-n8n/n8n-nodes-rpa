@@ -177,7 +177,7 @@ its `auth`; an HTTP refusal is at most P for a machine (see Reconnecting). S is 
 | `machine_duplicate` | | 4409 | service | B | B | Another connection with the same machine id is alive (for example a cloned disk). |
 | `runner_busy` | | 4423 | worker | | B | The runner refused `run.begin` as busy (RPA Control never forwards it, so a machine never gets it). |
 | `too_many_connections` | 429 | | service | B | B | Too many connections from one address have not authenticated yet, machine legs hold their share of RPA Control's connections, or RPA Control keeps its last connections for short requests. |
-| `rate_limited` | 429 | 4429 | service | B | B | Too many messages from a machine, a client key over one of its caps, or a work queue claim that would wait while RPA Control keeps its last connections for short requests. |
+| `rate_limited` | 429 | 4429 | service | B | B | Too many messages from a machine, a client key over one of its caps, or a work queue claim that would wait while RPA Queue keeps its last connections for short requests. |
 | `not_leader` | 503 | 1012 | service | B | B | This replica does not lead. |
 | `internal_error` | 500 | 1011 | service | B | B | Something failed inside RPA Control. |
 
@@ -684,10 +684,10 @@ The answer is `200`:
   `Retry-After: 1`, and the machine waits and connects again as for any `429`. The last connections, **64** (an eighth
   of the setting when that is less), are kept for short requests such as an enrollment, an add or a complete: while the
   others are in use, a new upgrade of any kind (a machine leg, a worker's connect, a data channel) gets `429`
-  `too_many_connections` with `Retry-After: 1`, and a work queue claim that finds no item gets `429` `rate_limited`
-  with `Retry-After: 1` at once instead of waiting; a claim that finds items gets them.
-- **Caps per client key.** A client key has caps on the connects waiting at once, the data channels open at once and
-  the work queue claims waiting at once (100, peeks not counted); over a cap, `429` `rate_limited` with `Retry-After`.
+  `too_many_connections` with `Retry-After: 1`, and in RPA Queue a work queue claim that finds no item gets `429`
+  `rate_limited` with `Retry-After: 1` at once instead of waiting; a claim that finds items gets them.
+- **Caps per client key.** A client key has caps on the connects waiting at once, the data channels open at once and,
+  in RPA Queue, the work queue claims waiting at once (100, peeks not counted); over a cap, `429` `rate_limited` with `Retry-After`.
 - **No caching.** RPA Control answers every request of this protocol with `Cache-Control: no-store`, refusals
   included. The machine leg's upgrade is the same request for every machine and carries no credential, and some
   refusals (a `410`, a `404`) may be kept by a cache by default: a cache on the path that kept one would give it to
@@ -697,8 +697,8 @@ The answer is `200`:
 
 A workflow adds items to a named queue; a claimer (the RPA Queue Trigger, or any client with a client key) claims
 items, each under a lock that runs out, and completes each one as done or as a failure. RPA Queue serves these routes
-and the review list. RPA Control serves them only for the queues it made on 0.3.0, for this release. In this section,
-"the service" is the one that holds the queue. Five routes, each a `POST` with
+and the review list, and RPA Control has none of them ([Without the machine side](#without-the-machine-side)). In this
+section, "the service" is RPA Queue. Five routes, each a `POST` with
 `Authorization: Bearer rpa_ck_…` and a JSON body, all served by the replica that leads (the other answers `503`
 `not_leader`):
 
@@ -793,8 +793,7 @@ longest: since it was added, since the time it was deferred to, or since it beca
 claim waiting that has room take part, and a queue keeps its turn for 3 seconds after its last claim ended, for the
 trigger's next poll, so a workflow that is switched off holds no place back. Whatever frees a place (a complete, a
 defer, a lock that runs out, a resolve, a raised limit) wakes the waiting claims of every queue of that thing. A lower
-limit cancels nothing: claims hand out nothing until fewer are in progress. The queues RPA Control made on 0.3.0 feed
-nothing and have no such limit.
+limit cancels nothing: claims hand out nothing until fewer are in progress.
 
 **The lock.** A queue's lock setting is the most one claim or extend is granted: **3,600 seconds** (one hour) unless
 set otherwise, the most a lock can be. This version has no admin option to change it. A claim asks for the lock it
@@ -917,7 +916,7 @@ The service records an audit event when an item fails and when it goes to `revie
 key). It answers `200` with the items in `review` of the queues the key names, and no others; a key that names no queue
 gets an empty list. A key names a queue with one right, to add and to claim, and this asks for that right. The replica
 that leads answers it; another answers `503` `not_leader`, and the node asks again. It is how the RPA node's List Review
-Items reads RPA Queue, or RPA Control on a node saved on 0.3.0.
+Items reads RPA Queue.
 
 ```json
 { "items": [ { "queue": "invoices", "id": "42", "reference": "INV-1001", "attempt": 2, "deferrals": 0,
@@ -974,7 +973,7 @@ answer; a request refused with `400` or `413` would be refused again, so it is s
 
 RPA Control can run as two replicas, of which one leads. Both answer `GET /healthz`. The replica that does not lead
 answers every other request of the service listener (the machine leg, the worker leg, data channels, enrollment, the
-work queue API, the audit intake) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
+audit intake, and in RPA Queue the work queue API and the review list) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
 connections with close code `1012`. Clients back off as [Errors](#errors) says, which brings them to the leader: a
 worker's resume and a machine leg by the leader backoff of [Reconnecting](#errors), and a machine sends a data
 channel open or an enrollment again sooner, by the rule for one-shot requests there, as a worker does its connect. A replica that loses the lease
@@ -987,13 +986,14 @@ answer; it answers `503` `not_leader` only when no replica leads or the leader's
 RPA Queue, the image that holds the work queues, speaks this protocol without the machine side. It has no machine
 leg, worker leg, data channel, enrollment, machine list or pool capacity: a request to any of their paths, plain or
 upgraded, is answered as a path that does not exist, `404` with the error `not_found`, before anything of the request
-is read. A machine takes it as any other 4xx (P: it waits and asks again), and a worker as well (S: it stops). The work
-queues, the review list and the audit intake are the same as in RPA Control.
+is read. A machine takes it as any other 4xx (P: it waits and asks again), and a worker as well (S: it stops). The audit
+intake is the same as in RPA Control.
 
-RPA Control serves the queues it made on 0.3.0, for this release only, and makes no new one: the routes of
-[Work queues](#work-queues) and the review list keep working for them, while its admin API refuses a new queue and a
-client key that reaches one with `409` and the error `queues_moved`. A client points its queue credential at RPA Queue
-for new queues.
+RPA Control is the mirror image: it has no work queues. A request to the routes of [Work queues](#work-queues) or to
+the review list is answered as a path that does not exist, `404` `not_found`, before anything of the request is read:
+no body and no key lookup. A client points its queue credential at RPA Queue. RPA Control's admin API answers the
+routes of the queues, their items and what they feed with `409` and the error `queues_off`, after the admin key, and
+refuses a client key that names a queue the same way.
 
 ## Resumable data channel
 

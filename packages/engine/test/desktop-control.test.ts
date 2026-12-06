@@ -30,12 +30,13 @@ import {
 } from '../src/desktop/ws.js';
 import { NAME_LIMIT } from '../src/document-limits.js';
 import { runnerTooOldFor } from '../src/messages.js';
-import { scriptHash, signScript } from '../src/sign.js';
+import { scriptHash } from '../src/sign.js';
 import { parseDesktopScript } from '../src/steps/parse.js';
 import type { DesktopLocator } from '../src/types.js';
 import { FakeControl, type FakeControlMachine } from './fake-control.js';
 import { DEMO_PASSWORD, DEMO_USER, FakeRunner } from './fake-runner.js';
 import { selfSignedCert, type TestCert } from './fake-runner-cert.js';
+import { signedTrust } from './helpers.js';
 
 const ch = (code: number) => String.fromCharCode(code);
 const cp = (code: number) => String.fromCodePoint(code);
@@ -208,7 +209,6 @@ describe('the types the node fills and reads', () => {
 
 // ---- a run through the fake service
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const WHO = 'ops@example.com';
 const uia = (automationId: string, controlType = 'Edit'): DesktopLocator => ({ uia: { path: [{ controlType, automationId }] } });
 const SIGN_IN = {
@@ -219,7 +219,7 @@ const SIGN_IN = {
     { intent: 'Sign in', click: uia('btnSignIn', 'Button'), expect: { visible: uia('txtSearch') } },
   ],
 };
-const signed = (d: unknown) => ({ required: true, signature: signScript(d, KEY, { approvedBy: WHO }).signature, approvedBy: WHO, key: KEY });
+const signed = (d: unknown) => signedTrust(d, {}, { approvedBy: WHO });
 const FINGERPRINT = 'f'.repeat(64);
 const POLICY = 'e'.repeat(64);
 
@@ -1258,7 +1258,7 @@ describe('the direct connection (RunnerClient) against a scripted runner', () =>
 });
 
 describe('failure evidence through RPA Control', () => {
-  it('a failed step\'s picture goes through the machine\'s look, which never gets the client key or the signing key to cover', async () => {
+  it('a failed step\'s picture goes through the machine\'s look, which never gets the client key to cover', async () => {
     const { control, runners } = await service(['win-01']);
     const doc = { ...SIGN_IN, steps: [...SIGN_IN.steps.slice(0, 2), { intent: 'Click Help', click: uia('btnHelp', 'Button'), timeoutMs: 300 }] };
     const r = failed(await run({ script: doc, trust: signed(doc), control: endpoint(control), secretVars: ['password'], evidence: 'take' }));
@@ -1268,7 +1268,6 @@ describe('failure evidence through RPA Control', () => {
     const mask = looks[0]!.params.mask as string[];
     expect(mask).toEqual(expect.arrayContaining([DEMO_PASSWORD, DEMO_USER]));
     expect(mask).not.toContain(control.clientKey);
-    expect(mask).not.toContain(KEY);
     expect(JSON.stringify(runners[0]!.requests)).not.toContain(control.clientKey);
   });
 });

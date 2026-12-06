@@ -10,7 +10,7 @@ import { clampAgentBudget, PROVE_RESERVE_MS } from '../lane/agent-lane.js';
 import { stripShownPrefix } from '../classify/classify.js';
 import { CANCELLED, clampBudget, laneFailure, type LaneSuccess } from '../lane/script-lane.js';
 import type { AgentActionSummary, TaskFailure } from '../lane/task.js';
-import { approvalAi, hasSignature, verifyApproval, type TrustInput, type TrustResult } from '../lane/trust.js';
+import { approvalAi, hasSignature, trustInputRefusal, verifyApproval, type TrustInput, type TrustResult } from '../lane/trust.js';
 import { effectiveAi, type AiPolicy } from '../ai-setting.js';
 import {
   DESKTOP_UNSIGNED_WRITES, desktopNotInteractive, desktopStepFailure, inputTooLong, nameMismatch, RUNNER_BUSY, runnerAppMissing, runnerAppNotAllowed, secretAppNotListed,
@@ -217,13 +217,15 @@ const refuse = (message: string): TrustResult => ({ ok: false, code: 'script_unt
 
 /**
  * The trust gate for desktop step sets, in the browser gate's order: a present signature is always verified, by the
- * browser gate's own check (lane/trust.ts verifyApproval: a key-pair approval with the verify credential's keys, an
- * HMAC approval with its key); absent and required: UNSIGNED_REQUIRED; unsigned write steps without Allow Unsigned
+ * browser gate's own check (lane/trust.ts verifyApproval: only a key-pair approval, with the verify credential's keys,
+ * can pass); absent and required: UNSIGNED_REQUIRED; unsigned write steps without Allow Unsigned
  * Writes: DESKTOP_UNSIGNED_WRITES; signed steps must match Expected Name and Expected Version. The signature binds the
  * app (sign.ts desktopBinding) where a browser signature binds its start host; the hash covers `surface` and `app`, so
  * a desktop signature never verifies a browser document or another app's. `now`: the time approvals are checked at.
  */
 export function checkDesktopTrust(raw: unknown, trust: TrustInput, now?: Date): TrustResult {
+  const notTaken = trustInputRefusal(trust);
+  if (notTaken) return notTaken;
   let script: DesktopScript | undefined;
   try {
     script = parseDesktopScript(raw);
@@ -407,7 +409,7 @@ async function runWithFacts(input: DesktopTaskInput, internal: DesktopTaskIntern
   const held: RunSecrets = {};
   const result = await runDesktop(input, via, held, internal, shared);
   // What RPA Control sent goes through the run's masker like every message: a machine's name may equal a secret.
-  const m = createMasker(held.secrets ?? [input.runner?.token, input.control?.clientKey, input.trust.key]);
+  const m = createMasker(held.secrets ?? [input.runner?.token, input.control?.clientKey]);
   const facts: DesktopControlFacts = {
     ...(via.machine !== undefined ? { machine: m.mask(via.machine) } : {}),
     ...(via.channel !== undefined ? { channel: m.mask(via.channel) } : {}),
@@ -524,12 +526,12 @@ async function runDesktop(
 ): Promise<LaneSuccess | DesktopRepairSuccess | TaskFailure> {
   const t0 = Date.now();
   const vars = input.vars ?? {};
-  // The step context's masker: the token, the client key, the signing key and the secret variables, which only a signed
+  // The step context's masker: the token, the client key and the secret variables, which only a signed
   // fill of exactly one of them may type (registerSecretVars). Every other masker of the run is built from `secrets`,
   // which holds them all.
-  const stepMasker = createMasker([input.runner?.token, input.control?.clientKey, input.trust.key]);
+  const stepMasker = createMasker([input.runner?.token, input.control?.clientKey]);
   registerSecretVars(input.secretVars, vars, stepMasker);
-  /** A variable whose value is a secret: listed as one, or its value is held by the step masker (a token, the key). */
+  /** A variable whose value is a secret: listed as one, or its value is held by the step masker (a token, the client key). */
   const isSecretVar = (name: string): boolean => {
     const v = Object.hasOwn(vars, name) ? vars[name] : undefined;
     return (input.secretVars ?? []).includes(name) || (typeof v === 'string' && v !== '' && stepMasker.containsSecret(v));
@@ -557,7 +559,7 @@ async function runDesktop(
   };
   if (!input.runner === !input.control) return fail('runner_unavailable', DESKTOP_ONE_CONNECTION, { configError: true });
   const gate = checkDesktopTrust(input.script, input.trust);
-  if (!gate.ok) return fail(gate.code, gate.message);
+  if (!gate.ok) return fail(gate.code, gate.message, gate.configError ? { configError: true } : {});
   let script: DesktopScript;
   try {
     script = parseDesktopScript(input.script);
@@ -717,8 +719,8 @@ async function runDesktop(
       }
       runId = id;
       lease = client.startLease(runId, leaseMs);
-      // The step-signing key and RPA Control's client key never go to the runner, not even as values to cover in a picture.
-      surface = createDesktopSurface(client, runId, script.app, { neverToRunner: [input.trust.key, input.control?.clientKey].filter((k): k is string => !!k) });
+      // RPA Control's client key never goes to the runner, not even as a value to cover in a picture.
+      surface = createDesktopSurface(client, runId, script.app, { neverToRunner: [input.control?.clientKey].filter((k): k is string => !!k) });
       try {
         await launchApp(surface, script.app);
       } catch (err) {
@@ -828,7 +830,7 @@ async function runDesktop(
       runId = undefined;
       const proof = await proveDesktopRepair({
         client, runId: proofId, doc: end.doc, changed: end.changed, added: end.added, marks: end.marks, stop: end.stop, vars, isSecretVar,
-        stepMasker: (() => { const pm = createMasker([input.runner?.token, input.control?.clientKey, input.trust.key]); registerSecretVars(input.secretVars, vars, pm); return pm; })(),
+        stepMasker: (() => { const pm = createMasker([input.runner?.token, input.control?.clientKey]); registerSecretVars(input.secretVars, vars, pm); return pm; })(),
         mask: (ps) => createMasker([...sessionMask().secrets, ...(ps ? outputMasker([], ps).secrets : [])]),
         leaseMs, busyUntil: Math.min(Date.now() + PROOF_RESERVE_MS + 5_000, deadline), defaultStepTimeoutMs: ctx.defaultTimeoutMs, signed: gate.signed,
         began: (pid) => { runId = pid; }, begin: beginRun, launch: (ps) => launchApp(ps, script.app),

@@ -26,7 +26,7 @@ import {
 import { openStartPage, startPageFailure } from './start-page.js';
 import type { DownloadTemplate } from '../steps/file-check.js';
 import type { SecretTargets } from '../secrets/secret-targets.js';
-import { approvalAi, isEmptySteps, type TrustInput } from './trust.js';
+import { approvalAi, isEmptySteps, trustInputRefusal, type TrustInput } from './trust.js';
 import { learningTasks } from './learning.js';
 import type { FailureEvidence } from '../desktop/evidence.js';
 import { AI_OFF_FIRST_RUN, effectiveAi, type AiPolicy } from '../ai-setting.js';
@@ -222,7 +222,7 @@ export function repairPrecondition(raw: unknown, output: OutputSpec | undefined,
 }
 
 const withoutName = ({ name: _name, ...rest }: RepairInput): RepairInput => rest;
-const maskerOf = (input: TaskInput) => laneMasker({ secrets: input.secrets, endpoint: input.endpoint, signingKey: input.trust.key, vars: input.vars, secretVars: input.secretVars });
+const maskerOf = (input: TaskInput) => laneMasker({ secrets: input.secrets, endpoint: input.endpoint, vars: input.vars, secretVars: input.secretVars });
 
 /**
  * One run: the script lane, then (on drift, with AI repair) the agent lane on the same session, compile, prove and
@@ -241,10 +241,15 @@ export async function runTask(given: TaskInput): Promise<TaskResult> {
     ? { ...withoutName(input.repair), ...(name ? { name } : {}) }
     : undefined;
   const empty = isEmptySteps(input.script);
+  // A trust input with a shared key (only an untyped caller can pass one) is refused before anything, a first run too.
+  const notTaken = trustInputRefusal(input.trust);
+  if (notTaken && !notTaken.ok) return { ...laneFailure(t0, maskerOf(input), notTaken.code, notTaken.message), lane: empty ? 'agent' : 'script', configError: true };
   // What may go to a model: the strictest of the node (AI Repair is on, or there is no repair), the approval and the
   // instance policy. Browser steps never send a picture. With AI off the steps run without repair, as below for steps
   // repair cannot reach, and a drift says who turned it off; a first run, which is all repair, cannot run at all.
-  const ai = repair ? effectiveAi({ node: { repair: true, pictures: false }, approval: approvalAi(input.script, input.trust), policy: repair.aiPolicy }) : undefined;
+  // A first run has no steps, so no approval covers it and none limits it (the node passes none either): whatever its
+  // signature field holds, the node and the instance policy decide.
+  const ai = repair ? effectiveAi({ node: { repair: true, pictures: false }, approval: empty ? undefined : approvalAi(input.script, input.trust), policy: repair.aiPolicy }) : undefined;
   if (ai?.repairOff) {
     if (empty) {
       return ai.repairOffBy.includes('policy')
