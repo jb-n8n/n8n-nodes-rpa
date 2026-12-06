@@ -13,7 +13,7 @@ export default defineConfig({
       // Vitest may hand the loader's relative path over resolved against the package root (or as a /@fs/ path).
       { find: /^(?:\.\.\/\.\.|.*\/n8n-nodes-rpa)?\/engine\/index\.js$/, replacement: ENGINE_SRC },
       // RPA Control's protocol module, which the node loads from dist/control (nodes/Playwright/control.ts): its sources.
-      { find: /^(?:\.\.\/\.\.|.*\/n8n-nodes-rpa)?\/control\/(messages|limits)\.mjs$/, replacement: `${CONTROL_SRC}$1.mjs` },
+      { find: /^(?:\.\.\/\.\.|.*\/n8n-nodes-rpa)?\/control\/(messages|limits|resumable)\.mjs$/, replacement: `${CONTROL_SRC}$1.mjs` },
     ],
   },
   test: {

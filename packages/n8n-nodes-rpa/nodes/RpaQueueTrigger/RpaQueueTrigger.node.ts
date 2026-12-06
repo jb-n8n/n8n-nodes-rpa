@@ -4,7 +4,7 @@ import {
 } from 'n8n-workflow';
 import { auditPolicyRefusal } from '../Playwright/audit/event.js';
 import type { CredentialData } from '../Playwright/config.js';
-import { attempt, loadControlProtocol, RPA_QUEUE, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint } from '../Playwright/control.js';
+import { attempt, loadControlProtocol, notLeaderDelayMs, RPA_QUEUE, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint } from '../Playwright/control.js';
 import { rpaQueueTestResult } from '../Playwright/credential-tests.js';
 import { COMPLETE_EVERY_ITEM, DEFAULT_LOCK_SECONDS } from '../Playwright/description/queues.js';
 import { NO_QUEUE } from '../Playwright/operations/queues.js';
@@ -151,6 +151,8 @@ export async function startQueueTrigger(ctx: ITriggerFunctions, deps: QueueTrigg
   /** Claims (or peeks) until the trigger stops, or a refusal that waiting does not fix stops it with its sentence. */
   const loop = async (): Promise<void> => {
     let attempt = 0;
+    // 503 not_leader answers in a row: a replica that does not lead, not a failure (it does not count in attempt).
+    let notLeader = 0;
     while (!stop.signal.aborted) {
       const now = await policyRefusal(read, data, client.endpoint);
       if (stop.signal.aborted) return;
@@ -171,6 +173,7 @@ export async function startQueueTrigger(ctx: ITriggerFunctions, deps: QueueTrigg
           return;
         }
         attempt = 0;
+        notLeader = 0;
         if (manual) {
           if (items.length) {
             ctx.emit([[{ json: queueItemJson(queue, items[0], true) }]]);
@@ -189,9 +192,18 @@ export async function startQueueTrigger(ctx: ITriggerFunctions, deps: QueueTrigg
           ctx.emitError(refuse(e ? `${e.code}: ${e.message}` : error instanceof Error ? error.message : String(error)));
           return;
         }
-        // 503, 429, 5xx or no answer: the protocol's growing wait, with Retry-After as its floor.
-        const wait = client.protocol.reconnectDelayMs({ action: 'retry', attempt, ...(e.retryAfterSeconds !== undefined ? { retryAfterSeconds: e.retryAfterSeconds } : {}), random: random() });
-        attempt++;
+        const asked = e.retryAfterSeconds !== undefined ? { retryAfterSeconds: e.retryAfterSeconds } : {};
+        let wait: number;
+        if (e.code === 'not_leader') {
+          // The replica that does not lead (two replicas behind a Service: about half of the new connections reach it):
+          // asked again on a new connection by the protocol's rule for not_leader (control.ts notLeaderDelayMs).
+          wait = notLeaderDelayMs(client.protocol, notLeader++, { ...asked, random: random() });
+        } else {
+          // 503, 429, 5xx or no answer: the protocol's growing wait, with Retry-After as its floor.
+          notLeader = 0;
+          wait = client.protocol.reconnectDelayMs({ action: 'retry', attempt, ...asked, random: random() });
+          attempt++;
+        }
         ctx.logger?.debug?.(`RPA Queue Trigger: waiting ${wait} ms before the next claim`, { queue, code: e.code, status: e.status ?? null });
         await (deps.sleep ?? ((ms: number) => pause(ms, stop.signal)))(wait);
       }

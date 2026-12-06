@@ -239,13 +239,24 @@ reason. A close the client sent itself is never an input.
   every few seconds, not four a second. Any other refusal or close, and a connection that breaks or gets no answer,
   ends the row and backs off as before; a `not_leader` does not raise the back off's attempt count. The replica that
   does not lead has reserved nothing for the worker, so the same connect, sent again, is the same request.
+- **n8n's HTTP requests answered `not_leader`.** The requests the RPA node and the RPA Queue Trigger send on the
+  service listener (the work queue routes, the review list, the machine list, the credential tests) and the node's
+  audit events through RPA Control follow the same rule, only on `503` `not_leader`: the request is sent again on a new
+  connection after the same 250 ms plus a random part of up to half of that, without waiting for `Retry-After`, and
+  from the fifth `not_leader` in a row by the leader backoff below, with the `Retry-After` as its floor. Any other
+  answer ends the row, and a `not_leader` does not raise the attempt count of any other back off. A request gives up
+  15 seconds after its first try; the trigger's claim loop does not, and the audit route, which reads no body, takes
+  any `503` from RPA Control as `not_leader`. With two replicas behind a load balancer that spreads new connections,
+  about half of the first tries reach the replica that does not lead and are sent again within a fraction of a second.
+  That replica answers before it reads anything, or after a rollback, so the same request, sent again, is the same
+  request.
 - Back off: wait a random time between 0 and min(60 s, 1 s × 2^attempt), whole milliseconds rounded down, attempt
   counting from 0. The attempt count starts again only after a machine leg stayed authenticated (after `welcome`) for
   **60 seconds**, so a service that closes right after `welcome` backs the machine off.
 - **The leader backoff**, the one wait for "the leader is somewhere else": a random time between 0 and min(5 s,
   0.5 s × 2^attempt), whole milliseconds rounded down, attempt counting from 0, and at least the `Retry-After` when
-  there is one (no random part is added to it). A worker's resume waits by it (see [Resuming](#resuming)), so does a
-  worker's connect from the fifth `not_leader` in a row (above), and so does a machine leg refused with `503` `not_leader`, or closed with 1012 and `not_leader` (or 1012 without a reason the
+  there is one (no random part is added to it). A worker's resume waits by it (see [Resuming](#resuming)), so do a
+  worker's connect and n8n's HTTP requests from the fifth `not_leader` in a row (above), and so does a machine leg refused with `503` `not_leader`, or closed with 1012 and `not_leader` (or 1012 without a reason the
   table knows): that try counts in the leader backoff's own attempts and does not raise the back off's attempt count.
   The leader backoff holds only while less than **60 seconds** have passed since the first `not_leader` of an unbroken
   row; a `welcome`, any other refusal or close, and a connection that breaks or gets no answer end the row, and the
@@ -976,7 +987,8 @@ answers every other request of the service listener (the machine leg, the worker
 audit intake, and in RPA Queue the work queue API and the review list) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
 connections with close code `1012`. Clients back off as [Errors](#errors) says, which brings them to the leader: a
 worker's resume and a machine leg by the leader backoff of [Reconnecting](#errors), and a machine sends a data
-channel open or an enrollment again sooner, by the rule for one-shot requests there, as a worker does its connect. A replica that loses the lease
+channel open or an enrollment again sooner, by the rule for one-shot requests there, as a worker does its connect and
+n8n its HTTP requests. A replica that loses the lease
 while it handles a request answers `not_leader` too, possibly after it read the request, and has then spent and kept
 nothing. On the admin listener (the admin API) the replica that does not lead passes the request on to the leader and returns its
 answer; it answers `503` `not_leader` only when no replica leads or the leader's admin listener cannot be reached.
@@ -1270,7 +1282,7 @@ not know `channel_unknown` reads the close code 4440 by its class, as a 4xx, and
 | The engine's budget per process: kept frames plus bytes queued on its sockets | 256 MiB | `engineBudgetBytes` |
 | An ack is due at once from this much received and not acknowledged; else within | 1 MiB; 1 s | `ackAfterBytes`, `ackDelayMs` |
 | Before `run.begin` names a lease, the window ends this long after `open`; the runner's longest lease, and the longest RPA Control keeps a dropped channel's record | 60 s; 600 s | `defaultResumeWindowMs`, `maxResumeWindowMs` |
-| The leader backoff (full jitter) of a worker's resume, of a worker's connect from its fifth `not_leader` in a row and of a machine leg answered `not_leader`: first; longest | 500 ms; 5 s | `resumeBackoffInitialMs`, `resumeBackoffMaxMs` |
+| The leader backoff (full jitter) of a worker's resume, of a worker's connect and n8n's HTTP requests from their fifth `not_leader` in a row and of a machine leg answered `not_leader`: first; longest | 500 ms; 5 s | `resumeBackoffInitialMs`, `resumeBackoffMaxMs` |
 
 ### Shared cases
 
@@ -1292,7 +1304,7 @@ this section's tables with `constants.json`.
 | A machine gives up an upgrade that got no answer (a 101, or a refusal with its whole body) after, from the dial | 60 s | `connectTimeoutMs` |
 | After a close frame, an end waits for the peer to end the TCP connection at most | 1 s | `closeHandshakeTimeoutMs` |
 | Time to open a data channel after `open` | 10 s | `openTimeoutMs` |
-| A machine sends a one-shot request (a data channel open, an enrollment), and a worker its connect, again after 503 not_leader (plus the random part below) | 250 ms | `notLeaderRetryMs` |
+| A machine sends a one-shot request (a data channel open, an enrollment), a worker its connect, and n8n an HTTP request, again after 503 not_leader (plus the random part below) | 250 ms | `notLeaderRetryMs` |
 | Data channels a machine tries in any minute | 10 | `maxChannelAttemptsPerMinute` |
 | Channel ids a machine remembers having acted on, at least | 1,024 | `rememberedChannelIds` |
 | Unauthenticated machine-leg connections from one address; the IPv6 prefix that counts as one address | 64; 64 bits | `maxUnauthenticatedPerAddress`, `ipv6PrefixBits` |

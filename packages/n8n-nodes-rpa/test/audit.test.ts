@@ -296,6 +296,18 @@ describe('audit: through RPA Control', () => {
     sender.close();
   });
 
+  it('a 503 (its replica that does not lead) is asked again after about 250 ms on a new connection, not after the backoff', async () => {
+    const stub = await receiver((n) => (n < 3 ? 503 : 200));
+    // A backoff of a minute: a 503 that went by it would not be delivered within the test.
+    const sender = new DirectRoute({ ca: stub.ca, minBackoffMs: 60_000, maxBackoffMs: 60_000, random: () => 0.5 });
+    const t = Date.now();
+    expect(await sender.send(control(stub), event(1))).toBe(true);
+    expect(Date.now() - t).toBeLessThan(5_000);
+    expect(stub.requests).toHaveLength(4);
+    expect(sender.stats).toMatchObject({ delivered: 1, failures: 3, dropped: 0 });
+    sender.close();
+  });
+
   it('a request RPA Control refuses as malformed or too large is split, and the one event it refuses alone is dropped and counted', async () => {
     for (const status of [400, 413]) {
       const stub = await receiver((_, body) => (lines(body).some((e) => e.executionId === 'exec-2') ? status : 200));

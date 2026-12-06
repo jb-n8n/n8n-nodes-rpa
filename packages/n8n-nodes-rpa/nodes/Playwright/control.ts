@@ -55,7 +55,7 @@ export const RPA_QUEUE: RpaService = Object.freeze({
 /** The service of an endpoint (rpaControlConfig names it); one made without it is RPA Control's. */
 export const serviceOf = (endpoint: { readonly service?: RpaService }): RpaService => endpoint.service ?? RPA_CONTROL;
 
-/** What the node uses of RPA Control's protocol module (dist/control/messages.mjs and limits.mjs). */
+/** What the node uses of RPA Control's protocol module (dist/control/messages.mjs, limits.mjs and resumable.mjs). */
 export interface ControlProtocol {
   /** The host and port of an RPA Control URL, or throws: the address rule every peer of rpa-control/1 applies. */
   audienceOf(url: string): string;
@@ -71,6 +71,13 @@ export interface ControlProtocol {
   reconnectDelayMs(input: { action: 'retry'; attempt: number; retryAfterSeconds?: number; random: number }): number;
   /** A Retry-After's whole seconds from the values of the answer's headers, or null when it has none the protocol reads. */
   retryAfterSeconds(values: string[]): number | null;
+  /**
+   * The wait before a request answered 503 not_leader is sent again on a new connection (notLeaderAgainMs):
+   * notLeaderRetryMs plus its random part, or null when the next try would not start within limitMs of the first.
+   */
+  notLeaderAgainMs(input: { status: number; code: string | null; elapsedMs: number; limitMs: number; random: number }): number | null;
+  /** The leader backoff (resumable.mjs leaderBackoffMs): full jitter up to 5 s, with a Retry-After as its floor. */
+  leaderBackoffMs(input: { attempt: number; random: number; retryAfterSeconds?: number }): number;
   /** The work queue routes: paths, parsers and limits (queue-client.ts). */
   queue: QueueProtocol;
 }
@@ -130,13 +137,13 @@ const CONTROL_DIR = '../../control/';
 const loaded = new Map<string, Promise<ControlProtocol>>();
 
 /**
- * Loads RPA Control's protocol module on first use. `dir` is the folder that holds messages.mjs and limits.mjs, as an
- * import specifier: the setup command, bundled into dist/setup.mjs, gives its own.
+ * Loads RPA Control's protocol module on first use. `dir` is the folder that holds messages.mjs, limits.mjs and
+ * resumable.mjs, as an import specifier: the setup command, bundled into dist/setup.mjs, gives its own.
  */
 export function loadControlProtocol(dir: string = CONTROL_DIR): Promise<ControlProtocol> {
   let protocol = loaded.get(dir);
   if (!protocol) {
-    protocol = Promise.all([import(`${dir}messages.mjs`), import(`${dir}limits.mjs`)]).then(([messages, limits]) => ({
+    protocol = Promise.all([import(`${dir}messages.mjs`), import(`${dir}limits.mjs`), import(`${dir}resumable.mjs`)]).then(([messages, limits, resumable]) => ({
       audienceOf: messages.audienceOf,
       parseSecret: messages.parseSecret,
       parseErrorAnswer: messages.parseErrorAnswer,
@@ -144,6 +151,8 @@ export function loadControlProtocol(dir: string = CONTROL_DIR): Promise<ControlP
       errors: new Set(Object.keys(limits.CONTROL_ERRORS)),
       reconnectDelayMs: messages.reconnectDelayMs,
       retryAfterSeconds: messages.retryAfterSeconds,
+      notLeaderAgainMs: messages.notLeaderAgainMs,
+      leaderBackoffMs: resumable.leaderBackoffMs,
       queue: {
         queuePath: messages.queuePath, itemPath: messages.itemPath,
         parseAdd: messages.parseQueueAdd, parseAddAnswer: messages.parseQueueAddAnswer, parseClaim: messages.parseQueueClaim,
@@ -316,9 +325,16 @@ export const RPA_CONTROL_TEST_TIMEOUT_MS = 10_000;
 export const MAX_ANSWER_BYTES = 65_536;
 /**
  * How long a call waits in all for a replica that does not lead (503 not_leader): a takeover finishes within 10 seconds,
- * so the waits stop at about 15. The waits are the protocol's own backoff, with the answer's Retry-After as the floor.
+ * so the waits stop at about 15. The waits are notLeaderDelayMs's.
  */
 export const RPA_CONTROL_LEADER_WAIT_MS = 15_000;
+/**
+ * 503 not_leader answers in a row that are asked again after the protocol's notLeaderRetryMs; later ones of the row wait
+ * by the leader backoff. The rule of a worker's connect (docs/reference/rpa-control-protocol.md, Errors), for the same
+ * reason: with two replicas behind a Service, a new connection reaches the one that does not lead about half of the
+ * time, at any time, and the next new connection most likely reaches the leader.
+ */
+export const NOT_LEADER_QUICK_TRIES = 4;
 /** What is said when the replicas were still changing over after that. */
 export const rpaControlReplicasChanging = (at: string, s: RpaService = RPA_CONTROL) => `${s.name} at ${at}: its replicas are changing over (not_leader). Try again in a minute.`;
 
@@ -509,23 +525,52 @@ export const codeOf = (body: string, protocol: ControlProtocol): string | undefi
   return code !== undefined && protocol.errors.has(code) ? code : undefined;
 };
 
-const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** A wait that ends early, at once, when `signal` aborts (the request after it then ends with ABORTED). */
+const realSleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) => {
+  if (signal?.aborted) return resolve();
+  const done = () => {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', done);
+    resolve();
+  };
+  const timer = setTimeout(done, ms);
+  signal?.addEventListener('abort', done, { once: true });
+});
+
+/**
+ * The wait before asking again after the `row`-th 503 not_leader in a row (counting from 0), on a new connection: the
+ * first NOT_LEADER_QUICK_TRIES after the protocol's notLeaderRetryMs and its random part, without waiting for
+ * Retry-After; later ones by the protocol's leader backoff, with the answer's Retry-After as its floor. A not_leader
+ * says nothing about load, so it never raises the attempt count of another backoff.
+ */
+export function notLeaderDelayMs(protocol: ControlProtocol, row: number, o: { retryAfterSeconds?: number; random: number }): number {
+  if (row < NOT_LEADER_QUICK_TRIES) {
+    // Never null: no limit is given here (the caller keeps its own).
+    return protocol.notLeaderAgainMs({ status: 503, code: 'not_leader', elapsedMs: 0, limitMs: Number.MAX_SAFE_INTEGER, random: o.random }) ?? 0;
+  }
+  return protocol.leaderBackoffMs({ attempt: row - NOT_LEADER_QUICK_TRIES, random: o.random, ...(o.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: o.retryAfterSeconds }) });
+}
+
 /**
  * One request (`once`), asked again while RPA Control answers 503 with the code not_leader and only then (another 503, or a
- * 4xx, is final). Each wait is the protocol's backoff with the answer's Retry-After as its floor; no wait begins that
- * would end after RPA_CONTROL_LEADER_WAIT_MS since the first try, and the last answer is then returned (`leaderless`).
- * A request that fails ends the call, as it did.
+ * 4xx, is final). Each wait is notLeaderDelayMs's: the first four after about 250 ms, later ones by the leader backoff
+ * with the answer's Retry-After as its floor. No try starts RPA_CONTROL_LEADER_WAIT_MS or later after the first, and the
+ * last answer is then returned (`leaderless`). A request that fails ends the call, as it did. `signal` ends a wait at
+ * once (the request after it then fails with ABORTED).
  */
-export async function getWhileNotLeader(once: () => Promise<Answer>, protocol: ControlProtocol, options: RpaControlCheckOptions): Promise<{ answer: Answer; code: string | undefined; leaderless: boolean }> {
-  const { sleep = realSleep, now = Date.now, random = Math.random } = options;
+export async function getWhileNotLeader(
+  once: () => Promise<Answer>, protocol: ControlProtocol, options: RpaControlCheckOptions, signal?: AbortSignal,
+): Promise<{ answer: Answer; code: string | undefined; leaderless: boolean }> {
+  const { now = Date.now, random = Math.random } = options;
+  const sleep = options.sleep ?? ((ms: number) => realSleep(ms, signal));
   const started = now();
-  for (let attempt = 0; ; attempt++) {
+  for (let row = 0; ; row++) {
     const answer = await once();
     const code = codeOf(answer.body, protocol);
     if (!(answer.status === 503 && code === 'not_leader')) return { answer, code, leaderless: false };
     const asked = answer.retryAfter === undefined ? null : protocol.retryAfterSeconds([answer.retryAfter]);
-    const wait = protocol.reconnectDelayMs({ action: 'retry', attempt, ...(asked === null ? {} : { retryAfterSeconds: asked }), random: random() });
-    if (now() - started + wait > RPA_CONTROL_LEADER_WAIT_MS) return { answer, code, leaderless: true };
+    const wait = notLeaderDelayMs(protocol, row, { ...(asked === null ? {} : { retryAfterSeconds: asked }), random: random() });
+    if (now() - started + wait >= RPA_CONTROL_LEADER_WAIT_MS) return { answer, code, leaderless: true };
     await sleep(wait);
   }
 }

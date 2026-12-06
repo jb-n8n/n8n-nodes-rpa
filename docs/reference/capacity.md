@@ -202,6 +202,11 @@ that phase ([run 47567849718](https://github.com/jb-n8n/n8n-nodes-rpa/actions/ru
 
 - **One leader does all the queue work.** Adds, claims and completes run on the replica that leads, against one
   database. A second replica adds availability, not throughput.
+- **The replica that does not lead costs n8n a fraction of a second.** Both replicas are endpoints of the Service, so
+  about half of n8n's first tries reach the one that does not lead, at any time, and are answered `503 not_leader`.
+  The RPA node and the RPA Queue Trigger send each again on a new connection after 250 to 375 ms, and wait by the
+  leader backoff only from the fifth in a row. The kind end-to-end test runs a few hundred adds, claims and completes
+  through the node's own client against two replicas and fails if one of them fails or the adds slow down.
 - **Claiming and completing levelled off at about 650 to 700 items a second, from 50 claimers on.** More claimers
   did not add throughput; each waited longer (a claim took 88 ms at the median with 50 claimers, 736 ms with 400).
   On this host the processors were the limit: RPA Control used one (it works on one thread), PostgreSQL two, and the
@@ -264,7 +269,8 @@ that phase ([run 47567849718](https://github.com/jb-n8n/n8n-nodes-rpa/actions/ru
 
 RPA Control and PostgreSQL on hosts of their own or a managed database; a network between the clients and RPA
 Control; the RPA node and n8n themselves (the test's clients send the protocol's requests directly, and send a
-request again after `500`, `503` or a reset connection); more than a million items in one queue; more than 20
+request again after `500`, `503` or a reset connection; the kind end-to-end test runs the node's own client against
+two replicas); more than a million items in one queue; more than 20
 queues; and a leader killed while the sweeper or a large add was writing.
 
 ### What to watch

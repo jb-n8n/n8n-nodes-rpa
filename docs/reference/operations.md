@@ -559,7 +559,8 @@ again: it comes out with `added: false` and the `id` of the item that holds it, 
 **Use a reference.** An add whose answer was lost (a timeout, a dropped connection) is not sent again by the node: its
 items fail `outcome_unknown`, since they may have been added or not. Run them again with a reference on each item, and
 the ones that were added are skipped. Without a reference, adding them again may add them twice. The node sends an
-add again only after RPA Queue answered that its replicas are changing over (`not_leader`), when nothing was added.
+add again only when it reached the replica of RPA Queue that does not lead (`not_leader`), which added nothing: with
+two replicas about half of the first tries do, and the add is sent again within a fraction of a second.
 
 ### Get Next Queue Item
 
@@ -676,9 +677,10 @@ that is never completed goes to review when its lock runs out, and a person must
 items.
 
 **When it stops.** The trigger asks again by itself, after a growing wait, when RPA Queue does not answer, answers
-with a server error, is busy, or its replicas are changing over. It stops, and n8n shows its message and tries to
-start it again later, on any other answer: for example when RPA Queue refuses the client key (`unauthorized`) or the
-queue (`forbidden`), or does not answer as RPA Queue. It stops too when the instance policy does not allow the
+with a server error or is busy. With two replicas, a claim that reaches the one that does not lead (`not_leader`,
+about half of the first tries) is asked again within a fraction of a second, and does not lengthen that wait. It
+stops, and n8n shows its message and tries to start it again later, on any other answer: for example when RPA Queue
+refuses the client key (`unauthorized`) or the queue (`forbidden`), or does not answer as RPA Queue. It stops too when the instance policy does not allow the
 credential's address: the policy is checked when the trigger starts, before any
 request, and again before each request. A refusal by the policy is recorded as `policy.refuse`
 ([Audit events](audit-events.md)).
@@ -686,7 +688,8 @@ request, and again before each request. A refusal by the policy is recorded as `
 **Items claimed as it stops go back.** When the trigger stops (the workflow is unpublished, or n8n shuts down) while
 a claim is being answered, the items of that answer start no execution. The trigger gives each one back with Defer Queue
 Item, to be claimed again 45 seconds later: its attempt is kept and its deferrals count one more. This is best effort
-and never holds up the stop: it sends one request per item and gives up after 5 seconds. An item it could not give
+and never holds up the stop: it sends one request per item (again only when it reached the replica that does not
+lead) and gives up after 5 seconds. An item it could not give
 back stays in progress until its lock runs out and then goes to review, as before. The log line names the item ids
 only. A claim cut off before its answer arrived gives nothing back: its items go to review when their lock runs out.
 

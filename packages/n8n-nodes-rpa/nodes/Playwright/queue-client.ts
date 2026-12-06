@@ -174,13 +174,16 @@ function refusal(answer: Answer, code: string | undefined, c: QueueClient, what:
   return new QueueError(QUEUE_NODE_CODES.notRpaControl, transient ? `${notControlAnswer(at, s)} It answered with a server error; trying again.` : notControlAnswer(at, s), transient, retry, status);
 }
 
-/** A request answered 200, or a QueueError. 503 not_leader is asked again within control.ts's wait for a leader. */
-async function post(c: QueueClient, path: string, body: string, o: { timeoutMs: number; maxBytes: number; signal?: AbortSignal; what: { queue?: string; id?: string; op?: LockOperation } }): Promise<string> {
+/**
+ * A request answered 200, or a QueueError. 503 not_leader is asked again within control.ts's wait for a leader
+ * (getWhileNotLeader), which `signal` ends at once; `oneTry` (the trigger's claim, which its loop asks again by the same
+ * rule) sends it once.
+ */
+async function post(c: QueueClient, path: string, body: string, o: { timeoutMs: number; maxBytes: number; signal?: AbortSignal; oneTry?: boolean; what: { queue?: string; id?: string; op?: LockOperation } }): Promise<string> {
   const lookup = pinnedLookup(c.options?.resolve ?? ((host) => dnsLookup(host)));
   const headers = { Authorization: `Bearer ${c.endpoint.clientKey}`, Accept: 'application/json' };
   const once = () => send(c.endpoint, { method: 'POST', path, headers, body, timeoutMs: o.timeoutMs, lookup, maxBytes: o.maxBytes, ...(o.signal ? { signal: o.signal } : {}) });
-  // A trigger polls again by itself: one try. Every other request waits for a leader as List Machines does.
-  const waited = await settle(async () => (o.signal ? { answer: await once(), leaderless: false } : await getWhileNotLeader(once, c.protocol, c.options ?? {})));
+  const waited = await settle(async () => (o.oneTry ? { answer: await once(), leaderless: false } : await getWhileNotLeader(once, c.protocol, c.options ?? {}, o.signal)));
   if (!waited.ok) throw new QueueError(QUEUE_NODE_CODES.unreachable, unreachable(waited.error, c.endpoint.origin, serviceOf(c.endpoint)), true);
   const { answer } = waited.value;
   if (answer.status === 200) return answer.body;
@@ -217,13 +220,15 @@ export interface QueueClaim { max: number; waitMs: number; lockSeconds: number; 
 
 /**
  * Claims (or with `peek`, only reads) up to `max` items. Sent once: the items a claim took whose answer was lost go to
- * review when their lock runs out. `signal` ends a waiting claim at once (a trigger that stops).
+ * review when their lock runs out (a 503 not_leader took nothing, and is asked again). `signal` ends a waiting claim at
+ * once (a trigger that stops), and makes the claim one try: the trigger asks again by itself, by the same rule for
+ * not_leader.
  */
 export async function claimQueueItems(c: QueueClient, queue: string, claim: QueueClaim, signal?: AbortSignal): Promise<QueueItem[]> {
   const path = pathOf(() => c.protocol.queue.queuePath(queue, 'next'));
   const body = checked(c.protocol.queue.parseClaim, claim);
   const maxBytes = c.protocol.queue.limits.maxClaimAnswerBytes + 1024;
-  const text = await post(c, path, body, { timeoutMs: claim.waitMs + QUEUE_REQUEST_TIMEOUT_MS, maxBytes, ...(signal ? { signal } : {}), what: { queue } });
+  const text = await post(c, path, body, { timeoutMs: claim.waitMs + QUEUE_REQUEST_TIMEOUT_MS, maxBytes, ...(signal ? { signal, oneTry: true } : {}), what: { queue } });
   return parsed(c, c.protocol.queue.parseClaimAnswer, text).items;
 }
 
@@ -293,9 +298,9 @@ export async function extendQueueItem(c: QueueClient, id: string, lockToken: str
 
 /**
  * Gives an item back, not to be claimed before `until`; with maxDeferrals, RPA Control puts it in review instead once it
- * was deferred that often (the answer's status says which). Sent once: a defer sent again after it was applied is
- * lock_lost. `signal`, when given, ends the request at once and makes it one try, with no wait for a leader (a trigger
- * that gives items back as it stops).
+ * was deferred that often (the answer's status says which). Sent once (a defer sent again after it was applied is
+ * lock_lost), but asked again after a 503 not_leader, which applied nothing. `signal`, when given, ends the request and
+ * its wait for a leader at once (a trigger that gives items back as it stops).
  */
 export async function deferQueueItem(c: QueueClient, id: string, lockToken: string, until: string, maxDeferrals?: number, signal?: AbortSignal): Promise<QueueItemState> {
   const path = pathOf(() => c.protocol.queue.itemPath(id, 'defer'));
