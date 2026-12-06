@@ -36,6 +36,23 @@ without them the admin listener stays on the pod's loopback, or its NetworkPolic
 every 30 seconds (`queue.serviceMonitor.interval`). RPA Control's ServiceMonitor works the same way, with `control.` in
 place of `queue.`.
 
+With the [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) Terraform module, the same values are
+inputs. `network_policy_enabled` is on by default, and `queue` and `control` each take the other two:
+
+```hcl
+  queue = {
+    # ... as before
+    service_monitor = { enabled = true, labels = { release = "kube-prometheus-stack" } }
+    admin_from = [{
+      namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }
+      pod_selector       = { "app.kubernetes.io/name" = "prometheus" }
+    }]
+  }
+```
+
+The example [`eks-managed-terraform-aws-n8n`](../../deploy/terraform/examples/eks-managed-terraform-aws-n8n/README.md)
+sets them for both services, with the browser's PodMonitor, and installs a Prometheus that scrapes all three.
+
 ## The metrics
 
 The services serve counts with fixed names. The browser service's metrics are session counts and refusals only, never

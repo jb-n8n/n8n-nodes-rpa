@@ -85,9 +85,9 @@ variable "rpa_pool_concurrency" {
 }
 
 variable "node_max" {
-  description = "Most nodes in the EKS node group (t3.xlarge by default, about 3.6 vCPU schedulable each). At their maxima, n8n's pods with the rpa pool and this example's webhook sizing request about 22.7 vCPU, and 10 browser pods 20 vCPU more (2 each), so 12 nodes. Lower it together with browser_max_replicas and the pool's maxima."
+  description = "Most nodes in the EKS node group (t3.xlarge by default, about 3.6 vCPU schedulable each). At their maxima, n8n's pods with the rpa pool and this example's webhook sizing request about 22.7 vCPU, 10 browser pods 20 vCPU more (2 each), and the two replicas each of RPA Queue and RPA Control 1 vCPU (250m each), so 13 nodes. Lower it together with browser_max_replicas and the pool's maxima."
   type        = number
-  default     = 12
+  default     = 13
 }
 
 variable "n8n_extra_env" {
@@ -134,7 +134,7 @@ variable "browser_min_replicas" {
 }
 
 variable "browser_max_replicas" {
-  description = "Most browser pods (4 sessions each)."
+  description = "Most browser pods (4 sessions each). RPA Queue's limit for the browser is this times 4, 40 with the default (README, \"Apply order\")."
   type        = number
   default     = 10
 }
@@ -149,4 +149,48 @@ variable "manage_vpc_cni_network_policy" {
   description = "Adopt the VPC CNI as a managed add-on with its network policy agent on, so the browser's NetworkPolicy is enforced. Set false if you already manage the vpc-cni add-on (then turn enableNetworkPolicy on yourself)."
   type        = bool
   default     = true
+}
+
+# ── RPA Queue and RPA Control (delete this section, with their blocks in main.tf, for the browser service alone) ──
+
+variable "rpa_database_cidrs" {
+  description = "Where the PostgreSQL server of RPA Queue and RPA Control is, as CIDRs: for example the subnets of an Amazon RDS instance. Each service has a database and two roles of its own there, never n8n's database. Their pods may connect there on 5432."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.rpa_database_cidrs) > 0 && alltrue([for c in var.rpa_database_cidrs : can(cidrhost(c, 0))])
+    error_message = "rpa_database_cidrs needs at least one CIDR, for example 10.0.48.0/24."
+  }
+}
+
+variable "admin_key_expires" {
+  description = "When the admin keys of RPA Queue and RPA Control stop working, an RFC 3339 time such as 2027-01-31T18:00:00Z. The admin key lets the control commands make queues, client keys and enrollment tokens. After this time both services refuse it: set a later time and apply again when you need it."
+  type        = string
+}
+
+variable "audit_url" {
+  description = "The https:// address of your audit collector, for example your SIEM's HTTPS intake, without a query, a user name or a #fragment. RPA Queue and RPA Control deliver every audit event there, each signed with the hmac-key of its own Secret."
+  type        = string
+}
+
+variable "audit_cidrs" {
+  description = "Where the audit collector is, as CIDRs: the addresses audit_url resolves to. RPA Queue and RPA Control may connect there on the address's port (443 when it names none)."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.audit_cidrs) > 0 && alltrue([for c in var.audit_cidrs : can(cidrhost(c, 0))])
+    error_message = "audit_cidrs needs at least one CIDR, for example 203.0.113.10/32."
+  }
+}
+
+# ── RPA Control (delete this section, with its blocks in main.tf, for an install without Windows machines) ──────
+
+variable "control_host" {
+  description = "RPA Control's one address, a host name such as rpa.example.com. The Windows machines dial https://<control_host>, and the RPA Control credential in n8n uses the same address. The certificate in the Secret rpa-control-tls must name it."
+  type        = string
+}
+
+variable "machine_subnet_ids" {
+  description = "The subnets of the Windows machines, one per Availability Zone. RPA Control's internal network load balancer goes in them, and only their ranges reach RPA Control: the machines and the load balancer's health checks."
+  type        = list(string)
 }
