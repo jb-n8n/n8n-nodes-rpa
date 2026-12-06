@@ -898,7 +898,7 @@ the gated keys and the export folder. n8n cannot switch it off.
     one machine.
   - **The RPA Control credential's client key** (`rpa_ck_…`): every machine of the pools it names. On RPA Control,
     `control key create` gives it pools (`--pools`) and an optional expiry (`--expires`). On RPA Queue, `--queues` makes a
-    key for work queues instead, for the RPA Queue credential. A key made on 0.3.0 may name both. A
+    key for work queues instead, for the RPA Queue credential. A
     key reaches no pool and no queue it does not name; a key with queues only reaches no machine. `--audit` makes an
     audit key instead: it reaches no pool or queue and only posts the RPA node's audit events (`POST /v1/audit`), and
     each service refuses a key for pools or queues there. `--read-only --pools …` makes a read-only key: it opens no
@@ -925,10 +925,10 @@ the gated keys and the export folder. n8n cannot switch it off.
     the other's, so a setting meant for one never reaches the other. Give each its own admin key, database, secrets and
     console application: each refuses a database the other migrated first, since on one database the client keys and
     console sessions of one would be valid at the other.
-  - **RPA Control makes no new work queue** and no client key that reaches one, even for the admin key or a command in
-    its container: a key made on RPA Control reaches machines, and a key made on RPA Queue reaches queues
-    ([Two images](../../images/control/README.md#two-images)). It serves the queues it made on 0.3.0 for this release,
-    the last that does.
+  - **RPA Control has no work queues** and makes no client key that reaches one, even for the admin key or a command
+    in its container: a key made on RPA Control reaches machines, and a key made on RPA Queue reaches queues
+    ([Two images](../../images/control/README.md#two-images)). Its service listener answers the queue paths as paths
+    that do not exist, before it reads the request or looks a key up.
 - The installer adds the browser beside the runner only with `-WithBrowser`. With it, whoever holds the browser token
   acts as the bot user through the browser, which the runner's policy does not limit. Add it only when your bots need a
   browser on that machine. The [Windows guide](../install/windows.md#who-can-reach-the-ports) says more.
@@ -1147,8 +1147,7 @@ a version (`pw-steps/3`, `rpa-control/1`), so a new signature algorithm is a new
   (`429 rate_limited`). Keep **Wait for a Free Machine** as short as your runs allow, give each team a client key of
   its own, and size n8n's workers for the runs that wait as well as those that run ([Capacity](capacity.md)).
 - **The break-glass admin key.** Whoever holds RPA Control's admin key can make enrollment tokens and client keys,
-  approve, release and revoke machines, read the payload and result of every item of the queues RPA Control made on
-  0.3.0, resolve those items in review, and read the state of audit delivery. RPA Queue's admin key makes work queues
+  approve, release and revoke machines, and read the state of audit delivery. RPA Queue's admin key makes work queues
   and client keys for them, reads their items' payloads and results, and resolves their items in review. A machine enrolled with a token they
   made receives the runs of its pool. Its events name the key, not a person (`actor: "admin-key"`). It is off unless
   set, always expires, is taken only on the admin listener (the loopback by default), and every use is a `key.use`

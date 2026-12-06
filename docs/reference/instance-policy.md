@@ -125,28 +125,11 @@ runs looser on an older node.
 
 With `services.queue` set, an RPA Queue credential's address must be one it lists. Without it, and with
 `services.control` set, the address must be one `services.control` lists, so a policy written for 0.3.0, when the work
-queues were in RPA Control, does not start allowing any address. An installation upgraded from 0.3.0 with
-`services.control` adds a `services.queue` list with the RPA Queue address before its workflows use the RPA Queue
-credential. With neither list, any address is allowed.
+queues were in RPA Control, does not start allowing any address. With neither list, any address is allowed.
 
 `services.control` keeps its own meaning when `services.queue` is set: left out, it allows any RPA Control address,
 as before. An installation with RPA Queue and no RPA Control that wants no RPA Control reached sets `"control": []`,
 an empty list, which allows none.
-
-### Upgrade from 0.3.0
-
-The order matters:
-
-1. Install the new package on every n8n process first: the main instance, every worker and every webhook processor.
-   The 0.3.0 node does not know `services.queue`. On a process that still runs it, a policy with that key is not valid
-   (`unknown key "queue"`), and no RPA operation runs there.
-2. Then put the RPA Queue address on a list, before `setup --queue` or a credential made by hand. Add `services.queue`
-   with it. With `services.control` set and no `services.queue`, the address must be in `services.control` instead:
-   otherwise the RPA Queue credential's test fails with
-   `instance policy: the RPA Queue credential's address … is not one this n8n instance allows`. With neither list,
-   nothing is to be done.
-
-To go back to 0.3.0, take `services.queue` out of the policy before any process runs the 0.3.0 package again.
 
 ### What `signing.required` still runs
 

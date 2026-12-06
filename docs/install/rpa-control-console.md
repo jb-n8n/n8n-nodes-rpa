@@ -38,12 +38,8 @@ and its Client keys page makes keys for queues, or audit keys, only
 `RPA_QUEUE_` (`RPA_QUEUE_OIDC_ISSUER` and so on). Give it its own console address and its own application at the
 provider, with that address's redirect URI, so that a role in one console grants nothing in the other.
 
-RPA Control makes no new work queue: its Client keys form has no queues, and a key for queues is refused with the
-sentence `Work queues live in RPA Queue now: RPA Control makes no new queue and no client key that reaches one, and
-serves the queues made before for this release only.` Its Queues page is there only while it holds a queue it made
-on 0.3.0, with the line `Work queues inside RPA Control are deprecated: new queues are made in RPA Queue, and this
-release is the last that serves them.` Without a queue the page and its link are not there
-([Two images](../../images/control/README.md#two-images)).
+RPA Control has no work queues: its console has no Queues page and no link to one, and its Client keys page has no
+Queues field or column ([Two images](../../images/control/README.md#two-images)).
 
 Every list shows at most 100 rows a page, with the number of rows in its heading, a search by the start of the name
 (of the pool, on Enrollment tokens) and, but on Queues, a filter by state (by role, on Sessions). The Pools table shows

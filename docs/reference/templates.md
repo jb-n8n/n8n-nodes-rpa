@@ -655,13 +655,11 @@ hand in the editor).
 A mail holds machine, pool, bot and work queue names, versions, times, counts, and the ids and references of work queue
 items: never a key, a token, a policy, an error message, a typed value, a step or an item's payload or result.
 
-**From 0.3.0.** On 0.3.0, **List review items** read RPA Control. Now it reads RPA Queue (node version 2.1), and
-**List review items (RPA Control)** (node version 2) keeps reading the queues RPA Control made on 0.3.0, so their items
-in review are still mailed. The setup command, `--alerts` too, brings a copy of 0.3.0 that nobody changed up to this
-version, and moves the RPA Control credential of **List review items** to **List review items (RPA Control)**.
-`setup --alerts <address>` then also picks your project's RPA Queue credential on **List review items** when it has
-exactly one. Otherwise pick it there. A copy somebody changed is updated only when you answer yes at a terminal. Kept
-as it is, it mails the items in review in RPA Control only.
+**From 0.3.0.** On 0.3.0, **List review items** read RPA Control. Now it reads RPA Queue (node version 2.1). The setup
+command, `--alerts` too, brings a copy of 0.3.0 that nobody changed up to this version, and moves the RPA Control
+credential of **List review items** to **List review items (RPA Control)**. `setup --alerts <address>` then also picks
+your project's RPA Queue credential on **List review items** when it has exactly one. Otherwise pick it there. A copy
+somebody changed is updated only when you answer yes at a terminal.
 
 ## Data Tables
 
