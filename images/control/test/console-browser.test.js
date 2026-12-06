@@ -46,11 +46,17 @@ const ADA = { sub: 'browser-admin-1', name: 'Ada Browser', roles: ['admin'] };
  * A TLS front for the console's address (RPA Control speaks plain HTTP behind a TLS proxy, and the console's cookies
  * and its RPA_CONTROL_CONSOLE_URL are https): a byte pipe to `to()`'s address, as deploy/test/tls-front.mjs is. A new
  * `to()` ends the connections open to the old address, so the browser's next request reaches the new one.
+ *
+ * close() ends every connection the front took, the ones still in their TLS handshake too: with allowHalfOpen, one
+ * that Chrome closed before its handshake ended (a context or the browser closed while it connected) stays half open
+ * until the 120 s handshake timeout, whose timer does not hold the event loop, so server.close() alone would wait for
+ * it with nothing left to keep the process alive (a tls.Server has no closeAllConnections).
  */
 async function startFront() {
   const tls = testCertificate('localhost');
   let target;
   const open = new Set();
+  const accepted = new Set();
   const server = createServer({ cert: tls.cert, key: tls.key, allowHalfOpen: true }, (client) => {
     open.add(client);
     client.on('close', () => open.delete(client));
@@ -66,6 +72,11 @@ async function startFront() {
     client.pipe(upstream);
     upstream.pipe(client);
   });
+  // Every TCP connection, before its TLS handshake (destroying it ends its TLS socket and that one's upstream too).
+  server.on('connection', (raw) => {
+    accepted.add(raw);
+    raw.on('close', () => accepted.delete(raw));
+  });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   return {
     origin: `https://localhost:${server.address().port}`,
@@ -76,7 +87,7 @@ async function startFront() {
     },
     close: () => new Promise((done) => {
       server.close(() => done());
-      server.closeAllConnections?.();
+      for (const s of accepted) s.destroy();
     }),
   };
 }
