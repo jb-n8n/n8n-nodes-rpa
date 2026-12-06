@@ -61,8 +61,8 @@ export async function findProject(inputs: Inputs, start: Start) {
   const sideOf = (spec: { name: string }) => (botsSide(spec) ? bots : home);
   const createIn = (spec: { name: string }) => (botsSide(spec) ? bots : projectId);
   // Every other shipped workflow the project has (RPA: Approve by email, One-time sign-in code, Operations, the examples):
-  // brought up to this version when it is an older version's copy, asked about when somebody changed it (sync.mts). With
-  // the profile, those of "RPA bots" too.
+  // one of this version is left alone, one of another version is asked about (sync.mts). With the profile, those of
+  // "RPA bots" too.
   await syncShipped({ client, workflows: workflows.items, home }, SYNCED);
   if (bots !== undefined) await syncShipped({ client, workflows: workflows.items, home: bots }, SYNCED);
   // --code-workflow: found by its name before anything is made, as a literal pick (never an expression).

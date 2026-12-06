@@ -4,7 +4,7 @@
 // What it writes on the entry: the header its trigger's own address asks for (a credential with a random value, made
 // once, never printed and kept nowhere else), the credentials the import form uses (the browser, the Site Login, RPA
 // Step Verification on Try steps, Import for approval and Check Only; the signing key on Check Only only while the project
-// has no RPA Step Verification, the 0.2 layout, and never in a project of bots), the form's One-Time Code Workflow, RPA: Approve by email on Send for approval when it
+// has no RPA Step Verification this run uses, and never in a project of bots), the form's One-Time Code Workflow, RPA: Approve by email on Send for approval when it
 // finds the one that fits (pickApproval), what it found about approval by email in Set by setup, and there the Site
 // Login Import for approval imports with (approve compares the two before it imports). What a person set on the entry
 // is kept: its credentials, the trigger's address, and every setting on Try steps and Import for approval but the
@@ -139,7 +139,7 @@ export function approvalFacts(form: any, approval: any): { ref?: Ref; facts: Ent
  */
 export function entryNodes(old: any | undefined, w: {
   header: Ref;
-  /** The signing key for Check Only when there is no verify credential: the 0.2 layout of one project only, never in a project of bots. */
+  /** The signing key for Check Only when there is no verify credential: in one project only, never in a project of bots. */
   signing?: Ref;
   browser?: Ref; siteLogin?: Ref; formSiteLogin?: Ref; codeWorkflow?: unknown; approval?: Ref; facts: EntryFacts; allowPrivateNetwork?: boolean;
   /** RPA: Approved steps, which the entry's reads (ENTRY_READS) call: this run's. */
@@ -207,7 +207,7 @@ export function entryNodes(old: any | undefined, w: {
     if (n.name === ENTRY_NODE.check) {
       const site = siteOf(n);
       // The entry tries steps, so it holds no key that can approve: Check Only checks with the verify credential. Only a
-      // project without one keeps the 0.2 layout, the signing key (the closing lines say to make one); in a project of
+      // project without one keeps the signing key there (the closing lines say to make one); in a project of
       // bots (--profile enterprise) no signing key is given, and Check Only waits for a person to pick the verify one.
       n.credentials = { ...(verify ? { [VERIFY.type]: verify } : w.signing ? { [SIGNING.type]: w.signing } : {}), ...(site ? { [CREDENTIALS.siteLogin]: site } : {}) };
     }
@@ -363,7 +363,7 @@ export function approvalTie(tie: Ref[]): string {
  */
 export async function setupEntry(c: {
   client: Client; credentials: any[]; workflows: any[]; home: string | undefined; projectId: string | undefined;
-  /** The signing key Check Only falls back on without a verify credential: only in the one-project (0.2) layout. */
+  /** The signing key Check Only falls back on without a verify credential: only in the one-project layout. */
   signing?: Ref; verify?: Ref; browser?: Ref; site?: Ref; form: Record<string, any>;
   /** --allow-private-network (or --sample-site): Allow Private Network on, on Try steps and Import for approval. */
   allowPrivateNetwork?: boolean;
