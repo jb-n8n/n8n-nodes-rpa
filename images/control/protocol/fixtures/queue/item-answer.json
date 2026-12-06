@@ -74,6 +74,27 @@
       }
     },
     {
+      "name": "an item an admin cancelled while it waited",
+      "message": {
+        "id": "9001",
+        "status": "failed",
+        "final": true,
+        "attempt": 0,
+        "deferrals": 2,
+        "failureKind": "cancelled"
+      },
+      "expect": {
+        "value": {
+          "id": "9001",
+          "status": "failed",
+          "final": true,
+          "attempt": 0,
+          "deferrals": 2,
+          "failureKind": "cancelled"
+        }
+      }
+    },
+    {
       "name": "final missing",
       "message": {
         "id": "9001",

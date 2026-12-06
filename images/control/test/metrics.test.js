@@ -10,7 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { connect } from 'node:net';
 import { auditStatus } from '../src/audit.mjs';
 import { migrate } from '../src/db.mjs';
-import { createMetrics, METRIC_NAMES, metricName, metricNames, metricsRoute } from '../src/metrics.mjs';
+import { createMetrics, METRIC_NAMES, metricName, metricNames, metricsRoute, OLDEST_READY_SQL } from '../src/metrics.mjs';
 import { ROLES } from '../src/role.mjs';
 import { createControl, createPool } from '../src/server.mjs';
 import { dbSkip, makeQueues, withDatabase } from './helpers.js';
@@ -21,7 +21,7 @@ import { get, LOOPBACK, memoryLog, testConfig } from './service-helpers.js';
  * A stand-in pool whose clients answer the statistics transaction by the table each query reads. Records the
  * statements and how each client was released (true: destroyed).
  */
-function fakePool({ fail = false, queues = [], feeds = [], machines = [], outbox = { pending: 0, abandoned: 0, lag: null } } = {}) {
+function fakePool({ fail = false, queues = [], feeds = [], machines = [], oldest = [], outbox = { pending: 0, abandoned: 0, lag: null } } = {}) {
   const pool = {
     connects: 0,
     statements: [],
@@ -35,6 +35,7 @@ function fakePool({ fail = false, queues = [], feeds = [], machines = [], outbox
           if (fail) throw Object.assign(new Error('the database system is shutting down'), { code: '57P03' });
           if (/FROM machines/.test(text)) return { rows: machines };
           if (/FROM queue_targets/.test(text)) return { rows: feeds };
+          if (/ready_at/.test(text)) return { rows: oldest };
           if (/FROM queues/.test(text)) return { rows: queues };
           if (/FROM audit_outbox/.test(text)) return { rows: [outbox] };
           throw new Error(`unexpected query ${text}`);
@@ -74,20 +75,23 @@ test('the live numbers come from what later parts provide; until then they are 0
   let s = parse(await metrics.render());
   assert.equal(value(s, 'rpa_control_machines_connected'), 0);
   assert.equal(value(s, 'rpa_control_channels_open'), 0);
-  assert.equal(value(s, 'rpa_control_runs_waiting'), 0);
+  assert.equal(s.filter((x) => x.name === 'rpa_control_runs_waiting').length, 0, 'no pool, no sample');
   assert.equal(value(s, 'rpa_control_leader'), 0);
   assert.equal(value(s, 'rpa_control_data_channel_open_timeouts_total'), 0);
-  metrics.provide({ machinesConnected: () => 3, channelsOpen: () => 2, runsWaiting: () => 5, leader: () => true, openTimeouts: () => 7 });
+  metrics.provide({ machinesConnected: () => 3, channelsOpen: () => 2, runsWaiting: () => [{ poolKey: 'a', name: 'A', runsWaiting: 5 }], leader: () => true, openTimeouts: () => 7 });
   s = parse(await metrics.render());
   assert.equal(value(s, 'rpa_control_machines_connected'), 3);
   assert.equal(value(s, 'rpa_control_channels_open'), 2);
-  assert.equal(value(s, 'rpa_control_runs_waiting'), 5);
+  assert.equal(value(s, 'rpa_control_runs_waiting', 'pool="A"'), 5, 'a pool only the line knows is shown by its live name');
   assert.equal(value(s, 'rpa_control_leader'), 1);
   assert.equal(value(s, 'rpa_control_data_channel_open_timeouts_total'), 7, 'a counter');
   assert.throws(() => metrics.provide({ clientKeys: () => 1 }), /not a metric source/);
   metrics.provide({ runsWaiting: () => 'x' });
   s = parse(await metrics.render());
-  assert.equal(value(s, 'rpa_control_runs_waiting'), 0, 'a source that gives no number counts 0');
+  assert.equal(s.filter((x) => x.name === 'rpa_control_runs_waiting').length, 0, 'a source that gives no rows shows none');
+  metrics.provide({ runsWaiting: () => { throw new Error('boom'); } });
+  s = parse(await metrics.render());
+  assert.equal(s.filter((x) => x.name === 'rpa_control_runs_waiting').length, 0, 'a source that throws does not break the scrape');
   metrics.provide({ channelsOpen: () => { throw new Error('boom'); } });
   s = parse(await metrics.render());
   assert.equal(value(s, 'rpa_control_channels_open'), 0, 'a source that throws counts 0 and does not break the scrape');
@@ -100,17 +104,17 @@ test('the database numbers: machines by status and the outbox in RPA Control; qu
     { queue: 'odd "name"\\\nx', status: 'review', n: '1' },
   ];
   const pool = fakePool({
-    machines: [{ status: 'active', n: '4' }, { status: 'pending', n: '1' }],
+    machines: [{ pool: 'finance', key: 'finance', status: 'active', n: '4' }, { pool: 'finance', key: 'finance', status: 'pending', n: '1' }],
     queues,
     outbox: { pending: '12', abandoned: '1', lag: '42.5' },
   });
   const metrics = createMetrics({ pool, cacheMs: 0 });
   const s = parse(await metrics.render());
   assert.equal(value(s, 'rpa_control_database_up'), 1);
-  assert.equal(value(s, 'rpa_control_machines', 'status="active"'), 4);
-  assert.equal(value(s, 'rpa_control_machines', 'status="pending"'), 1);
-  assert.equal(value(s, 'rpa_control_machines', 'status="revoked"'), 0, 'every status, also when 0');
-  assert.equal(value(s, 'rpa_control_machines', 'status="released"'), 0);
+  assert.equal(value(s, 'rpa_control_machines', 'pool="finance",status="active"'), 4);
+  assert.equal(value(s, 'rpa_control_machines', 'pool="finance",status="pending"'), 1);
+  assert.equal(value(s, 'rpa_control_machines', 'pool="finance",status="revoked"'), 0, 'every status, also when 0');
+  assert.equal(value(s, 'rpa_control_machines', 'pool="finance",status="released"'), 0);
   assert.equal(value(s, 'rpa_control_audit_outbox_pending'), 12);
   assert.equal(value(s, 'rpa_control_audit_outbox_abandoned'), 1);
   assert.equal(value(s, 'rpa_control_audit_outbox_lag_seconds'), 42.5);
@@ -134,6 +138,28 @@ test('RPA Control: the work queues\' series are absent, not 0, and neither the q
   assert.equal(pool.statements.filter((t) => /\bqueues\b|queue_targets|\bitems\b/.test(t)).length, 0, 'no read of the queues, their items or what they feed');
   // Its names hold no series of the work queues either.
   assert.ok(metricNames(ROLES.control.metricsPrefix).every((n) => !/queue|items|feeds/.test(n)), metricNames(ROLES.control.metricsPrefix).join(' '));
+});
+
+test('RPA Queue: rpa_queue_oldest_ready_seconds has one sample per queue, 0 for a queue with none; RPA Control has none and reads none', async () => {
+  const oldest = [{ queue: 'empty', seconds: '0' }, { queue: 'invoices', seconds: '95' }];
+  const pool = fakePool({ oldest });
+  const text = await createMetrics({ pool, cacheMs: 0, machines: false, feeds: true, prefix: ROLES.queue.metricsPrefix }).render();
+  const s = parse(text, metricNames('rpa_queue_'));
+  assert.equal(value(s, 'rpa_queue_oldest_ready_seconds', 'queue="invoices"'), 95);
+  assert.equal(value(s, 'rpa_queue_oldest_ready_seconds', 'queue="empty"'), 0, 'a sample of 0, not an absent series');
+  assert.match(text, /^# TYPE rpa_queue_oldest_ready_seconds gauge$/m);
+  assert.match(text, /^# HELP rpa_queue_oldest_ready_seconds How long the oldest work queue item that can be handed out now has been able to be handed out, by queue \(0 for a queue with none\)\.$/m);
+  assert.deepEqual(pool.statements.filter((t) => /ready_at/.test(t)), [OLDEST_READY_SQL], 'one read, in the scrape\'s read-only transaction');
+  assert.ok(pool.statements.indexOf(OLDEST_READY_SQL) > pool.statements.indexOf('BEGIN READ ONLY'));
+  assert.ok(metricNames('rpa_queue_').includes('rpa_queue_oldest_ready_seconds'));
+  // The read: new items only, the first by ready_at of each queue, every queue with a row.
+  assert.match(OLDEST_READY_SQL, /FROM queues q\s+LEFT JOIN LATERAL \(SELECT i\.ready_at FROM items i WHERE i\.queue = q\.name AND i\.status = 'new' ORDER BY i\.ready_at LIMIT 1\) o ON true/);
+  // RPA Control: no such series, and no read of it.
+  const control = fakePool({ oldest });
+  const c = await createMetrics({ pool: control, cacheMs: 0, machines: ROLES.control.machines, feeds: ROLES.control.workQueues, prefix: ROLES.control.metricsPrefix }).render();
+  assert.doesNotMatch(c, /oldest_ready/);
+  assert.equal(control.statements.filter((t) => /ready_at/.test(t)).length, 0);
+  assert.ok(!metricNames(ROLES.control.metricsPrefix).some((n) => /oldest_ready/.test(n)));
 });
 
 test('without an audit address nothing waits for delivery: pending and lag are 0 and not read, abandoned events are counted', async () => {
@@ -187,8 +213,7 @@ test('RPA Queue: rpa_queue_ names, and the machine side\'s series are absent, no
   // RPA Control, the default in a checkout, has them, and no queue items.
   const control = fakePool({ queues: [{ queue: 'invoices', status: 'new', n: '7' }] });
   const on = parse(await createMetrics({ pool: control, cacheMs: 0 }).render());
-  assert.equal(value(on, 'rpa_control_runs_waiting'), 0);
-  assert.equal(value(on, 'rpa_control_machines', 'status="active"'), 0);
+  assert.equal(on.filter((x) => x.name === 'rpa_control_runs_waiting' || x.name === 'rpa_control_machines').length, 0, 'no pool, no sample');
   assert.equal(on.filter((x) => x.name === 'rpa_control_queue_items').length, 0);
   assert.equal(control.statements.filter((t) => /FROM queues/.test(t)).length, 0, 'no read of the queues');
 });
@@ -341,8 +366,75 @@ test('GET /metrics of the service: rpa_control_service_connections is the servic
     const text = await metrics.render();
     assert.equal(value(parse(text), 'rpa_control_service_connections'), undefined, 'no sample rather than a wrong number');
     assert.match(text, /^# HELP rpa_control_service_connections Connections open on the service listener of this replica \(RPA_CONTROL_SERVICE_MAX_CONNECTIONS holds at most\)\.$/m);
-    assert.equal(value(parse(text), 'rpa_control_runs_waiting'), 0, 'the other numbers are still shown');
+    assert.equal(value(parse(text), 'rpa_control_machines_connected'), 0, 'the other numbers are still shown');
   }
+});
+
+test('runs waiting and machines by pool: a pool with nothing waiting is 0, one spelling per pool, labels escaped', async () => {
+  const pool = fakePool({
+    machines: [
+      { pool: 'a', key: 'a', status: 'active', n: '2' },
+      { pool: 'a', key: 'a', status: 'pending', n: '1' },
+      { pool: 'b', key: 'b', status: 'revoked', n: '1' },
+      // A name the format of the names would not allow, to see the escaping of a pool label (the stored name of an
+      // enrolled pool is a name of A-Z a-z 0-9 . _ -, so this only reaches the metrics by the database).
+      { pool: 'odd "name"\\\nx', key: 'odd "name"\\\nx', status: 'active', n: '1' },
+    ],
+  });
+  const metrics = createMetrics({ pool, cacheMs: 0 });
+  // The line's rows, as the leader reads them: a is held as a machine of it enrolled (A), and its waiters are counted once.
+  metrics.provide({
+    runsWaiting: () => [
+      { poolKey: 'a', name: 'A', online: 2, free: 0, runsWaiting: 3 },
+      { poolKey: 'odd "name"\\\nx', name: 'odd "name"\\\nx', online: 1, free: 1, runsWaiting: 0 },
+    ],
+  });
+  const text = await metrics.render();
+  const s = parse(text);
+  assert.equal(value(s, 'rpa_control_runs_waiting', 'pool="a"'), 3, 'the stored spelling, not the live one');
+  assert.equal(value(s, 'rpa_control_runs_waiting', 'pool="b"'), 0, 'a pool with machines and nothing waiting shows 0');
+  assert.equal(s.filter((x) => x.name === 'rpa_control_runs_waiting').length, 3, 'one sample per pool, no second one for A');
+  assert.equal(value(s, 'rpa_control_machines', 'pool="a",status="active"'), 2);
+  assert.equal(value(s, 'rpa_control_machines', 'pool="a",status="pending"'), 1);
+  assert.equal(value(s, 'rpa_control_machines', 'pool="b",status="revoked"'), 1);
+  assert.equal(value(s, 'rpa_control_machines', 'pool="b",status="active"'), 0, 'every status of every pool, also when 0');
+  assert.equal(s.filter((x) => x.name === 'rpa_control_machines').length, 12, 'three pools of four statuses');
+  assert.ok(text.includes('rpa_control_runs_waiting{pool="odd \\"name\\"\\\\\\nx"} 0'), text);
+  assert.ok(text.includes('rpa_control_machines{pool="odd \\"name\\"\\\\\\nx",status="active"} 1'), text);
+  assert.ok(text.split('\n').every((l) => l === '' || /^(# (HELP|TYPE) |rpa_control_[a-z_]+(\{.*\})? -?[0-9.e+]+$)/.test(l)), 'a line feed in a name never splits a line');
+});
+
+test('when the database cannot be read the pools of the last good read stay, with the line\'s numbers', async () => {
+  const good = fakePool({ machines: [{ pool: 'Finance', key: 'finance', status: 'active', n: '1' }] });
+  const sick = fakePool({ fail: true });
+  let broken = false;
+  const metrics = createMetrics({ pool: { connect: () => (broken ? sick.connect() : good.connect()) }, cacheMs: 0 });
+  metrics.provide({ runsWaiting: () => [{ poolKey: 'finance', name: 'finance', runsWaiting: 2 }] });
+  assert.equal(value(parse(await metrics.render()), 'rpa_control_runs_waiting', 'pool="Finance"'), 2);
+  broken = true;
+  const after = parse(await metrics.render());
+  assert.equal(value(after, 'rpa_control_database_up'), 0);
+  assert.equal(value(after, 'rpa_control_runs_waiting', 'pool="Finance"'), 2, 'the spelling of the last good read');
+  assert.equal(after.filter((x) => x.name === 'rpa_control_machines').length, 0);
+});
+
+test('machines by pool read from PostgreSQL: pools that differ in ASCII case are one pool, shown by one spelling', { skip: dbSkip }, async () => {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    await pool.query(
+      `INSERT INTO machines (name, pool, public_key, status) VALUES
+         ('m1', 'Finance', 'k1', 'active'), ('m2', 'finance', 'k2', 'revoked'), ('m3', 'FINANCE', 'k3', 'active'), ('m4', 'hr', 'k4', 'pending')`,
+    );
+    const s = parse(await createMetrics({ pool, cacheMs: 0 }).render());
+    const machines = s.filter((x) => x.name === 'rpa_control_machines');
+    const finance = [...new Set(machines.filter((x) => /^pool="f/i.test(x.labels)).map((x) => x.labels.split(',')[0]))];
+    assert.equal(finance.length, 1, `one spelling for Finance, finance and FINANCE: ${finance.join(' ')}`);
+    assert.equal(value(s, 'rpa_control_machines', `${finance[0]},status="active"`), 2);
+    assert.equal(value(s, 'rpa_control_machines', `${finance[0]},status="revoked"`), 1);
+    assert.equal(value(s, 'rpa_control_machines', 'pool="hr",status="pending"'), 1);
+    assert.equal(s.filter((x) => x.name === 'rpa_control_runs_waiting').length, 2, 'a pool with machines and nothing waiting is 0');
+    assert.ok(s.filter((x) => x.name === 'rpa_control_runs_waiting').every((x) => x.value === 0));
+  });
 });
 
 test('a scrape flood is one read-only transaction per cacheMs, with a statement timeout set in it', async () => {
@@ -369,7 +461,7 @@ test('metrics carry no secret and no name of one: tokens, keys, hashes, machine 
     );
     await pool.query(`INSERT INTO machines (name, pool, public_key, status, enrolled_by_token) VALUES ($1, $2, $3, 'active', $4), ($5, $2, $3 || '-2', 'pending', NULL)`, [
       `machine-${marker}`,
-      `pool-${marker}`,
+      'finance',
       `key-${marker}`,
       t.rows[0].id,
       `machine2-${marker}`,
@@ -396,13 +488,13 @@ test('metrics carry no secret and no name of one: tokens, keys, hashes, machine 
       assert.ok(!text.includes(needle), `no ${needle} in the metrics`);
       assert.ok(!queueText.includes(needle), `no ${needle} in RPA Queue's metrics`);
     }
-    // The only label names are status, queue and feeds; the only queue names are the queues', the only feeds browser.
+    // The only label names are pool, status, queue and feeds; the only queue names are the queues', the only feeds browser.
     for (const { labels } of [...s, ...q]) {
-      for (const pair of labels === '' ? [] : labels.split(/,(?=[a-z]+=)/)) assert.match(pair, /^(status|queue|feeds)="[a-z_]+"$/);
+      for (const pair of labels === '' ? [] : labels.split(/,(?=[a-z]+=)/)) assert.match(pair, /^(status|queue|feeds|pool)="[a-z_]+"$/);
     }
     assert.equal(value(s, 'rpa_control_database_up'), 1);
-    assert.equal(value(s, 'rpa_control_machines', 'status="active"'), 1);
-    assert.equal(value(s, 'rpa_control_machines', 'status="pending"'), 1);
+    assert.equal(value(s, 'rpa_control_machines', 'pool="finance",status="active"'), 1);
+    assert.equal(value(s, 'rpa_control_machines', 'pool="finance",status="pending"'), 1);
     assert.equal(s.filter((x) => x.name === 'rpa_control_queue_items').length, 0, 'RPA Control shows no queue');
     assert.equal(value(q, 'rpa_queue_items', 'queue="invoices",status="new"'), 2);
     assert.equal(value(q, 'rpa_queue_items', 'queue="empty",status="new"'), 0, 'a queue with no items shows 0');
@@ -506,5 +598,28 @@ test('the outbox numbers of a scrape and of control audit are read through parti
     assert.equal(value(off, 'rpa_control_audit_outbox_pending'), 0);
     assert.equal(value(off, 'rpa_control_audit_outbox_lag_seconds'), 0);
     assert.equal(value(off, 'rpa_control_audit_outbox_abandoned'), 200);
+  });
+});
+
+test('the oldest ready item of each queue is read through items_ready_idx, one row per queue however deep the queue', { skip: dbSkip, timeout: 120_000 }, async (t) => {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    await makeQueues(pool, ['deep', 'later', 'empty']);
+    // deep: 20,000 items ready for 1 to 20,000 seconds, every second one of them in progress; later: 5,000 deferred.
+    await pool.query("INSERT INTO items (queue, ready_at) SELECT 'deep', now() - g * interval '1 second' FROM generate_series(1, 20000) g");
+    await pool.query("UPDATE items SET status = 'in_progress', attempts = 1, lock_token = gen_random_uuid(), locked_until = now() + interval '1 hour', claimed_by = gen_random_uuid(), watcher = 'w1' WHERE queue = 'deep' AND id % 2 = 0");
+    await pool.query("INSERT INTO items (queue, status, defer_until, ready_at) SELECT 'later', 'deferred', now() + g * interval '1 second', now() + g * interval '1 second' FROM generate_series(1, 5000) g");
+    await pool.query('ANALYZE items');
+    const nodes = await plan(pool, OLDEST_READY_SQL);
+    t.diagnostic(planLine(nodes));
+    assert.deepEqual(nodes.filter((n) => /Seq Scan/.test(n['Node Type']) && n['Relation Name'] === 'items').length, 0, `no sequential scan of items: ${planLine(nodes)}`);
+    assert.ok(nodes.some((n) => n['Index Name'] === 'items_ready_idx'), `through items_ready_idx: ${planLine(nodes)}`);
+    assert.ok(!nodes.some((n) => n['Node Type'] === 'Sort' && (n['Sort Key'] ?? []).some((k) => k.includes('ready_at'))), 'no sort of the items');
+    const { rows } = await pool.query(OLDEST_READY_SQL);
+    const by = Object.fromEntries(rows.map((r) => [r.queue, Number(r.seconds)]));
+    assert.deepEqual(Object.keys(by), ['deep', 'empty', 'later']);
+    assert.ok(by.deep >= 19_998 && by.deep < 20_100, `the oldest new item of deep: ${by.deep}`);
+    assert.equal(by.later, 0, 'deferred items cannot be handed out yet');
+    assert.equal(by.empty, 0);
   });
 });

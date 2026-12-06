@@ -883,8 +883,9 @@ jobs:
           Assert (@($record.signInChanges | Where-Object { $_.kind -eq 'shortcut' }).Count -eq 1) 'install.json records the Start menu shortcut of the recorder, and nothing else it would have to put back'
           Assert ((Get-Content -Raw -LiteralPath "$data\policy.json") -match '"allowedApps":\s*\[\s*\]') 'the new policy allows no app'
 
-      # The policy tool honours --yes only when every other process attached to its console is elevated; the shell of
-      # this step is. The letter n on its input would decline if the tool asked after all.
+      # The policy tool honours --yes when every other process attached to its console is elevated, as the shell of
+      # this step is, or when it runs as SYSTEM (the step before the uninstall). The letter n on its input would
+      # decline if the tool asked after all.
       # ci-policy-change.json is for this hosted machine only. No bot user signs in here, so the runner runs as this
       # job's account, an administrator, who can change the installed demo apps: hence allowUserWritable for both.
       # On a real machine the change leaves allowUserWritable out: the runner runs as the bot user, a standard user,
@@ -1257,6 +1258,85 @@ jobs:
           foreach ($name in $before.Keys) { Assert ($after[$name] -eq $before[$name]) "unchanged by the upgrade: $name" }
           $record = Get-Content -Raw -LiteralPath "$install\install.json" -Encoding UTF8 | ConvertFrom-Json
           Assert ($record.browser -eq $true -and [bool](Get-ScheduledTask -TaskPath '\RPA\' -TaskName 'RPA Browser' -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath "$install\browser\node.exe")) 'the upgrade kept the browser: install.json, its task and its files'
+
+      # As a management tool runs it: a scheduled task of SYSTEM starts the installed tool itself, with no shell around
+      # it, so no other process shares its console and nobody can type in it. It comes after the last step that reads
+      # the policy or starts the runner, so those see the policy of the step "Change the policy with the installed
+      # RpaPolicy.exe"; the uninstall below removes the data directory with what this step added. With --yes it allows Notepad and exits 0,
+      # and policy.json keeps its owner and access rules. The same task without --yes, for another app, exits 1 at once
+      # and changes nothing. Each run is polled until it ends, with a deadline; the task is removed afterwards.
+      - name: Allow an application with RpaPolicy.exe run as SYSTEM (a scheduled task, no console)
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          function Assert([bool]$ok, [string]$what) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
+          $data = Join-Path $env:ProgramData 'RPA Runner'
+          $tool = Join-Path $env:ProgramFiles 'RPA Runner\runner\RpaPolicy.exe'
+          $policy = Join-Path $data 'policy.json'
+          $notepad = Join-Path ([Environment]::SystemDirectory) 'notepad.exe'
+          $charmap = Join-Path ([Environment]::SystemDirectory) 'charmap.exe'
+          $task = 'RPA CI policy tool as SYSTEM'
+
+          function Get-Rules([string]$path) {
+            $acl = Get-Acl -LiteralPath $path
+            $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { '{0}:{1}:{2}:{3}' -f $_.AccessControlType, $_.IdentityReference.Value, [int]$_.FileSystemRights, $_.IsInherited } | Sort-Object)
+            'owner {0}; protected {1}; {2}' -f $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value, $acl.AreAccessRulesProtected, ($rules -join ' ')
+          }
+          function Get-Backups { @(Get-ChildItem -LiteralPath (Join-Path $data 'policy-backups') -Filter 'policy.json.*.bak').Count }
+          function Get-AllowedPaths { @((Get-Content -Raw -LiteralPath $policy | ConvertFrom-Json).allowedApps | ForEach-Object { $_.path }) }
+
+          # Runs the tool once, as SYSTEM, from a new task, and gives its exit code and how long it took. The task's last
+          # result is the program's exit code once it has run (267008, 267009, 267011 and 267045 say ready, running,
+          # not run yet and queued). The task is removed whatever happens.
+          function Invoke-AsSystem([string]$arguments, [int]$seconds) {
+            $action = New-ScheduledTaskAction -Execute $tool -Argument $arguments
+            $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+            $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+            Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+            try {
+              $clock = [Diagnostics.Stopwatch]::StartNew()
+              Start-ScheduledTask -TaskName $task | Out-Null
+              do {
+                Start-Sleep -Milliseconds 250
+                $state = (Get-ScheduledTask -TaskName $task).State
+                $result = (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult
+                $ended = ($state -eq 'Ready') -and ($result -notin @(267008, 267009, 267011, 267045))
+              } until ($ended -or $clock.Elapsed.TotalSeconds -gt $seconds)
+              if (-not $ended) {
+                Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+                throw "FAILED: RpaPolicy.exe $arguments, run as SYSTEM, did not end within $seconds s (task state $state, last result $result)"
+              }
+              [pscustomobject]@{ Code = [int64]$result; Seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1) }
+            } finally {
+              Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+            }
+          }
+
+          $rules = Get-Rules $policy
+          $backups = Get-Backups
+          # The tool ends the runner after a change, and the runner's start script starts it again: the uninstall below
+          # then finds it running, as it did before this step.
+          $runnersBefore = @(Get-Process -Name RpaRunner -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+          function Get-NewRunner { @(Get-Process -Name RpaRunner -ErrorAction SilentlyContinue | Where-Object { $runnersBefore -notcontains $_.Id }).Count -gt 0 }
+          Assert ((Get-AllowedPaths) -notcontains $notepad -and (Get-AllowedPaths) -notcontains $charmap) 'the policy allows neither Notepad nor Character Map yet'
+
+          $run = Invoke-AsSystem ('allow-app "{0}" --yes' -f $notepad) 60
+          Assert ($run.Code -eq 0) "RpaPolicy.exe allow-app --yes as SYSTEM exits 0 (exit code $($run.Code), $($run.Seconds) s)"
+          Assert ((Get-AllowedPaths) -contains $notepad) 'policy.json allows Notepad'
+          Assert ((Get-Rules $policy) -eq $rules) 'policy.json has the owner and the access rules it had before'
+          Assert ((Get-Backups) -eq $backups + 1) 'policy-backups holds one more backup'
+          Assert (@(Get-ChildItem -LiteralPath $data -Filter 'policy.json.*.tmp' -Force).Count -eq 0) 'no policy.json.*.tmp is left'
+          if ($runnersBefore.Count -gt 0) {
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            while (-not (Get-NewRunner) -and $clock.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Milliseconds 500 }
+            Assert (Get-NewRunner) 'the runner was ended by the change and runs again'
+          }
+
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $policy).Hash
+          $run = Invoke-AsSystem ('allow-app "{0}"' -f $charmap) 30
+          Assert ($run.Code -eq 1) "RpaPolicy.exe allow-app without --yes as SYSTEM exits 1 without waiting for an answer (exit code $($run.Code), $($run.Seconds) s)"
+          Assert ((Get-FileHash -Algorithm SHA256 -LiteralPath $policy).Hash -eq $hash -and (Get-Backups) -eq $backups + 1) 'and it changed nothing: policy.json and policy-backups are as they were'
+          Assert (-not (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)) 'the task is removed'
 
       # The uninstall of the install with the browser. Uninstall keeps the data directory; -RemoveData, run from the
       # unpacked package afterwards, removes it.

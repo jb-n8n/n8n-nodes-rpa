@@ -917,3 +917,32 @@ test('0018: a queue must feed a target; queues that all feed one are kept; a que
     await assert.rejects(q("UPDATE queues SET target = NULL WHERE name = 'invoices'"), { code: '23502' });
   });
 });
+
+// ---- 0019: a work queue item cancelled while it waited, and the index of the items that can be handed out ----------
+
+test('0019: the items of the previous release are kept; a failed item may now be cancelled, and no other new kind is taken; items_ready_idx holds the new items by ready_at', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema, dir: await releaseUpTo(18) });
+    const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
+    await makeQueues({ query: q }, ['invoices']);
+    await q(`INSERT INTO items (queue, reference, status, failure_kind, defer_until) VALUES ('invoices', 'r-new', 'new', NULL, NULL),
+             ('invoices', 'r-deferred', 'deferred', NULL, now() + interval '1 hour'), ('invoices', 'r-business', 'failed', 'business', NULL),
+             ('invoices', 'r-review', 'review', 'system', NULL)`);
+    // The previous release takes no cancelled.
+    await assert.rejects(q("UPDATE items SET status = 'failed', failure_kind = 'cancelled' WHERE reference = 'r-new'"), (e) => e.code === '23514' && e.constraint === 'items_failure_kind_valid');
+
+    const r = await migrate(pool, { schema });
+    assert.deepEqual(r.applied.map((m) => m.version), await versionsAfter(18));
+    const rows = async () => (await q('SELECT reference, status, failure_kind FROM items ORDER BY id')).rows.map((x) => [x.reference, x.status, x.failure_kind]);
+    assert.deepEqual(await rows(), [['r-new', 'new', null], ['r-deferred', 'deferred', null], ['r-business', 'failed', 'business'], ['r-review', 'review', 'system']]);
+    // A cancel as RPA Queue writes it, of a new item and of a deferred one.
+    await q("UPDATE items SET status = 'failed', failure_kind = 'cancelled', defer_until = NULL, updated_at = now() WHERE reference IN ('r-new', 'r-deferred')");
+    assert.deepEqual(await rows(), [['r-new', 'failed', 'cancelled'], ['r-deferred', 'failed', 'cancelled'], ['r-business', 'failed', 'business'], ['r-review', 'review', 'system']]);
+    await assert.rejects(q("UPDATE items SET failure_kind = 'other' WHERE reference = 'r-business'"), (e) => e.code === '23514' && e.constraint === 'items_failure_kind_valid');
+    // A failure kind on an item that waits is still refused.
+    await assert.rejects(q("INSERT INTO items (queue, status, failure_kind) VALUES ('invoices', 'new', 'cancelled')"), (e) => e.code === '23514' && e.constraint === 'items_failure_kind_status');
+    const index = (await q("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'items_ready_idx'")).rows;
+    assert.equal(index.length, 1);
+    assert.match(index[0].indexdef, /ON \S*items USING btree \(queue, ready_at\) WHERE \(status = 'new'::text\)$/);
+  });
+});

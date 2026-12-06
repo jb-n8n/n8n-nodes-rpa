@@ -228,7 +228,7 @@ function createMachineSide({ config, pool, writes, log, audit, leader, service, 
     workerLeg,
     attachData() {
       service.upgrade({ prefix: CONTROL_PATHS.data }, workerLeg.data);
-      metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting, openTimeouts: () => workerLeg.openTimeouts });
+      metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.capacity(), openTimeouts: () => workerLeg.openTimeouts });
       closers.push(() => workerLeg.close());
     },
     closeMachineLegs() {

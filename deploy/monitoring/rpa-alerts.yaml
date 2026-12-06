@@ -6,6 +6,7 @@
 # one Prometheus stay apart. With the chart's PodMonitor and ServiceMonitors both labels are set; a scrape config of your
 # own sets job, and namespace may be left out.
 # The metrics are counts with fixed names. What each alert means and what to do first: docs/reference/monitoring.md.
+# RPAQueueItemWaitingLong sums by queue as well: it names the work queue whose oldest item waits.
 # Checked in CI by promtool check rules and promtool test rules (rpa-alerts.test.yaml).
 groups:
   - name: rpa-browser
@@ -85,16 +86,16 @@ groups:
             https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontroldatabasedown
       - alert: RPAControlRunsWaiting
         expr: |
-          sum by (namespace, job) (rpa_control_runs_waiting) > 0
+          sum by (namespace, job, pool) (rpa_control_runs_waiting) > 0
         for: 10m
         labels:
           severity: ticket
         annotations:
           summary: "Runs have waited for a free machine for 10 minutes"
           description: >-
-            For 10 minutes runs waited in RPA Control for a machine of their pool. A pool has too few machines for
-            its work, or its machines are offline or busy with long runs. First find the pool that is short: the
-            Pools table on the console's Machines page, or control pools. See
+            For 10 minutes runs waited in RPA Control for a machine of the pool in this alert's pool label. The pool
+            has too few machines for its work, or its machines are offline or busy with long runs. First look at that
+            pool in the Pools table on the console's Machines page, or in control pools. See
             https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpacontrolrunswaiting
       - alert: RPAControlAuditLag
         expr: |
@@ -216,6 +217,20 @@ groups:
             the items wait untouched. First run control feeds list in RPA Queue: its line for the pool says why,
             such as RPA Control out of reach or a key it refuses. See
             https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueuecannotfollowpool
+      - alert: RPAQueueItemWaitingLong
+        expr: |
+          max by (namespace, job, queue) (rpa_queue_oldest_ready_seconds) > 3600
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "An item has waited more than an hour to be handed out"
+          description: >-
+            For 5 minutes the oldest item of one work queue (the label queue) that could be handed out had waited
+            more than an hour. Nothing took it: the workflow that takes the queue's items is off, what the queue feeds
+            is at its limit on runs at once, or work comes faster than it runs. First run control items with the
+            queue's name in RPA Queue to see the line, then control feeds list for the limit. See
+            https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md#rpaqueueitemwaitinglong
       - alert: RPAQueueAuditLag
         expr: |
           max by (namespace, job) (rpa_queue_audit_outbox_lag_seconds) > 3600

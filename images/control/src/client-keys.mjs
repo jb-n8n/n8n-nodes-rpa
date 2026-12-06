@@ -135,14 +135,25 @@ function names(value, field) {
   return v;
 }
 
+/** The refusal of an expiry that is not a time in the future. */
+const expiryRefused = () => new ClientKeyRequestError('expiresAt', 'expiresAt must be a time in the future, such as 2027-01-31T00:00:00.000Z.');
+
 /** An expiry as given (undefined: none), or throws unless it is a time in the future. */
 function expiry(value, now) {
   if (value === undefined) return null;
-  if (!matchesFormat('time', value) || Date.parse(value) <= now) {
-    throw new ClientKeyRequestError('expiresAt', 'expiresAt must be a time in the future, such as 2027-01-31T00:00:00.000Z.');
-  }
+  if (!matchesFormat('time', value) || Date.parse(value) <= now) throw expiryRefused();
   return value;
 }
+
+/**
+ * The database's checks that a value's expiry is after the time it was made (migrations 0001 and 0008). They go by the
+ * database's clock, and expiry() by the service's: when the service's clock is behind, an expiry can pass one and not
+ * the other, and that is the same refusal as a time in the past.
+ */
+const EXPIRY_CHECKS = new Set(['client_keys_expiry_after_creation', 'client_keys_next_expiry_after_creation']);
+
+/** A violation of one of EXPIRY_CHECKS as expiry()'s refusal; any other error as it is. */
+const asExpiryRefusal = (err) => (err?.code === '23514' && EXPIRY_CHECKS.has(err.constraint) ? expiryRefused() : err);
 
 /** The made object with the new value as a property JSON, logs and util.inspect do not show. */
 const withSecret = (made, secret) => Object.defineProperty(made, 'secret', { value: secret, enumerable: false });
@@ -241,6 +252,8 @@ export async function createClientKey(pool, { name, pools: poolList, queues: que
       ...maker.fields, clientKey: { id: made.id, name, pools, queues, ...(audit ? { audit } : {}), ...(readOnly ? { readOnly } : {}), expiresAt: made.expiresAt }, value: { id: made.values[0].id },
     });
     return made;
+  }).catch((err) => {
+    throw asExpiryRefusal(err);
   });
   return withSecret(key, secret);
 }
@@ -283,6 +296,8 @@ export async function rotateClientKey(pool, id, { expiresAt, by, actor, guard, n
       ...maker.fields, clientKey: { id: key.id, name: key.name }, value: { id: value.id, expiresAt: value.expiresAt }, oldValue: { id: oldValue.id },
     });
     return { ...key, value, oldValue };
+  }).catch((err) => {
+    throw asExpiryRefusal(err);
   });
   return withSecret(rotated, secret);
 }

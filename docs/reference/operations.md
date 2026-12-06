@@ -632,7 +632,7 @@ Each input item gives one output item, the record as RPA Queue answers it:
 | `status` | `new`, `deferred`, `in_progress`, `done`, `failed` or `review`. A status this version does not know is passed on as it is. |
 | `final` | Whether RPA Queue does nothing more with the item by itself. |
 | `attempt`, `deferrals` | The attempts it has had, and how often it was deferred. |
-| `failureKind` | `business` or `system`, once it failed, or went to review by a failure. |
+| `failureKind` | `business` or `system`, once it failed, or went to review by a failure. `cancelled` once an administrator cancelled it while it waited. |
 | `reason` | In `review` only: `submitted`, `deferred` or `lock_expired`, as in [List Review Items](#list-review-items). |
 | `createdAt`, `updatedAt` | When it was added, and when it last changed (UTC). |
 | `lockedUntil` | While `in_progress`: when its lock runs out. |
@@ -717,8 +717,9 @@ items.
 
 **When it stops.** The trigger asks again by itself, after a growing wait, when RPA Queue does not answer, answers
 with a server error or is busy. With two replicas, a claim that reaches the one that does not lead (`not_leader`,
-about half of the first tries) is asked again within a fraction of a second, and does not lengthen that wait. It
-stops, and n8n shows its message and tries to start it again later, on any other answer: for example when RPA Queue
+about half of the first tries) is asked again within a fraction of a second, and does not lengthen that wait. When
+for a minute every answer is `not_leader`, no replica leads, and the trigger asks every 30 to 45 seconds (longer when
+RPA Queue's `Retry-After` asks for it) until another answer comes. It stops, and n8n shows its message and tries to start it again later, on any other answer: for example when RPA Queue
 refuses the client key (`unauthorized`) or the queue (`forbidden`), or does not answer as RPA Queue. It stops too when the instance policy does not allow the
 credential's address: the policy is checked when the trigger starts, before any
 request, and again before each request. A refusal by the policy is recorded as `policy.refuse`

@@ -53,6 +53,16 @@ for vars in "$HERE"/values/*.tfvars; do
   # The scaler each set picks, and extra_values reaching the chart.
   expect() { grep -Eq "$2" "$WORK/$set_name.out.yaml" || { echo "chart.sh: $set_name: expected $1" >&2; exit 1; }; }
   refuse() { ! grep -Eq "$2" "$WORK/$set_name.out.yaml" || { echo "chart.sh: $set_name: unexpected $1" >&2; exit 1; }; }
+  # expect_in <what> <kind> <name> <regex>: the object of that kind and name has a line that matches regex.
+  expect_in() {
+    awk -v kind="kind: $2" -v name="  name: $3" -v re="$4" '
+      /^---/ { if (k && n && m) found = 1; k = 0; n = 0; m = 0; next }
+      $0 == kind { k = 1 }
+      $0 == name { n = 1 }
+      $0 ~ re { m = 1 }
+      END { if (k && n && m) found = 1; exit !found }
+    ' "$WORK/$set_name.out.yaml" || { echo "chart.sh: $set_name: expected $1" >&2; exit 1; }
+  }
   case "$set_name" in
     keda) expect "a ScaledObject" '^kind: ScaledObject$'; expect "the nodeSelector from extra_values" 'kubernetes.io/arch: amd64'
       expect "kube-dns still allowed next to dns_ip_blocks" 'k8s-app: kube-dns'; expect "the NodeLocal DNSCache block" 'cidr: 169.254.20.10/32' ;;
@@ -67,6 +77,13 @@ for vars in "$HERE"/values/*.tfvars; do
       expect "RPA Queue by the browser's tag" 'image: "ghcr.io/jb-n8n/rpa-queue:1.63.0"$'; expect "TLS in the pod" 'RPA_QUEUE_TLS_CERT_FILE'
       expect "the Service's name as the address" 'value: "rpa-browser-queue.rpa.svc.cluster.local"'; expect "audit delivery" 'RPA_QUEUE_AUDIT_URL'
       expect "RPA Control beside it" '^  name: rpa-browser-control$'; expect "pool following" 'RPA_QUEUE_CONTROL_KEY_FILE' ;;
+    eks-managed) expect "a ScaledObject" '^kind: ScaledObject$'; expect "the browser's PodMonitor" '^kind: PodMonitor$'
+      expect_in "RPA Control's ServiceMonitor for kube-prometheus-stack" ServiceMonitor rpa-browser-control '^    release: kube-prometheus-stack$'
+      expect_in "RPA Queue's ServiceMonitor for kube-prometheus-stack" ServiceMonitor rpa-browser-queue '^    release: kube-prometheus-stack$'
+      expect_in "RPA Control's Deployment with 2 replicas" Deployment rpa-browser-control '^  replicas: 2$'
+      expect_in "RPA Queue's Deployment with 2 replicas" Deployment rpa-browser-queue '^  replicas: 2$'
+      expect "the internal network load balancer" 'aws-load-balancer-scheme: "?internal"?$'
+      expect "audit delivery from RPA Queue" 'RPA_QUEUE_AUDIT_URL'; expect "audit delivery from RPA Control" 'RPA_CONTROL_AUDIT_URL' ;;
     *) refuse "RPA Control without control" 'rpa-control'; refuse "RPA Queue without queue" 'rpa-queue' ;;
   esac
 done

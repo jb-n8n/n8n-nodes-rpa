@@ -447,6 +447,40 @@ test('a client key is handed out once, bound to the public host name; only the b
   }
 });
 
+test('key create and key rotate with an expiry the database refuses as not after creation answer 400 with the words for a time in the past, and change nothing', { skip: dbSkip }, async () => {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    const mem = memoryLog();
+    const listener = createListener('admin', { log: mem.log, proxies: proxyList([]) });
+    // The service's clock a minute behind the database's: an expiry 5 s ahead of the service passes its own check, and
+    // is before the time the database records as the value's creation.
+    const behind = () => Date.now() - 60_000;
+    adminRoutes(listener, { pool, config: adminConfig({ key: ADMIN_KEY }), log: mem.log, registry: { list: async () => [] }, workerLeg: {}, now: behind });
+    listener.server.listen(0, '127.0.0.1');
+    await once(listener.server, 'listening');
+    const base = `http://127.0.0.1:${listener.server.address().port}`;
+    const words = 'expiresAt must be a time in the future, such as 2027-01-31T00:00:00.000Z.';
+    const refusal = (r) => [r.status, r.json.error, r.json.message];
+    try {
+      const past = await call(base, 'POST', '/v1/admin/client-keys', { key: ADMIN_KEY, body: { name: 'n8n-prod', pools: ['Finance'], expiresAt: '2020-01-01T00:00:00.000Z' } });
+      assert.deepEqual(refusal(past), [400, 'invalid_message', words], 'a time in the past, refused by the service');
+      const made = await call(base, 'POST', '/v1/admin/client-keys', { key: ADMIN_KEY, body: { name: 'n8n-prod', pools: ['Finance'], expiresAt: new Date(behind() + 5000).toISOString() } });
+      assert.deepEqual(refusal(made), [400, 'invalid_message', words], 'refused by the database, with the same answer');
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM client_keys')).rows[0].n, 0, 'no key was made');
+      const k = await call(base, 'POST', '/v1/admin/client-keys', { key: ADMIN_KEY, body: { name: 'n8n-prod', pools: ['Finance'] } });
+      assert.equal(k.status, 201);
+      const rotated = await call(base, 'POST', `/v1/admin/client-keys/${k.json.id}/rotate`, { key: ADMIN_KEY, body: { expiresAt: new Date(behind() + 5000).toISOString() } });
+      assert.deepEqual(refusal(rotated), [400, 'invalid_message', words], 'a rotation refused by the database, with the same answer');
+      const { rows } = await pool.query('SELECT next_value_id FROM client_keys WHERE id = $1', [k.json.id]);
+      assert.equal(rows[0].next_value_id, null, 'no second value was made');
+      assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_outbox WHERE event->>'event' IN ('client-key.create', 'client-key.rotate')")).rows[0].n, 1, 'only the key that was made has an event');
+    } finally {
+      await listener.drain(100);
+      await listener.closeRemaining(100);
+    }
+  });
+});
+
 /**
  * A worker's connect to the service listener with a client key, waiting for a machine in the pool (or as query says):
  * the open socket or the refusal.

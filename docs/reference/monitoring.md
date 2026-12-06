@@ -36,15 +36,34 @@ without them the admin listener stays on the pod's loopback, or its NetworkPolic
 every 30 seconds (`queue.serviceMonitor.interval`). RPA Control's ServiceMonitor works the same way, with `control.` in
 place of `queue.`.
 
+With the [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) Terraform module, the same values are
+inputs. `network_policy_enabled` is on by default, and `queue` and `control` each take the other two:
+
+```hcl
+  queue = {
+    # ... as before
+    service_monitor = { enabled = true, labels = { release = "kube-prometheus-stack" } }
+    admin_from = [{
+      namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }
+      pod_selector       = { "app.kubernetes.io/name" = "prometheus" }
+    }]
+  }
+```
+
+The example [`eks-managed-terraform-aws-n8n`](../../deploy/terraform/examples/eks-managed-terraform-aws-n8n/README.md)
+sets them for both services, with the browser's PodMonitor, and installs a Prometheus that scrapes all three.
+
 ## The metrics
 
 The services serve counts with fixed names. The browser service's metrics are session counts and refusals only, never
 a header, a path or a token: nothing a client sent. RPA Control's and RPA Queue's are counts and fixed names, never a
-machine name, a key's name, a token, a hash or a payload. The labels that hold a name you chose are `queue`, the work
-queue's name, and RPA Queue's `feeds`, which names a Windows pool as `pool:<name>`. The metrics need no other label,
-and the files here read none.
+machine name, a key's name, a token, a hash or a payload. The labels that hold a name you chose are `pool`, the pool's
+name, on RPA Control's `rpa_control_runs_waiting` and `rpa_control_machines`, `queue`, the work queue's name, and RPA
+Queue's `feeds`, which names a Windows pool as `pool:<name>`. Nothing else in RPA Control's metrics names a pool, a
+machine or a key. The metrics need no other label.
 
-RPA Control's numbers per pool are not metrics: the console's Machines page and `control pools` show each pool.
+RPA Control's runs waiting and machines are shown by pool in the metrics. The console's Machines page and `control pools`
+add each pool's machines online and free and its longest wait.
 
 ### Browser service
 
@@ -79,10 +98,10 @@ and `rpa_control_database_up` is `0`.
 | `rpa_control_leader` | `1` while this replica leads |
 | `rpa_control_machines_connected` | Machines with an authenticated connection to this replica |
 | `rpa_control_channels_open` | Data channels open on this replica |
-| `rpa_control_runs_waiting` | Runs waiting for a free machine on this replica |
+| `rpa_control_runs_waiting{pool}` | Runs waiting for a free machine, by pool: one sample for each pool that has a machine row, `0` when none waits, on the replica that leads (the others show `0`) |
 | `rpa_control_service_connections` | Connections open on the service listener of this replica, at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` |
 | `rpa_control_data_channel_open_timeouts_total` | Counter: opens a machine did not answer with its data channel within 10 seconds, on this replica since it started |
-| `rpa_control_machines{status}` | Enrolled machines by status (`pending`, `active`, `revoked`, `released`) |
+| `rpa_control_machines{pool,status}` | Enrolled machines by pool and status (`pending`, `active`, `revoked`, `released`). A pool has one spelling here, whatever the letter case of its machines' pool names |
 | `rpa_control_audit_outbox_pending` | Audit events waiting for delivery to the audit address (`0` when no audit address is set) |
 | `rpa_control_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery, and kept |
 | `rpa_control_audit_outbox_lag_seconds` | Age of the oldest audit event waiting for delivery (`0` when none waits, or when no audit address is set) |
@@ -109,6 +128,7 @@ machine series: no `rpa_queue_machines_connected`, `rpa_queue_channels_open`, `r
 | `rpa_queue_leader` | `1` while this replica leads |
 | `rpa_queue_service_connections` | Connections open on the service listener of this replica, at most `RPA_QUEUE_SERVICE_MAX_CONNECTIONS` |
 | `rpa_queue_items{queue,status}` | Work queue items not finished, by queue and status (`new`, `deferred`, `in_progress`, `review`) |
+| `rpa_queue_oldest_ready_seconds{queue}` | How long the oldest item that can be handed out now has been able to be handed out, in seconds, by queue. `0` for a queue with none |
 | `rpa_queue_feeds_limit{feeds}` | The limit on runs at once of what the queues feed, by `feeds`: `browser` (the browser service) or `pool:<name>` (a Windows pool) |
 | `rpa_queue_feeds_in_progress{feeds}` | Items in progress across the queues that feed it |
 | `rpa_queue_feeds_demand{feeds}` | Items in progress plus items ready now, across the queues that feed it (deferred items and items in review are left out) |
@@ -132,6 +152,13 @@ Two more `feeds` series exist when RPA Queue follows a Windows pool's machines (
 above 0 means no machine of the pool can take a run now, and its items wait untouched. `rpa_queue_feeds_read_up` at 0
 means RPA Queue cannot follow the pool, and nothing is handed out to it until it can: `feeds list` says why. Only the
 replica that leads has these two series, so read them with `max by (namespace, job, feeds)`.
+
+`rpa_queue_oldest_ready_seconds` is the age of the line in each queue. It counts from when the item could first be
+handed out: when it was added, or for a deferred item the time it was deferred to, or when it became `new` again after
+a failure with attempts left or a person's **Run it again**. A deferred item counts only once its time has come, and
+items in progress, in review or finished do not count. Every queue has a sample, `0` when nothing in it can be handed
+out. Each replica reads the same number from the database, so read it with `max by (namespace, job, queue)`.
+`control items <queue>` shows the items behind it ([See the line](operator.md#see-the-line)).
 
 No alert watches `rpa_queue_feeds_may_run` at 0 while items are ready. It looks the same for a machine that is off for
 the night or the weekend on purpose as for one that broke, and for a pool whose machines are busy with runs that did
@@ -213,6 +240,7 @@ each thing fed may run now against its limit.
 | [RPAQueueNothingInProgress](#rpaqueuenothinginprogress) | ticket | 10 minutes | Items are ready for one thing the queues feed, it may run them, and none is in progress |
 | [RPAQueueAtLimit](#rpaqueueatlimit) | ticket | 30 minutes | One thing the queues feed is at its limit on runs at once, and more items are ready |
 | [RPAQueueCannotFollowPool](#rpaqueuecannotfollowpool) | ticket | 10 minutes | RPA Queue cannot follow the machines of a Windows pool, and items for it are ready |
+| [RPAQueueItemWaitingLong](#rpaqueueitemwaitinglong) | ticket | 5 minutes | The oldest item of a queue that can be handed out has waited more than an hour |
 | [RPAQueueAuditLag](#rpaqueueauditlag) | ticket | 5 minutes | The oldest audit event waiting for delivery is more than an hour old |
 | [RPAQueueAuditAbandoned](#rpaqueueauditabandoned) | ticket | at once | The count of abandoned audit events went up in the last day |
 
@@ -269,9 +297,9 @@ For 10 minutes runs waited in RPA Control for a free machine of their pool. Each
 Machine**. Waiting for that long means a pool has too few machines for its work, or its machines are offline or busy
 with long runs.
 
-First find the pool that is short: the **Pools** table on the console's **Machines** page, or `control pools`. It
-shows each pool's machines online and free and its runs waiting. Add machines to that pool, or spread the runs over
-the day.
+The alert has one `pool` label for each pool that waits. Look at that pool in the **Pools** table on the console's
+**Machines** page, or with `control pools`. It shows the pool's machines online and free and its runs waiting. Add
+machines to that pool, or spread the runs over the day.
 
 ### RPAControlAuditLag
 
@@ -366,6 +394,23 @@ code such as `ETIMEDOUT`, `HTTP 401` or `key_not_read_only`. Then fix the networ
 listener, or make a new read-only key that names the pool ([Follow the machines of a Windows pool](../install/rpa-queue.md#8-follow-the-machines-of-a-windows-pool),
 [on Kubernetes](../install/rpa-queue-kubernetes.md#follow-the-machines-of-a-windows-pool),
 [on Amazon ECS](../install/rpa-queue-ecs.md#follow-a-windows-pools-machines)).
+
+### RPAQueueItemWaitingLong
+
+For 5 minutes the oldest item of one work queue (the alert's `queue` label) that could be handed out had waited more
+than an hour. Nothing took it. The shipped rule says one hour: change the `3600` in its expression to the longest wait
+your work allows.
+
+First run `control items <queue>` in RPA Queue to see the line ([See the line](operator.md#see-the-line)). Then:
+
+1. The workflow that takes the queue's items, with the RPA Queue Trigger or Get Next Queue Item, is published and
+   active. [RPAQueueNothingInProgress](#rpaqueuenothinginprogress) fires too when nothing at all is in progress.
+2. `control feeds list`: what the queue feeds may be at its limit on runs at once, with other queues' items ahead
+   ([RPAQueueAtLimit](#rpaqueueatlimit)).
+3. Work may come faster than it runs for a while. The line then shortens once the burst is over.
+
+An item that must not run any more can be cancelled while it waits: `control item cancel <id>`
+([Cancel a waiting item](operator.md#cancel-a-waiting-item)).
 
 ### RPAQueueAuditLag
 

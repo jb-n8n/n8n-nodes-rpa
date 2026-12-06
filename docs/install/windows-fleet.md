@@ -88,6 +88,22 @@ password and a PAC file's URL with a key in it are in none of those logs: the pr
 **The version.** Programs and Features shows the name `RPA Runner <version>` and the MSI's version. A release `X.Y.Z`
 is MSI version `X.Y.Z`: `0.3.0` is `0.3.0`. Use that number wherever a tool compares versions.
 
+### Allowing your application
+
+A new install's policy allows no app. Allow yours with the policy tool, pushed by the same management tool as a
+command that runs as SYSTEM (an Intune platform script, or a Configuration Manager script or program):
+
+```
+"C:\Program Files\RPA Runner\runner\RpaPolicy.exe" allow-app "C:\Program Files\Your App\YourApp.exe" --pin-hash --yes
+```
+
+The tool takes `--yes` and `--policy` only from an administrator's console or from the SYSTEM account. Exit code
+**0** means the policy allows the app, now or already. As SYSTEM without `--yes`, nobody can answer its question, so
+it changes nothing and ends with **1**. `--pin-hash` pins the file's SHA-256: after an app update, run the command
+again. A change file with write controls and gated keys goes the same way, with `apply <file> --yes` in place of
+`allow-app` and the file on a local drive. [Allow your own app](windows.md#8-allow-your-own-app) says what a change
+does.
+
 ## 2. Intune: a Win32 app
 
 1. Wrap the MSI: `IntuneWinAppUtil.exe -c <folder with the MSI> -s rpa-windows-x64.msi -o <output folder>`.

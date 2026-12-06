@@ -124,7 +124,7 @@ the receiver keeps one it does not know as it is:
 | run metadata `mode` | `run`, `repair`, `proof`, `import`, `try` |
 | enrollment answer `status` | `active`, `pending`. Any other status counts as not active. |
 | work queue item answer `status` (a queue enumeration value) | `new`, `deferred`, `in_progress`, `done`, `failed`, `review`. A client reports any other status as given. |
-| work queue item answer `failureKind` (a queue enumeration value) | `business`, `system`. A client reports any other kind as given. |
+| work queue item answer `failureKind` (a queue enumeration value) | `business`, `system`, `cancelled`. A client reports any other kind as given. |
 
 **Features.** `welcome` (RPA Control's), `heartbeat` (the machine's) and `ready` (the machine's, passed to the worker)
 may carry `features`: a list of at most 32 feature tokens, naming what a peer supports beyond version 1. Version 1
@@ -899,19 +899,21 @@ Each answers `200` with the item as it now is:
 | `final` | `true` when the service does nothing more with the item by itself: `done`, `failed` and `review` ([Statuses](#statuses)). `false` otherwise. A client decides by `final`, also for a status it does not know. Checked after `status`. |
 | `attempt` | The attempts it has had, 0 to 2,147,483,647. |
 | `deferrals` | How often it was deferred, 0 to 2,147,483,647. Optional for a client, as in a claim. |
-| `failureKind` | Optional: `business` or `system`, once it failed, or went to `review` by a failure. |
+| `failureKind` | Optional: `business` or `system`, once it failed, or went to `review` by a failure; `cancelled` once an admin cancelled it while it waited. |
 | `lockedUntil`, `lockSeconds` | While `in_progress` (after an extend): when the lock runs out, and its granted length. |
 | `deferUntil` | While `deferred`: when it can be claimed again. |
 
 ### Statuses
 
 An item's status is one of `new` (ready to claim), `deferred` (its time is still ahead), `in_progress` (claimed, under
-a lock), `done`, `failed` and `review` (a person decides). A failed item has a `failureKind`: `business` or `system`.
+a lock), `done`, `failed` and `review` (a person decides). A failed item has a `failureKind`: `business` or `system`, or
+`cancelled` when an admin cancelled it while it waited.
 
 | From | What happens | To |
 |---|---|---|
 | | Added | `new`, or `deferred` with a `deferUntil` ahead |
 | `deferred` | Its time comes | `new` |
+| `new` or `deferred` | An admin cancels it (`control item cancel`, the admin API) | `failed` (`cancelled`), never handed out |
 | `new` | Claimed | `in_progress`, one more attempt |
 | `in_progress` | Completed `done` | `done` |
 | `in_progress` | Completed `business` | `failed` (`business`) |
@@ -933,7 +935,8 @@ of such an item stays `lock_lost`. Only "system failure, nothing submitted" is t
 **Final.** `done`, `failed` and `review` are final: the service does nothing more with such an item by itself. Only a
 person changes it, by resolving an item in `review`. An item in any other status moves on with no person: a `new` item
 is claimed, a `deferred` one becomes `new` when its time comes, and an item `in_progress` is completed or goes to
-`review` when its lock runs out. The item answers say which with `final`, so a workflow that tells someone how an item
+`review` when its lock runs out. An admin may also cancel a `new` or `deferred` item, which makes it `failed`
+(`cancelled`): of a cancel and a claim of the same item, one wins. An item `in_progress` cannot be cancelled. The item answers say which with `final`, so a workflow that tells someone how an item
 ended does so when `final` is `true`.
 
 The service records an audit event when an item fails and when it goes to `review`.
@@ -993,7 +996,7 @@ value, a percent escape that is not UTF-8, and a reference that is missing or ou
 | `status`, `final` | Its status and whether it is final, as in the answer of a complete ([Statuses](#statuses)). |
 | `attempt` | The attempts it has had. |
 | `deferrals` | How often it was deferred. |
-| `failureKind` | `business` or `system`, once it failed, or went to `review` by a failure. |
+| `failureKind` | `business` or `system`, once it failed, or went to `review` by a failure; `cancelled` once an admin cancelled it while it waited. |
 | `reason` | In `review` only: `submitted`, `deferred` or `lock_expired`, as in [The review list](#the-review-list). |
 | `createdAt`, `updatedAt` | When it was added, and when it last changed. |
 | `lockedUntil` | While `in_progress`: when its lock runs out. |

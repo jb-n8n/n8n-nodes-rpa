@@ -141,17 +141,13 @@ foreach ($pair in @(@('token', $TokenArn), @('browser-token', $BrowserArn))) {
 Log 'runner and browser tokens copied to Secrets Manager'
 
 # 7. runner_policy, on top of the installer's starter policy (no app allowed), through the package's policy tool. The
-#    change file is in the test bed's folder, which only administrators can change. The tool honours --yes only when
-#    every other process attached to its console is elevated, and otherwise asks "Apply these changes? [y/N]": nobody
-#    is there at a first boot, so the answer is also on its standard input. Its lines go to this log (a line
-#    "--yes is ignored" there says that the piped answer was read); a refusal fails the setup and leaves the starter
-#    policy.
-#    Keep the tool's output piped, as it is here: with its output on a console the tool first looks at the size of
-#    that console's buffer and can refuse to ask, and with its input on a console it waits for Enter before it exits.
+#    change file is in the test bed's folder, which only administrators can change. This script runs as SYSTEM, and
+#    the tool takes --yes from the SYSTEM account: it applies the change without asking. Its lines go to this log; a
+#    refusal fails the setup and leaves the starter policy.
 function Invoke-PolicyTool([string]$tool, [string]$change) {
   # What the tool writes to its error stream must not end the setup by itself; its exit code decides.
   $ErrorActionPreference = 'Continue'
-  'y' | & $tool apply $change --yes 2>&1 | ForEach-Object { Log "RpaPolicy: $_" }
+  & $tool apply $change --yes 2>&1 | ForEach-Object { Log "RpaPolicy: $_" }
 }
 $change = Join-Path $Root 'policy-change.json'
 [IO.File]::WriteAllText($change, $PolicyChange, (New-Object Text.UTF8Encoding $false))
