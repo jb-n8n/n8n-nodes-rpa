@@ -787,6 +787,13 @@ run "the_admin_listener_for_admin_hosts_only" {
   }
   assert {
     condition = (
+      anytrue([for n in output.notes : strcontains(n, "It serves HTTPS with the task's certificate") && strcontains(n, "checks the name rpa.example.com")]) &&
+      !anytrue([for n in output.notes : strcontains(n, "plain HTTP")])
+    )
+    error_message = "With TLS in the task the notes say the admin listener serves HTTPS with the task's certificate, and which name to check."
+  }
+  assert {
+    condition = (
       contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets, { name = "RPA_ECS_ADMIN_KEY", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-admin-AbCdEf" }) &&
       contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_ADMIN_KEY_EXPIRES", value = "2027-01-31T00:00:00Z" })
     )
@@ -822,6 +829,32 @@ run "the_metrics_token_is_a_file_from_its_secret" {
   assert {
     condition     = !contains(keys(jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0]), "healthCheck")
     error_message = "The migration task has no health check: it runs once and stops."
+  }
+}
+
+run "with_tls_at_an_application_load_balancer_the_admin_listener_is_plain_http" {
+  command = plan
+
+  variables {
+    load_balancer = {
+      type            = "application"
+      internal        = false
+      subnet_ids      = ["subnet-0bbbbbbbbbbbbbbb1"]
+      allowed_cidrs   = ["0.0.0.0/0"]
+      certificate_arn = "arn:aws:acm:eu-west-1:123456789012:certificate/01234567-89ab-cdef-0123-456789abcdef"
+    }
+    tls_certificate_secret_arn = null
+    tls_key_secret_arn         = null
+    admin_security_group_ids   = ["sg-0eeeeeeeeeeeeeeee"]
+  }
+
+  assert {
+    condition = (
+      !anytrue([for e in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment : startswith(e.name, "RPA_CONTROL_TLS_")]) &&
+      anytrue([for n in output.notes : strcontains(n, "plain HTTP inside the VPC") && strcontains(n, "the admin key and the metrics token cross it in clear")]) &&
+      !anytrue([for n in output.notes : strcontains(n, "serves HTTPS")])
+    )
+    error_message = "With TLS at an application load balancer there is no certificate in the task, and the notes say the admin listener is plain HTTP inside the VPC and what crosses it."
   }
 }
 

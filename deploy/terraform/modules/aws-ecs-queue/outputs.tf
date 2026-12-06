@@ -36,7 +36,7 @@ output "log_group_name" {
 }
 
 output "metrics_port" {
-  description = "The admin listener's port on the task's address, where /metrics is (rpa_queue_* series), with the token of metrics_token_secret_arn as Authorization: Bearer. Only admin_security_group_ids reach it; without them it stays on the task's loopback."
+  description = "The admin listener's port on the task's address, where /metrics is (rpa_queue_* series), over HTTPS with the task's certificate and the token of metrics_token_secret_arn as Authorization: Bearer. Only admin_security_group_ids reach it; without them it stays on the task's loopback."
   value       = 8081
 }
 
@@ -60,6 +60,6 @@ output "notes" {
     ) : "No migration task (no migrate_database_url_secret_arn): run entrypoint.sh migrate with the owner role before each upgrade.",
     var.admin_key_secret_arn == null ? "The admin key is off (no admin_key_secret_arn): turn it on to make work queues and their client keys (README: A queue key)." : "",
     length(var.admin_security_group_ids) > 0 && var.metrics_token_secret_arn == null ? "/metrics refuses every request (no metrics_token_secret_arn): give a metrics token to scrape it." : "",
-    length(var.admin_security_group_ids) > 0 ? "The admin listener (8081: admin API, /metrics) is reachable from admin_security_group_ids on the task's address (aws ecs describe-tasks). It is plain HTTP inside the VPC." : "The admin listener stays on the task's loopback: set admin_security_group_ids to reach it from an admin host or the metrics scraper.",
+    length(var.admin_security_group_ids) > 0 ? "The admin listener (8081: admin API, /metrics) is reachable from admin_security_group_ids on the task's address (aws ecs describe-tasks). It serves HTTPS with the task's certificate: an admin host or the metrics scraper trusts its CA and checks the name ${split(":", var.public_hosts[0])[0]} (npx n8n-nodes-rpa control: --ca-file and --tls-name)." : "The admin listener stays on the task's loopback: set admin_security_group_ids to reach it from an admin host or the metrics scraper.",
   ])
 }
