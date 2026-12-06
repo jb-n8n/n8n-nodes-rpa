@@ -337,11 +337,13 @@ the execution as failed after a system failure, as before.
 Auth credential:
 
 - **Submit** (POST) adds the body's `payload` with the body's `reference`, or the execution's id when it has none, and
-  answers 202 with `{ id, reference, status: "new" }`. A reference the queue holds already answers with that item's
-  id, so a request sent twice adds one job. When the add fails, it answers 503 with a code and no detail, and the
-  execution fails, so it shows in Executions.
+  answers 202 with `{ id, reference, added }`. A reference the queue holds already answers with that item's id and
+  `added: false`, so a request sent twice adds one job. The answer says nothing of where the item is: Status tells
+  that. When the add fails, it answers 503 with a code and no detail, and the execution fails, so it shows in
+  Executions.
 - **Status** (GET, `?reference=`) reads the item with **Get Queue Item**, its payload left out, and answers 200 with
-  `{ reference, status, final, failureKind, result }`, or 404.
+  `{ reference, status, final, failureKind, result }`, 404 when the queue holds no such item or no reference was
+  given, or 503 when RPA Queue could not be asked. After a 503 the execution fails, so it shows in Executions.
 
 No answer holds the payload or an error text. The work is done or failed only once `final` is `true`.
 

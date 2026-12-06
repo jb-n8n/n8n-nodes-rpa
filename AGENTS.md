@@ -716,10 +716,12 @@ them. A failure there leaves the outcome as recorded. **A system failure?** then
 **Stop and Error**. An administrator's decision or cancel runs no workflow, so nobody is told then: the status lookup
 shows it.
 `queue-submit-and-status` takes a request and answers at once. **Submit** (POST) adds the body's `payload` with its
-`reference` (the execution's id without one) and answers 202 with `{ id, reference, status: "new" }`. A reference the
-queue holds already answers with that item's id, so a request sent twice adds one job. A refused add answers 503 with a
-code and no detail. **Status** (GET, `?reference=`) reads the item with **Get Queue Item**, its payload left out, and
-answers 200 with `{ reference, status, final, failureKind, result }`, or 404. Both webhooks use Header Auth
+`reference` (the execution's id without one) and answers 202 with `{ id, reference, added }`. A reference the queue
+holds already answers with that item's id and `added: false`, so a request sent twice adds one job: Status tells where
+the item is. A refused add answers 503 with a code and no detail. **Status** (GET, `?reference=`) reads the item with
+**Get Queue Item**, its payload left out, and answers 200 with `{ reference, status, final, failureKind, result }`, 404
+when there is no such item or no reference (**No such item?**), or 503 with a code and no detail when RPA Queue could
+not be asked. Both webhooks use Header Auth
 (`httpHeaderAuth`), which the person makes: never leave them open. No answer holds the payload or an error text. Never
 put a secret or an n8n resume address in a payload.
 

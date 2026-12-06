@@ -324,7 +324,7 @@ export const PATTERNS: readonly Pattern[] = [
   {
     name: 'queue-submit-and-status',
     summary:
-      'takes a request on a webhook, adds it to an RPA Queue queue and answers at once (202, its id and reference); a second webhook answers its status by reference (200, or 404). '
+      'takes a request on a webhook, adds it to an RPA Queue queue and answers at once (202, its id, its reference and added: false when the queue held the reference already); a second webhook answers its status by reference (200, 404 for no such item, or 503 when RPA Queue could not be asked). '
       + 'Both ask for a Header Auth credential, a request sent twice with one reference adds one job, and no answer holds the payload or an error text. queue-work-items or queue-work-items-browser works the queue and tells the requester.',
     code: queueSubmitCode,
     json: queueSubmitJson,

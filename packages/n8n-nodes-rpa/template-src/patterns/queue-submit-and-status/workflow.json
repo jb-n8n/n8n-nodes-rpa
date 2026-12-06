@@ -27,9 +27,9 @@
         -460
       ],
       "parameters": {
-        "content": "### How it answers\n- **Submit** (POST, { reference, payload }): **Answer accepted**, 202 with { id, reference, status: \"new\" }. Without a reference, the execution's id is the reference. A reference the queue holds already gives that item's id: a request sent twice adds one job.\n- **Answer refused**: 503 with a code and no detail, then the execution fails, so it shows.\n- **Status** (GET, ?reference=): **Answer status**, 200 with { reference, status, final, failureKind, result }, or **Answer not found**, 404.\n- No answer holds the payload or an error text.\n- The bot's workflow tells the requester when the work ends.",
+        "content": "### How it answers\n- **Submit** (POST, { reference, payload }): **Answer accepted**, 202 with { id, reference, added }. Without a reference, the execution's id is the reference. A reference the queue holds already gives that item's id and added false: a request sent twice adds one job. Status tells where the item is.\n- **Answer refused**: 503 with a code and no detail, then the execution fails, so it shows.\n- **Status** (GET, ?reference=): **Answer status**, 200 with { reference, status, final, failureKind, result }. **No such item?** sends a missing item or reference to **Answer not found**, 404, and any other error to **Answer unavailable**, 503 with a code and no detail, then the execution fails.\n- No answer holds the payload or an error text.\n- The bot's workflow tells the requester when the work ends.",
         "color": 7,
-        "width": 520,
+        "width": 560,
         "height": 380
       }
     },
@@ -87,12 +87,12 @@
       ],
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ { id: $json.id, reference: $json.reference, status: 'new' } }}",
+        "responseBody": "={{ { id: $json.id, reference: $json.reference, added: $json.added } }}",
         "options": {
           "responseCode": 202
         }
       },
-      "notes": "202: the request is in the queue. Status tells where it is."
+      "notes": "202: the request is in the queue. added is false when the queue held the reference already. Status tells where the item is."
     },
     {
       "id": "0437016e-0945-42ed-a1d9-e033275f33c7",
@@ -113,8 +113,8 @@
       "notes": "503 with a code and no detail: the request was not added. Why is in this execution."
     },
     {
-      "id": "77aa3553-6aa7-4e53-9b58-eed04f7216d4",
-      "name": "Stop and Error",
+      "id": "b070b0fa-4470-4b3c-9427-88571a4ac760",
+      "name": "Stop and Error (submit)",
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
@@ -189,13 +189,48 @@
       "notes": "200: where the request is. The work is done or failed only once final is true."
     },
     {
+      "id": "982a78f8-1c0a-466f-88da-d35641b3f2d3",
+      "name": "No such item?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        608
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "no-such-item",
+              "leftValue": "={{ $json.details?.code === 'not_found' || !$('Status').first().json.query?.reference }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "notes": "True when the queue holds no item with this reference, or none was given. False when RPA Queue could not be asked."
+    },
+    {
       "id": "193e6084-f1b5-4043-82d7-17233c677b1c",
       "name": "Answer not found",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        448,
-        608
+        672,
+        512
       ],
       "parameters": {
         "respondWith": "json",
@@ -205,6 +240,39 @@
         }
       },
       "notes": "404: the queue holds no request with this reference, or none was given."
+    },
+    {
+      "id": "b4fccedf-724d-4636-9caa-0bad203eb270",
+      "name": "Answer unavailable",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        672,
+        704
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { code: 'unavailable' } }}",
+        "options": {
+          "responseCode": 503
+        }
+      },
+      "notes": "503 with a code and no detail: RPA Queue could not be asked. Why is in this execution."
+    },
+    {
+      "id": "8baf9234-ffbd-4bfc-a290-56df9ef4de49",
+      "name": "Stop and Error (status)",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        896,
+        704
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'Get queue item could not ask RPA Queue: ' + $json.error }}"
+      },
+      "notes": "Ends the execution as failed after the answer, so a status request RPA Queue could not answer shows in Executions and an Error Workflow runs."
     }
   ],
   "connections": {
@@ -241,7 +309,7 @@
       "main": [
         [
           {
-            "node": "Stop and Error",
+            "node": "Stop and Error (submit)",
             "type": "main",
             "index": 0
           }
@@ -270,7 +338,36 @@
         ],
         [
           {
+            "node": "No such item?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No such item?": {
+      "main": [
+        [
+          {
             "node": "Answer not found",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer unavailable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer unavailable": {
+      "main": [
+        [
+          {
+            "node": "Stop and Error (status)",
             "type": "main",
             "index": 0
           }

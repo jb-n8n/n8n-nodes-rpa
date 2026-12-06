@@ -889,11 +889,11 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
   it('queue-submit-and-status: both webhooks ask for a header credential and no answer holds a payload or an error text', () => {
     const g = graph('queue-submit-and-status');
     for (const w of ['Submit', 'Status']) expect(g.node(w).parameters.authentication).toBe('headerAuth');
-    for (const a of ['Answer accepted', 'Answer status', 'Answer refused', 'Answer not found'])
+    for (const a of ['Answer accepted', 'Answer status', 'Answer refused', 'Answer not found', 'Answer unavailable'])
       expect(JSON.stringify(g.node(a).parameters)).not.toMatch(/payload|\.error\b|errorText/);
   });
 
-  it('queue-submit-and-status: Submit adds and answers 202 at once, once per reference; Status reads the item without its payload and answers 200 or 404', () => {
+  it('queue-submit-and-status: Submit adds and answers 202 at once, once per reference; Status reads the item without its payload and answers 200, 404 or 503', () => {
     const w = flowOf('queue-submit-and-status');
     const g = graph('queue-submit-and-status');
     expect(byName(w, 'Submit')).toMatchObject({ type: WEBHOOK, parameters: { httpMethod: 'POST', responseMode: 'responseNode' } });
@@ -903,10 +903,10 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     const ids = w.nodes.filter((n) => n.type === WEBHOOK).map((n) => (n as Node & { webhookId?: string }).webhookId);
     expect(new Set(ids).size).toBe(2);
     for (const id of ids) expect(id).toMatch(/^[0-9a-f-]{36}$/);
-    // Submit → Add queue item → Answer accepted; its error output → Answer refused → Stop and Error.
+    // Submit → Add queue item → Answer accepted; its error output → Answer refused → Stop and Error (submit).
     expect(g.next('Submit')).toEqual(['Add queue item']);
     expect(g.next('Add queue item', 0)).toEqual(['Answer accepted']);
-    expect(g.path('Add queue item', 1)).toEqual(['Answer refused', 'Stop and Error']);
+    expect(g.path('Add queue item', 1)).toEqual(['Answer refused', 'Stop and Error (submit)']);
     const add = byName(w, 'Add queue item');
     expect(add).toMatchObject({ onError: 'continueErrorOutput', parameters: { operation: 'addQueueItems', queue: '' } });
     expect(evaluate(String(add.parameters.reference), { $json: { body: { reference: 'INV-1' } }, $execution: { id: '81' } })).toBe('INV-1');
@@ -919,13 +919,29 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
       expect(p.respondWith).toBe('json');
       return [p.options.responseCode, evaluate(p.responseBody, { $json: json })];
     };
-    // Added, or held already by that reference (added false, the id of the item that holds it): one job either way.
-    for (const added of [true, false]) expect(answer('Answer accepted', { queue: 'invoices', id: 'qi-7', reference: 'INV-1', added })).toEqual([202, { id: 'qi-7', reference: 'INV-1', status: 'new' }]);
+    // Added, or held already by that reference (added false, the id of the item that holds it): one job either way, and no
+    // status it does not know (Status tells where the item is).
+    for (const added of [true, false]) expect(answer('Answer accepted', { queue: 'invoices', id: 'qi-7', reference: 'INV-1', added })).toEqual([202, { id: 'qi-7', reference: 'INV-1', added }]);
     expect(answer('Answer refused', { error: 'forbidden: the key does not name the queue.', details: { code: 'forbidden' } })).toEqual([503, { code: 'not_added' }]);
-    // Status → Get queue item → Answer status; its error output (not_found, or no reference) → Answer not found.
+    // Status → Get queue item → Answer status; its error output → No such item?: not_found, or no reference → Answer not
+    // found; any other error (RPA Queue could not be asked) → Answer unavailable → Stop and Error (status).
     expect(g.next('Status')).toEqual(['Get queue item']);
     expect(g.next('Get queue item', 0)).toEqual(['Answer status']);
-    expect(g.next('Get queue item', 1)).toEqual(['Answer not found']);
+    expect(g.next('Get queue item', 1)).toEqual(['No such item?']);
+    expect(g.next('No such item?', 0)).toEqual(['Answer not found']);
+    expect(g.path('No such item?', 1)).toEqual(['Answer unavailable', 'Stop and Error (status)']);
+    const noSuch = byName(w, 'No such item?');
+    expect(noSuch).toMatchObject({ type: 'n8n-nodes-base.if', typeVersion: 2.2 });
+    const c = noSuch.parameters.conditions as { combinator: string; conditions: { leftValue: string; operator: { type: string; operation: string } }[] };
+    expect(c.conditions).toHaveLength(1);
+    expect(c.conditions[0].operator).toMatchObject({ type: 'boolean', operation: 'true' });
+    // The error item of Get queue item holds the code in details.code; a request without a reference is refused before
+    // anything is sent (a configuration error, no code).
+    const notFound = (error: Record<string, unknown>, query: Record<string, unknown> = { reference: 'INV-1' }) =>
+      evaluate(c.conditions[0].leftValue, { $json: error, $: () => ({ first: () => ({ json: { query } }) }) });
+    expect(notFound({ error: 'not_found: no such item.', details: { code: 'not_found' } })).toBe(true);
+    expect(notFound({ error: 'Give a Reference.', details: { configError: true } }, {})).toBe(true);
+    for (const code of ['not_leader', 'unreachable']) expect(notFound({ error: `${code}: x`, details: { code } }), code).toBe(false);
     const get = byName(w, 'Get queue item');
     expect(get).toMatchObject({ onError: 'continueErrorOutput', parameters: { operation: 'getQueueItem', findBy: 'reference', queue: '' } });
     expect(get.parameters).not.toHaveProperty('queueOptions');
@@ -934,9 +950,11 @@ describe('the work queue patterns: queue-add-items adds the work, queue-work-ite
     expect(answer('Answer status', item)).toEqual([200, { reference: 'INV-1', status: 'failed', final: true, failureKind: 'system', result: null }]);
     expect(answer('Answer status', { id: 'qi-8', reference: 'INV-2', status: 'done', final: true, result: { total: 5 } })).toEqual([200, { reference: 'INV-2', status: 'done', final: true, failureKind: null, result: { total: 5 } }]);
     expect(answer('Answer not found', { error: 'not_found: no such item.' })).toEqual([404, { code: 'not_found' }]);
+    for (const code of ['not_leader', 'unreachable']) expect(answer('Answer unavailable', { error: `${code}: x`, details: { code } }), code).toEqual([503, { code: 'unavailable' }]);
     // Nothing else: no Wait, no resume address, and no store of its own.
     expect(w.nodes.filter((n) => n.type !== STICKY).map((n) => n.name).sort()).toEqual([
-      'Add queue item', 'Answer accepted', 'Answer not found', 'Answer refused', 'Answer status', 'Get queue item', 'Status', 'Stop and Error', 'Submit',
+      'Add queue item', 'Answer accepted', 'Answer not found', 'Answer refused', 'Answer status', 'Answer unavailable', 'Get queue item', 'No such item?', 'Status',
+      'Stop and Error (status)', 'Stop and Error (submit)', 'Submit',
     ]);
     expect(JSON.stringify(w)).not.toMatch(/resumeUrl|\$execution\.resume/);
     // What is left to fill: each webhook's path and credential, and the queue and the RPA Queue credential on both queue nodes.

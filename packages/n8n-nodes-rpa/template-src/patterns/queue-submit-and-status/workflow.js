@@ -5,12 +5,14 @@
 // The SDK's functions are globals there.
 //
 // Submit (POST) adds the body's payload with the body's reference, or the execution's id when it has none, and answers
-// 202 with the item's id, its reference and status new. A reference the queue holds already is not added again: Add
-// queue item gives the id of the item that holds it, so a request sent twice adds one job. An add RPA Queue refuses
-// answers 503 with a code and no detail, then ends the execution as failed, so it shows in Executions. Status (GET,
-// ?reference=) reads the item with Get Queue Item, without its payload, and answers 200 with its reference, status,
-// final, failure kind and result, or 404. No answer holds the payload or an error text. Both webhooks answer only a call
-// with the header of their Header Auth credential.
+// 202 with the item's id, its reference and added (true for a new item, false when the queue held the reference
+// already). A reference the queue holds already is not added again: Add queue item gives the id of the item that holds
+// it, so a request sent twice adds one job. Status tells where the item is. An add RPA Queue refuses answers 503 with a
+// code and no detail, then ends the execution as failed, so it shows in Executions. Status (GET, ?reference=) reads the
+// item with Get Queue Item, without its payload, and answers 200 with its reference, status, final, failure kind and
+// result. No such item, or no reference, answers 404. When RPA Queue could not be asked, it answers 503 with a code and
+// no detail and ends the execution as failed. No answer holds the payload or an error text. Both webhooks answer only a
+// call with the header of their Header Auth credential.
 //
 // Never a secret in a payload, and never an n8n resume address: RPA Queue stores the payload as given, hands it to
 // every claimer and shows it to its admins.
@@ -56,10 +58,10 @@ const answerAccepted = node({
     name: 'Answer accepted',
     parameters: {
       respondWith: 'json',
-      responseBody: expr(`{{ { id: $json.id, reference: $json.reference, status: 'new' } }}`),
+      responseBody: expr(`{{ { id: $json.id, reference: $json.reference, added: $json.added } }}`),
       options: { responseCode: 202 },
     },
-    notes: '202: the request is in the queue. Status tells where it is.',
+    notes: '202: the request is in the queue. added is false when the queue held the reference already. Status tells where the item is.',
   },
 });
 
@@ -81,7 +83,7 @@ const stopNotAdded = node({
   type: 'n8n-nodes-base.stopAndError',
   version: 1,
   config: {
-    name: 'Stop and Error',
+    name: 'Stop and Error (submit)',
     parameters: {
       errorType: 'errorMessage',
       errorMessage: expr(`{{ 'Add queue item did not add the request: ' + $json.error }}`),
@@ -147,6 +149,58 @@ const answerNotFound = node({
   },
 });
 
+// Get queue item's error output: no such item (not_found), or a request without a reference (refused before anything
+// was sent), is a 404. Any other error means RPA Queue could not be asked (it is down, or the workflow is not filled
+// in): a 503, never a 404 that would say the job does not exist.
+const noSuchItem = node({
+  type: 'n8n-nodes-base.if',
+  version: 2.2,
+  config: {
+    name: 'No such item?',
+    parameters: {
+      conditions: {
+        options: { caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 2 },
+        conditions: [{
+          id: 'no-such-item',
+          leftValue: expr(`{{ $json.details?.code === 'not_found' || !$('Status').first().json.query?.reference }}`),
+          rightValue: '',
+          operator: { type: 'boolean', operation: 'true', singleValue: true },
+        }],
+        combinator: 'and',
+      },
+      options: {},
+    },
+    notes: 'True when the queue holds no item with this reference, or none was given. False when RPA Queue could not be asked.',
+  },
+});
+
+const answerUnavailable = node({
+  type: 'n8n-nodes-base.respondToWebhook',
+  version: 1.1,
+  config: {
+    name: 'Answer unavailable',
+    parameters: {
+      respondWith: 'json',
+      responseBody: expr(`{{ { code: 'unavailable' } }}`),
+      options: { responseCode: 503 },
+    },
+    notes: '503 with a code and no detail: RPA Queue could not be asked. Why is in this execution.',
+  },
+});
+
+const stopNotAsked = node({
+  type: 'n8n-nodes-base.stopAndError',
+  version: 1,
+  config: {
+    name: 'Stop and Error (status)',
+    parameters: {
+      errorType: 'errorMessage',
+      errorMessage: expr(`{{ 'Get queue item could not ask RPA Queue: ' + $json.error }}`),
+    },
+    notes: 'Ends the execution as failed after the answer, so a status request RPA Queue could not answer shows in Executions and an Error Workflow runs.',
+  },
+});
+
 const fillIn = sticky(`### Fill in
 - **Submit** and **Status**: a Header Auth credential each, the same one or two, with a header name and a long random value that only the requester's system knows. And each one's path: one that no other workflow on this n8n uses.
 - **Add queue item**: the queue, the same as on the bot's queue-work-items or queue-work-items-browser workflow, and the RPA Queue credential.
@@ -154,11 +208,11 @@ const fillIn = sticky(`### Fill in
 Never a secret or an n8n resume address in a payload: RPA Queue stores it, hands it to every bot that claims it and shows it to its admins.`, [], { name: 'Fill in', color: 4, width: 520, height: 380, position: [0, -460] });
 
 const howItAnswers = sticky(`### How it answers
-- **Submit** (POST, { reference, payload }): **Answer accepted**, 202 with { id, reference, status: "new" }. Without a reference, the execution's id is the reference. A reference the queue holds already gives that item's id: a request sent twice adds one job.
+- **Submit** (POST, { reference, payload }): **Answer accepted**, 202 with { id, reference, added }. Without a reference, the execution's id is the reference. A reference the queue holds already gives that item's id and added false: a request sent twice adds one job. Status tells where the item is.
 - **Answer refused**: 503 with a code and no detail, then the execution fails, so it shows.
-- **Status** (GET, ?reference=): **Answer status**, 200 with { reference, status, final, failureKind, result }, or **Answer not found**, 404.
+- **Status** (GET, ?reference=): **Answer status**, 200 with { reference, status, final, failureKind, result }. **No such item?** sends a missing item or reference to **Answer not found**, 404, and any other error to **Answer unavailable**, 503 with a code and no detail, then the execution fails.
 - No answer holds the payload or an error text.
-- The bot's workflow tells the requester when the work ends.`, [], { name: 'How it answers', color: 7, width: 520, height: 380, position: [560, -460] });
+- The bot's workflow tells the requester when the work ends.`, [], { name: 'How it answers', color: 7, width: 560, height: 380, position: [560, -460] });
 
 export default workflow('rpa-pattern-queue-submit-and-status', `RPA bot: ${BOT}, submit and status`, { executionOrder: 'v1' })
   .add(fillIn)
@@ -170,4 +224,6 @@ export default workflow('rpa-pattern-queue-submit-and-status', `RPA bot: ${BOT},
   .add(status)
   .to(getQueueItem)
   .add(getQueueItem.output(0).to(answerStatus))
-  .add(getQueueItem.output(1).to(answerNotFound));
+  .add(getQueueItem.output(1).to(noSuchItem))
+  .add(noSuchItem.output(0).to(answerNotFound))
+  .add(noSuchItem.output(1).to(answerUnavailable.to(stopNotAsked)));
