@@ -65,6 +65,8 @@ What happens then:
 - A burst waits in RPA Queue as items. At most the limit are in progress.
 - n8n starts an execution only for an item that RPA Queue handed out, so it runs at most the limit of them. The backlog
   is not in n8n's queue, and n8n adds no workers for it.
+- The executions that add the items are short, and they do pass through n8n's queue. A burst of them is a spike of a
+  few seconds there. An autoscaler that reacts to so short a spike adds a worker for it, and none for the backlog.
 - An execution that starts finds a session or a machine free. It does not hold an n8n worker while it waits.
 - When n8n has fewer free worker slots than the limit, the executions wait in n8n's queue and n8n adds workers. That is
   the case its scaling is for, and it needs nothing from you.
@@ -80,6 +82,37 @@ arrive faster than the bots finish them, this happens:
 3. A run that waited its whole wait fails `busy`. Nothing was written, and the work is not kept anywhere.
 
 So start a bot directly only for work that arrives more slowly than the bots finish it. Put everything else in a queue.
+
+### What a burst did in a test
+
+A test ran this on a real n8n in queue mode. 60 jobs arrived at once for a bot of about 10 seconds. The browser service
+had 4 sessions and stayed at 4. n8n started with 2 workers of 5 executions each. **Wait for a Free Browser Session** was
+60 seconds.
+
+| How the burst was started | n8n workers | Jobs done | Jobs failed `busy` | Longest wait for a session |
+| --- | --- | --- | --- | --- |
+| Directly, n8n at a fixed size | 2 | 57 | 3 | 60 s |
+| Directly, n8n adds workers | 2 to 6 | 50 | 10 | 60 s |
+| Work queue with the limit 4, n8n at a fixed size | 2 | 60 | 0 | under 1 s |
+| Work queue with the limit 4, n8n adds workers | 2 to 3 | 60 | 0 | under 1 s |
+| Work queue with the limit 10, above the 4 sessions | 2 | 60 | 0 | 60 s |
+
+- **More n8n workers made it worse.** With 6 workers, 30 runs were in flight for 4 sessions, and 10 of the 60
+  jobs failed `busy`. Their work was kept nowhere.
+- **A freed session goes to the waiting run that asks next, not to the one that waited longest.** So a run can fail
+  `busy` while runs that started later get through. Started directly, the wait gives no order.
+- **A run that failed `busy` can look like a success in n8n.** With the node's error output on, n8n lists the execution
+  as succeeded. Connect the error output to something that acts on it.
+- **Through a work queue with the limit at the sessions, every job was done and no run waited.** The burst took
+  150 seconds, which is what 60 bots of 10 seconds take on 4 sessions.
+- **n8n's queue held only the 60 short executions that add the items.** They were gone from it within 3
+  seconds. With scaling on, that spike added one more worker, and the backlog added none.
+- **A limit above the sessions brings the waiting back.** With the limit 10, runs waited for a session inside a worker
+  slot again, up to 60 seconds. A run that is refused `busy` there defers its item, so the work is kept and
+  done later, but the burst takes longer (182 seconds here).
+
+The numbers are from one test on one machine. The whole table, and what the test does not cover, are in
+[Capacity](../reference/capacity.md#n8n-in-queue-mode-with-bots-at-a-fixed-size).
 
 For Windows machines that are off part of the day and that no tool starts, turn on following the pool's machines. RPA
 Queue then hands out nothing to the pool while its machines are off, and the items wait untouched

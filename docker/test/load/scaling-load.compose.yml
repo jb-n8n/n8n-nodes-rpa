@@ -1,0 +1,34 @@
+# The scaling load test's changes to the queue-mode stack (docker/test/load/scaling-load.sh starts it with
+# docker-compose.yml, docker-compose.queue.yml and this file). Test-only: never part of a real stack.
+# - n8n's main process serves its Prometheus metrics with the queue figures (executions waiting and active), read
+#   every second instead of n8n's default of 20.
+# - Both workers of the stack run 5 executions at once (`n8n worker --concurrency=5`).
+# - n8n-worker is the stack's worker definition (n8n-worker-1 of docker-compose.queue.yml) without its fixed host name,
+#   so that Compose can run any number of it. Its profile keeps it out of `up`: the test's scaler starts it, one more at
+#   a time (`--scale n8n-worker=<n>`), standing in for an autoscaler of n8n's workers.
+# - The browser service takes 4 sessions in all (BROWSER_GATE_MAX_SESSIONS, said here so that the size is fixed), and
+#   publishes its gate's metrics port on 127.0.0.1 only for the test to read; its session port is not published.
+services:
+  n8n:
+    environment:
+      N8N_METRICS: "true"
+      N8N_METRICS_INCLUDE_QUEUE_METRICS: "true"
+      N8N_METRICS_QUEUE_METRICS_INTERVAL: "1"
+
+  n8n-worker-1:
+    command: ["worker", "--concurrency=5"]
+
+  n8n-worker-2:
+    command: ["worker", "--concurrency=5"]
+
+  n8n-worker:
+    extends: { file: "${SCALE_ROOT:?set by scaling-load.sh}/docker-compose.queue.yml", service: n8n-worker-1 }
+    hostname: !reset null
+    command: ["worker", "--concurrency=5"]
+    profiles: [scaler]
+
+  browser:
+    environment:
+      BROWSER_GATE_MAX_SESSIONS: "4"
+    ports: !override
+      - "127.0.0.1:${SCALE_GATE_METRICS_PORT:-39464}:9464" # the gate's metrics (session counts only), for the test
