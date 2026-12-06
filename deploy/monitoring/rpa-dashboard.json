@@ -220,7 +220,7 @@
       "type": "timeseries",
       "id": 11,
       "title": "Runs waiting for a machine",
-      "gridPos": { "x": 0, "y": 26, "w": 8, "h": 8 },
+      "gridPos": { "x": 0, "y": 26, "w": 12, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "short", "min": 0, "decimals": 0 }, "overrides": [] },
       "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "none" } },
@@ -237,7 +237,7 @@
       "type": "timeseries",
       "id": 12,
       "title": "Data channels open",
-      "gridPos": { "x": 8, "y": 26, "w": 8, "h": 8 },
+      "gridPos": { "x": 12, "y": 26, "w": 12, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "short", "min": 0, "decimals": 0 }, "overrides": [] },
       "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "none" } },
@@ -247,24 +247,6 @@
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
           "expr": "sum by (namespace, job) (rpa_control_channels_open{namespace=~\"$namespace\"})",
           "legendFormat": "{{namespace}} {{job}}"
-        }
-      ]
-    },
-    {
-      "type": "timeseries",
-      "id": 13,
-      "title": "Work queue items by queue and status",
-      "description": "Items not finished in the queues made on 0.3.0, which RPA Control serves for this release: new, deferred, in_progress and review. New queues are in RPA Queue's row.",
-      "gridPos": { "x": 16, "y": 26, "w": 8, "h": 8 },
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "fieldConfig": { "defaults": { "unit": "short", "min": 0, "decimals": 0 }, "overrides": [] },
-      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "none" } },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "max by (namespace, job, queue, status) (rpa_control_queue_items{namespace=~\"$namespace\"})",
-          "legendFormat": "{{queue}} {{status}} {{namespace}} {{job}}"
         }
       ]
     },

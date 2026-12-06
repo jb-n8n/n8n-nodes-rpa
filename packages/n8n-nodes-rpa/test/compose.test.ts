@@ -229,15 +229,16 @@ describe('the compose stacks', () => {
     expect(queueMailpit).toMatch(/^\s{4}ports:/m);
   });
 
-  it('the control profile adds exactly RPA Control and its database, and so does desktop, its earlier name; the browser service stays in the default stack', () => {
+  it('the control profile adds exactly RPA Control and its database, under that one name; the browser service stays in the default stack', () => {
     const compose = read('docker-compose.yml');
     const services = /^services:\n((?:(?: {2}.*)?\n)+)/m.exec(compose)?.[1] ?? '';
     const names = [...services.matchAll(/^ {2}([a-z0-9-]+):$/gm)].map((m) => m[1]);
-    // Both names on both services, and no profile on any other: existing installs start the same two with `desktop`.
-    const inProfile = names.filter((name) => /^ {4}profiles: \[control, desktop\]$/m.test(service(compose, name)));
+    // The one name on both services, and no profile on any other.
+    const inProfile = names.filter((name) => /^ {4}profiles: \[control\]$/m.test(service(compose, name)));
     expect(inProfile).toEqual(['control', 'control-db']);
     expect(names.filter((name) => /^ {4}profiles:/m.test(service(compose, name)))).toEqual(['control', 'control-db']);
     expect(compose).toContain('#   docker compose --profile control up -d\n');
+    expect(compose).not.toMatch(/desktop\]|`desktop`/);
     expect(names).toContain('browser');
     expect(service(compose, 'browser')).not.toMatch(/^ {4}profiles:/m);
     // The queue file adds no service of its own to the profile: it only changes what the two already have.
