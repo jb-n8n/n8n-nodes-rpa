@@ -1,0 +1,59 @@
+# n8n in queue mode with a browser service of a fixed size, under a burst of work (docker/test/load/scaling-load.sh):
+# the queue-mode compose stack on the runner (n8n's main process, workers, Redis, PostgreSQL, the browser service at 4
+# sessions, RPA Queue, the sample site) with the package built from this checkout, and a burst of 60 browser bot jobs,
+# started directly (n8n at a fixed size, and with a scaler that adds workers) and through RPA Queue (the limit 4, with
+# and without the scaler, and the limit 10, above the sessions). It measures what happens and reports it; it asserts
+# nothing the guides say. Not a check of pull requests: on demand and on a push to a branch load/scaling**. Fails only
+# when an invariant broke (a job with no outcome, more sessions in use than 4, more items in progress than the limit,
+# counts that do not add up) or the measurement could not be made; busy failures are findings. The table is in the
+# run's summary, every sample in the artifact scaling-load (the table and the JSON). Uses no repository secrets: every
+# token, key and password is made at run time and never printed. Actions are pinned by full commit SHA (the same ones
+# as ci.yml).
+name: scaling-load
+
+on:
+  push:
+    branches: ['load/scaling**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run per branch: a newer run on the same branch cancels the older one.
+concurrency:
+  group: scaling-load-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  scaling-load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: n8n and the bots under a burst, directly and through RPA Queue
+        env:
+          SCALE_OUT: ${{ runner.temp }}/scaling-load
+        run: bash docker/test/load/scaling-load.sh
+      - name: The table in the run's summary
+        if: ${{ !cancelled() }}
+        env:
+          OUT: ${{ runner.temp }}/scaling-load
+        run: |
+          {
+            echo "## n8n and the bots under a burst"
+            echo
+            echo "Commit ${GITHUB_SHA}, runner ${RUNNER_OS} ${ImageOS:-} ($(nproc) CPUs, $(free -g | awk '/^Mem:/ {print $2}') GiB)."
+            echo
+            cat "$OUT/scaling-load.md" 2>/dev/null || echo "No table: the measurement did not get that far (see the log)."
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: scaling-load
+          path: ${{ runner.temp }}/scaling-load
+          if-no-files-found: warn

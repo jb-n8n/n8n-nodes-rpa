@@ -1,0 +1,220 @@
+// Runs inside the n8n main container of the scaling load test, as n8n's user, after the setup command made the
+// browser credential, the sample site's workflows and the RPA Queue credential (docker/test/load/scaling-load.sh pipes
+// it to `node -`, with the queue's name in SCALE_QUEUE). With n8n's own command line and webhooks only:
+//   1. approves a bot of about 10 seconds on the sample site the way docker/test/n8n-compat-tables.mjs does: the import
+//      form's own Create steps table, Import steps, Sign steps and Save signed steps, in a workflow started by a webhook;
+//   2. makes the three workflows the measurement starts, from the Run steps node Import steps wrote:
+//      - "direct": a webhook (answered at once) and Run steps;
+//      - "add": a webhook (answered at once) and Add Queue Items, one item per call, on the RPA Queue credential;
+//      - "work": the pattern queue-work-items-browser as `workflow new --format json` builds it, filled in;
+//      on Run steps, Options → Wait for a Free Browser Session is 60 seconds (the default is 300) so the test is short;
+//   3. publishes them, and prints one line `SCALING-LOAD-STATE <json>`: ids, webhook paths and the bot's name.
+// Exits 1 with the reason on the first thing that fails. Prints names, ids and counts only, never a credential.
+import { execFileSync } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const CLI = '/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs';
+const BASE = 'http://127.0.0.1:5678';
+const RPA_NODE = 'n8n-nodes-rpa.playwright';
+const TRIGGER = 'n8n-nodes-rpa.rpaQueueTrigger';
+const FORM = 'RPA: Import and approve a bot';
+const READER = 'RPA: Approved steps';
+const QUEUE = process.env.SCALE_QUEUE ?? '';
+const WAIT_FOR_SESSION_S = 60;
+const BOT = `scaling-load-${randomBytes(3).toString('hex')}`;
+// About 10 seconds on the sample site: two pages that answer after 5 and 4 seconds, then its public table.
+const SITE = 'http://sandbox:8080';
+const DOCUMENT = {
+  name: BOT,
+  startUrl: `${SITE}/public/slow?ms=5000`,
+  steps: [
+    { intent: 'Open the slow page again', goto: `${SITE}/public/slow?ms=4000` },
+    { intent: 'Open the results table', goto: `${SITE}/public/table` },
+    { intent: 'Read the results table', extractTable: { table: { role: 'table' }, idPattern: 'SKU-\\d{4}' } },
+  ],
+};
+const work = mkdtempSync(join(tmpdir(), 'scaling-load-'));
+
+function fail(message) {
+  console.error(`FAIL: ${message}`);
+  rmSync(work, { recursive: true, force: true });
+  process.exit(1);
+}
+if (!/^[A-Za-z0-9._-]{1,63}$/.test(QUEUE)) fail(`SCALE_QUEUE is not a queue name: ${JSON.stringify(QUEUE)}`);
+
+/** One n8n command, beside the running n8n (its task broker on another port, as n8n-compat-run.mjs runs it). */
+function n8n(args) {
+  const env = { ...process.env, N8N_RUNNERS_BROKER_PORT: '5681' };
+  try {
+    return execFileSync('n8n', args, { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
+  } catch (e) {
+    fail(`n8n ${args[0]} failed (exit ${e.status}):\n--- stderr ---\n${String(e.stderr || '').slice(-4000)}\n--- stdout ---\n${String(e.stdout || '').slice(-4000)}`);
+  }
+}
+const newId = () => randomBytes(12).toString('base64url').replace(/[-_]/g, 'x').slice(0, 16);
+const hex = () => randomBytes(8).toString('hex');
+function exported(command) {
+  const file = join(work, `${command.replace(':', '-')}-${hex()}.json`);
+  n8n([command, '--all', `--output=${file}`]);
+  return JSON.parse(readFileSync(file, 'utf8'));
+}
+const only = (list, name) => {
+  const found = list.filter((w) => w.name === name && w.isArchived !== true);
+  if (found.length !== 1) fail(`n8n has ${found.length} workflows named "${name}", not one`);
+  return found[0];
+};
+const nodeOf = (w, name) => {
+  const n = w.nodes.find((x) => x.name === name);
+  if (!n) fail(`"${w.name}" has no node "${name}"`);
+  return structuredClone(n);
+};
+const at = (n, x, y) => ({ ...n, id: randomUUID(), position: [x, y] });
+const webhook = (name, path, responseMode) => ({
+  parameters: { httpMethod: 'POST', path, responseMode, ...(responseMode === 'lastNode' ? { responseData: 'allEntries' } : {}), options: {} },
+  id: randomUUID(), name, type: 'n8n-nodes-base.webhook', typeVersion: 2, position: [0, 0], webhookId: randomUUID(),
+});
+const chain = (names) => Object.fromEntries(names.slice(0, -1).map((name, i) => [name, { main: [[{ node: names[i + 1], type: 'main', index: 0 }]] }]));
+const code = (name, jsCode, more = {}) => ({ parameters: { jsCode }, id: randomUUID(), name, type: 'n8n-nodes-base.code', typeVersion: 2, position: [0, 0], ...more });
+
+function importAndPublish(workflow) {
+  const file = join(work, `${workflow.id}.json`);
+  writeFileSync(file, JSON.stringify({ active: false, ...workflow }));
+  n8n(['import:workflow', `--input=${file}`]);
+  n8n(['publish:workflow', `--id=${workflow.id}`]);
+  return workflow.id;
+}
+/** Calls a published workflow's webhook and waits for its answer (n8n picks a publish up within seconds: 404 until then). */
+async function call(path, label) {
+  const until = Date.now() + 120_000;
+  for (;;) {
+    let res;
+    let text;
+    try {
+      res = await fetch(`${BASE}/webhook/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      text = await res.text();
+    } catch (e) {
+      if (Date.now() < until) { await sleep(2000); continue; }
+      fail(`"${label}" did not answer at its webhook: ${e.cause?.message ?? e.message}`);
+    }
+    if (res.status === 404 && Date.now() < until) { await sleep(2000); continue; }
+    if (res.status !== 200) fail(`"${label}" answered ${res.status}: ${text.slice(0, 1500)}`);
+    let items;
+    try { items = JSON.parse(text); } catch { items = undefined; }
+    return Array.isArray(items) ? items : items === undefined ? [] : [items];
+  }
+}
+
+try {
+  const all = exported('export:workflow');
+  const form = only(all, FORM);
+  const reader = only(all, READER);
+  const formImport = nodeOf(form, 'Import steps');
+  const picked = formImport.parameters?.options?.approvedStepsWorkflowId;
+  if (picked?.value !== reader.id) fail(`the form's Import steps names ${JSON.stringify(picked)} as its Approved Steps Workflow, not "${READER}" (id ${reader.id})`);
+  const queueCredentials = exported('export:credentials').filter((c) => c.type === 'rpaQueueApi');
+  if (queueCredentials.length !== 1) fail(`expected one RPA Queue credential after setup --queue, found ${queueCredentials.length}`);
+  const queueCredential = { id: queueCredentials[0].id, name: queueCredentials[0].name };
+
+  // 1. The approval, as n8n-compat-tables.mjs makes it on the owner's side.
+  const approvePath = `rpa-scale-approve-${hex()}`;
+  const approval = {
+    id: newId(), name: 'Scaling load: approve the bot', settings: { executionOrder: 'v1', availableInMCP: false },
+    nodes: [
+      { ...webhook('Start', approvePath, 'lastNode'), position: [0, 0] },
+      at(nodeOf(form, 'Create steps table'), 220, 0),
+      at({
+        ...formImport,
+        parameters: {
+          operation: 'importSteps', source: 'steps', inputFrom: 'text', sourceText: JSON.stringify(DOCUMENT), runsOn: 'browser', stepsName: BOT, aiRepair: false,
+          options: { allowPrivateNetwork: true, approvedStepsWorkflowId: picked },
+        },
+      }, 440, 0),
+      { parameters: { operation: 'fromJson', binaryPropertyName: 'workflow', options: {} }, id: randomUUID(), name: 'Workflow file', type: 'n8n-nodes-base.extractFromFile', typeVersion: 1, position: [660, -100] },
+      at({
+        ...nodeOf(form, 'Sign steps'),
+        parameters: { operation: 'signSteps', approved: true, approverFrom: 'approvedBy', approverId: '', approverAllowlist: 'approver@example.com', checkOnly: false },
+      }, 660, 100),
+      at(nodeOf(form, 'Save signed steps'), 880, 100),
+      code('Answer', "const row = $('Save signed steps').first().json;\nreturn [{ json: { row: { name: row.name, version: row.version, status: row.status, signed: typeof row.signature === 'string' && row.signature.length > 20 }, workflow: $('Workflow file').first().json.data } }];", { position: [1100, 100], executeOnce: true }),
+    ],
+    connections: {
+      ...chain(['Start', 'Create steps table', 'Import steps']),
+      'Import steps': { main: [[{ node: 'Workflow file', type: 'main', index: 0 }], [{ node: 'Sign steps', type: 'main', index: 0 }], []] },
+      ...chain(['Sign steps', 'Save signed steps', 'Answer']),
+    },
+  };
+  importAndPublish(approval);
+  const answered = await call(approvePath, approval.name);
+  const approved = answered.find((item) => item?.row !== undefined);
+  if (approved?.row?.name !== BOT || approved.row.status !== 'active' || approved.row.signed !== true) fail(`the approval answered ${JSON.stringify(answered).slice(0, 2000)}, not an active signed row of ${BOT}`);
+  const runNode = approved.workflow?.nodes?.find((n) => n.type === RPA_NODE && n.parameters?.operation === 'runSteps');
+  if (!runNode || runNode.parameters?.stepsFrom !== 'approved' || runNode.parameters?.approvedStepsWorkflow?.value !== reader.id) fail(`the workflow Import steps wrote does not run ${BOT} from "${READER}": ${JSON.stringify(runNode?.parameters ?? null).slice(0, 1000)}`);
+  console.log(`scaling: approved ${BOT} version ${approved.row.version} (signed): ${DOCUMENT.steps.length} steps on the sample site, about 10 seconds`);
+
+  // What every Run steps here gets: the signed steps' own start address, the sample site on the private network, and
+  // the short wait for a free browser session.
+  const runParameters = (parameters) => ({
+    ...parameters,
+    stepsFrom: 'approved', botName: BOT, approvedStepsWorkflow: runNode.parameters.approvedStepsWorkflow, startUrl: DOCUMENT.startUrl,
+    options: { ...(parameters.options ?? {}), allowPrivateNetwork: true, waitForSession: WAIT_FOR_SESSION_S },
+  });
+  const runCredentials = runNode.credentials ?? {};
+
+  // 2a. Direct: a webhook answered at once, then Run steps.
+  const directPath = `rpa-scale-direct-${hex()}`;
+  const direct = {
+    id: newId(), name: 'Scaling load: the bot, started directly', settings: { executionOrder: 'v1' },
+    nodes: [webhook('Burst', directPath, 'onReceived'), { ...structuredClone(runNode), id: randomUUID(), name: 'Run steps', position: [240, 0], parameters: runParameters(runNode.parameters), credentials: runCredentials }],
+    connections: chain(['Burst', 'Run steps']),
+  };
+  // 2b. Through RPA Queue: a webhook answered at once, then one item per call.
+  const addPath = `rpa-scale-add-${hex()}`;
+  const add = {
+    id: newId(), name: 'Scaling load: add a queue item', settings: { executionOrder: 'v1' },
+    nodes: [
+      webhook('Burst', addPath, 'onReceived'),
+      {
+        id: randomUUID(), name: 'Add the item', type: RPA_NODE, typeVersion: 2.1, position: [240, 0],
+        parameters: { operation: 'addQueueItems', queue: QUEUE, reference: '={{ $json.body.ref }}', payload: '={{ $json.body }}' },
+        credentials: { rpaQueueApi: queueCredential },
+      },
+    ],
+    connections: chain(['Burst', 'Add the item']),
+  };
+  // 2c. The pattern that works the queue, as `workflow new` builds it, filled in as its Fill in note says.
+  const printed = execFileSync('node', [CLI, 'workflow', 'new', '--pattern', 'queue-work-items-browser', '--bot', BOT, '--format', 'json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const pattern = JSON.parse(printed.slice(printed.indexOf('{'), printed.lastIndexOf('}') + 1));
+  const workflowOf = pattern.nodes ? pattern : pattern.data?.workflow;
+  if (!Array.isArray(workflowOf?.nodes)) fail(`workflow new printed no workflow: ${printed.slice(0, 500)}`);
+  const queueOps = new Set(['extendQueueItem', 'completeQueueItem', 'deferQueueItem']);
+  let triggers = 0;
+  let runs = 0;
+  for (const n of workflowOf.nodes) {
+    if (n.type === TRIGGER) {
+      triggers += 1;
+      n.parameters = { ...n.parameters, queue: QUEUE };
+      n.credentials = { rpaQueueApi: queueCredential };
+    } else if (n.type === RPA_NODE && queueOps.has(n.parameters?.operation)) {
+      n.credentials = { rpaQueueApi: queueCredential };
+    } else if (n.type === RPA_NODE && n.parameters?.operation === 'runSteps') {
+      runs += 1;
+      n.parameters = runParameters(n.parameters);
+      n.credentials = runCredentials;
+    }
+  }
+  if (triggers !== 1 || runs !== 1) fail(`queue-work-items-browser has ${triggers} RPA Queue Triggers and ${runs} Run steps, not one of each`);
+  const workflowWork = { ...workflowOf, id: newId(), name: 'Scaling load: work the queue', settings: { ...(workflowOf.settings ?? {}), executionOrder: 'v1' } };
+
+  for (const w of [direct, add, workflowWork]) importAndPublish(w);
+  console.log(`scaling: published "${direct.name}", "${add.name}" and "${workflowWork.name}" (queue ${QUEUE}); Wait for a Free Browser Session ${WAIT_FOR_SESSION_S} s on Run steps`);
+  console.log(`SCALING-LOAD-STATE ${JSON.stringify({
+    bot: BOT, waitForSessionS: WAIT_FOR_SESSION_S, reader: reader.id,
+    direct: { id: direct.id, path: directPath }, add: { id: add.id, path: addPath }, work: { id: workflowWork.id },
+  })}`);
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}
