@@ -1,7 +1,7 @@
-import nodeCrypto, { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+import nodeCrypto, { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { canonicalize, MAC_DOMAIN, scriptHash, signScript, verifyScript } from '../src/sign.js';
+import { canonicalize, scriptHash } from '../src/sign.js';
 import {
   CLOCK_SKEW_SECONDS, curveValidationCount, ed25519Sign, ed25519Verify, ENVELOPE_PREFIX, KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS,
   MAX_CANDIDATE_KEYS, MAX_ENVELOPE_LENGTH, MAX_KID, MAX_SECONDS, MAX_STATEMENT_BYTES, MAX_TRUSTED_KEYS, portableForm, portableHash, readsAsHost, signStatement,
@@ -819,22 +819,11 @@ describe('signStatement and verifyStatement', () => {
   });
 });
 
-describe('pw-steps/2 and pw-steps/3 never verify as each other', () => {
-  const HMAC_KEY = 'a-legacy-hmac-key-of-at-least-32-chars';
-  it('a pw-steps/2 MAC is not a pw-steps/3 envelope', () => {
-    const { signature } = signScript(doc(), HMAC_KEY, { approvedBy: 'approver@example.com', siteLoginId: 'cred-7' });
-    expect(MAC_DOMAIN).toBe('pw-steps/2');
-    expect(reason(signature)).toBe('envelope_malformed');
-    expect(reason(`pw3.key-a.${signature}`)).toBe('envelope_malformed');
-  });
-  it('a pw-steps/3 envelope is not a pw-steps/2 MAC, whatever key the MAC is given', () => {
-    const env = signStatement(statement(), A.privateKey);
-    for (const key of [HMAC_KEY, A.pem, env]) {
-      expect(verifyScript(doc(), key, { approvedBy: 'approver@example.com', siteLoginId: 'cred-7', signature: env })).toBe(false);
-      for (const part of env.split('.')) {
-        expect(verifyScript(doc(), key, { approvedBy: 'approver@example.com', siteLoginId: 'cred-7', signature: part })).toBe(false);
-      }
-    }
+describe('what 0.2 signed never verifies as pw-steps/3', () => {
+  it('a signature in the form of a pw-steps/2 MAC (64 hex digits) is not a pw-steps/3 envelope', () => {
+    const mac = 'a'.repeat(64);
+    expect(reason(mac)).toBe('envelope_malformed');
+    expect(reason(`pw3.key-a.${mac}`)).toBe('envelope_malformed');
   });
   it('an Ed25519 signature over the statement under the pw-steps/2 domain, or none, refuses', () => {
     const canon = json(statement());
@@ -847,7 +836,6 @@ describe('pw-steps/2 and pw-steps/3 never verify as each other', () => {
   it('the pw-steps/2 MAC input cannot be fed to pw-steps/3 as a statement', () => {
     const hash = scriptHash(doc());
     const macInput = ['pw-steps/2', hash, 'orders-export', '3', 'erp-test.example.com', 'cred-7', 'approver@example.com'].join('\n');
-    expect(createHmac('sha256', HMAC_KEY).update(macInput).digest('hex')).toMatch(/^[0-9a-f]{64}$/);
     expect(reason(envelopeOver(macInput))).toBe('statement_invalid');
   });
 });

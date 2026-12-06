@@ -2,34 +2,33 @@
 // newest approved version itself, once per run of the node, with the mechanism One-Time Code Workflow uses (n8n's
 // executeWorkflow, so the called workflow's caller policy applies), and runs the row through the same approval check
 // as steps mapped in. A stored node without the field takes its steps from its input, as before.
-import { generateKeyPairSync } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   NodeHelpers, Workflow, type ExecuteWorkflowData, type ICredentialDataDecryptedObject, type IDataObject, type IExecuteWorkflowInfo, type INode, type INodeExecutionData, type INodeProperties,
   type INodeTypes,
 } from 'n8n-workflow';
-import { checkTrust, signScript, signStatement, statementFor, type Script, type StatementFields, type TaskInput } from 'n8n-rpa-engine';
+import { checkTrust, signStatement, statementFor, type Script, type StatementFields, type TaskInput } from 'n8n-rpa-engine';
 import { resetGuardsForTests } from '../nodes/Playwright/guard.js';
 import { approvedBotFor } from '../nodes/Playwright/operations/approvedBot.js';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
-import { readRunStepsParams, SIGNING_NOT_USED, SIGNING_ON_RUN_STEPS } from '../nodes/Playwright/operations/runStepsParams.js';
+import { readRunStepsParams, SIGNING_NOT_USED } from '../nodes/Playwright/operations/runStepsParams.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { agentOk, fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { APPROVER } from './fixtures.js';
 import { harness, type HarnessOptions } from './harness.js';
 import { runParameters } from './n8n-harness.js';
+import { STEP_SIGNING_DATA, STEP_VERIFY_DATA, stepSignature } from './step-keys.js';
 
 afterEach(() => resetGuardsForTests());
 
 // Golden strings are written out here on purpose (tests assert them verbatim, not through the constants).
-const KEY = 'approved-bot-signing-key-0123456789abcdef';
 const BROWSER = { mode: 'playwright', wsUrl: 'wss://browser.example.net/pw', token: 'tok-approved-1' };
 const SITE_LOGIN = { loginUrl: 'https://example.com/login', username: 'site-user-1', password: 'site-pass-1' };
 const SIGNING_TYPE = 'playwrightScriptSigningApi';
 const VERIFY_TYPE = 'rpaStepVerifyApi';
-/** The 0.2 key in the Legacy HMAC Key of RPA Step Verification: what checks an HMAC row with An Approved Bot. */
-const VERIFY = { legacySecretKey: KEY };
+/** RPA Step Verification with the test public key: what a run of an approved bot checks its approval with. */
+const VERIFY = STEP_VERIFY_DATA;
 const CREDS = { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: SITE_LOGIN, [VERIFY_TYPE]: VERIFY };
 const IDS = { playwrightBrowserApi: 'browser-1', playwrightSiteLoginApi: 'site-a', [VERIFY_TYPE]: 'verify-1', [SIGNING_TYPE]: 'sign-1' };
 const STEPS: Script = {
@@ -39,10 +38,12 @@ const STEPS: Script = {
     { intent: 'Read the orders', extract: { scope: { css: 'main' }, idPattern: 'ORD-\\d{4}' } },
   ],
 };
-/** A browser approval, bound to the Site Login 'site-a' the browser tests attach. */
-const sign = (doc: unknown) => signScript(doc, KEY, { approvedBy: APPROVER, siteLoginId: 'site-a' }).signature;
+/** When every approval here was made: one time for the file, so the same steps always get the same signature. */
+const SIGNED_AT = new Date();
+/** A key-pair approval with the test key pair for the harness's instance, bound to the Site Login 'site-a' the browser tests attach. */
+const sign = (doc: unknown) => stepSignature(doc, { approvedBy: APPROVER, siteLoginId: 'site-a', at: SIGNED_AT });
 /** A desktop approval: desktop signatures bind the app, never a Site Login (a desktop run has none). */
-const signDesktop = (doc: unknown) => signScript(doc, KEY, { approvedBy: APPROVER }).signature;
+const signDesktop = (doc: unknown) => stepSignature(doc, { approvedBy: APPROVER, at: SIGNED_AT });
 /** The row RPA: Approved steps answers for want 'active': name, version, steps (JSON text), signature and approvedBy. */
 const ROW = { name: 'orders', version: 4, steps: JSON.stringify(STEPS), signature: sign(STEPS), approvedBy: APPROVER };
 const PICKED = { __rl: true, mode: 'list', value: 'wf-approved', cachedResultName: 'RPA: Approved steps' };
@@ -77,8 +78,6 @@ const errorOf = (item: INodeExecutionData) => item.json.error as string | undefi
 const details = (item: INodeExecutionData) => item.json.details as IDataObject;
 const UNFIT = (what: string) => `The Approved Steps Workflow did not answer with an approved version of this bot: ${what}. Check that Approved Steps Workflow is RPA: Approved steps.`;
 const NOT_RUN = (why: string) => `The Approved Steps Workflow could not be run: ${why}.`;
-const HMAC_NEEDS_LEGACY_KEY =
-  'The approved version of this bot has an HMAC (0.2) approval. With Steps From set to An Approved Bot, Run Steps checks it only with the Legacy HMAC Key of the RPA Step Verification credential, and this node has none. Put the Signing Key of the 0.2 approvals in the Legacy HMAC Key of the RPA Step Verification credential, or approve the bot again with a key pair.';
 
 describe('Steps From: the fields, in version 1 and version 2', () => {
   const d = new Playwright().description;
@@ -397,7 +396,7 @@ describe('Steps From → An Approved Bot: desktop steps', () => {
 
   it('Through RPA Control the row\'s desktop steps take the RPA Control path (here: its credential is asked for)', async () => {
     const { h } = ctx(answering([{ json: DESKTOP_ROW }]), {
-      params: desktopParams({ desktopConnection: 'control', controlTarget: 'pool', pool: 'erp' }), credentials: { playwrightScriptSigningApi: { secretKey: KEY } }, credentialIds: {},
+      params: desktopParams({ desktopConnection: 'control', controlTarget: 'pool', pool: 'erp' }), credentials: { [VERIFY_TYPE]: VERIFY }, credentialIds: {},
     });
     const [data] = await executeRunSteps(h, desktopEngine());
     expect(errorOf(data[0])).toBe('These are desktop steps (surface "desktop") and Desktop Connection is Through RPA Control: attach an RPA Control credential.');
@@ -433,20 +432,6 @@ describe('Steps From → An Approved Bot: desktop steps', () => {
     expect(refused.map((d) => details(d).code)).toEqual(['script_untrusted', 'script_untrusted']);
   });
 
-  it('an HMAC desktop row with only a stored RPA Step Signing credential is refused with what to do, and the credential is not read', async () => {
-    const reads: string[] = [];
-    const engine = desktopEngine();
-    const { h } = ctx(answering([{ json: DESKTOP_ROW }]), {
-      params: desktopParams(), credentials: { rpaDesktopRunnerApi: RUNNER, [SIGNING_TYPE]: { secretKey: KEY } }, credentialIds: {},
-      itemCredentials: (type) => { reads.push(type); return undefined; },
-    });
-    const [data] = await executeRunSteps(h, engine);
-    expect(errorOf(data[0])).toBe(HMAC_NEEDS_LEGACY_KEY);
-    expect(details(data[0])).toMatchObject({ configError: true, nothingWritten: true });
-    expect(reads).not.toContain(SIGNING_TYPE);
-    expect(engine.seen).toHaveLength(0);
-  });
-
   it('One Session for All Items with no approved version: every item refused, the first with the reason', async () => {
     const { h } = ctx(answering([]), { params: desktopParams({ oneSessionForAllItems: true }), credentials: DESKTOP_CREDS, credentialIds: {}, items: [{ json: {} }, { json: {} }] });
     const [data] = await executeRunSteps(h, { ...fakeEngine(() => scriptOk()), runDesktopSession: async () => { throw new Error('no session expected'); } });
@@ -477,7 +462,7 @@ describe('Steps From → An Approved Bot: RPA Step Signing is never read', () =>
     const [data] = await executeRunSteps(h, engine);
     return { data, engine, reads, hints: h.hints.map((x) => x.message) };
   };
-  const STORED_SIGNING = { [SIGNING_TYPE]: { secretKey: KEY } };
+  const STORED_SIGNING = { [SIGNING_TYPE]: STEP_SIGNING_DATA };
 
   it('a key-pair row runs with RPA Step Verification and no signing credential; one stored on the node is not read and gives no hint', async () => {
     const row = { signature: pw3(STEPS) };
@@ -491,39 +476,94 @@ describe('Steps From → An Approved Bot: RPA Step Signing is never read', () =>
     }
   });
 
-  it('an HMAC row runs with the Legacy HMAC Key of RPA Step Verification; a signing credential beside it is not read, and neither signing hint fires', async () => {
-    for (const credentials of [{ [VERIFY_TYPE]: VERIFY }, { [VERIFY_TYPE]: VERIFY, ...STORED_SIGNING }]) {
-      const { data, engine, reads, hints } = await run({}, credentials);
-      expect(errorOf(data[0])).toBeUndefined();
-      expect(engine.calls[0].trust).toMatchObject({ key: KEY });
-      expect(reads).not.toContain(SIGNING_TYPE);
-      expect(hints).not.toContain(SIGNING_NOT_USED);
-      expect(hints).not.toContain(SIGNING_ON_RUN_STEPS);
-    }
-  });
-
-  it('an HMAC row with only a stored signing credential, or a verify credential without a Legacy HMAC Key, is refused with what to do, before the run', async () => {
-    for (const credentials of [STORED_SIGNING, { [VERIFY_TYPE]: KEY_PAIR_VERIFY, ...STORED_SIGNING }, {}]) {
-      const { data, engine, reads, hints } = await run({}, credentials);
-      expect(errorOf(data[0])).toBe(HMAC_NEEDS_LEGACY_KEY);
-      expect(details(data[0])).toMatchObject({ configError: true, code: null, name: 'orders', nothingWritten: true });
-      expect(engine.calls).toHaveLength(0);
-      expect(reads).not.toContain(SIGNING_TYPE);
-      expect(hints).toEqual([]);
-    }
-    // The errors reference lists it.
-    const errorsMd = readFileSync(new URL('../../../docs/reference/errors.md', import.meta.url), 'utf8');
-    expect(errorsMd).toContain(HMAC_NEEDS_LEGACY_KEY);
-  });
-
-  it("This Node's Input is unchanged: an HMAC signature mapped in is still checked with the signing credential on the node, with its hint", async () => {
-    const mapped = { stepsFrom: 'input', steps: STEPS, requireSignedSteps: true, signature: ROW.signature, approvedBy: APPROVER, options: { saveTrace: 'never', name: 'orders', expectedVersion: '4' } };
+  it("This Node's Input is unchanged: a key-pair approval mapped in runs with RPA Step Verification, and an RPA Step Signing credential on the node is not read but gets its hint", async () => {
+    const mapped = { stepsFrom: 'input', steps: STEPS, requireSignedSteps: true, signature: pw3(STEPS), approvedBy: APPROVER, options: { saveTrace: 'never', name: 'orders', expectedVersion: '4' } };
     for (const over of [mapped, { ...mapped, stepsFrom: undefined }]) {
-      const { data, engine, reads, hints } = await run({}, STORED_SIGNING, over);
+      const { data, engine, reads, hints } = await run({}, { [VERIFY_TYPE]: KEY_PAIR_VERIFY, ...STORED_SIGNING }, over);
       expect(errorOf(data[0])).toBeUndefined();
-      expect(engine.calls[0].trust).toMatchObject({ key: KEY });
-      expect(reads).toContain(SIGNING_TYPE);
-      expect(hints).toContain(SIGNING_ON_RUN_STEPS);
+      expect(engine.calls[0].trust).toMatchObject({ verify: { keys: [PEM], instance: 'instance-1' } });
+      expect('key' in engine.calls[0].trust).toBe(false);
+      expect(reads).not.toContain(SIGNING_TYPE);
+      expect(hints).toEqual([SIGNING_NOT_USED]);
+    }
+  });
+});
+
+describe('Steps From → An Approved Bot: a signature that is not a key-pair approval', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  /** The signature column as release 0.2 wrote it: 64 hex characters, no `pw3.`. */
+  const OLD = 'ab'.repeat(32);
+  const NOT_KEY_PAIR =
+    "script_untrusted: The approval of these steps is not accepted (not_key_pair): it is not signed with a key pair. Approve the bot again: open the import form, leave Bot file empty and type the bot's name, or sign its steps with Sign Steps.";
+  const FINGERPRINT = createHash('sha256').update(generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' })).digest('hex');
+  /** No policy, and policies that require signed steps, list trusted keys or allow AI: none makes the row run. */
+  const POLICIES: (object | undefined)[] = [
+    undefined, { version: 1 }, { version: 1, signing: { required: true } }, { version: 1, signing: { trustedKeys: [FINGERPRINT] } }, { version: 1, ai: 'on' },
+  ];
+  /** The row's credentials: RPA Step Verification with the test public key, and an RPA Step Signing credential stored on the node. */
+  const WITH_SIGNING = { [VERIFY_TYPE]: VERIFY, [SIGNING_TYPE]: STEP_SIGNING_DATA };
+
+  it('a browser bot is refused before its browser opens, with script_untrusted and not_key_pair, and no credential that holds a key is read', async () => {
+    for (const policy of POLICIES) {
+      if (policy) vi.stubEnv('RPA_POLICY', JSON.stringify(policy));
+      else vi.unstubAllEnvs();
+      const reads: string[] = [];
+      // The engine's trust gate comes before the browser: a run it lets through is counted as a browser that opened.
+      let opened = 0;
+      const engine = fakeEngine((input: TaskInput) => {
+        const gate = checkTrust(input.script, input.trust, { policy: input.policy, firstRun: false });
+        if (!gate.ok) return taskFail('script_untrusted', gate.message);
+        opened++;
+        return scriptOk({ name: 'orders', version: 4 });
+      });
+      const { h, calls } = ctx(answering([rowItem({ signature: OLD })]), {
+        credentials: { ...CREDS, ...WITH_SIGNING }, itemCredentials: (type) => { reads.push(type); return undefined; },
+      });
+      const [data] = await executeRunSteps(h, engine);
+      const label = JSON.stringify(policy ?? null);
+      expect(calls, label).toHaveLength(1);
+      expect(errorOf(data[0]), label).toBe(NOT_KEY_PAIR);
+      expect(details(data[0]), label).toMatchObject({ code: 'script_untrusted', name: 'orders', version: 4, nothingWritten: true });
+      expect(opened, label).toBe(0);
+      expect(engine.calls[0].trust, label).toMatchObject({ required: true, signature: OLD, allowUnsignedWrites: false });
+      expect('verify' in engine.calls[0].trust, label).toBe(false);
+      expect('key' in engine.calls[0].trust, label).toBe(false);
+      expect(reads, label).not.toContain(SIGNING_TYPE);
+      expect(reads, label).not.toContain(VERIFY_TYPE);
+      // The signing slot is hidden with An Approved Bot: no hint about it either.
+      expect(h.hints, label).toEqual([]);
+    }
+  });
+
+  it('a desktop bot is refused the same way, and its runner is never asked to run anything', async () => {
+    const DESKTOP = {
+      surface: 'desktop', name: 'erp-orders', version: 2, app: { exe: 'ErpDemo.exe' },
+      steps: [{ intent: 'Search', fill: { field: { uia: { path: [{ controlType: 'Edit', automationId: 'q' }] } }, value: 'ACME' } }],
+    };
+    const RUNNER = { url: 'wss://runner.example.com:8765', token: 'runner-token-1', fingerprint: 'ab'.repeat(32) };
+    for (const policy of POLICIES) {
+      if (policy) vi.stubEnv('RPA_POLICY', JSON.stringify(policy));
+      else vi.unstubAllEnvs();
+      const base = fakeEngine(() => scriptOk());
+      let ran = 0;
+      const engine = {
+        ...base,
+        // The engine's desktop trust gate comes before the runner is reached: a run it lets through is counted.
+        runDesktopTask: async (input: { script: unknown; trust: TaskInput['trust'] }) => {
+          const gate = base.checkDesktopTrust(input.script, input.trust);
+          if (!gate.ok) return taskFail('script_untrusted', gate.message) as never;
+          ran++;
+          return taskFail('incomplete', 'ran') as never;
+        },
+      };
+      const row = { name: 'erp-orders', version: 2, steps: JSON.stringify(DESKTOP), signature: OLD, approvedBy: APPROVER };
+      const { h } = ctx(answering([{ json: row }]), { params: params({ runsOn: 'desktop', botName: 'erp-orders' }), credentials: { rpaDesktopRunnerApi: RUNNER, ...WITH_SIGNING }, credentialIds: {} });
+      const [data] = await executeRunSteps(h, engine);
+      const label = JSON.stringify(policy ?? null);
+      expect(errorOf(data[0]), label).toBe(NOT_KEY_PAIR);
+      expect(details(data[0]), label).toMatchObject({ code: 'script_untrusted' });
+      expect(ran, label).toBe(0);
+      expect(base.calls, label).toHaveLength(0);
     }
   });
 });

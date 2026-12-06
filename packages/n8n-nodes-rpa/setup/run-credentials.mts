@@ -19,7 +19,7 @@ const newPassword = () => randomBytes(24).toString('base64url'); // 32 character
 export async function makeCredentials(ctx: RunContext, finds: Finds, decided: Decided) {
   const { client, options, basic, siteForm, list, projectId, createIn, home } = ctx;
   const { SITE, found, verifyNotPicked } = finds;
-  const { replacePlan, legacyKey } = decided;
+  const { replacePlan } = decided;
   // The secrets made here are registered at once: from now on no output can print them by mistake.
   let formPassword: string | undefined = basic ? newPassword() : undefined;
   // A key pair: its private key goes into RPA Step Signing only, never into output (each part is registered).
@@ -57,15 +57,14 @@ export async function makeCredentials(ctx: RunContext, finds: Finds, decided: De
     replaceKey ? 'a new key pair is set below' : 'its key stays as it is');
   if (!signing.created && !replaceKey) madeKey = undefined;
   // RPA Step Verification: the project's own is used and never changed (n8n gives no credential's data back, so its
-  // public keys cannot be added to); one is made only beside a key pair made now, holding its public key, and the 0.2
-  // key given after REPLACE as its Legacy HMAC Key.
+  // public keys cannot be added to); one is made only beside a key pair made now, holding its public key.
   let verifyRef: Ref | undefined;
   let verifyMade = false;
   let addPublicKey = false;
   if (verifyNotPicked) {
     say(`not picked: your project has several RPA Step Verification credentials, ${verifyNotPicked}, and without a terminal this run picks none. Pick one on "${NODE.importSteps}" in n8n.`);
   } else if (of(VERIFY).mine || madeKey) {
-    const verify = await credential(client, of(VERIFY), createIn(VERIFY), VERIFY, () => ({ ...verifyData(pair), ...(legacyKey ? { legacySecretKey: legacyKey } : {}) }), 'its public keys stay as they are');
+    const verify = await credential(client, of(VERIFY), createIn(VERIFY), VERIFY, () => verifyData(pair), 'its public keys stay as they are');
     verifyRef = verify.ref;
     verifyMade = verify.created;
     addPublicKey = madeKey !== undefined && !verify.created;
@@ -77,7 +76,7 @@ export async function makeCredentials(ctx: RunContext, finds: Finds, decided: De
     const holding = { id: signing.ref.id, name: signing.ref.name };
     if (replacePlan?.holders.length && !verifyRef) throw new Stop(`This run has no RPA Step Verification to put on the Run Steps nodes that hold ${nameAndId(signing.ref)}: pick one at a terminal, or make one, then run this again. Nothing was moved and the key was not replaced.`);
     const moves = replacePlan?.holders.length ? await moveHolders(client, replacePlan) : undefined;
-    const unwind = { signing: holding, plan: replacePlan, moves, verify: verifyRef ? { ref: verifyRef, created: verifyMade, type: VERIFY.type } : undefined, legacyKey, pairKeyId: pair.keyId };
+    const unwind = { signing: holding, plan: replacePlan, moves, verify: verifyRef ? { ref: verifyRef, created: verifyMade, type: VERIFY.type } : undefined, pairKeyId: pair.keyId };
     const now = await holdersNow(client, holding);
     if ('unread' in now || now.still.length || moves?.notMoved.size) {
       throw new Stop(await keyNotReplaced(client, unwind, 'unread' in now ? now : { still: stillHolding(now.still, replacePlan, moves) }));

@@ -10,12 +10,12 @@ import { signInCodeFieldMissing } from '../src/messages.js';
 import { describeStep } from '../src/proposal/describe.js';
 import { createMasker } from '../src/secrets/mask.js';
 import { totp } from '../src/secrets/totp.js';
-import { scriptHash, signScript, startHostOf, verifyScript } from '../src/sign.js';
+import { scriptHash, startHostOf } from '../src/sign.js';
 import { runScriptLane } from '../src/lane/script-lane.js';
 import { parseScript } from '../src/steps/parse.js';
 import { runSteps, type StepContext } from '../src/steps/run.js';
 import type { CodeProvider, Locator, PortalPolicy, PortalSecrets, SignInSpec, Step } from '../src/types.js';
-import { LOCAL, signedLaneInput } from './helpers.js';
+import { LOCAL, signedLaneInput, testSignature, verifiesWithTestKey } from './helpers.js';
 import { bound } from './timing.js';
 
 const IDP_SECRETS: PortalSecrets = { username: 'rpa-bot@rpa.example', password: 'idp-demo-password', totpSecret: 'JBSWY3DPEHPK3PXP' };
@@ -128,13 +128,13 @@ describe('parse, schema and signing: totp.via and totp.check', () => {
   it('they are part of the signed step: the signature verifies, and changing or dropping one breaks it', () => {
     const signed = doc({ via: VIA, check: [TRUST] });
     const binding = { approvedBy: 'approver@example.com' };
-    const { signature } = signScript(signed, 'k'.repeat(32), binding);
-    expect(verifyScript(signed, 'k'.repeat(32), { ...binding, signature })).toBe(true);
+    const signature = testSignature(signed, binding);
+    expect(verifiesWithTestKey(signed, signature, binding)).toBe(true);
     // The start host is bound only when the document parses: an empty one would mean parseScript refused the step.
     expect(startHostOf(signed)).toBe('idp.example');
     for (const changed of [doc({ via: [SEND_CODE], check: [TRUST] }), doc({ via: VIA }), doc({ check: [TRUST] }), doc({ via: VIA, check: [{ label: 'Remember me' }] })]) {
       expect(scriptHash(changed)).not.toBe(scriptHash(signed));
-      expect(verifyScript(changed, 'k'.repeat(32), { ...binding, signature })).toBe(false);
+      expect(verifiesWithTestKey(changed, signature, binding)).toBe(false);
     }
   });
 });

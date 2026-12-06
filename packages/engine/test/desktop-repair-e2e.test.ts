@@ -22,8 +22,8 @@ import { fakeModel, type FakeTurn } from './fake-model.js';
 import { call, on, V2_TURNS } from './erp-v2-turns.js';
 import { ERP_PASSWORD, ERP_POLICY, FakeRunner, RUNNER_TOKEN, type ErpChange } from './fake-runner.js';
 import { EXPECTED, VARS } from './fixtures/erp-steps.js';
+import { TEST_KEY, TEST_VERIFY } from './helpers.js';
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const OWNER = 'owner@example.com';
 
 let runner: FakeRunner | undefined;
@@ -46,9 +46,9 @@ const CLICK_SIGN_IN: DesktopScript = (() => {
 /** The v1 steps as the owner approved them: Save (step 16) declared a write. */
 function signedV1(writeSteps = [16], script: DesktopScript = CLICK_SIGN_IN): { script: unknown; trust: DesktopTaskInput['trust'] } {
   const p = desktopProposal(script);
-  const signed = signDesktopSteps({ proposal: p, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps });
+  const signed = signDesktopSteps({ proposal: p, key: TEST_KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps });
   if (!signed.ok) throw new Error(signed.reasons.join('; '));
-  return { script: JSON.parse(JSON.stringify(signed.row.steps)) as unknown, trust: { required: true, signature: signed.row.signature, approvedBy: OWNER, key: KEY } };
+  return { script: JSON.parse(JSON.stringify(signed.row.steps)) as unknown, trust: { required: true, signature: signed.row.signature, approvedBy: OWNER, verify: TEST_VERIFY } };
 }
 
 async function run(turns: FakeTurn[], opts: { erpChanges?: ErpChange[]; erpUi?: 'v1' | 'v2'; more?: Partial<DesktopTaskInput>; writeSteps?: number[]; script?: DesktopScript } = {}) {
@@ -138,7 +138,6 @@ describe('desktop self-repair on the fake runner', () => {
     const everything = JSON.stringify([model.invocations, out.transcript, out.proposal, out.log, out.note, out.agentLog]);
     expect(everything).not.toContain(ERP_PASSWORD);
     expect(everything).not.toContain(RUNNER_TOKEN);
-    expect(everything).not.toContain(KEY);
     // The model saw the app only as text, wrapped as untrusted data.
     expect(model.invocations[0]![1]!.content).toContain('<page_content>');
   });
@@ -190,12 +189,12 @@ describe('desktop self-repair on the fake runner', () => {
     const p = out.proposal as unknown as DesktopProposal;
     const reasons = (x: ReturnType<typeof signDesktopSteps>) => (x.ok ? [] : x.reasons);
     // Signed with Save (17) and Continue (14) ticked as writes, version 2 of base 1.
-    const signed = signDesktopSteps({ proposal: p, key: KEY, approverId: OWNER, reviewedDigest: out.digest, writeSteps: [14, 17] });
+    const signed = signDesktopSteps({ proposal: p, key: TEST_KEY, approverId: OWNER, reviewedDigest: out.digest, writeSteps: [14, 17] });
     expect(reasons(signed)).toEqual([]);
     if (!signed.ok) return;
     expect(signed.row).toMatchObject({ name: 'erp-1', version: 2, writeSteps: [14, 17] });
     // Crafted items: a proof that claims more than the steps, a version not above its base, a write preset, no proof.
-    const craft = (q: DesktopProposal) => reasons(signDesktopSteps({ proposal: q, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(q), writeSteps: [] }));
+    const craft = (q: DesktopProposal) => reasons(signDesktopSteps({ proposal: q, key: TEST_KEY, approverId: OWNER, reviewedDigest: proposalDigest(q), writeSteps: [] }));
     const proof = out.proof;
     expect(craft({ ...p, evidence: { ...p.evidence, proof: { ...proof, replayed: 30 } } } as DesktopProposal)).toContain(DESKTOP_PROOF_INVALID);
     expect(craft({ ...p, evidence: { ...p.evidence, proof: { ...proof, stoppedAt: 15 } } } as DesktopProposal)).toContain(DESKTOP_PROOF_INVALID);
@@ -219,7 +218,7 @@ describe('desktop self-repair on the fake runner', () => {
     runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
     const model = fakeModel([]);
     const next = await runDesktopTask({
-      script: JSON.parse(JSON.stringify(signed.row.steps)), trust: { required: true, signature: signed.row.signature, approvedBy: OWNER, key: KEY, expect: { name: 'erp-1', version: 2 } },
+      script: JSON.parse(JSON.stringify(signed.row.steps)), trust: { required: true, signature: signed.row.signature, approvedBy: OWNER, verify: TEST_VERIFY, expect: { name: 'erp-1', version: 2 } },
       runner: runner.endpoint, vars: VARS, secretVars: ['password'], defaultStepTimeoutMs: 400, budgetMs: 60_000,
       repair: { model, goal: 'Export the line items of a company as a CSV file' },
     });

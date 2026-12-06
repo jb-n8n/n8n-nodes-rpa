@@ -170,7 +170,7 @@ describe('the README', () => {
     expect(readdirSync(new URL('packages/n8n-nodes-rpa/credentials/', root)).filter((f) => f.endsWith('.credentials.ts'))).toHaveLength(9);
   });
 
-  it('says that approval is a default and what makes it a rule, and until when approvals made with a shared key run', () => {
+  it('says that approval is a default and what makes it a rule, and names no shared-key approval, which no longer runs', () => {
     const top = doc.readme.slice(0, doc.readme.indexOf('\n## Quick start'));
     // Not "a bot runs only approved steps": a workflow editor can turn the check off unless the instance policy requires it.
     expect(top).toContain('That check is on by default, and an [instance policy](docs/reference/instance-policy.md) can require');
@@ -179,16 +179,17 @@ describe('the README', () => {
     expect(short).toContain('`signing.required`');
     expect(short).toContain('(docs/reference/instance-policy.md#the-keys)');
     expect(short).toContain('[All limitations](docs/reference/limitations.md)');
-    // The four an evaluator needs first stay in the README; the limitations page holds all twelve.
+    // The four an evaluator needs first stay in the README; the limitations page holds all eleven.
     for (const text of ['**Self-hosted n8n', '**Approval is a default, and a policy makes it a rule.**', '**Windows apps:**', '**The Windows package is not code-signed.**']) {
       expect(short, text).toContain(text);
     }
     const limits = doc.limitations;
-    expect(limits.match(/^- \*\*/gm)).toHaveLength(12);
+    expect(limits.match(/^- \*\*/gm)).toHaveLength(11);
     expect(limits).toContain('`signing.required`');
     expect(limits).toContain('(instance-policy.md#the-keys)');
-    expect(read('packages/engine/src/lane/trust.ts')).toContain("ACCEPT_HMAC_UNTIL = '2027-06-30'");
-    expect(limits).toContain('are accepted until 2027-06-30');
+    // Only key-pair approvals run (the engine refuses every other signature), so no page gives shared-key approvals a last day.
+    expect(read('packages/engine/src/lane/trust.ts')).not.toContain('ACCEPT_HMAC_UNTIL');
+    expect(limits).not.toMatch(/HMAC|2027-06-30/);
     // The agent limit names what it takes, as the security reference does: another member and a project that member cannot open.
     expect(limits).toContain('keep the signing key and the\n  approval workflows in a project that member cannot open');
   });
@@ -933,7 +934,8 @@ describe('the security reference', () => {
     const typed = section(doc.security, '## Settings you must type').replace(/\s+/g, ' ');
     for (const text of ['Fifteen settings must be set directly', "**AI Repair Reset Key**", "Import Steps' **Try Only**, **Sign-Ins Per Hour**, **Approved Steps Workflow** and **Pool Name for the Workflow File**", '**One Session for All Items**', "**Re-Sign an Approval** takes no expression either",'**Show the Model Screenshots**', 'They hold for browser and desktop steps alike', '**Require Signed Steps**', '**Allow Private Network**', '**Allow Unsigned Writes**', '**Deliver Unconfirmed Rows**',
       "Run Steps' **Login Breaker Reset Key**", '**One-Time Code Workflow**', "Sign Steps' **Approver Allowlist** and **Approval Form Page**"]) expect(typed, text).toContain(text);
-    for (const text of ['A 0.2 shared key, while it is kept', 'GET side effects', 'images or canvas', 'Closed shadow roots']) expect(section(doc.security, '## Accepted risks'), text).toContain(text);
+    for (const text of ['An agent connected as the owner can sign', 'GET side effects', 'images or canvas', 'Closed shadow roots']) expect(section(doc.security, '## Accepted risks'), text).toContain(text);
+    expect(section(doc.security, '## Accepted risks')).not.toMatch(/shared key|HMAC|Legacy/);
   });
 
   it('the SAP guidance says what listing an endpoint gives up, what * matches, and what the evidence shows', () => {
@@ -966,7 +968,7 @@ describe('the security reference', () => {
     const rotate = section(doc.security, '## Rotate the signing key');
     const flat = rotate.replace(/\s+/g, ' ');
     // The keys commands in their order, the form's way to approve again, and what the form cannot do.
-    const order = ['keys rotate --out', 'RPA Step Verification** → **Public Keys**', 'keys trust <new fingerprint>', '**RPA Step Signing**: **Key Type** **Ed25519**',
+    const order = ['keys rotate --out', 'RPA Step Verification** → **Public Keys**', 'keys trust <new fingerprint>', '**RPA Step Signing**: the new **Key ID**',
       '**Sign the approved steps again, unchanged**', 'keys retire <old fingerprint>', 'remove the old key from **RPA Step Verification**'];
     const at = order.map((text) => flat.indexOf(text));
     for (const [i, text] of order.entries()) expect(at[i], text).toBeGreaterThan(-1);

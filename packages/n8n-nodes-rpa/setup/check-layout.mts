@@ -28,19 +28,15 @@
 //
 // --fix, Run Steps: every Run Steps node that holds RPA Step Signing gets the RPA Step Verification of its workflow's
 // project (owned by or shared with it; exactly one, else the workflow is refused) in place of RPA Step Signing. Before it
-// asks, n8n's tests of the two credentials must say one of two things. An HMAC (0.2) signing key: the verify credential
-// has a Legacy HMAC Key (the 0.2 approvals then verify through it, as Run Steps reads that key first); n8n never gives a
-// key back, so whether the two keys are the same is the operator's to make sure: the question says so. A key pair (as
-// setup --replace-signing-key of an earlier version left it in place of the 0.2 key): the verify credential lists its
-// fingerprint as a This Instance key, both fingerprints read from the two tests' sentences, never from the credentials'
-// data; the approvals made with it then go on running, and the 0.2 ones run again once a Legacy HMAC Key is there.
+// asks, n8n's tests of the two credentials must agree: the signing credential's test names its key pair's fingerprint,
+// and the verify credential lists that fingerprint as a This Instance key, both read from the two tests' sentences, never
+// from the credentials' data; the approvals made with it then go on running.
 // A workflow is changed whole or not at all, read again just before its write and once after: the write is counted only when n8n kept both
 // slots as written (with sharing licensed, n8n reverts a node whose credential the API key's user may not use). n8n 2.45
 // makes a new version of every changed workflow and publishes a published one again (publishIfActive); a key that may not
 // publish leaves the change as a draft and the old version live, which is said per workflow.
 import { createInterface } from 'node:readline/promises';
 import { AI_POLICY_VALUES } from '../../engine/src/ai-setting.js';
-import { ACCEPT_HMAC_UNTIL } from '../../engine/src/lane/trust.js';
 import { KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS, MAX_TRUSTED_KEYS } from '../../engine/src/sign3.js';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import { MAX_POLICY_BYTES, parseInstancePolicy, POLICY_ENV, POLICY_FILE_ENV, type PolicyEngine } from '../nodes/Playwright/policy.js';
@@ -63,13 +59,12 @@ const VERIFY = STEP_VERIFY_CREDENTIAL;
 /** The two credential types that hold secrets and carry Require Instance Policy, with the names a finding gives them. */
 const SECRET_TYPES: Record<string, string> = { [CREDENTIALS.siteLogin]: 'RPA Site Login', [CREDENTIALS.secretVariables]: 'RPA Secret Variables' };
 const SECRET_ON_ARGV = /n8n_api_|rpa_(?:ak|ck|et|cs|ch)_|^eyJ[A-Za-z0-9_-]{10,}\./;
-const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, ACCEPT_HMAC_UNTIL, MAX_APPROVAL_DAYS, AI_POLICY_VALUES };
+const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, MAX_APPROVAL_DAYS, AI_POLICY_VALUES };
 /** The word the person types to let --fix write. */
 const CONFIRM_WORD = 'CHANGE';
 const FIX_FLAG = '--fix';
 const WHO_CHANGED = "n8n's API does not say who changed a workflow last: before you type CHANGE, look at each workflow above in n8n (its history) and make sure it is a bot that may read approved steps.";
 const PUBLISHED_AGAIN = 'Each published workflow gets a new version and is published again, as Publish in n8n does (its triggers are registered again; running executions are not stopped).';
-const SAME_KEYS = "n8n never gives a key back, so this cannot compare the two keys: the Legacy HMAC Key of each RPA Step Verification must be the Signing Key of the RPA Step Signing it takes the place of, or those bots stop with script_untrusted.";
 
 const FLAGS = { url: { type: 'string' }, fix: { type: 'boolean' } } as const;
 
@@ -499,7 +494,7 @@ export async function checkLayout(argv: string[], deps: LayoutDeps = {}): Promis
 }
 
 type Result = 'ready' | 'refused_before' | 'changed' | 'draft' | 'refused' | 'failed';
-interface Change { workflow: Json; nodes: { node: Json; signing: Ref }[]; verify?: Ref; project?: string; result: Result; note?: string; hmac?: boolean }
+interface Change { workflow: Json; nodes: { node: Json; signing: Ref }[]; verify?: Ref; project?: string; result: Result; note?: string }
 /** Run Steps nodes of one workflow that hold RPA Step Signing, and the RPA Step Verification to put in its place. */
 export interface RunStepsMove { workflow: Json; nodes: { node: Json; signing: Ref }[]; verify: Ref; project: string }
 
@@ -526,7 +521,7 @@ export function verifyFor(workflow: Json, nodes: Json[], credentials: Json[], pr
   if (inProject.length !== 1) {
     return {
       note: inProject.length === 0
-        ? `the project ${q(projectName(project))} has no RPA Step Verification: make one there (with the 0.2 Signing Key as its Legacy HMAC Key) or share one with it, then run this again`
+        ? `the project ${q(projectName(project))} has no RPA Step Verification: make one there (with the public key of your RPA Step Signing) or share one with it, then run this again`
         : `the project ${q(projectName(project))} has ${inProject.length} RPA Step Verification credentials (${inProject.map((x) => q(x.name, x.id)).join(', ')}): pick one on each Run Steps node by hand, as this never guesses`,
     };
   }
@@ -637,24 +632,20 @@ async function fixLayout(client: Client, c: {
     }
     ch.project = chosen.project;
     ch.verify = chosen.verify;
-    // What each RPA Step Signing holds, by n8n's test of it: an HMAC (0.2) key, or a key pair named by its fingerprint.
+    // What each RPA Step Signing holds, by n8n's test of it: a key pair named by its fingerprint.
     let refused: string | undefined;
     const pairs: { s: Ref; fingerprint: string }[] = [];
     for (const s of new Map(ch.nodes.map((x) => [x.signing.id, x.signing])).values()) {
       const t = await test(s.id);
       const fingerprint = t.ok ? signingFingerprint(t.message) : undefined;
       if (t.why) refused ??= `n8n could not test RPA Step Signing ${q(s.name, s.id)} (${t.why}; the API key needs the scope credential:read)`;
-      else if (t.ok && t.message === 'Signing key accepted') ch.hmac = true;
       else if (fingerprint) pairs.push({ s, fingerprint });
-      else refused ??= `n8n's test of RPA Step Signing ${q(s.name, s.id)} names neither an HMAC (0.2) key nor a key pair's fingerprint, so this cannot tell which RPA Step Verification checks its bots: pick RPA Step Verification and clear RPA Step Signing on it by hand`;
+      else refused ??= `n8n's test of RPA Step Signing ${q(s.name, s.id)} names no key pair's fingerprint, so this cannot tell which RPA Step Verification checks its bots: pick RPA Step Verification and clear RPA Step Signing on it by hand`;
     }
     const v = await test(ch.verify.id);
     if (!refused && v.why) refused = `n8n could not test RPA Step Verification ${q(ch.verify.name, ch.verify.id)} (${v.why}; the API key needs the scope credential:read)`;
-    // An HMAC key: its bots run on only with the 0.2 key as the Legacy HMAC Key there.
-    else if (!refused && ch.hmac && (!v.ok || !v.message.includes('A Legacy HMAC Key is set'))) refused = `RPA Step Verification ${q(ch.verify.name, ch.verify.id)} has no Legacy HMAC Key: paste the 0.2 Signing Key there first, or the bots approved with it stop`;
-    // A key pair: taking the private key off a node that runs bots loses nothing, as long as the verify credential holds
-    // its public key as a This Instance key, so the approvals made with it go on running. A 0.2 approval was refused on
-    // that node already (its key is no longer an HMAC key); with a Legacy HMAC Key there it runs again.
+    // Taking the private key off a node that runs bots loses nothing, as long as the verify credential holds its public
+    // key as a This Instance key, so the approvals made with it go on running.
     const trusted = v.ok ? thisInstanceFingerprints(v.message) : [];
     for (const { s, fingerprint } of pairs) {
       if (!refused && !trusted.includes(fingerprint)) refused = `RPA Step Signing ${q(s.name, s.id)} is a key pair (fingerprint ${fingerprint.slice(0, 16)}...) whose public key RPA Step Verification ${q(ch.verify.name, ch.verify.id)} does not hold as a This Instance key: add it there (Use This Instance), then run this again, or the bots approved with it stop`;
@@ -715,7 +706,7 @@ async function fixLayout(client: Client, c: {
   }
   const ask = c.deps.ask ?? askOnTerminal;
   // The list and what the change means, before the one question (on stderr: --json keeps stdout to its one object).
-  process.stderr.write(`${redactor.redact([...head, PUBLISHED_AGAIN, ...(ready.some((ch) => ch.hmac) ? [SAME_KEYS] : [])].join('\n'))}\n`);
+  process.stderr.write(`${redactor.redact([...head, PUBLISHED_AGAIN].join('\n'))}\n`);
   const answer = await ask(`Type ${CONFIRM_WORD} to change ${writes === 1 ? 'this workflow' : `these ${writes} workflows`}, anything else to stop: `);
   if (answer !== CONFIRM_WORD) {
     for (const ch of [...ready, ...lists]) Object.assign(ch, { result: 'refused_before', note: 'not changed: you did not type CHANGE' });

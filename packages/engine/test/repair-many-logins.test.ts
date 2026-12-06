@@ -10,7 +10,7 @@ import { proveScript } from '../src/prove/prove.js';
 import { createMasker } from '../src/secrets/mask.js';
 import type { Script, Step } from '../src/types.js';
 import { clickNamed, done, fakeModel, refByName, type FakeTurn } from './fake-model.js';
-import { APPROVER, LOCAL, signedLaneInput, TEST_KEY } from './helpers.js';
+import { APPROVER, LOCAL, signedLaneInput, TEST_KEY, TEST_VERIFY } from './helpers.js';
 import { STOCK_LOGINS, STOCK_ROWS, startStockPortal, stockPolicy, stockSecrets, stockSteps, stockVars, type StockLogin, type StockPortal } from './stock-portal.js';
 
 let portal: StockPortal;
@@ -36,7 +36,7 @@ const approve = (r: TaskResult): SignedStepsRow => {
 };
 /** A signed row run by another login on the script lane (no model). */
 const runAs = (login: StockLogin, row: SignedStepsRow) => runScriptLane({
-  script: row.steps, trust: { required: true, signature: row.signature, approvedBy: row.approvedBy, key: TEST_KEY },
+  script: row.steps, trust: { required: true, signature: row.signature, approvedBy: row.approvedBy, verify: TEST_VERIFY },
   policy: stockPolicy(portal), secrets: stockSecrets(login), endpoint: LOCAL, defaultStepTimeoutMs: 3000, vars: stockVars(login),
 });
 const rowsOf = (r: { files?: { facts?: { rows: number | null } }[] }) => r.files?.[0]?.facts?.rows;

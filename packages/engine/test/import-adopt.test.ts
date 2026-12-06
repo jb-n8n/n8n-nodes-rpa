@@ -10,10 +10,10 @@ import { createMasker } from '../src/secrets/mask.js';
 import { msUntilNextWindow } from '../src/secrets/totp.js';
 import { scriptHash } from '../src/sign.js';
 import { CANCELLED } from '../src/lane/script-lane.js';
-import { IMPORT_EMPTY, IMPORT_NOT_ADOPTABLE, IMPORT_ROWS_NEED_ID, importCannotProve, ROWS_WITHHELD, IMPORT_PROOF_FAILED, IMPORT_REFUSES_WRITES, REPAIR_NEEDS_ID_AND_EXTRACT, UNSIGNED_REQUIRED, UNSIGNED_WRITES } from '../src/messages.js';
+import { IMPORT_EMPTY, IMPORT_NOT_ADOPTABLE, IMPORT_ROWS_NEED_ID, importCannotProve, ROWS_WITHHELD, IMPORT_PROOF_FAILED, IMPORT_REFUSES_WRITES, NOT_KEY_PAIR_APPROVAL, REPAIR_NEEDS_ID_AND_EXTRACT, UNSIGNED_WRITES } from '../src/messages.js';
 import type { CodeProvider, PortalPolicy, Script, Step } from '../src/types.js';
 import { fakeModel } from './fake-model.js';
-import { ERP_CHECK, LOCAL, policyFor, SECRETS, TEST_KEY } from './helpers.js';
+import { ERP_CHECK, LOCAL, policyFor, SECRETS, TEST_VERIFY } from './helpers.js';
 
 // No browser opens in this file: openSession is recorded and refused, the script lane and the proof are scripted per test.
 const { sessions, lane, prove, task } = vi.hoisted(() => ({
@@ -228,7 +228,7 @@ describe('draft mode', () => {
 
   it('trust input never reaches draft mode, and runTask ignores a draft key of any value', async () => {
     lane.next = laneSuccess();
-    const bogus = { required: true, signature: 'not-a-signature', approvedBy: 'x', key: TEST_KEY, expect: { name: 'other', version: 9 } };
+    const bogus = { required: true, signature: 'not-a-signature', approvedBy: 'x', verify: TEST_VERIFY, expect: { name: 'other', version: 9 } };
     // DraftTaskInput has no trust; one smuggled in from untyped code is not read.
     const r = await runDraft({ ...taskInput(fileDraft()), trust: bogus } as never);
     expect(r.ok).toBe(true);
@@ -236,7 +236,7 @@ describe('draft mode', () => {
     // runTask has no draft mode: whatever `draft` holds, the document meets the ordinary gate with the caller's trust.
     for (const draft of [true, 'true', 1, {}, [true]]) {
       expect(await runTask({ ...taskInput(fileDraft()), draft } as never)).toMatchObject({ ok: false, code: 'script_untrusted', message: UNSIGNED_WRITES });
-      expect(await runTask({ ...taskInput(fileDraft(), { trust: bogus }), draft } as never)).toMatchObject({ ok: false, code: 'script_untrusted', message: UNSIGNED_REQUIRED });
+      expect(await runTask({ ...taskInput(fileDraft(), { trust: bogus }), draft } as never)).toMatchObject({ ok: false, code: 'script_untrusted', message: NOT_KEY_PAIR_APPROVAL });
     }
     expect(lane.seen.filter((s) => s.trust.allowUnsignedWrites === true)).toHaveLength(1);
     expect(sessions).toEqual([]);

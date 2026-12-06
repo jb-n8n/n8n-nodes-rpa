@@ -14,7 +14,6 @@ import { hostname, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AI_POLICY_VALUES } from '../../engine/src/ai-setting.js';
-import { ACCEPT_HMAC_UNTIL } from '../../engine/src/lane/trust.js';
 import { KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS, MAX_TRUSTED_KEYS } from '../../engine/src/sign3.js';
 import { auditTarget, directRoute } from '../nodes/Playwright/audit/direct.js';
 import { AUDIT_EVENT_VERSION, REQUIRED_WAIT_MS, scrub } from '../nodes/Playwright/audit/format.js';
@@ -26,12 +25,8 @@ import { usageError, type Outcome } from './envelope.mjs';
 import { newKeyPair } from './keypair.mjs';
 import { KEYS_USAGE } from './options.mjs';
 
-const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, ACCEPT_HMAC_UNTIL, MAX_APPROVAL_DAYS, AI_POLICY_VALUES };
+const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, MAX_APPROVAL_DAYS, AI_POLICY_VALUES };
 const FINGERPRINT = /^[0-9a-f]{64}$/i;
-
-/** What the operator must still do: always the Legacy HMAC Key sentence, last. */
-const LEGACY =
-  'While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that (RPA: Approve by email, Re-sign approvals); so does an earlier acceptHmacUntil in the policy, or Revoked Versions.';
 
 const answer = (command: string, data: Obj & { changed: string; next: string[] }, audited?: Audited): Outcome => ({
   env: { ok: true, command, data: audited ? { ...data, audit: audited.data } : data },
@@ -166,9 +161,8 @@ async function rotate(argv: string[], at: Date, env: Readonly<Record<string, str
     next: [
       `In n8n, RPA Step Verification → Public Keys: add Key ID ${pair.keyId}, Use This Instance, and this public key:\n${pair.publicKey.trim()}\n     Keep the old key there until every bot it approved is approved again.`,
       `If the instance policy lists trusted keys: npx n8n-nodes-rpa keys trust ${pair.fingerprint} --policy-file <the policy file>.`,
-      `In n8n, RPA Step Signing: Key Type Ed25519, Key ID ${pair.keyId}, and as Private Key the text of ${out}. Then delete that file. Approvals made from then on use the new key.`,
-      'Approve the bots again with the new key (the import form, or for 0.2 approvals the Re-sign approvals page), then retire the old key: npx n8n-nodes-rpa keys retire <its fingerprint>.',
-      LEGACY,
+      `In n8n, RPA Step Signing: Key ID ${pair.keyId}, and as Private Key the text of ${out}. Then delete that file. Approvals made from then on use the new key.`,
+      'Approve the bots again with the new key (the import form), then retire the old key: npx n8n-nodes-rpa keys retire <its fingerprint>.',
     ],
   }, await auditRotate(read.values['policy-file'], env, { id: pair.keyId, fingerprint: pair.fingerprint }));
 }
@@ -204,7 +198,7 @@ async function editPolicy(sub: 'trust' | 'retire' | 'revoke', argv: string[], en
   const listed = Array.isArray(signing?.trustedKeys) ? (signing.trustedKeys as unknown[]) : undefined;
   const fingerprintOf = (entry: unknown) => (typeof entry === 'string' && FINGERPRINT.test(entry) ? entry.toLowerCase() : keyFingerprintOf(String(entry)));
   const at = listed ? listed.findIndex((entry) => fingerprintOf(entry) === fingerprint) : -1;
-  const unchanged = (why: string, next: string[]): Outcome => answer(command, { changed: `nothing: ${why}`, policyFile: path, fingerprint, next: [...next, LEGACY] });
+  const unchanged = (why: string, next: string[]): Outcome => answer(command, { changed: `nothing: ${why}`, policyFile: path, fingerprint, next });
 
   if (sub === 'trust') {
     if (!listed) {
@@ -241,14 +235,14 @@ async function editPolicy(sub: 'trust' | 'retire' | 'revoke', argv: string[], en
   if (sub === 'trust') {
     return answer(command, {
       changed: `added the key ${fingerprint} to signing.trustedKeys in ${path} (${count} trusted keys now). ${takes}`, policyFile: path, fingerprint, trustedKeys: count,
-      next: ['Make sure RPA Step Verification → Public Keys in n8n holds this key: a run checks approvals with the keys it holds that the policy trusts.', LEGACY],
+      next: ['Make sure RPA Step Verification → Public Keys in n8n holds this key: a run checks approvals with the keys it holds that the policy trusts.'],
     }, audited);
   }
   const what = `took the key ${fingerprint} out of signing.trustedKeys in ${path} (${count} trusted keys left). ${takes}`;
   if (sub === 'retire') {
     return answer(command, {
       changed: `${what} Bots approved with it, and not approved again since, now stop with script_untrusted until they are approved again.`, policyFile: path, fingerprint, trustedKeys: count,
-      next: ['In n8n, remove the key from RPA Step Verification → Public Keys.', 'If RPA Step Signing still holds this key, give it the new one (keys rotate): it would make approvals no run accepts.', LEGACY],
+      next: ['In n8n, remove the key from RPA Step Verification → Public Keys.', 'If RPA Step Signing still holds this key, give it the new one (keys rotate): it would make approvals no run accepts.'],
     }, audited);
   }
   return answer(command, {
@@ -257,7 +251,6 @@ async function editPolicy(sub: 'trust' | 'retire' | 'revoke', argv: string[], en
       'In n8n, remove the key from RPA Step Verification → Public Keys now, also on every other n8n that trusts it.',
       'If RPA Step Signing holds this key, replace it at once: npx n8n-nodes-rpa keys rotate, then keys trust the new key.',
       'Approve the stopped bots again with the new key, after reading their steps: whoever held this key could have approved steps.',
-      LEGACY,
     ],
   }, audited);
 }

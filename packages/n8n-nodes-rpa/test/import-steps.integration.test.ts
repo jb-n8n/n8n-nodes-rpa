@@ -14,7 +14,8 @@ import { executeImportSteps } from '../nodes/Playwright/operations/importSteps.j
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { nodeContext, runStepsParams, signStepsParams, siteLoginData } from './feed-fixtures.js';
-import { SECRETS, SIGNING_KEY } from './fixtures.js';
+import { SECRETS } from './fixtures.js';
+import { STEP_SIGNING_DATA, STEP_VERIFY_DATA } from './step-keys.js';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
 let engine: Engine;
@@ -32,13 +33,16 @@ const FIXTURE = readFileSync(new URL('../../engine/test/fixtures/import/chrome-s
 const SEPTEMBER = `LINEITEMS_1000_${SANDBOX.erp.from}_${SANDBOX.erp.to}.csv`;
 const VARIABLES = { values: [{ name: 'company', value: SANDBOX.erp.company }, { name: 'from', value: SANDBOX.erp.from }, { name: 'to', value: SANDBOX.erp.to }] };
 
-/** The sandbox Site Login, with the SAP web GUI's read-only POSTs listed (the engine's sapPolicy). */
-function credentials(): Record<string, ICredentialDataDecryptedObject> {
+/**
+ * The sandbox Site Login, with the SAP web GUI's read-only POSTs listed (the engine's sapPolicy), and RPA Step Signing
+ * (Import Steps and Sign Steps); with `run`, RPA Step Verification in its place, which checks the approval a run reads.
+ */
+function credentials(run = false): Record<string, ICredentialDataDecryptedObject> {
   const readPosts = SANDBOX.erp.readPosts(portal.host).map((r: { host: string; path: string }) => `POST ${r.host}${r.path}`).join('\n');
   return {
     playwrightBrowserApi: { mode: 'local', headless: true },
     playwrightSiteLoginApi: { ...siteLoginData(portal), readPosts },
-    playwrightScriptSigningApi: { secretKey: SIGNING_KEY },
+    ...(run ? { rpaStepVerifyApi: STEP_VERIFY_DATA } : { playwrightScriptSigningApi: STEP_SIGNING_DATA }),
   };
 }
 const importParams = {
@@ -101,7 +105,7 @@ describe('Import Steps against the sandbox (real engine)', () => {
     const record = await sign(item);
     expect(record).toMatchObject({ name: 'sap-export', version: 1, status: 'active' });
     const run = runStepsParams(record, {}, { name: 'sap-export', idPattern: '', totalPattern: '', variables: VARIABLES, timeout: 5 });
-    const [result] = await executeRunSteps(nodeContext({ params: run, rawParameters: run, credentials: credentials(), continueOnFail: true }), engine);
+    const [result] = await executeRunSteps(nodeContext({ params: run, rawParameters: run, credentials: credentials(true), continueOnFail: true }), engine);
     expect(result[0].json, JSON.stringify(result[0].json).slice(0, 1500)).toMatchObject({ lane: 'script', version: 1, llmCalls: 0 });
     expect((result[0].json.files as IDataObject[]).map((f) => f.fileName)).toEqual([SEPTEMBER]);
   }, 180_000);
@@ -114,7 +118,7 @@ describe('Import Steps against the sandbox (real engine)', () => {
       { intent: 'Type the name', fill: { field: { label: 'Name' }, value: '{{var.name}}' } },
       { intent: 'Send', submit: { path: '/public/form/submit', button: { role: 'button', name: 'Send' } } },
     ] };
-    const signing = { playwrightScriptSigningApi: { secretKey: SIGNING_KEY } };
+    const signing = { playwrightScriptSigningApi: STEP_SIGNING_DATA };
     const params = {
       ...importParams, source: 'steps', inputFrom: 'text', sourceText: JSON.stringify(doc), stepsName: 'contact', expectedFile: {},
       options: { allowPrivateNetwork: true, saveTrace: 'never' },
@@ -133,12 +137,12 @@ describe('Import Steps against the sandbox (real engine)', () => {
     const record = signed[0].json;
     expect(record, JSON.stringify(record).slice(0, 1500)).toMatchObject({ name: 'contact', version: 1, status: 'active' });
 
-    // Signed steps required, the same credentials (no Site Login): the list loads and its submit goes out.
+    // Signed steps required, no Site Login, RPA Step Verification with the public key: the list loads and its submit goes out.
     const run = runStepsParams(record, { startUrl: `${portal.url}/public/form` }, {
       name: 'contact', idPattern: '', totalPattern: '', variables: { values: [{ name: 'name', value: 'Ada Lovelace' }] }, timeout: 5,
     });
     const [result] = await executeRunSteps(nodeContext({
-      params: run, rawParameters: run, credentials: { playwrightBrowserApi: { mode: 'local', headless: true }, ...signing }, continueOnFail: true,
+      params: run, rawParameters: run, credentials: { playwrightBrowserApi: { mode: 'local', headless: true }, rpaStepVerifyApi: STEP_VERIFY_DATA }, continueOnFail: true,
     }), engine);
     expect(result[0].json, JSON.stringify(result[0].json).slice(0, 1500)).toMatchObject({ lane: 'script', version: 1, submitted: true });
     expect(await posts()).toEqual([{ path: '/public/form/submit', name: 'Ada Lovelace' }]);

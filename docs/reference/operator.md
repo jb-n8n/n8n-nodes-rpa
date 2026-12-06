@@ -59,9 +59,9 @@ line published on its own cycle. Anywhere else, or with `--api-key`, it uses n8n
 credential slot, **Allow Private Network**) and never replaces what is set: it says what to set by hand instead. After an
 upgrade it offers to bring the form up to date (`Update this form to this version? (y/N)`). It uses your project's
 RPA Step Signing and RPA Browser whatever their names; with several, it asks at a terminal, or takes `--signing-key
-"<its name>"`. A signing key it finds is kept, an HMAC key (0.2) too. `--replace-signing-key` makes a key pair in its
-place, for two cases only: an HMAC key made by 0.2 ([From 0.2 to key-pair approvals](security.md#from-02-to-key-pair-approvals))
-and a key that is lost ([If the signing key is lost or changed](security.md#if-the-signing-key-is-lost-or-changed)). To
+"<its name>"`. A signing key it finds is kept. `--replace-signing-key` makes a key pair in its place, for two cases only: a key
+that is lost, and a shared key of release 0.2, which no longer signs
+([If the signing key is lost or changed](security.md#if-the-signing-key-is-lost-or-changed)). To
 rotate a key pair, use the `keys` commands: [Rotate the signing key](security.md#rotate-the-signing-key). There is no
 copy of the private key to keep: n8n's own backup protects it ([Backup and restore](backup-and-restore.md#the-signing-key-pair-and-the-instance-policy)).
 
@@ -137,7 +137,7 @@ this way.
 
 1. In n8n, make an API key: **Settings → n8n API → Create API key**. Leave **Scopes** on **All**, and set
    **Expiration** to **7 days**, the shortest in its list. The stricter way: under **Scopes**, choose **Custom** and
-   tick only `workflow:create`, `workflow:read`, `workflow:update`, `workflow:delete`, `workflow:list`, `workflow:activate`, `credential:create`, `credential:read`, `credential:update`, `credential:delete`, `credential:list`, `user:read`, `dataTable:list`, `dataTableRow:read` (the last two only check a 0.2 signing key against the stored approvals when `--replace-signing-key` replaces it).
+   tick only `workflow:create`, `workflow:read`, `workflow:update`, `workflow:delete`, `workflow:list`, `workflow:activate`, `credential:create`, `credential:read`, `credential:update`, `credential:delete`, `credential:list` and `user:read`.
 2. Run the command and paste the key when it asks `n8n API key (not shown):`.
 3. Revoke the key when the command is done: **Settings → n8n API**, the key's **⋯**, **Revoke**. Its last lines say so.
 
@@ -156,9 +156,8 @@ version stamp the RPA nodes carry, or by its name for a copy from 0.2.0. It keep
 credentials, and what its **Set once** note has you set. When the update gives a **Run steps** the setting **Steps
 From** → **An Approved Bot**, as in the scheduled bot example and **RPA: One-time sign-in code**, it keeps the workflow
 picked and the bot's name, and takes an **RPA Step Signing** credential off that node, which no longer reads it. It
-says so in a `Note:` line. A bot approved with a key pair needs nothing more. A bot approved in 0.2 (an HMAC approval)
-runs only once the **Legacy HMAC Key** of the **RPA Step Verification** credential on that **Run steps** holds its
-Signing Key, or once it is approved again with a key pair. The update copies no key. Whatever else it could not keep,
+says so in a `Note:` line. A bot approved with a key pair needs nothing more. A bot whose approval is not signed with
+a key pair does not run until it is approved again. The update copies no key. Whatever else it could not keep,
 it names in a `Note:` line too. A copy nobody changed is updated without a question. For a
 copy somebody changed in n8n, it names the nodes that differ and asks first. Without a terminal it does not ask and
 keeps that copy as it is. It makes the import form, **RPA: Coding agent access** and **RPA: Approved steps** when the

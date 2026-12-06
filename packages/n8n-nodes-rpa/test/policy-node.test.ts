@@ -17,6 +17,7 @@ import { readInstancePolicy } from '../nodes/Playwright/policy.js';
 import { fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { harness, type HarnessOptions } from './harness.js';
 import { okResult, PNG, quickParams } from './quick-fixtures.js';
+import { STEP_SIGNING_DATA } from './step-keys.js';
 
 /** The engine the node loads (loadEngine): the reader fingerprints keys with it, and the operations run with it. */
 const loaded = vi.hoisted(() => ({ engine: undefined as unknown }));
@@ -251,7 +252,7 @@ describe('Require Instance Policy: a secret is not used on a process without a v
   const secretVariables = (requireInstancePolicy?: boolean) =>
     recorded({ variables: { values: [{ name: 'pw', value: SECRET_VALUE }] }, ...(requireInstancePolicy === undefined ? {} : { requireInstancePolicy }) });
   const DESKTOP = { surface: 'desktop', name: 'erp-orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Click', click: { uia: { path: [{ controlType: 'Button', automationId: 'ok' }] } } }] };
-  const SIGNING = { playwrightScriptSigningApi: { secretKey: 'sign-steps-signing-key-0123456789abcdef' } };
+  const SIGNING = { playwrightScriptSigningApi: STEP_SIGNING_DATA };
   const SIGN = { operation: 'signSteps', approved: true, approverId: 'approver@example.com', approverAllowlist: 'approver@example.com' };
   /** The item's error and details, checked to hold no secret value. */
   const refusedWith = (item: INodeExecutionData, message: string) => {

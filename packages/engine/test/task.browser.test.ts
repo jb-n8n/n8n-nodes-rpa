@@ -10,7 +10,6 @@ import type { DownloadTemplate } from '../src/steps/file-check.js';
 import { FIELDS_UNSUPPORTED, repairKind, downloadTemplateOf, repairPrecondition, runTask, type TaskInput, type TaskResult } from '../src/lane/task.js';
 import { proposalDigest } from '../src/proposal/proposal.js';
 import type { ProveInput } from '../src/prove/prove.js';
-import { signScript } from '../src/sign.js';
 import { signStatement, statementFor, type StatementFields } from '../src/sign3.js';
 import { AI_OFF_FIRST_RUN, effectiveAi, type AiPolicy } from '../src/ai-setting.js';
 import {
@@ -20,7 +19,7 @@ import {
 } from '../src/messages.js';
 import type { BrowserEndpoint, Script, Step } from '../src/types.js';
 import { clickNamed, done, fakeModel, refByName, use, type FakeTurn } from './fake-model.js';
-import { APPROVER, baselineScript, LOCAL, policyFor, publicPolicy, SECRETS, SIGN_IN_STEPS, TEST_KEY } from './helpers.js';
+import { APPROVER, baselineScript, LOCAL, policyFor, publicPolicy, SECRETS, SIGN_IN_STEPS, signedTrust, TEST_VERIFY } from './helpers.js';
 import { bound } from './timing.js';
 const TOTAL_PATTERN = 'Showing \\d+[-–]\\d+ of (\\d+)';
 
@@ -168,9 +167,8 @@ type Over = Partial<TaskInput> & {
 };
 function task(over: Over = {}, script: Script = baselineScript(portal.url)): TaskInput {
   const { model, name, agentBudget, deliverUnconfirmed = true, alreadyRan, held, download, aiPolicy, ...rest } = over;
-  const { signature } = signScript(script, TEST_KEY, { approvedBy: APPROVER });
   return {
-    script, trust: { required: true, signature, approvedBy: APPROVER, key: TEST_KEY }, policy: policyFor(portal), secrets: { ...SECRETS },
+    script, trust: signedTrust(script), policy: policyFor(portal), secrets: { ...SECRETS },
     output: { idPattern: 'N26-\\d{4}', totalPattern: TOTAL_PATTERN }, endpoint: LOCAL, defaultStepTimeoutMs: 3000,
     ...(model ? {
       repair: { model, goal: GOAL, deliverUnconfirmed, ...(name ? { name } : {}), ...(agentBudget ? { agentBudget } : {}), ...(alreadyRan ? { alreadyRan } : {}), ...(held !== undefined ? { held } : {}), ...(download ? { download } : {}), ...(aiPolicy ? { aiPolicy } : {}) },
@@ -178,7 +176,9 @@ function task(over: Over = {}, script: Script = baselineScript(portal.url)): Tas
     ...rest,
   };
 }
-const firstRun = (over: Over = {}) => task({ name: 'demo-sandbox', ...over, script: undefined });
+/** A first run: no steps yet, so no signature either (the trust gate lets a first run through and no approval limits its AI). */
+const FIRST_RUN_TRUST: TaskInput['trust'] = { required: true, verify: TEST_VERIFY };
+const firstRun = (over: Over = {}) => task({ name: 'demo-sandbox', trust: FIRST_RUN_TRUST, ...over, script: undefined });
 /** Opening this endpoint fails browser_unavailable, so any other outcome proves no browser was opened. */
 const NO_BROWSER: BrowserEndpoint = { mode: 'playwright', wsUrl: 'ws://127.0.0.1:1/' };
 const HEAL = () => [clickNamed('Field Actions'), use('extract'), done('found', 'all notices')];
@@ -628,7 +628,7 @@ describe('runTask', () => {
   it('a refused trust check opens no browser and stays on the script lane', async () => {
     const model = fakeModel(HEAL());
     const neverOpened = { mode: 'playwright' as const, wsUrl: 'ws://browser.invalid:1/' };
-    const r = await runTask(task({ model, endpoint: neverOpened, trust: { required: true, key: TEST_KEY } }));
+    const r = await runTask(task({ model, endpoint: neverOpened, trust: { required: true, verify: TEST_VERIFY } }));
     expect(r).toMatchObject({ ok: false, code: 'script_untrusted', lane: 'script', message: UNSIGNED_REQUIRED });
     if (!r.ok) expect(r.durationMs).toBeLessThan(bound(500));
     const unsigned = await runTask(task({ model, endpoint: neverOpened, trust: { required: false } }));
@@ -836,7 +836,7 @@ describe('repair rules', () => {
 
   it('empty-looking steps with repair and a name are a first run (it tries to open the browser)', async () => {
     for (const script of [[], { steps: [] }, '']) {
-      const r = await runTask(task({ model: fakeModel([]), name: 'demo-sandbox', endpoint: NO_BROWSER, script }));
+      const r = await runTask(task({ model: fakeModel([]), name: 'demo-sandbox', endpoint: NO_BROWSER, script, trust: FIRST_RUN_TRUST }));
       expect(r).toMatchObject({ ok: false, code: 'browser_unavailable', lane: 'agent' });
     }
   });

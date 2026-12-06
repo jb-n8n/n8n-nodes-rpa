@@ -19,9 +19,9 @@ import { parseDesktopScript } from '../src/steps/parse.js';
 import type { DesktopStep } from '../src/types.js';
 import { ERP_PASSWORD, ERP_POLICY, erpCsv, erpLineItems, FakeRunner } from './fake-runner.js';
 import { EXPECTED, VARS } from './fixtures/erp-steps.js';
+import { TEST_KEY, TEST_VERIFY } from './helpers.js';
 
 const DIR = fileURLToPath(new URL('./fixtures/import/uipath-erp-desktop/', import.meta.url));
-const KEY = 'desktop-import-signing-key-0123456789';
 const OWNER = 'owner@example.com';
 const OPTS: ImportOptions = { name: 'erp', hasSiteLogin: false };
 
@@ -418,26 +418,28 @@ describe('approving and signing an imported desktop draft', () => {
 
   it('signs with the owner\'s declared writes, bound to the app; Run Steps\' trust gate accepts it', () => {
     const p = sampleProposal();
-    const r = signDesktopSteps({ proposal: p, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16], now: new Date('2026-10-29T10:00:00Z') });
+    const r = signDesktopSteps({ proposal: p, key: TEST_KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16], now: new Date('2026-10-29T10:00:00Z') });
     if (!r.ok) throw new Error(r.reasons.join('; '));
     expect(r.row).toMatchObject({ name: 'erp-1', version: 1, approvedBy: OWNER, approvedAt: '2026-10-29T10:00:00.000Z', status: 'active', writeSteps: [16] });
     // Exactly the declared step became a write; nothing else changed.
     expect(r.row.steps.steps.map((s, i) => (s.write ? i + 1 : 0)).filter(Boolean)).toEqual([16]);
     const { write: _w, ...unwritten } = r.row.steps.steps[15];
     expect({ ...r.row.steps, steps: r.row.steps.steps.map((s, i) => (i === 15 ? unwritten : s)) }).toEqual(p.steps);
-    expect(checkDesktopTrust(r.row.steps, { required: true, signature: r.row.signature, approvedBy: OWNER, key: KEY })).toEqual({ ok: true, signed: true });
+    // Checked at the approval time: a test approval lasts 30 days.
+    const at = new Date('2026-10-29T10:00:00Z');
+    expect(checkDesktopTrust(r.row.steps, { required: true, signature: r.row.signature, approvedBy: OWNER, verify: TEST_VERIFY }, at)).toEqual({ ok: true, signed: true });
     // The signature binds the app: the same steps for another app do not verify, nor do the reviewed (unwritten) steps.
-    expect(checkDesktopTrust({ ...r.row.steps, app: { exe: 'Other.exe' } }, { required: true, signature: r.row.signature, approvedBy: OWNER, key: KEY }).ok).toBe(false);
-    expect(checkDesktopTrust(p.steps, { required: true, signature: r.row.signature, approvedBy: OWNER, key: KEY }).ok).toBe(false);
+    expect(checkDesktopTrust({ ...r.row.steps, app: { exe: 'Other.exe' } }, { required: true, signature: r.row.signature, approvedBy: OWNER, verify: TEST_VERIFY }, at).ok).toBe(false);
+    expect(checkDesktopTrust(p.steps, { required: true, signature: r.row.signature, approvedBy: OWNER, verify: TEST_VERIFY }, at).ok).toBe(false);
     // Without Write Steps nothing is a write.
-    const plain = signDesktopSteps({ proposal: p, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [] });
+    const plain = signDesktopSteps({ proposal: p, key: TEST_KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [] });
     expect(plain.ok && plain.row.steps.steps.some((s) => s.write)).toBe(false);
   });
 
   it('refuses a changed proposal, hidden flags, a crafted change list and writes on steps that cannot write', () => {
     const p = sampleProposal();
     const digest = proposalDigest(p);
-    const sign = (proposal: DesktopProposal, writeSteps: number[] = [], reviewed = digest) => signDesktopSteps({ proposal, key: KEY, approverId: OWNER, reviewedDigest: reviewed, writeSteps });
+    const sign = (proposal: DesktopProposal, writeSteps: number[] = [], reviewed = digest) => signDesktopSteps({ proposal, key: TEST_KEY, approverId: OWNER, reviewedDigest: reviewed, writeSteps });
     const reasons = (r: ReturnType<typeof signDesktopSteps>) => (r.ok ? [] : r.reasons);
     expect(reasons(sign(p, [], ''))).toEqual(['the proposal has no review digest']);
     // A step changed after review: the hash and the digest no longer match.
@@ -487,7 +489,7 @@ describe('approving and signing an imported desktop draft', () => {
     const crafted = { ...desktopProposal(preset.steps), steps: preset.steps };
     // Flags and change list match the crafted steps, so only the preset write is refused, with or without Write Steps.
     for (const writeSteps of [[], [16]]) {
-      const r = signDesktopSteps({ proposal: crafted, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(crafted), writeSteps });
+      const r = signDesktopSteps({ proposal: crafted, key: TEST_KEY, approverId: OWNER, reviewedDigest: proposalDigest(crafted), writeSteps });
       expect(r).toEqual({ ok: false, reasons: ['the reviewed steps already mark a write: writes are marked only when the steps are approved'] });
     }
     const step = { ...p.steps.steps[8], optional: true, checkpoint: true, timeoutMs: 5000, expect: { visible: { uia: { path: [{ automationId: 'lblResultCount' }] } } } } as DesktopStep;
@@ -510,7 +512,7 @@ describe('approving and signing an imported desktop draft', () => {
     expect(withWrite.changes[8].now).toBe('Click Search (click "Button" id "btnSearch" name "Search" in window app "erpdemo.exe" title "ERP Demo - Line items" or "Button" id "btnSearch" in window app "erpdemo.exe" title "ERP Demo - Line items"; declared write)');
     expect(withWrite.safetyFlags).toContain('write: step 9 (Click Search) is a declared write step');
     const hiddenWrite = { ...withWrite, changes: p.changes };
-    const r = signDesktopSteps({ proposal: hiddenWrite, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(hiddenWrite), writeSteps: [] });
+    const r = signDesktopSteps({ proposal: hiddenWrite, key: TEST_KEY, approverId: OWNER, reviewedDigest: proposalDigest(hiddenWrite), writeSteps: [] });
     expect(r.ok ? [] : r.reasons).toContain('the change list does not show every step of the steps, in order, as added');
   });
 });
@@ -524,13 +526,13 @@ describe('end to end: import the sample, approve, sign, run on the desktop runne
 
   it('the signed desktop steps sign in, search, read the results and return the CSV', async () => {
     const p = sampleProposal();
-    const signed = signDesktopSteps({ proposal: p, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16] });
+    const signed = signDesktopSteps({ proposal: p, key: TEST_KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16] });
     if (!signed.ok) throw new Error(signed.reasons.join('; '));
     // What the steps table stores and the generated workflow's Run steps reads back.
     const stored = JSON.parse(JSON.stringify(signed.row.steps)) as unknown;
     runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY });
     const r = await runDesktopTask({
-      script: stored, trust: { required: true, signature: signed.row.signature, approvedBy: OWNER, key: KEY }, runner: runner.endpoint, vars: VARS, defaultStepTimeoutMs: 3000,
+      script: stored, trust: { required: true, signature: signed.row.signature, approvedBy: OWNER, verify: TEST_VERIFY }, runner: runner.endpoint, vars: VARS, defaultStepTimeoutMs: 3000,
     });
     if (!r.ok) throw new Error(`${r.code}: ${r.message}`);
     expect(r.files).toHaveLength(1);

@@ -544,7 +544,7 @@ describe('Import Steps: execution', () => {
     // Unchanged, exactly as it left Import Steps: digest, change list, evidence and file evidence all pass.
     const record = await sign(repaired[0].json);
     expect(record).toMatchObject({ name: 'sap-export', version: 1, status: 'active', approvedBy: 'approver@example.com' });
-    expect(String(record.signature)).toMatch(/^[0-9a-f]{64}$/);
+    expect(String(record.signature)).toMatch(/^pw3\.approvals-test\./);
     expect(JSON.parse(String(record.steps))).toEqual(repaired[0].json.steps);
 
     // A step changed after review, with the hash recomputed: the digest no longer matches.

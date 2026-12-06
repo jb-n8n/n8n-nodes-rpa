@@ -37,6 +37,6 @@ export function privateKeyParts(pem: string): string[] {
 }
 
 /** RPA Step Signing's data for a key pair. */
-export const signingData = (k: KeyPair) => ({ keyType: 'ed25519', keyId: k.keyId, privateKey: k.privateKey });
+export const signingData = (k: KeyPair) => ({ keyId: k.keyId, privateKey: k.privateKey });
 /** RPA Step Verification's data with this one public key, for this instance. */
 export const verifyData = (k: KeyPair) => ({ keys: { values: [{ keyId: k.keyId, publicKey: k.publicKey, use: 'instance' }] } });

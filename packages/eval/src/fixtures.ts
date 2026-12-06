@@ -1,8 +1,23 @@
-import type { BrowserEndpoint, OutputSpec, PortalPolicy, PortalSecrets, Script, Step } from 'n8n-rpa-engine';
+import { generateKeyPairSync } from 'node:crypto';
+import { parseStepPrivateKey, type BrowserEndpoint, type KeyPairSigner, type OutputSpec, type PortalPolicy, type PortalSecrets, type Script, type Step, type TrustInput } from 'n8n-rpa-engine';
 
 // Same baseline as the engine test helpers: the script the sandbox's baseline release was written for.
-export const SIGNING_KEY = 'eval-signing-key';
 export const APPROVER = 'eval@example.com';
+// The approval key pair, made at run time: no file holds a key block.
+const PAIR = generateKeyPairSync('ed25519');
+const PRIVATE_KEY = PAIR.privateKey.export({ format: 'pem', type: 'pkcs8' }) as string;
+/** The private key's base64 body, which no output may hold. */
+export const SIGNING_KEY_BODY = PRIVATE_KEY.split('\n').filter((l) => l.trim() && !l.startsWith('-----')).join('');
+/** The n8n instance the eval's approvals are for. */
+const INSTANCE = 'eval-instance';
+/** Sign Steps' signer: the eval's key pair, approvals for INSTANCE that last 30 days and allow AI repair, never pictures. */
+export const SIGNER: KeyPairSigner = {
+  kid: 'eval', key: parseStepPrivateKey(PRIVATE_KEY, 'Private Key'), instance: INSTANCE, days: 30, ai: { repair: true, pictures: false },
+};
+/** What Run Steps checks an approval with: RPA Step Verification's public key for this instance. */
+export const VERIFY: NonNullable<TrustInput['verify']> = {
+  keys: [PAIR.publicKey.export({ format: 'pem', type: 'spki' }) as string], trusted: 'any-candidate', instance: INSTANCE,
+};
 export const SECRETS: PortalSecrets = { username: 'summit-ops', password: 'demo-password', totpSecret: 'JBSWY3DPEHPK3PXP' };
 export const LOCAL: BrowserEndpoint = { mode: 'local', headless: true };
 /** The data-feed template's Stated Total Pattern (the acceptance suite checks they agree). */

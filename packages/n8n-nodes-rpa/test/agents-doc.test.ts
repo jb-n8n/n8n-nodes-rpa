@@ -189,7 +189,7 @@ describe('AGENTS.md: its sections and rules', () => {
     expect(mcp).toMatch(/names each one it filled \(`autoAssignedCredentials`\)/);
     expect(mcp).toMatch(/when it holds `playwrightScriptSigningApi`, do not publish, and ask the person to remove RPA Step Signing from that node/);
     // What the run does with it: approvalKeysFor never reads the signing credential for a key-pair approval.
-    expect(read('packages/n8n-nodes-rpa/nodes/Playwright/operations/runStepsParams.ts')).toContain('credential is never read for one, even when it is attached: a run never needs the private key.');
+    expect(read('packages/n8n-nodes-rpa/nodes/Playwright/operations/runStepsParams.ts')).toContain('credential is never read, even when it is attached: a run never needs the private key.');
     expect(mcp).toMatch(/A run never reads that credential for a key-pair approval/);
   });
 

@@ -29,14 +29,12 @@ export function urlCarriesToken(wsUrl: string): boolean {
 }
 
 /**
- * RPA Step Signing: an HMAC (0.2) key is accepted as before; an Ed25519 key shows its public key and fingerprint (never
- * the private key), for RPA Step Verification and the instance policy.
+ * RPA Step Signing: shows the public key and fingerprint of its key pair (never the private key), for RPA Step
+ * Verification and the instance policy.
  */
 export function scriptSigningResult(data: CredentialData, engine: StepKeyEngine): INodeCredentialTestResult {
   try {
-    const signing = stepSigningConfig(data, engine);
-    if (signing.keyType === 'hmac') return { status: 'OK', message: 'Signing key accepted' };
-    const { key, kid } = signing;
+    const { key, kid } = stepSigningConfig(data, engine);
     return {
       status: 'OK',
       message: `Ed25519 private key accepted. In RPA Step Verification, add Key ID ${kid} with this public key: ${key.publicKeyPem.replace(/\n/g, '')} Its fingerprint, for the instance policy: ${key.fingerprint}`,
@@ -48,7 +46,7 @@ export function scriptSigningResult(data: CredentialData, engine: StepKeyEngine)
 
 /**
  * RPA Step Verification: each key with its use and fingerprint, every revoked bot with its version (characters outside
- * printable ASCII escaped, so a look-alike letter shows), and whether a Legacy HMAC Key is set.
+ * printable ASCII escaped, so a look-alike letter shows).
  */
 export function stepVerifyResult(data: CredentialData, engine: StepKeyEngine): INodeCredentialTestResult {
   try {
@@ -58,12 +56,9 @@ export function stepVerifyResult(data: CredentialData, engine: StepKeyEngine): I
       ...v.ignoredKeys.map((k) => `${k.kid} (not trusted: its Use is not This Instance; set it to This Instance or remove it) ${k.fingerprint}`),
     ];
     const revoked = [...v.revokedBelow].map(([name, below]) => `${shownName(name)}: below ${below}`);
-    const legacy = v.legacyHmacKey
-      ? 'A Legacy HMAC Key is set: it can also approve steps in the 0.2 format, so empty it once no 0.2 approval remains.'
-      : 'No Legacy HMAC Key.';
     return {
       status: 'OK',
-      message: `Valid. Public keys: ${keys.length ? keys.join('; ') : 'none'}. Revoked versions: ${revoked.length ? revoked.join('; ') : 'none'}. ${legacy}`,
+      message: `Valid. Public keys: ${keys.length ? keys.join('; ') : 'none'}. Revoked versions: ${revoked.length ? revoked.join('; ') : 'none'}.`,
     };
   } catch (error) {
     return { status: 'Error', message: reason(error) };

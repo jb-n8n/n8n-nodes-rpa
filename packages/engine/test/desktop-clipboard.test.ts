@@ -7,12 +7,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { checkDesktopTrust, runDesktopTask, type DesktopTaskInput, type DesktopTaskResult } from '../src/desktop/task.js';
 import { RUNNER_TOO_OLD_FOR_CLIPBOARD } from '../src/messages.js';
 import { describeDesktopStep, desktopSafetyFlags, desktopStepChanges } from '../src/proposal/desktop.js';
-import { signScript, verifyScript } from '../src/sign.js';
 import { parseDesktopScript, ScriptShapeError } from '../src/steps/parse.js';
 import type { DesktopLocator } from '../src/types.js';
 import { AUTH_CODES, AUTH_EXE, AUTH_POLICY, AUTH_USER, CLIPBOARD_FRESHNESS_MS, FakeRunner, MAX_CLIPBOARD_CHARS, type FakeRunnerOptions } from './fake-runner.js';
+import { signedTrust, testSignature, verifiesWithTestKey } from './helpers.js';
 
-const KEY = 'desktop-signing-key-0123456789abcdef';
 const WHO = 'ops@example.com';
 const CODE = AUTH_CODES[AUTH_USER];
 const byName = (controlType: string, name: string): DesktopLocator => ({ uia: { path: [{ controlType, name }] } });
@@ -39,7 +38,7 @@ afterEach(async () => {
   runner = undefined;
 });
 
-const signed = (d: unknown) => ({ required: true, signature: signScript(d, KEY, { approvedBy: WHO }).signature, approvedBy: WHO, key: KEY });
+const signed = (d: unknown) => signedTrust(d, {}, { approvedBy: WHO });
 async function run(d: unknown, opts: FakeRunnerOptions = {}, more: Partial<DesktopTaskInput> = {}): Promise<DesktopTaskResult> {
   runner ??= await FakeRunner.start({ app: 'authenticator', policy: AUTH_POLICY, ...opts });
   return runDesktopTask({ script: d, trust: signed(d), runner: runner.endpoint, vars: { account: AUTH_USER }, defaultStepTimeoutMs: 1000, ...more });
@@ -58,12 +57,12 @@ describe('desktop clipboard reads: the step format', () => {
     const parsed = parseDesktopScript(CODE_STEPS);
     expect(parsed.steps[2]).toEqual(READ);
     expect(parsed.steps[2]).not.toBe(READ);
-    const { signature } = signScript(CODE_STEPS, KEY, { approvedBy: WHO });
-    expect(verifyScript(CODE_STEPS, KEY, { approvedBy: WHO, signature })).toBe(true);
+    const signature = testSignature(CODE_STEPS, { approvedBy: WHO });
+    expect(verifiesWithTestKey(CODE_STEPS, signature, { approvedBy: WHO })).toBe(true);
     expect(checkDesktopTrust(CODE_STEPS, signed(CODE_STEPS))).toEqual({ ok: true, signed: true });
     // The flag is part of what is signed: a target read in its place does not verify.
     const swapped = doc([SEARCH, COPY, { intent: 'Read the code', read: { target: byName('Button', `Copy (${AUTH_USER})`), as: 'code' } }]);
-    expect(verifyScript(swapped, KEY, { approvedBy: WHO, signature })).toBe(false);
+    expect(verifiesWithTestKey(swapped, signature, { approvedBy: WHO })).toBe(false);
   });
 
   it('refuses a clipboard read that is not exactly { clipboard: true, as }', () => {
