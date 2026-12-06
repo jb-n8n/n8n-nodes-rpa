@@ -37,7 +37,7 @@ control = {
   database_ca     = { config_map_name = "rpa-control-database-ca" }
   database_to     = [{ cidr = "10.0.48.0/24" }]
   admin_key       = { secret_name = "rpa-control", expires = "2027-01-31T18:00:00Z" }
-  metrics_token   = { secret_name = "rpa-control" }
+  metrics_token   = { secret_name = "rpa-control-metrics" }
 
   approve_new_machines = true
   service_type         = "LoadBalancer"
@@ -78,7 +78,7 @@ queue = {
   database_ca     = { config_map_name = "rpa-queue-database-ca" }
   database_to     = [{ cidr = "10.0.48.0/24" }]
   admin_key       = { secret_name = "rpa-queue", expires = "2027-01-31T18:00:00Z" }
-  metrics_token   = { secret_name = "rpa-queue" }
+  metrics_token   = { secret_name = "rpa-queue-metrics" }
   service_from = [{
     pod_selector       = { "app.kubernetes.io/name" = "n8n", "app.kubernetes.io/instance" = "n8n", "app.kubernetes.io/component" = "main" }
     namespace_selector = { "kubernetes.io/metadata.name" = "n8n" }

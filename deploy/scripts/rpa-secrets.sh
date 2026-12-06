@@ -3,10 +3,14 @@
 #
 #   deploy/scripts/rpa-secrets.sh --namespace <namespace> [--control] [--queue] [--dry-run]
 #
-#   rpa-browser-token   key token: the browser service's token (always)
-#   rpa-control         keys admin-key, hmac-key and metrics-token: RPA Control's admin key, audit signing key and
-#                       the token that reads its /metrics (--control)
-#   rpa-queue           keys admin-key, hmac-key and metrics-token: the same for RPA Queue (--queue)
+#   rpa-browser-token    key token: the browser service's token (always)
+#   rpa-control          keys admin-key and hmac-key: RPA Control's admin key and audit signing key (--control)
+#   rpa-control-metrics  key metrics-token: the token that reads RPA Control's /metrics (--control)
+#   rpa-queue            keys admin-key and hmac-key: the same for RPA Queue (--queue)
+#   rpa-queue-metrics    key metrics-token: the same for RPA Queue (--queue)
+#
+# The metrics tokens have Secrets of their own because the monitoring stack reads them: give it read access to those
+# two Secrets only, never to rpa-control or rpa-queue.
 #
 # What each value is made of, 32 random bytes from openssl rand each time:
 #   token      64 lower-case hex characters (the browser service takes 32 characters or more, without spaces)
@@ -24,7 +28,8 @@
 # again is safe. To make a new value, delete that Secret yourself and run this again.
 #
 # At the end it prints three lists: made, kept, and still needed (the objects whose content only you have: the
-# database addresses, the certificates and the CA ConfigMaps), each with the docs page and heading that make it.
+# database addresses, the certificates and the CA ConfigMaps), each with the docs page and heading that make it. Then
+# the chart values that name the Secrets it makes.
 # --dry-run prints the lists ("to make" in place of "made") and makes nothing.
 #
 # Exit 0 when nothing failed, 1 when a Secret was not made (it stops there and names it), 2 for a wrong argument, a
@@ -47,9 +52,10 @@ usage() {
   cat <<'EOF'
 Usage: deploy/scripts/rpa-secrets.sh --namespace <namespace> [--control] [--queue] [--dry-run]
 
-Makes, only where missing, the Secrets of the values RPA generates: rpa-browser-token (always), rpa-control (with
---control) and rpa-queue (with --queue). Never replaces a Secret that exists and never prints a value. Then lists
-what it made, what it kept and what is still needed from you.
+Makes, only where missing, the Secrets of the values RPA generates: rpa-browser-token (always), rpa-control and
+rpa-control-metrics (with --control), rpa-queue and rpa-queue-metrics (with --queue). Never replaces a Secret that
+exists and never prints a value. Then lists what it made, what it kept and what is still needed from you, and the
+chart values that name the Secrets.
 EOF
 }
 
@@ -97,6 +103,7 @@ made=
 kept=
 needed=
 needed_how=
+values=
 
 # The lists, as they stand. The Secret names are the only text: never a value.
 report() {
@@ -104,6 +111,7 @@ report() {
   printf 'kept: %s\n' "${kept:-none}"
   printf 'still needed: %s\n' "${needed:-none}"
   [ -z "$needed_how" ] || printf '%s' "$needed_how"
+  [ -z "$values" ] || printf 'chart values:\n%s' "$values"
 }
 
 # exists <kind> <name>: 0 when the object is in the namespace, 1 when it is not. Stops when kubectl cannot tell.
@@ -204,8 +212,23 @@ need() {
 }
 
 make_secret rpa-browser-token token:hex
-if [ "$control" = 1 ]; then make_secret rpa-control admin-key:admin hmac-key:hex metrics-token:metrics; fi
-if [ "$queue" = 1 ]; then make_secret rpa-queue admin-key:admin hmac-key:hex metrics-token:metrics; fi
+if [ "$control" = 1 ]; then
+  make_secret rpa-control admin-key:admin hmac-key:hex
+  make_secret rpa-control-metrics metrics-token:metrics
+fi
+if [ "$queue" = 1 ]; then
+  make_secret rpa-queue admin-key:admin hmac-key:hex
+  make_secret rpa-queue-metrics metrics-token:metrics
+fi
+# The chart values that name them. The monitoring stack reads the metrics Secrets only.
+chart_values() {
+  values="$values  $1.adminKey.existingSecret: rpa-$1
+  $1.audit.hmacKeySecret.name: rpa-$1
+  $1.metricsToken.existingSecret: rpa-$1-metrics (give the monitoring stack read access to this Secret only)
+"
+}
+if [ "$control" = 1 ]; then chart_values control; fi
+if [ "$queue" = 1 ]; then chart_values queue; fi
 
 if [ "$control" = 1 ]; then
   page=docs/install/rpa-control-kubernetes.md

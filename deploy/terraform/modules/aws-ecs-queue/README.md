@@ -34,7 +34,7 @@ Everything else is as `aws-ecs-control`'s README describes it: [secrets as files
 | `rds`, `database_ca_pem` | A database the module makes, and the region's RDS certificate bundle. |
 | `database_url_secret_arn`, `migrate_database_url_secret_arn`, `database_cidrs`, `database_port` | Or a database you run: the runtime and owner URLs, and where it is. |
 | `admin_key_secret_arn`, `admin_key_expires`, `admin_security_group_ids` | RPA Queue's admin key, and who reaches the admin listener. |
-| `metrics_token_secret_arn` | Optional: the token `/metrics` asks for, given to the task as a file. Without it, `/metrics` refuses every request. |
+| `metrics_token_secret_arn` | Optional: the token `/metrics` asks for, given to the task as a file. Without it, `/metrics` refuses every request. A secret of its own that holds the token alone: give your scraper's role read access to that secret only. |
 | `audit_url`, `audit_hmac_key_secret_arn`, `audit_authorization_secret_arn`, `audit_ca_pem`, `audit_cidrs` | Audit delivery to your SIEM, as in `aws-ecs-control`. |
 | `control_url`, `control_key_secret_arn`, `control_ca_pem`, `control_cidrs` | Optional: follow the machines of the Windows pools the queues feed. See [Follow a Windows pool's machines](#follow-a-windows-pools-machines). |
 | `rpa_control` | Optional: RPA Control's `for_rpa_queue` output, to refuse what belongs to it. |

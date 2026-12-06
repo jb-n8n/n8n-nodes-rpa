@@ -120,6 +120,8 @@ It adds:
 - a migration Job (a Helm hook, with the database owner's URL), a PodDisruptionBudget and an optional ServiceMonitor
 - with `control.metricsToken.existingSecret`, the metrics token mounted as a file. `/metrics` answers only a request
   with that token, and the ServiceMonitor sends it from the same Secret. The chart refuses a ServiceMonitor without it.
+  The monitoring stack reads that Secret, so it should hold the token and nothing else (`rpa-control-metrics`, which
+  `deploy/scripts/rpa-secrets.sh` makes). The chart cannot check this.
 - with `control.audit.url`, delivery of its audit events to your SIEM over HTTPS, signed with the key of
   `control.audit.hmacKeySecret` (and, for a collector that wants a token, the `Authorization` value of
   `control.audit.authorizationSecret`), and egress to `control.networkPolicy.audit.to` on the address's port
@@ -143,7 +145,7 @@ RPA Control's, without the keys only the machines need. It adds:
   `queue.networkPolicy.service.from`) and nothing else. Egress is DNS, its database, the audit collector and, with
   the console, the console's identity provider. RPA Control too, with `queue.control.url` (below).
 - a migration Job, a PodDisruptionBudget and an optional ServiceMonitor, with the metrics token of
-  `queue.metricsToken.existingSecret` as for RPA Control
+  `queue.metricsToken.existingSecret` as for RPA Control (a Secret of its own, `rpa-queue-metrics`)
 - with `queue.control.url` only: RPA Queue follows the machines of the Windows pools its queues feed. It reads them
   from RPA Control with a read-only client key from an existing Secret (`queue.control.keySecret`). One more
   NetworkPolicy lets RPA Queue's pods reach RPA Control and nothing else: RPA Control's pods of the same release, or

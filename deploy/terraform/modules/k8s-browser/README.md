@@ -117,8 +117,9 @@ proxies TCP and the pod sees the load balancer's own addresses.
 Audit delivery to your SIEM is `control.audit`: the collector's `https://` address, the Secret with the HMAC key that
 signs every delivery, and where the collector is (the NetworkPolicy's egress, on the address's port). A collector that
 wants a token takes its whole `Authorization` value (`Bearer <token>`, with the scheme it names) from `authorization`,
-a Secret and key mounted as a file like the HMAC key. `deploy/scripts/rpa-secrets.sh` makes the HMAC key, the admin
-key and the metrics token, in the Secret `rpa-control` (the keys `hmac-key`, `admin-key` and `metrics-token`):
+a Secret and key mounted as a file like the HMAC key. `deploy/scripts/rpa-secrets.sh` makes the HMAC key and the
+admin key in the Secret `rpa-control` (the keys `hmac-key` and `admin-key`), and the metrics token in a Secret of its
+own, `rpa-control-metrics` (the key `metrics-token`):
 
 ```hcl
     audit = {
@@ -145,10 +146,12 @@ the client secret named by its Secret; the chart checks them, and it needs `netw
 ```
 
 `/metrics` on the admin listener answers only a request with the metrics token. `control.metrics_token` names its
-Secret, mounted as a file, and `control.service_monitor` sends it from the same Secret. A ServiceMonitor needs it:
+Secret, mounted as a file, and `control.service_monitor` sends it from the same Secret. A ServiceMonitor needs it.
+The monitoring stack reads that Secret, so it holds the token and nothing else. Give the monitoring stack read access
+to it only, never to `rpa-control`:
 
 ```hcl
-    metrics_token   = { secret_name = "rpa-control" } # key metrics-token
+    metrics_token   = { secret_name = "rpa-control-metrics" } # key metrics-token
     admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" } }]
     service_monitor = { enabled = true }
 ```
@@ -179,7 +182,7 @@ or ConfigMap and its key, never given:
 ```
 
 RPA Queue needs a database, a certificate and an admin key of its own. With `control` set, the module refuses
-RPA Control's. `metrics_token` and `service_monitor` work as `control`'s, with the Secret `rpa-queue`. Without `public_hosts`, n8n reaches RPA Queue at its Service in the cluster,
+RPA Control's. `metrics_token` and `service_monitor` work as `control`'s, with the Secret `rpa-queue-metrics`. Without `public_hosts`, n8n reaches RPA Queue at its Service in the cluster,
 `https://<release_name>-queue.<namespace>.svc.cluster.local`, and the certificate must name that host. Its service
 listener admits the pods of `n8n_pod_selector`. List other n8n pods in `service_from`, for example the main instance
 when `n8n_pod_selector` names the workers only:

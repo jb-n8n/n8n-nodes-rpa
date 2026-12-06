@@ -179,7 +179,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "existingSecret": { "type": "string" },
+            "existingSecret": { "type": "string", "description": "A Secret that holds the metrics token and nothing else: the monitoring stack reads it." },
             "key": { "type": "string", "minLength": 1 }
           }
         },
@@ -323,7 +323,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "existingSecret": { "type": "string" },
+            "existingSecret": { "type": "string", "description": "A Secret that holds the metrics token and nothing else: the monitoring stack reads it." },
             "key": { "type": "string", "minLength": 1 }
           }
         },
