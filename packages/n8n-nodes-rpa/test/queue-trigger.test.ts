@@ -257,6 +257,15 @@ describe('RPA Queue Trigger: the instance policy, when it starts and before ever
     await expect.poll(() => c.seen.length).toBe(1);
   });
 
+  it('services.control set and services.queue absent: it does not start, even for an address services.control lists', async () => {
+    const c = await control(() => 'hang');
+    const refusal = "instance policy: the instance policy sets services.control but no services.queue, so it allows no RPA Queue address: add services.queue with RPA Queue's address to the instance policy, or ask the n8n administrator.";
+    for (const services of [{ control: [{ url: c.url }] }, { control: [] }]) {
+      await expect(start(fakeTrigger({ credential: c.credential(newClientKey()) }), { ...clock().deps, policy: listedIn(services) })).rejects.toThrow(refusal);
+    }
+    expect(c.seen).toEqual([]);
+  });
+
   it('neither services.queue nor services.control set: any address', async () => {
     const c = await control(() => 'hang');
     await start(fakeTrigger({ credential: c.credential(newClientKey()) }), { ...clock().deps, policy: listedIn({ browser: [{ url: 'https://browser.example.com' }] }) });

@@ -1359,7 +1359,12 @@ describe('RPA Queue credential', () => {
       const elsewhere = { control: [{ url: 'https://control.example.com' }] };
       expect(await rpaQueueTestResult(down.credential(key), protocol, { timeoutMs: 2000 }, policy(elsewhere))).toEqual({
         status: 'Error',
-        message: `instance policy: the RPA Queue credential's address ${down.url} is not one this n8n instance allows: with services.control set, an RPA Queue address must be listed in services.queue of the instance policy.`,
+        message: "instance policy: the instance policy sets services.control but no services.queue, so it allows no RPA Queue address: add services.queue with RPA Queue's address to the instance policy, or ask the n8n administrator.",
+      });
+      // services.control lists the address itself: still refused, RPA Queue never takes an entry of services.control.
+      expect(await rpaQueueTestResult(down.credential(key), protocol, { timeoutMs: 2000 }, policy({ control: [{ url: down.url }] }))).toEqual({
+        status: 'Error',
+        message: "instance policy: the instance policy sets services.control but no services.queue, so it allows no RPA Queue address: add services.queue with RPA Queue's address to the instance policy, or ask the n8n administrator.",
       });
       expect(await rpaQueueTestResult(down.credential(key), protocol, { timeoutMs: 2000 }, policy({ queue: [{ url: 'https://queue.example.com' }] }))).toEqual({
         status: 'Error',

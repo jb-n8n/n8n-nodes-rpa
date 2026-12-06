@@ -318,6 +318,17 @@ describe('the instance policy for an RPA Queue credential', () => {
     expect(c.seen.map((s) => s.path)).toEqual(['/v1/queues/invoices/next', '/v1/review']);
   });
 
+  it('services.control set and services.queue absent: every RPA Queue credential is refused, one at an address services.control lists too, before anything connects', async () => {
+    const c = await service(answers);
+    const refusal = "instance policy: the instance policy sets services.control but no services.queue, so it allows no RPA Queue address: add services.queue with RPA Queue's address to the instance policy, or ask the n8n administrator.";
+    for (const control of [[{ url: c.url }], [{ url: 'https://control.example.com' }], []]) {
+      policy({ control });
+      await expect(runAt(c)).rejects.toThrow(refusal);
+      await expect(listAt(c)).rejects.toThrow(refusal);
+    }
+    expect(c.seen).toEqual([]);
+  });
+
   it('neither set: any address', async () => {
     const c = await service(answers);
     policy({ browser: [{ url: 'https://browser.example.com' }] });
