@@ -16,10 +16,13 @@
 // (skipped without RPA_CONTROL_TEST_DATABASE_URL; CI's control-db job runs them, direct and through PgBouncer) use the
 // real lease, leader row, key table and audit outbox. Forwarding is the same in both images; the tests whose request
 // makes a work queue run as RPA Queue (role.mjs), since RPA Control makes none, and the others as RPA Control.
+// With a certificate and an admin listener that is not loopback-only, the hop is HTTPS: one test runs two replicas so,
+// and checks that the wire shows not even the hop's path, and that a target with another certificate gets nothing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { connect, createServer as createNetServer } from 'node:net';
 import {
   advertisedAdminAddress, envelopeAad, envelopeKeys, FORWARD, HOP_PATH, open, parseAdminAddress, seal, targetAllowed,
@@ -32,17 +35,21 @@ import { issueSecret } from '../src/secrets.mjs';
 import { createControl, createPool } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { get, getMetrics, LOOPBACK, memoryLog, METRICS_TOKEN_PATH, TEST_METRICS_TOKEN, TEST_PASSWORD, withToken } from './service-helpers.js';
+import { testCertificate } from './tls-helpers.js';
 
 const ADMIN_KEY = issueSecret('adminKey').secret;
 const CALLER = '203.0.113.7';
 const ANY_TARGET = { acceptTarget: () => true };
 
-/** Settings with an admin key, read for role (RPA Control unless given); env adds to them, with the role's prefix. */
-function adminConfig(env = {}, role = ROLES.control) {
+/**
+ * Settings with an admin key, read for role (RPA Control unless given); env adds to them, with the role's prefix;
+ * extraFiles adds files the settings can name (a certificate and its key).
+ */
+function adminConfig(env = {}, role = ROLES.control, extraFiles = {}) {
   const P = role.settingsPrefix;
   const files = {
     '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`, '/run/secrets/admin-key': ADMIN_KEY,
-    [METRICS_TOKEN_PATH]: TEST_METRICS_TOKEN, '/run/secrets/oidc-secret': 'console-client-secret',
+    [METRICS_TOKEN_PATH]: TEST_METRICS_TOKEN, '/run/secrets/oidc-secret': 'console-client-secret', ...extraFiles,
   };
   return loadConfig(
     {
@@ -99,15 +106,15 @@ function sharedDatabase() {
 }
 
 /** A replica on the shared database whose leadership the test switches (state.leading); it leads under epoch 1. */
-async function replica(db, name, { leading = false, env = {}, forward = ANY_TARGET, role } = {}) {
+async function replica(db, name, { leading = false, env = {}, forward = ANY_TARGET, role, files } = {}) {
   const state = { leading };
   const leader = { holder: `test-host/${name}`, epoch: 1, isLeader: () => state.leading, fenced: db.pool, subscribe: () => () => {}, start: async () => {}, release: async () => {}, close: () => {} };
   const mem = memoryLog();
-  const control = createControl({ config: adminConfig(env, role), pool: db.pool, log: mem.log, leader, deliverAudit: false, forward });
+  const control = createControl({ config: adminConfig(env, role, files), pool: db.pool, log: mem.log, leader, deliverAudit: false, forward });
   await control.listen(LOOPBACK);
   const admin = control.address('admin');
   const requests = () => mem.entries().filter((e) => e.msg === 'request' && e.path.startsWith('/v1/admin') && e.path !== HOP_PATH).length;
-  return { name, state, control, admin, mem, requests, adminAddress: admin.slice('http://'.length), holder: leader.holder, port: Number(new URL(admin).port) };
+  return { name, state, control, admin, mem, requests, adminAddress: admin.replace(/^https?:\/\//, ''), holder: leader.holder, port: Number(new URL(admin).port) };
 }
 
 /** The leader row as a live leader of `r` (epoch 1) leaves it; `address` instead of its own. */
@@ -250,6 +257,70 @@ test('on the wire between the replicas there is no credential, path, body or ans
 
 /** How many hops the leader `r` was asked to run. */
 const hops = (r) => r.mem.entries().filter((e) => e.msg === 'request' && e.path === HOP_PATH).length;
+
+/** An admin API request over HTTPS that trusts `ca` alone and checks the name rpa.example.com; key as for call(). */
+function callTls(base, method, path, { ca, key = ADMIN_KEY, body, headers = {} }) {
+  const { hostname, port } = new URL(base);
+  const h = { ...headers };
+  if (key !== null) h.Authorization = `Bearer ${key}`;
+  const text = body === undefined ? undefined : JSON.stringify(body);
+  if (text !== undefined) Object.assign(h, { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(text)) });
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest({ host: hostname, port, method, path, headers: h, ca, servername: 'rpa.example.com', agent: false }, (res) => {
+      let answer = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => (answer += d));
+      res.on('end', () => resolve({ status: res.statusCode, headers: new Headers(Object.entries(res.headers).map(([k, v]) => [k, String(v)])), text: answer }));
+    });
+    req.on('error', reject);
+    req.end(text);
+  });
+}
+
+test('with a certificate and the admin listeners on every address the hop is HTTPS: it works, the wire shows nothing in clear, and a target with another certificate gets nothing', async () => {
+  // DNS names only, as entrypoint.sh init makes them: the hop goes to an IP address and checks the first public host.
+  const served = testCertificate('rpa.example.com', { ip: false });
+  const other = testCertificate('rpa.example.com', { ip: false });
+  const files = { '/run/secrets/tls_cert.pem': served.cert, '/run/secrets/tls_key.pem': served.key };
+  const env = { RPA_CONTROL_TLS_CERT_FILE: '/run/secrets/tls_cert.pem', RPA_CONTROL_TLS_KEY_FILE: '/run/secrets/tls_key.pem', RPA_CONTROL_ADMIN_LISTEN: '9444' };
+  const db = sharedDatabase();
+  const a = await replica(db, 'a', { leading: true, env, files });
+  const b = await replica(db, 'b', { env, files });
+  const wire = await tap(a.port);
+  let received = 0;
+  const impostor = createHttpsServer({ cert: other.cert, key: other.key }, (req, res) => {
+    received++;
+    res.end();
+  });
+  await new Promise((r) => impostor.listen(0, '127.0.0.1', r));
+  try {
+    for (const r of [a, b]) assert.match(r.admin, /^https:\/\/127\.0\.0\.1:\d+$/, `${r.name}: the admin listener serves TLS`);
+    leads(db, a, wire.address);
+    const made = await callTls(b.admin, 'POST', '/v1/admin/client-keys', { ca: served.cert, body: { name: 'n8n-prod', pools: ['finance'] }, headers: { Cookie: 'rpa_session=s3cr3t-cookie' } });
+    assert.equal(made.status, 201, made.text);
+    const clientKey = JSON.parse(made.text).clientKey;
+    assert.match(clientKey, /^rpa_ck_/);
+    assert.equal(a.requests(), 1, 'the leader ran it, over its in-memory connection');
+    assert.equal(hops(a), 1);
+    const seen = wire.text();
+    assert.equal(seen.charCodeAt(0), 0x16, 'the hop starts with a TLS handshake');
+    for (const secret of [HOP_PATH, 'POST ', 'HTTP/1.1', ADMIN_KEY, 'Bearer', 'rpa_session', 's3cr3t-cookie', '/v1/admin/client-keys', 'n8n-prod', 'finance', clientKey, 'rpa_ck_']) {
+      assert.ok(!seen.includes(secret), `${secret.slice(0, 12)}... is not on the wire`);
+    }
+    // A target that presents another certificate for the same name: the hop stops in the handshake, nothing is sent.
+    db.row = { holder: 'test-host/a', epoch: '1', admin_address: `127.0.0.1:${impostor.address().port}` };
+    assert.deepEqual(notLeader(await callTls(b.admin, 'GET', '/v1/admin/client-keys', { ca: served.cert })), [503, '1', 'not_leader']);
+    assert.equal(received, 0, 'the impostor got no request');
+    const unanswered = b.mem.entries().filter((e) => e.msg === 'the replica that leads did not answer an admin request passed on to it');
+    assert.equal(unanswered.length, 1);
+    assert.equal(typeof unanswered[0].error.code, 'string', 'the error code says why');
+    assert.ok(!b.mem.text().includes('BEGIN') && !a.mem.text().includes('BEGIN'), 'no certificate or key in a log line');
+  } finally {
+    await closeAll(a, b);
+    wire.close();
+    impostor.close();
+  }
+});
 
 test('a wrong admin key is refused by the replica that does not lead exactly as by the leader, before anything is passed on, and each counts its caller\'s address', async () => {
   const db = sharedDatabase();

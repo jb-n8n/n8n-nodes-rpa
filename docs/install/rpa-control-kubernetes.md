@@ -322,8 +322,9 @@ control:
   with a hybrid ML-KEM group only, so a machine or n8n that cannot do the hybrid exchange cannot connect. Which Windows
   builds and which Node.js versions can is in
   [Post-quantum cryptography](../reference/security.md#post-quantum-cryptography): check every machine and n8n before
-  you set it. With `require` the probes' health command asks the admin listener, plain HTTP on the pod's loopback
-  (`node /opt/rpa-control/healthcheck.mjs --admin-listener`), since it may offer no hybrid group. The chart refuses `require` with `control.tls.mode: proxy`: TLS then ends at the proxy, before RPA Control.
+  you set it. The probes' health command runs on the image's own Node.js, which offers the hybrid group, so it asks the
+  service listener with `require` too. `require` applies to the service listener only: the admin listener keeps the
+  default TLS settings. The chart refuses `require` with `control.tls.mode: proxy`: TLS then ends at the proxy, before RPA Control.
 
 ### TLS at the ingress
 
@@ -486,8 +487,9 @@ waits until you turn the key on; the metrics above show the backlog meanwhile. W
 key is also the way in. To turn it on: add `control.adminKey` (section 4), which names the key the script of section 3
 made, and upgrade. Turn it off again as below.
 
-**Without the console**, the admin commands run inside the pod, which reaches the admin listener on its own loopback
-with its own admin key. Nothing outside the pod needs the key:
+**Without the console**, the admin commands run inside the pod, which reaches its own admin listener with its own
+admin key. When that listener is on the pod's address it serves HTTPS, and the command trusts RPA Control's certificate
+file alone and checks it against the first of `control.publicHosts`. Nothing outside the pod needs the key:
 
 ```sh
 kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control machines
@@ -518,11 +520,19 @@ and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on th
   `/metrics`) listens on the pod's address behind its own NetworkPolicy and the Service `rpa-browser-control-admin`.
   Only the pods and namespaces in `control.networkPolicy.admin.from` reach it, for example your Prometheus with
   `control.serviceMonitor.enabled`. An address range is refused. `/metrics` asks for the token in
-  `control.metricsToken` (the Secret `rpa-control-metrics`, key `metrics-token`), which the ServiceMonitor sends. The RPA Control pods also reach each other's admin
+  `control.metricsToken` (the Secret `rpa-control-metrics`, key `metrics-token`), which the ServiceMonitor sends. With
+  `control.tls.mode: pod` the admin listener on the pod's address serves HTTPS with the certificate of
+  `control.tls.existingSecret`. The ServiceMonitor then scrapes over HTTPS and checks the certificate against the first
+  of `control.publicHosts`. For a certificate from a private CA, put the CA in a ConfigMap and name it in
+  `control.serviceMonitor.caConfigMap` (`name`, and `key`, `ca.crt` by default), with the `k8s-browser` module
+  `service_monitor.ca_config_map = { name = "rpa-ca" }`. The ServiceMonitor never names the
+  Secret that holds the private key. With `control.tls.mode: proxy` the admin listener serves plain HTTP
+  ([What crosses a network in clear](../reference/security.md#what-crosses-a-network-in-clear)). The RPA Control pods also reach each other's admin
   listener (and no other port of each other): with two replicas the one that does not lead passes admin requests on to
-  the one that leads. That hop is encrypted and authenticated under a key the replicas share through the database, so
-  the caller's admin key or console cookie and the answers do not cross the network in the clear between the replicas.
-  Without `networkPolicy.enabled` it stays on the pod's loopback. Never admit n8n: n8n runs user code.
+  the one that leads. That hop goes over the same HTTPS, checked against the same certificate, and is encrypted and
+  authenticated inside it under a key the replicas share through the database, so the caller's admin key or console
+  cookie and the answers do not cross the network in the clear between the replicas.
+  Without `networkPolicy.enabled` it stays on the pod's loopback, plain HTTP. Never admit n8n: n8n runs user code.
 - **The console for administrators**, with single sign-on: `control.console` in the values, an Ingress of yours to
   the admin Service, and your ingress controller in `control.networkPolicy.admin.from`. See
   [The RPA Control console with single sign-on](rpa-control-console.md#on-kubernetes). The console needs no admin key.
@@ -713,8 +723,13 @@ module "rpa_control" {
 - **Admin commands.** The task has no ECS Exec (that needs a task role, and the task has none), and its admin listener
   stays on its loopback. To run the commands, set `admin_security_group_ids` to a bastion's security group, then from your computer
   forward a port through the bastion to the task's address (`aws ecs describe-tasks`), for example with
-  `aws ssm start-session --document-name AWS-StartPortForwardingSessionToRemoteHost`, and run
-  `npx n8n-nodes-rpa control machines --admin-key-file admin-key` against `http://127.0.0.1:8081`, with the admin key
+  `aws ssm start-session --document-name AWS-StartPortForwardingSessionToRemoteHost`, and run the commands against
+  the forwarded port. With TLS in the task (`load_balancer.type = "network"`, the default) the admin listener serves
+  HTTPS with the task's certificate. Give the CA that issued it (or the certificate itself) and the name it carries, the
+  first of `public_hosts`, since the URL names 127.0.0.1:
+  `npx n8n-nodes-rpa control machines --admin-url https://127.0.0.1:8081 --ca-file control-ca.pem --tls-name rpa.example.com --admin-key-file admin-key`.
+  With TLS at an application load balancer the admin listener serves plain HTTP inside the VPC:
+  `npx n8n-nodes-rpa control machines --admin-key-file admin-key` (`http://127.0.0.1:8081` is the default). Keep the admin key
   in a file only you can read: unlike on Kubernetes, these commands run on your computer and need a copy, which
   `aws secretsmanager get-secret-value --secret-id <its ARN> --query SecretString --output text > admin-key` writes. Remove `admin_security_group_ids` again when you are done.
 - **Audit delivery.** Set `audit_url` (the collector's `https://` address), `audit_hmac_key_secret_arn` (a secret

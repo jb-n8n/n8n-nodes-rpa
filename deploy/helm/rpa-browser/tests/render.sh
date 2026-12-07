@@ -321,7 +321,7 @@ grep -A1 'name: RPA_CONTROL_TRUSTED_PROXIES' "$WORK/control-trusted.yaml" | grep
 echo "ok: control.trustedProxies is passed on as given"
 # control.tls.postQuantum prefer (the default) changes nothing: the render is the same with and without it, and sets no
 # RPA_CONTROL_TLS_POST_QUANTUM. In every TLS mode the probes run the image's health command, which sends the health
-# token: no probe asks /healthz itself (it refuses a request without the token), and only require asks the admin listener.
+# token: no probe asks /healthz itself (it refuses a request without the token), and every mode asks the service listener.
 helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" >"$WORK/control-default.yaml"
 helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.tls.postQuantum=prefer >"$WORK/control-prefer.yaml"
 cmp -s "$WORK/control-default.yaml" "$WORK/control-prefer.yaml" \
@@ -336,10 +336,18 @@ for f in control-default control-require control-proxy-mode; do
   [ "$(grep -c 'command: \["node", "/opt/rpa-control/healthcheck.mjs"' "$WORK/$f.yaml")" = 2 ] \
     || { echo "render.sh: $f: readiness and liveness must both run the health command" >&2; exit 1; }
 done
-[ "$(grep -c '"/opt/rpa-control/healthcheck.mjs", "--admin-listener"\]' "$WORK/control-require.yaml")" = 2 ] \
-  && ! grep -q -- '--admin-listener' "$WORK/control-default.yaml" "$WORK/control-proxy-mode.yaml" \
-  || { echo "render.sh: only control.tls.postQuantum require may ask the admin listener" >&2; exit 1; }
+! grep -q -- '--admin-listener' "$WORK/control-default.yaml" "$WORK/control-require.yaml" "$WORK/control-proxy-mode.yaml" \
+  || { echo "render.sh: the probes ask the service listener in every TLS mode" >&2; exit 1; }
 echo "ok: control.tls.postQuantum prefer renders as the default; every TLS mode probes with the health command"
+# The ServiceMonitor scrapes HTTPS with TLS in the pod (assert.mjs). With TLS at a proxy it scrapes plain HTTP as before,
+# and control.serviceMonitor.caConfigMap is not used.
+helm template rpa-browser "$CHART" --namespace automation "${PROXY[@]}" --set control.serviceMonitor.enabled=true \
+  --set control.metricsToken.existingSecret=rpa-control-metrics --set 'control.networkPolicy.admin.from[0].podSelector.matchLabels.app=prometheus' \
+  --set control.serviceMonitor.caConfigMap.name=rpa-control-ca >"$WORK/control-proxy-monitor.yaml"
+grep -q '^      scheme: http$' "$WORK/control-proxy-monitor.yaml" \
+  && ! grep -Eq 'scheme: https|tlsConfig|rpa-control-ca' <(not_browser "$WORK/control-proxy-monitor.yaml") \
+  || { echo "render.sh: with control.tls.mode proxy the ServiceMonitor scrapes plain HTTP" >&2; exit 1; }
+echo "ok: with TLS at a proxy the ServiceMonitor scrapes plain HTTP"
 # A ServiceMonitor needs the metrics token's Secret; without control.metricsToken nothing of it is rendered.
 must_fail 'control: a ServiceMonitor without the metrics token (every scrape would be refused)' \
   'control.serviceMonitor.enabled needs control.metricsToken.existingSecret' "${CONTROL[@]}" --set control.metricsToken.existingSecret=

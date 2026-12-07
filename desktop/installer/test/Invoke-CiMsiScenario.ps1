@@ -98,10 +98,17 @@ function Test-Holds([string]$Path, [string[]]$Secrets) {
   foreach ($text in $texts) { foreach ($secret in $Secrets) { if ($text.Contains($secret)) { return $true } } }
   $false
 }
-function Assert-LoopbackOnly([string]$when) {
-  $listening = @(Get-NetTCPConnection -State Listen -LocalPort 8765, 18765 -ErrorAction SilentlyContinue)
-  $listening | ForEach-Object { Write-Host "  listening: $($_.LocalAddress):$($_.LocalPort)" }
-  Assert (@($listening | Where-Object { '127.0.0.1', '::1' -notcontains $_.LocalAddress }).Count -eq 0) "nothing listens on port 8765 or 18765 but on the loopback ($when)"
+# Nothing listens on the runner's or the browser's port, or 10000 above them, but on the loopback, and the RPA
+# Supervisor listens on nothing at all: no TCP listener and no UDP endpoint of its process.
+function Assert-NothingListens([string]$when) {
+  $listening = @(Get-NetTCPConnection -State Listen -LocalPort 8765, 18765, 3000, 13000 -ErrorAction SilentlyContinue)
+  $listening | ForEach-Object { Write-Host "  listening: $($_.LocalAddress):$($_.LocalPort) (process $($_.OwningProcess))" }
+  Assert (@($listening | Where-Object { '127.0.0.1', '::1' -notcontains $_.LocalAddress }).Count -eq 0) "nothing listens on port 8765, 18765, 3000 or 13000 but on the loopback ($when)"
+  $supervisor = [int](Get-CimInstance Win32_Service -Filter "Name = 'RPA Supervisor'").ProcessId
+  Assert ($supervisor -gt 0) "the RPA Supervisor runs ($when)"
+  $own = @(Get-NetTCPConnection -State Listen -OwningProcess $supervisor -ErrorAction SilentlyContinue) + @(Get-NetUDPEndpoint -OwningProcess $supervisor -ErrorAction SilentlyContinue)
+  $own | ForEach-Object { Write-Host "  the RPA Supervisor's: $($_.LocalAddress):$($_.LocalPort)" }
+  Assert ($own.Count -eq 0) "the RPA Supervisor listens on nothing ($when)"
 }
 # Each case's outcome, in the order they ran: passed, failed (its first failed check) or skipped.
 $cases = [Collections.Generic.List[pscustomobject]]::new()
@@ -341,7 +348,7 @@ try {
       $machine = Wait-CiMachineOnline $control $Name
       $connection = Get-Content -Raw -LiteralPath (Join-Path $data 'connection.json') | ConvertFrom-Json
       Assert ($connection.machineId -eq $machine.machineId -and $machine.pool -eq $Pool) "connection.json names the machine RPA Control lists in pool $Pool"
-      Assert-LoopbackOnly 'MSI install'
+      Assert-NothingListens 'MSI install'
       # The route the properties gave: kept by the enrollment, the credential protected, and taken by the machine's leg.
       $connectionText = [IO.File]::ReadAllText((Join-Path $data 'connection.json'))
       Assert ($connectionText -match ('"proxy":\s*"http://{0}/?"' -f [regex]::Escape($proxyAddress)) -and $connectionText -match '"proxyCredential":' -and $connectionText -match '"ca":') 'connection.json holds the proxy, its protected credential and the pinned CA'
@@ -413,7 +420,7 @@ try {
       $machine = Wait-CiMachineOnline $control $Name
       Assert ($machine.machineId -eq $connection.machineId) 'RPA Control lists the same machine online after the upgrade'
       Assert (@(Get-NetFirewallRule -Name 'RPA-*' -ErrorAction SilentlyContinue).Count -eq 0) 'the upgrade made no RPA-* firewall rule'
-      Assert-LoopbackOnly 'MSI upgrade'
+      Assert-NothingListens 'MSI upgrade'
       # What Windows Installer keeps of the product in the registry.
       $kept = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\Classes\Installer\Products') |
         ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -ErrorAction SilentlyContinue } |

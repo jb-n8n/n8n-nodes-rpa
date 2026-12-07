@@ -9,28 +9,27 @@
 #
 #   .\Install-Rpa.ps1 [-User <name>] [-UserPassword <SecureString>] [-RunnerPort 8765] [-BrowserPort 3000]
 #                     [-AllowFrom <IP address>[,<IP address>...] | -AllowFromAnyAddress [-IncludePublicNetwork] | -NoFirewall]
-#                     [-Address <name or address>] [-WithBrowser | -NoBrowser] [-AutoSignIn | -Unattended [-IdleSeconds 15]]
-#                     [-Force]
+#                     [-Address <name or address>] [-WithBrowser | -NoBrowser] [-AutoSignIn] [-Force]
 #
 #   .\Install-Rpa.ps1 -FromMsi
 #
-# The first form makes a machine that dials out to RPA Control, the second one that n8n connects to. The third is what
-# the MSI runs (rpa-windows-x64.msi, its custom action as SYSTEM): the first form, with every setting from the MSI.
-# The programs run inside the signed-in session of one Windows user, the bot user, started by scheduled tasks at that
-# user's logon. Someone signs the bot user in (by hand, or Windows with -AutoSignIn), or, with -Unattended, the service
-# RPA Supervisor does it for each run.
+# The first form makes a machine that dials out to RPA Control, which runs unattended, the second one that n8n connects
+# to, for a signed-in bot user. The third is what the MSI runs (rpa-windows-x64.msi, its custom action as SYSTEM): the
+# first form, with every setting from the MSI. The programs run inside the signed-in session of one Windows user, the
+# bot user, started by scheduled tasks at that user's logon. Someone signs the bot user in (by hand, or Windows with
+# -AutoSignIn), or, on a machine that dials out (-Unattended), the service RPA Supervisor does it for each run.
 #
 #   -ControlUrl    RPA Control's https address (such as https://rpa.example.com: RPA Control serves TLS itself, or a TLS
 #                  proxy or load balancer in front of it does). The machine then dials out to RPA Control, which carries
-#                  n8n's runs to it: the install makes no inbound firewall rule, the runner and the RPA Supervisor
-#                  listen on 127.0.0.1 only, and its last step enrolls the machine (RpaSupervisor.exe enroll, as rpa
+#                  n8n's runs to it: the install makes no inbound firewall rule, the runner listens on 127.0.0.1 only,
+#                  the RPA Supervisor listens on no address, and its last step enrolls the machine (RpaSupervisor.exe enroll, as rpa
 #                  enroll does) under this computer's name, or -Name. Before the first step it checks that RPA Control
 #                  answers at <address> with a certificate this machine trusts: it asks /healthz without a credential,
 #                  and RPA Control's refusal (401) says it answers. It refuses when RPA Control does not answer. It is
 #                  unattended (-Unattended, Windows Server 2019 or later; the default there for a new bot user) and
 #                  has no browser; -AllowFrom, -AllowFromAnyAddress and -WithBrowser are refused. On
-#                  a machine with RPA installed it is refused: there rpa enroll switches the install. An upgrade keeps a
-#                  machine dialing out without -ControlUrl.
+#                  a machine with RPA installed it is refused: remove that install with Uninstall-Rpa.ps1 and install
+#                  again. An upgrade keeps a machine dialing out without -ControlUrl.
 #   -EnrollmentTokenFile  A file whose one line is the enrollment token RPA Control made for this machine (control
 #                  token --pool <pool> on RPA Control's side). It is read once, before the first step. Remove the file
 #                  after the install.
@@ -94,25 +93,25 @@
 #                  password is stored on this machine, and several settings change for the whole machine; the installer
 #                  lists them and asks for YES first, unless -Force is given. Uninstall-Rpa.ps1 puts them back.
 #   -Unattended    Nobody needs to be signed in (Windows Server 2019 or later only; refused on Windows 10 and 11, where
-#                  it was not tested, and together with -AutoSignIn). The service RPA Supervisor (runner\RpaSupervisor.exe,
-#                  as SYSTEM) listens on the runner's port, and on the browser's when the browser is installed. When n8n
-#                  connects, it signs the bot user in through a Remote Desktop connection from this machine to itself,
-#                  and signs it out again -IdleSeconds (default 15) after the last connection; the runner (and the
-#                  browser) listen on 127.0.0.1 at their port + 10000. The installer puts the bot user into Remote Desktop Users, turns Remote Desktop on when
-#                  it is off (the registry value only: no firewall rule for Remote Desktop is turned on), stores the bot
-#                  user's password where only SYSTEM and administrators can read it (the LSA secret
-#                  L$RpaRunnerBotPassword), registers the service and points the firewall rules at it. It lists these
-#                  and asks for YES first, unless -Force is given. For an existing user it needs -UserPassword (tried
-#                  against the account first); a user it creates gets a random password. It then signs the bot user in
-#                  once, which makes the user's profile. Over an install with automatic sign-in for the same user it
-#                  needs no -UserPassword: it keeps the password stored for automatic sign-in (tried first), turns
-#                  automatic sign-in off and signs the bot user out. An upgrade keeps unattended mode and its idle
-#                  time without -Unattended; Uninstall-Rpa.ps1, and an install with -Unattended:$false, put these
-#                  back. Given none of -Unattended, -AutoSignIn and -UserPassword, a first install for a new bot user
-#                  on Windows Server is an unattended install, and its list says so first; on Windows 10 and 11 it is
-#                  refused. After Uninstall-Rpa.ps1 without -RemoveData, which keeps the bot user and the data but
-#                  removes the stored password, an install for that user given no mode, or -Unattended without
-#                  -UserPassword, is refused and says the ways out (a new password, -RemoveData, or -Unattended:$false).
+#                  it was not tested, and together with -AutoSignIn). Only on a machine that dials out to RPA Control
+#                  (-ControlUrl, or an upgrade of such a machine): elsewhere it is refused. The service RPA Supervisor
+#                  (runner\RpaSupervisor.exe, as SYSTEM) holds the connection to RPA Control and listens on no address.
+#                  For each run RPA Control sends, it signs the bot user in through a Remote Desktop connection from
+#                  this machine to itself, and signs it out again -IdleSeconds (default 15) after the run. The installer
+#                  puts the bot user into Remote Desktop Users, turns Remote Desktop on when it is off (the registry
+#                  value only: no firewall rule for Remote Desktop is turned on), stores the bot user's password where
+#                  only SYSTEM and administrators can read it (the LSA secret L$RpaRunnerBotPassword) and registers the
+#                  service. It lists these and asks for YES first, unless -Force is given. For an existing user it
+#                  needs -UserPassword (tried against the account first); a user it creates gets a random password.
+#                  It then has the service sign the bot user in once (RpaSupervisor.exe sign-in, a local signal only
+#                  administrators and SYSTEM can raise), which makes the user's profile. An upgrade keeps unattended
+#                  mode and its idle time without -Unattended; Uninstall-Rpa.ps1 puts these back. Given none of
+#                  -Unattended, -AutoSignIn and -UserPassword, a first install with -ControlUrl for a new bot user on
+#                  Windows Server is an unattended install, and its list says so first. Without -ControlUrl, or on
+#                  Windows 10 and 11, it is refused and names the choices. After Uninstall-Rpa.ps1 without -RemoveData,
+#                  which keeps the bot user and the data but removes the stored password, an install for that user
+#                  given no mode, or -Unattended without -UserPassword, is refused and says the ways out (a new
+#                  password, -RemoveData, or -Unattended:$false).
 #   -Force         Do not ask (about -AutoSignIn, -Unattended, the browser added or removed, or another -User than the
 #                  one of the install), and upgrade even while the runner is running (a run in progress fails).
 #   -FromMsi       Read the MSI's properties from the input, one text the MSI's custom action writes there (NAME=value,
@@ -148,9 +147,7 @@
 # user could read them, and the n8n credentials then need the new ones. Without a user of its own making,
 # -AutoSignIn needs -UserPassword: a password the installer generated is stored for Windows and known to nobody.
 # The installer ends with what is installed and the one thing to do next; where everything is and the steps that ran go
-# to C:\Program Files\RPA Runner\install.log. After an unattended install it shows the Connection Line with its token
-# hidden; at a console, without -Force and without -Unattended given, it first asks whether to show it with its token,
-# and does only after y. Otherwise the installer prints no secret.
+# to C:\Program Files\RPA Runner\install.log. The installer prints no secret.
 # When an earlier uninstall could not put a setting of -AutoSignIn back, it left a list in
 # C:\Program Files\RPA Runner\uninstall-leftovers.json. The installer reads that list (when it is a file of
 # Administrators or SYSTEM), records each setting with what it was before the earlier install, and removes the list
@@ -498,7 +495,7 @@ if ($plan.AskAddress) {
 $browser = [bool]$plan.Browser
 $parameters.NoBrowser = -not $browser
 # A person at a console: input and output are the console, not a pipe or a file (a remote command, a program that
-# reads the output). The steps are then one progress line, and the Connection Line may be offered with its token.
+# reads the output). The steps are then one progress line.
 $console = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected
 $parameters.Progress = $console
 $layout = Get-RpaLayout
@@ -550,23 +547,12 @@ catch {
 }
 
 # Where everything is, and the steps that ran, go to the install log; the window gets what is installed and what to do
-# next. The Connection Line follows an unattended install: with its token only after a yes at this console, else
-# hidden, with the command that shows it.
-$ending = Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $layout -Console $console
+# next.
+$ending = Get-RpaInstallEnding -Plan $plan -Parameters $parameters -Layout $layout
 try { Add-RpaInstallLog $layout (Get-RpaInstallLog -Plan $plan -Version $version -Time ([DateTimeOffset]::Now) -Details $ending.Details) }
 catch { Write-Warning ('The install log {0} could not be written: {1}' -f $ending.LogFile, $_.Exception.Message) }
 Write-Host ''
 Write-Host 'RPA is installed.'
 foreach ($line in $ending.Lines) { Write-Host $line }
-if ($ending.Line) {
-  $tokens = $ending.Ask -and (Read-RpaYes $ending.Question { param($Prompt) Read-Host $Prompt })
-  try { & (Join-Path (Join-Path $layout.InstallDir 'scripts') 'Show-RpaConnection.ps1') -Short -ShowTokens:$tokens | Out-Host }
-  catch {
-    $shown = 'The connection lines could not be shown'
-    if (-not $browser) { $shown = 'The connection line could not be shown' }
-    Write-Host ('{0} ({1}). Run: & "{2}" connection -ShowTokens' -f $shown, $_.Exception.Message, (Join-Path $layout.InstallDir 'rpa.cmd'))
-  }
-  if ($tokens) { Write-Host $ending.Caveat }
-}
 # The exit code of a run that finished, whatever the last Windows tool it ran left in $LASTEXITCODE.
 exit 0

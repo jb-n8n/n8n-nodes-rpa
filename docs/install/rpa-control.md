@@ -222,10 +222,11 @@ save `token.txt` again if it is gone, and run the same line with the `Install-Rp
 Type `YES` when it asks. The machine enrolls under the computer's name (add `-Name <name>` for another one), and the
 install ends with `This machine is enrolled with RPA Control as <name> in pool erp (machine id <id>).` and
 `RPA Control's certificate must chain to the CA pinned for this machine (SHA-256 <fingerprint>); the Windows trust store is not used.`
-A machine that has RPA already (installed with `-Unattended`): upgrade it
-([Windows guide, section 9](windows.md#9-upgrade-and-uninstall)), then run
+A machine that dials out to RPA Control already enrolls again with the same pin, with a new token (after you
+released it, or to move it to another RPA Control):
 `& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl https://rpa.example.com -ControlCa .\rpa-ca.cer`, which
-asks for the token. The rest of the machine's side, and what to do when the enrollment is refused:
+asks for the token. A machine where n8n connects to RPA directly does not switch in place: remove RPA with
+`Uninstall-Rpa.ps1` and install it again with the line above. The rest of the machine's side, and what to do when the enrollment is refused:
 [Through RPA Control](windows.md#through-rpa-control).
 
 ## 9. See it online

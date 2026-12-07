@@ -94,3 +94,6 @@ control:
     enabled: true
     labels:
       release: kube-prometheus-stack
+    # The private CA that issued control.tls.existingSecret's certificate: the scrape over HTTPS checks it.
+    caConfigMap:
+      name: rpa-control-ca

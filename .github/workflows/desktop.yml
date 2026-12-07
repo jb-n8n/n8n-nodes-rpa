@@ -16,10 +16,10 @@
 #   and driven (the same scenario); the browser added to that install with -WithBrowser, the browser zip unpacked into
 #   the package folder, then started and driven (a browser session with a window through a tunnel that checks the
 #   certificate's fingerprint); an upgrade without either switch, which keeps the browser; the uninstall of that install
-#   with the browser; then an install with -Unattended for another new user, without the browser (the service RPA
-#   Supervisor, which signs the bot user in through a Remote Desktop connection from the machine to itself, and listens
-#   on the runner's port only), the scenario through the supervisor, and its uninstall. Both zips are uploaded as the
-#   artifact rpa-windows-package.
+#   with the browser; then -Unattended without RPA Control, refused; then an install through RPA Control (-ControlUrl,
+#   unattended: the service RPA Supervisor dials out, listens on nothing, and signs the bot user in through a Remote
+#   Desktop connection from the machine to itself for each run), the scenario through RPA Control, and its uninstall.
+#   Both zips are uploaded as the artifact rpa-windows-package.
 # - the MSI (job windows builds it with WiX v5 from the staged package, desktop/installer/msi; job msi, on a runner of its
 #   own, installs it silently through RPA Control as a management tool would, upgrades it to a newer build and removes
 #   it, and looks for the enrollment token and the bot user's password in every log, the registry and the command lines).
@@ -1383,125 +1383,49 @@ jobs:
           Assert ($LASTEXITCODE -eq 0) "Uninstall-Rpa.ps1 -RemoveData, from the unpacked package, exits 0 (it was $LASTEXITCODE)"
           Assert (-not (Test-Path -LiteralPath $data)) 'the data directory is gone'
 
-      # -Unattended, for another new user, without the browser (the default; the package folder holds the browser
-      # files by now, and they are not installed): the installer makes its random password, which is stored only for
-      # the RPA Supervisor and printed nowhere. The service listens on the runner's public port in place of the runner,
-      # and on no other, and signs the bot user in through a Remote Desktop connection from this machine to itself; the
-      # installer signs it in once (the first sign-in makes the profile). This step checks what the install changed and that the
-      # service runs. The next step checks the sign-in itself.
-      - name: Install with -Unattended (the service RPA Supervisor; no browser)
-        timeout-minutes: 10
+      # An unattended machine dials out to RPA Control: -Unattended without -ControlUrl, and an install given no mode for
+      # a new bot user without -ControlUrl, are refused before the first step and change nothing. What the uninstall of
+      # the install made through RPA Control must put back is written down here first: Remote Desktop as found, and the
+      # Remote Desktop firewall rules untouched.
+      - name: An unattended install without RPA Control is refused
+        timeout-minutes: 5
         shell: powershell
         run: |
           function Assert([bool]$ok, [string]$what) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
           $install = Join-Path $env:ProgramFiles 'RPA Runner'
           $data = Join-Path $env:ProgramData 'RPA Runner'
-          # What the uninstall must put back: Remote Desktop as found, and the Remote Desktop firewall rules untouched.
           $terminal = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
           $deny = (Get-ItemProperty -LiteralPath $terminal -Name fDenyTSConnections).fDenyTSConnections
           $rdpRules = (@(Get-NetFirewallRule -Group '@FirewallAPI.dll,-28752' -ErrorAction SilentlyContinue | ForEach-Object { '{0}={1}' -f $_.Name, $_.Enabled }) | Sort-Object) -join ','
           Set-Content -LiteralPath "$env:OUT\unattended-before.json" -Value (@{ deny = $deny; rdpRules = $rdpRules } | ConvertTo-Json)
           Write-Host "before: fDenyTSConnections $deny; Remote Desktop firewall rules: $rdpRules"
 
-          $global:LASTEXITCODE = 0
-          # -Address: the name n8n reaches this machine at (behind a NAT, for example); install.json keeps it. In a
-          # powershell.exe of its own, to read everything it prints (the Connection Line comes through the host).
-          $said = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File 'C:\rpa-ci\package\rpa-windows-x64\Install-Rpa.ps1' -User rpa-ci-unattended -Unattended -AllowFrom 127.0.0.1 -Address rpa-ci.example -Force)
-          $code = $LASTEXITCODE
-          $said | ForEach-Object { Write-Host "  | $_" }
-          Assert ($code -eq 0) "Install-Rpa.ps1 -Unattended exits 0 (it was $code)"
-          # -Force and a -Unattended given: no question, and the line with its token hidden, with the command that shows it.
-          $token = ([IO.File]::ReadAllText("$data\token")).Trim()
-          Assert (@($said | Where-Object { $_ -like 'rpa-runner://rpa-ci.example:8765/rpa/v1#token=<hidden: run with -ShowTokens>&fingerprint=*' }).Count -eq 1 -and $said -contains ('The token is hidden in the line (token=<hidden: run with -ShowTokens>). For the line to paste, run as an administrator: & "{0}\rpa.cmd" connection -ShowTokens' -f $install)) 'the closing lines show the Connection Line with its token hidden, and the command that shows it'
-          Assert (($said -join "`n") -notmatch 'Show the Connection Line' -and -not ($said -join "`n").Contains($token) -and -not ([IO.File]::ReadAllText("$install\install.log")).Contains($token)) 'with -Force it asks nothing, and neither the output nor install.log holds the runner token'
-
-          $record = Get-Content -Raw -LiteralPath "$install\install.json" -Encoding UTF8 | ConvertFrom-Json
-          Assert ($record.mode -eq 'unattended' -and $record.user -eq 'rpa-ci-unattended' -and $record.idleSeconds -eq 15 -and $record.runnerInnerPort -eq 18765 -and (@($record.listenAddresses) -join ',') -eq '0.0.0.0') 'install.json records the mode, the user, the idle time, the port behind the supervisor and where it listens'
-          Assert ($record.browser -eq $false -and $null -eq $record.browserPort -and $null -eq $record.browserInnerPort) 'install.json records no browser and no browser port, so the supervisor passes on the runner port only'
-          Assert ($record.address -eq 'rpa-ci.example') 'install.json keeps the -Address name for rpa connection'
-          $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='RPA Supervisor'"
-          Assert ($service.State -eq 'Running' -and $service.StartMode -eq 'Auto' -and $service.StartName -eq 'LocalSystem') 'the service RPA Supervisor runs as LocalSystem and starts with Windows'
-          Assert ($service.PathName -eq ('"{0}\runner\RpaSupervisor.exe"' -f $install)) "the service runs the installed RpaSupervisor.exe, its path quoted ($($service.PathName))"
-          $listeners = @(Get-NetTCPConnection -State Listen -LocalPort 8765 -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $service.ProcessId })
-          Assert ($listeners.Count -ge 1) 'the service listens on port 8765'
-          Assert (@(Get-NetTCPConnection -State Listen -LocalPort 3000, 13000 -ErrorAction SilentlyContinue).Count -eq 0) 'nothing listens on port 3000 or 13000'
-          $found = Get-NetFirewallRule -Name 'RPA-Runner-In'
-          Assert (($found | Get-NetFirewallApplicationFilter).Program -eq "$install\runner\RpaSupervisor.exe" -and (@(($found | Get-NetFirewallAddressFilter).RemoteAddress) -join ',') -eq '127.0.0.1') 'firewall rule RPA-Runner-In is for the RPA Supervisor, from 127.0.0.1 only'
-          Assert (-not (Get-NetFirewallRule -Name 'RPA-Browser-In' -ErrorAction SilentlyContinue)) 'there is no firewall rule RPA-Browser-In'
-          Assert (-not (Get-ScheduledTask -TaskPath '\RPA\' -TaskName 'RPA Browser' -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath "$install\browser")) 'there is no task RPA Browser and no browser files are installed'
-          $rdpUsers = ((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-555').Translate([Security.Principal.NTAccount]).Value -split '\\')[-1]
-          $groups = @(([ADSI]"WinNT://$env:COMPUTERNAME/rpa-ci-unattended,user").Groups() | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) })
-          Assert ($groups -contains $rdpUsers) "rpa-ci-unattended is in $rdpUsers"
-          Assert ((Get-ItemProperty -LiteralPath $terminal -Name fDenyTSConnections).fDenyTSConnections -eq 0) 'Remote Desktop is on'
-          $after = (@(Get-NetFirewallRule -Group '@FirewallAPI.dll,-28752' -ErrorAction SilentlyContinue | ForEach-Object { '{0}={1}' -f $_.Name, $_.Enabled }) | Sort-Object) -join ','
-          Assert ($after -eq $rdpRules) 'the Remote Desktop firewall rules are as they were'
-          $acl = Get-Acl -LiteralPath "$data\supervisor"
-          $others = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { 'S-1-5-18', 'S-1-5-32-544' -notcontains $_.IdentityReference.Value })
-          Assert ($acl.AreAccessRulesProtected -and $others.Count -eq 0 -and $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-544') 'the supervisor folder is there, and only SYSTEM and Administrators have access'
-
-          $shown = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File "$install\scripts\Show-RpaConnection.ps1")
-          $shown | ForEach-Object { Write-Host "  | $_" }
-          Assert ($shown -contains 'Mode: unattended. The RPA Supervisor signs rpa-ci-unattended in when n8n connects, and out 15 s after the last connection.' -and $shown -contains 'Supervisor: running') 'Show-RpaConnection.ps1 shows the mode and that the supervisor runs'
-          Assert (($shown -join "`n") -notmatch '(?i)browser') 'Show-RpaConnection.ps1 says nothing about a browser'
-          Assert (@($shown | Where-Object { $_ -like 'rpa-runner://rpa-ci.example:8765/rpa/v1#*' }).Count -eq 1 -and $shown -contains "The line's address is rpa-ci.example, the one the installer was given (with -Address or at its question). To use another, run this again with -Address <that name or address>.") 'rpa connection, run again without -Address, carries the name install.json keeps, and says where it comes from'
-          Get-Content "$data\supervisor\supervisor.log" -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host "  log | $_" }
-
-      # The sign-in through the supervisor: every session of the bot user is signed out, then the scenario connects to
-      # the public port, which signs the bot user in; the session is there after the scenario and gone after the idle
-      # time. The scenario client runs in this job's session, not in the bot user's, so its copy to the clipboard
-      # cannot reach the run's app (RPA_SCENARIO_OTHER_SESSION leaves that one check out). The hosted runner allows the
-      # loopback Remote Desktop sign-in: a failed check fails the job, and the package is not uploaded.
-      - name: Run the scenario through the RPA Supervisor (a session is made, and signed out after the idle time)
-        timeout-minutes: 12
-        shell: powershell
-        run: |
-          function Assert([bool]$ok, [string]$what) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
-          $install = Join-Path $env:ProgramFiles 'RPA Runner'
-          $data = Join-Path $env:ProgramData 'RPA Runner'
-          $quser = Join-Path ([Environment]::SystemDirectory) 'quser.exe'
-          function Get-BotSessions { $ErrorActionPreference = 'Continue'; @(& $quser rpa-ci-unattended 2>$null | Select-Object -Skip 1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) }
-          Write-Host "::add-mask::$(([IO.File]::ReadAllText((Join-Path $data 'token'))).Trim())"
-
-          $output = @('n' | & "$install\runner\RpaPolicy.exe" apply (Join-Path $env:GITHUB_WORKSPACE 'desktop\installer\test\ci-policy-change.json') --yes)
-          Assert ($LASTEXITCODE -eq 0) 'RpaPolicy.exe allows the two demo apps'
-          foreach ($session in Get-BotSessions) {
-            # USERNAME, SESSIONNAME (empty for a disconnected session), ID, STATE, ...
-            if ($session -match '\s(\d+)\s+(Active|Disc)\s') { & (Join-Path ([Environment]::SystemDirectory) 'logoff.exe') $Matches[1] }
+          foreach ($case in @(
+              @{ What = '-Unattended without -ControlUrl'; Arguments = @('-Unattended'); Expected = '-Unattended needs RPA Control: *Give -ControlUrl and the enrollment token (-EnrollmentTokenFile)*-AutoSignIn, or -UserPassword*' }
+              @{ What = 'no mode for a new bot user without -ControlUrl'; Arguments = @(); Expected = 'Give -UserPassword for the new user rpa-ci-unattended (a person signs it in), or use -AutoSignIn*, or give -ControlUrl and the enrollment token for an unattended machine that dials out to RPA Control.' }
+            )) {
+            $arguments = $case.Arguments
+            $global:LASTEXITCODE = 0
+            $said = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File 'C:\rpa-ci\package\rpa-windows-x64\Install-Rpa.ps1' -User rpa-ci-unattended @arguments -AllowFrom 127.0.0.1 -Force)
+            $code = $LASTEXITCODE
+            $said | ForEach-Object { Write-Host "  | $_" }
+            Assert ($code -eq 1 -and @($said | Where-Object { $_ -like $case.Expected }).Count -eq 1 -and $said -contains 'Nothing was changed.') "an install with $($case.What) is refused (exit code $code)"
+            Assert (-not (Test-Path -LiteralPath $install) -and -not (Test-Path -LiteralPath $data) -and -not (Get-LocalUser -Name rpa-ci-unattended -ErrorAction SilentlyContinue) -and -not (Get-Service -Name 'RPA Supervisor' -ErrorAction SilentlyContinue)) "and it made nothing: no install folder, no data directory, no user, no service ($($case.What))"
           }
-          for ($i = 0; $i -lt 60 -and (Get-BotSessions).Count -gt 0; $i++) { Start-Sleep -Seconds 1 }
-          Assert ((Get-BotSessions).Count -eq 0) 'rpa-ci-unattended has no session'
-
-          $runner = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File "$install\scripts\Show-RpaConnection.ps1" | Where-Object { $_ -match '^Runner fingerprint: ((?:[0-9A-F]{2}:){31}[0-9A-F]{2})$' } | ForEach-Object { $Matches[1] })
-          Assert ($runner.Count -eq 1) 'the runner started in the bot user session at install time and printed its fingerprint'
-          $env:RPA_RUNNER_TOKEN = ([IO.File]::ReadAllText((Join-Path $data 'token'))).Trim()
-          $env:RPA_SCENARIO_OTHER_SESSION = '1'
-          dotnet desktop/runner/test/Rpa.Runner.Scenario/bin/Release/net8.0/Rpa.Runner.Scenario.dll `
-            --url wss://127.0.0.1:8765/rpa/v1 --fingerprint $runner[0] `
-            --app "$install\erp-demo\v1\ErpDemo.exe" --app-v2 "$install\erp-demo\v2\ErpDemo.exe" --out "$env:OUT\unattended-scenario"
-          $code = $LASTEXITCODE
-          $env:RPA_RUNNER_TOKEN = $null
-          $sessions = @(Get-BotSessions)
-          $sessions | ForEach-Object { Write-Host "  session | $_" }
-          Get-Content "$data\supervisor\supervisor.log" -ErrorAction SilentlyContinue | Select-Object -Last 30 | ForEach-Object { Write-Host "  log | $_" }
-          Assert ($code -eq 0) "the protocol scenario passes through the RPA Supervisor (exit code $code)"
-          Assert ($sessions.Count -eq 1) 'the scenario left one session of rpa-ci-unattended'
-          for ($i = 0; $i -lt 60 -and (Get-BotSessions).Count -gt 0; $i++) { Start-Sleep -Seconds 1 }
-          Assert ((Get-BotSessions).Count -eq 0) 'the supervisor signed rpa-ci-unattended out after the idle time'
-          Assert ([bool](Get-Content "$data\supervisor\supervisor.log" | Select-String 'No connection for 15 s; signing rpa-ci-unattended out\.')) 'the log says why it signed out'
-          # quser.exe exits 1 when the user has no session, which the check above wants, and the shell would end the step
-          # with that code. The step's result is its checks': each throws when it fails.
-          Write-Host "quser.exe's exit code with no session left: $LASTEXITCODE"
+          Assert ((Get-ItemProperty -LiteralPath $terminal -Name fDenyTSConnections).fDenyTSConnections -eq $deny) 'Remote Desktop is as it was'
+          # The refusals' exit code 1 was expected and checked above: it is not this step's own.
           $global:LASTEXITCODE = 0
 
       # Through RPA Control: RPA Control from this checkout on the image's PostgreSQL behind a TLS front with a test CA (in
-      # the machine's trusted roots for this step only), tokens and a client key from its admin API. First rpa enroll
-      # switches the install above, with the token on the input. Then that install goes with its data, and a first
-      # install for a new bot user is made with -ControlUrl -EnrollmentTokenFile -Name, as the guide shows it (first with
-      # a made-up token that RPA Control refuses, whose undo leaves nothing that stops the same command), and the
-      # protocol scenario runs as an n8n worker on the worker leg against it: each step goes worker -> RPA Control ->
-      # RPA Supervisor -> runner and back, the bot user signed in for the data channel. Invoke-CiControlScenario.ps1
-      # says each check; every process it starts is stopped when it ends.
-      - name: Run the scenario through RPA Control (rpa enroll, then an install with -ControlUrl; the run comes on a data channel)
+      # the machine's trusted roots for this step only), tokens and a client key from its admin API. A first install
+      # for a new bot user is made with -ControlUrl -EnrollmentTokenFile -Name, unattended, as the guide shows it (first
+      # with a made-up token that RPA Control refuses, whose undo leaves nothing that stops the same command): the
+      # installer's first sign-in goes through the RPA Supervisor's local signal, nothing listens on the runner's or the
+      # browser's port but on the loopback, and the RPA Supervisor listens on nothing. Then the protocol scenario runs as
+      # an n8n worker on the worker leg against it: each step goes worker -> RPA Control -> RPA Supervisor -> runner and
+      # back, the bot user signed in for the data channel. Invoke-CiControlScenario.ps1 says each check; every process it
+      # starts is stopped when it ends.
+      - name: Run the scenario through RPA Control (an install with -ControlUrl; the run comes on a data channel)
         timeout-minutes: 20
         run: |
           & desktop/installer/test/Invoke-CiControlScenario.ps1 -Install (Join-Path $env:ProgramFiles 'RPA Runner') `
@@ -1591,6 +1515,8 @@ jobs:
           function Assert([bool]$ok, [string]$what) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
           $install = Join-Path $env:ProgramFiles 'RPA Runner'
           $before = Get-Content -Raw -LiteralPath "$env:OUT\unattended-before.json" | ConvertFrom-Json
+          $rdpRules = (@(Get-NetFirewallRule -Group '@FirewallAPI.dll,-28752' -ErrorAction SilentlyContinue | ForEach-Object { '{0}={1}' -f $_.Name, $_.Enabled }) | Sort-Object) -join ','
+          Assert ($rdpRules -eq $before.rdpRules) "the unattended install left the Remote Desktop firewall rules as they were ($rdpRules)"
           Copy-Item (Join-Path $env:ProgramData 'RPA Runner\supervisor\*') "$env:OUT\install-logs\" -ErrorAction SilentlyContinue
           $global:LASTEXITCODE = 0
           & "$install\Uninstall-Rpa.ps1"

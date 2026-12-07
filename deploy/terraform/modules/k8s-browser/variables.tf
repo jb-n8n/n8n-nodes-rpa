@@ -424,7 +424,9 @@ variable "control" {
     deploy/scripts/rpa-secrets.sh makes it in rpa-control-metrics). The monitoring stack reads it, so it holds nothing
     else. Null: /metrics refuses every request.
     service_monitor: a Prometheus Operator ServiceMonitor on /metrics (needs admin_from and metrics_token; it sends the
-    token from the same Secret).
+    token from the same Secret). With tls_mode pod it scrapes over HTTPS and checks the first public host.
+    ca_config_map: a ConfigMap whose key holds the CA that issued tls_secret_name's certificate, for a private CA (only
+    the public part: never the TLS Secret, which holds the private key). Null: Prometheus trusts its own roots.
     audit: delivery of the audit events to your SIEM. url: the collector's https:// address (no query, user name or
     fragment). hmac_key: the Secret holding the HMAC key that signs every delivery. authorization: the Secret holding
     the Authorization header value of a collector that wants a token (Bearer <token>; it may be another key of
@@ -502,6 +504,10 @@ variable "control" {
       enabled  = optional(bool, false)
       interval = optional(string, "30s")
       labels   = optional(map(string), {})
+      ca_config_map = optional(object({
+        name = string
+        key  = optional(string, "ca.crt")
+      }))
     }), {})
     audit = optional(object({
       url = string
@@ -623,6 +629,15 @@ variable "control" {
   }
   validation {
     condition = var.control == null ? true : (
+      var.control.service_monitor.ca_config_map == null ? true : (
+        can(regex("^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$", var.control.service_monitor.ca_config_map.name)) &&
+        can(regex("^[-._a-zA-Z0-9]{1,253}$", var.control.service_monitor.ca_config_map.key))
+      )
+    )
+    error_message = "control.service_monitor.ca_config_map needs the name of a ConfigMap in the namespace and the key that holds the CA certificate (ca.crt by default)."
+  }
+  validation {
+    condition = var.control == null ? true : (
       var.control.audit == null ? true : (
         can(regex("^https://[A-Za-z0-9.-]+(:[1-9][0-9]{0,4})?(/[^\\s?#]*)?$", var.control.audit.url)) &&
         var.control.audit.hmac_key.secret_name != "" && try(var.control.audit.authorization.secret_name, "-") != "" &&
@@ -714,6 +729,10 @@ variable "queue" {
       enabled  = optional(bool, false)
       interval = optional(string, "30s")
       labels   = optional(map(string), {})
+      ca_config_map = optional(object({
+        name = string
+        key  = optional(string, "ca.crt")
+      }))
     }), {})
     audit = optional(object({
       url = string
@@ -861,6 +880,15 @@ variable "queue" {
       !var.queue.service_monitor.enabled || (var.network_policy_enabled && length(var.queue.admin_from) > 0 && try(var.queue.metrics_token.secret_name, "") != "")
     )
     error_message = "queue.service_monitor needs network_policy_enabled, admin_from (your Prometheus pods) and metrics_token (the Secret with the token /metrics asks for): otherwise /metrics is on the loopback, blocked or refuses the scrape."
+  }
+  validation {
+    condition = var.queue == null ? true : (
+      var.queue.service_monitor.ca_config_map == null ? true : (
+        can(regex("^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$", var.queue.service_monitor.ca_config_map.name)) &&
+        can(regex("^[-._a-zA-Z0-9]{1,253}$", var.queue.service_monitor.ca_config_map.key))
+      )
+    )
+    error_message = "queue.service_monitor.ca_config_map needs the name of a ConfigMap in the namespace and the key that holds the CA certificate (ca.crt by default)."
   }
   validation {
     condition = var.queue == null ? true : (

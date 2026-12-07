@@ -3,7 +3,9 @@
 // role (db.mjs verifySchema: it never migrates), writes its health token file, and serves two listeners:
 //   the service listener (machines and n8n workers): /healthz, and the legs as they are added; HTTPS and WSS when
 //     the TLS_CERT_FILE and TLS_KEY_FILE settings are set, plain HTTP behind a TLS proxy otherwise;
-//   the admin listener (console, admin API): /healthz, /metrics, and the admin API as it is added.
+//   the admin listener (console, admin API): /healthz, /metrics, and the admin API as it is added; HTTPS with the same
+//     certificate and key when it is not loopback-only (tls-client.mjs adminServesTls), plain HTTP otherwise. The start
+//     line says which (adminTls).
 // Every route answers a caller without a valid credential with a refusal and nothing else. /healthz takes only the
 // health token, which the process makes at every start and writes to the HEALTH_TOKEN_FILE setting's file before the
 // listeners take connections (the image's health command reads it), and removes at a clean stop; /metrics takes only a
@@ -78,6 +80,7 @@ import { secretHash } from '../protocol/messages.mjs';
 import { createPoolRead } from './pool-read.mjs';
 import { createQueues, SWEEP } from './queues.mjs';
 import { setting } from './role.mjs';
+import { adminServesTls, firstPublicHost, pinnedTlsOptions } from './tls-client.mjs';
 import { reviewRoute } from './review-route.mjs';
 import { createRegistry } from './registry.mjs';
 import { lookupClientKey } from './secrets.mjs';
@@ -343,8 +346,12 @@ export function createControl({
   // A replica that does not lead passes admin requests on to the one that leads (admin-forward.mjs).
   // It checks a request itself before it passes it on (standbyGate); the audit outbox counts its refused admin requests.
   const gate = standbyGate({ config, refusedAdmin: (address) => audit.refusedAdmin(address) });
-  const forwarding = createAdminForwarding({ pool, writes, log, leader, maxBodyBytes: MAX_ADMIN_BODY_BYTES, role: config.role, gate, ...forward });
-  const admin = createListener('admin', { log, proxies, limits, leading: leader.isLeader, forwarding, role: config.role });
+  // The admin listener serves TLS with the service's certificate when it is not loopback-only; the hop to the leader
+  // then trusts that certificate alone and checks the first public host (tls-client.mjs).
+  const adminTls = adminServesTls(config.admin.host, config.tls !== undefined) ? config.tls : undefined;
+  const hopTls = adminTls === undefined ? undefined : pinnedTlsOptions(adminTls.cert, firstPublicHost(config.publicHosts[0]));
+  const forwarding = createAdminForwarding({ pool, writes, log, leader, maxBodyBytes: MAX_ADMIN_BODY_BYTES, role: config.role, gate, tls: hopTls, ...forward });
+  const admin = createListener('admin', { log, proxies, limits, tls: adminTls, leading: leader.isLeader, forwarding, role: config.role });
   forwarding.attach(admin);
   const health = createHealth({ pool: healthPool, ...healthOptions });
   // RPA Queue follows the machines of the Windows pools its queues feed, when it has RPA Control's address
@@ -471,11 +478,11 @@ export function createControl({
       // Delivery of the audit outbox runs while the service does (only with an audit address).
       if (deliverAudit) audit.start();
     },
-    /** http://host:port (https:// for the service listener with TLS) of a listener that is listening (for tests and the start log). */
+    /** http://host:port (https:// for a listener with TLS) of a listener that is listening (for tests and the start log). */
     address(which) {
       const a = servers[which].address();
       const host = a.family === 'IPv6' ? `[${a.address}]` : a.address;
-      const scheme = which === 'service' && config.tls ? 'https' : 'http';
+      const scheme = (which === 'service' ? service : admin).tls ? 'https' : 'http';
       return `${scheme}://${host}:${a.port}`;
     },
     /**
@@ -546,6 +553,7 @@ export async function start(config, { log = createLogger(), listen, startTimeout
     log.info('started', {
       service: control.address('service'),
       admin: control.address('admin'),
+      adminTls: control.admin.tls,
       role: config.role.name,
       publicHosts: config.publicHosts,
       trustedProxies: config.trustedProxies.length,

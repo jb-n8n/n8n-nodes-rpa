@@ -199,8 +199,8 @@ with **Uninstall previous version: No**. In Configuration Manager, add a superse
 application, without **Uninstall**. An uninstall first would remove the programs and run the next install as a first
 install.
 
-A machine installed with `Get-Rpa.ps1` that dials out to RPA Control upgrades the same way. One that n8n connects to
-directly is refused: switch it with `rpa enroll` first ([section 5 of the Windows guide](windows.md#5-the-rpa-command)).
+A machine installed with `Get-Rpa.ps1` that dials out to RPA Control upgrades the same way. The MSI refuses one that
+n8n connects to directly: remove that install with `Uninstall-Rpa.ps1` first, or upgrade it with `Get-Rpa.ps1`.
 
 ## 7. Network: the proxy and RPA Control's certificate
 

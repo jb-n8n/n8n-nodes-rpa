@@ -13,6 +13,15 @@
 // sent, and the second only when the first is refused as unauthorized. A token or client key RPA Control makes is
 // printed once. A client key is printed in the form RPA Control hands it out, bound to its address
 // (rpa_ck_…@host[:port]), which is the form the RPA Control credential takes: a bare key from the service is not printed.
+//
+// Over https the system's trusted CAs check the admin listener's certificate, and its name is the host of --admin-url.
+// --ca-file names a PEM file trusted for this call instead of them (a CA, or the certificate the listener serves), and
+// --tls-name the name the certificate must carry: through a port forward the URL is https://127.0.0.1:<port>, and the
+// certificate names the service's public host. Both are for https only. A TLS failure is answered with its error code,
+// never with the certificate.
+import { request as httpsRequest } from 'node:https';
+import { isIP } from 'node:net';
+import { checkServerIdentity, createSecureContext, type SecureContext } from 'node:tls';
 import { failure, readArgs, readStdinText, readTextFile, usageAnswer } from './command.mjs';
 import { printable, usageError, type Outcome } from './envelope.mjs';
 import { CONTROL_USAGE } from './options.mjs';
@@ -60,11 +69,18 @@ const isFeeds = (text: string): boolean => text === 'browser' || (text.startsWit
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const TIMEOUT_MS = 30_000;
 const MAX_KEY_FILE_BYTES = 8192;
+const MAX_CA_FILE_BYTES = 256 * 1024;
+/** The largest answer read from the admin API; past it the request fails. */
+const MAX_ANSWER_BYTES = 32 * 1024 * 1024;
+/** A --tls-name: a DNS name (a wildcard is not a name a server has), or an IP address (checked apart, see tlsSend). */
+const TLS_NAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 
 const FLAGS = {
   'admin-url': { type: 'string' },
   'admin-key-file': { type: 'string' },
   'admin-key-stdin': { type: 'boolean' },
+  'ca-file': { type: 'string' },
+  'tls-name': { type: 'string' },
   pool: { type: 'string' },
   uses: { type: 'string' },
   hours: { type: 'string' },
@@ -81,6 +97,45 @@ const FLAGS = {
 } as const;
 
 type Json = Record<string, any>;
+
+/** One request to the admin API, the answer's status and text; it rejects when there is none. */
+type Send = (url: URL, init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal }) => Promise<{ status: number; text: string }>;
+/** The admin listener: its origin (for the messages) and how a request reaches it. */
+interface Admin { origin: string; send: Send }
+
+/** The default: the runtime's fetch, which trusts the system's CAs and checks the URL's host; no redirect followed. */
+const fetchSend: Send = async (url, init) => {
+  const res = await fetch(url, { ...init, redirect: 'manual' });
+  return { status: res.status, text: await res.text() };
+};
+
+/**
+ * A request over node:https that trusts `secureContext` (the --ca-file, or the system's CAs without one) and checks the
+ * certificate against `name`. A name goes as the server name; an IP address cannot be one (RFC 6066), so for one Node's
+ * same check is given that address instead. Each request has its own connection, and no redirect is followed (a 3xx is
+ * the answer).
+ */
+function tlsSend(secureContext: SecureContext | undefined, name: string): Send {
+  const nameCheck = isIP(name) === 0 ? { servername: name } : { checkServerIdentity: (_host: string, peer: any) => checkServerIdentity(name, peer) };
+  return (url, { method, headers, body, signal }) =>
+    new Promise((resolve, reject) => {
+      const sent = body === undefined ? headers : { ...headers, 'Content-Length': String(Buffer.byteLength(body)) };
+      const host = url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname;
+      const req = httpsRequest({ agent: false, ...(secureContext ? { secureContext } : {}), ...nameCheck, host, port: Number(url.port || 443), path: `${url.pathname}${url.search}`, method, headers: sent, signal }, (res) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        res.on('data', (c: Buffer) => {
+          size += c.length;
+          if (size > MAX_ANSWER_BYTES) req.destroy(Object.assign(new Error('answer too large'), { code: 'ANSWER_TOO_LARGE' }));
+          else chunks.push(c);
+        });
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+      req.end(body);
+    });
+}
 
 const failed = (command: string, code: string, message: string, fix: string): Outcome => failure(command, code, message, fix, 'person');
 
@@ -165,18 +220,17 @@ async function adminKey(command: string, values: { 'admin-key-file'?: string; 'a
  * One request to the admin API: its status and JSON body (undefined when the body is not JSON), or why there is none.
  * With two admin keys the second is sent only when the first is refused as unauthorized (a refusal changes nothing).
  */
-async function call(origin: string, keys: string[], method: string, path: string, body?: Json): Promise<{ status: number; json: any } | { unreachable: string }> {
+async function call(admin: Admin, keys: string[], method: string, path: string, body?: Json): Promise<{ status: number; json: any } | { unreachable: string }> {
   let answer: { status: number; json: any } | { unreachable: string } = { unreachable: 'no connection' };
   for (const key of keys) {
     try {
-      const res = await fetch(new URL(path, origin), {
+      const res = await admin.send(new URL(path, admin.origin), {
         method,
         headers: { Authorization: `Bearer ${key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
-        redirect: 'manual',
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
-      const text = await res.text();
+      const text = res.text;
       let json: any;
       try {
         json = JSON.parse(text);
@@ -185,7 +239,10 @@ async function call(origin: string, keys: string[], method: string, path: string
       }
       answer = { status: res.status, json };
     } catch (err) {
-      return { unreachable: (err as Error)?.name === 'TimeoutError' ? 'no answer in time' : 'no connection' };
+      if ((err as Error)?.name === 'TimeoutError') return { unreachable: 'no answer in time' };
+      // The error code alone (a TLS failure names what failed, such as ERR_TLS_CERT_ALTNAME_INVALID): never its message.
+      const code = (err as NodeJS.ErrnoException)?.code ?? ((err as Error)?.cause as NodeJS.ErrnoException | undefined)?.code;
+      return { unreachable: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? `no connection, ${code}` : 'no connection' };
     }
     if (answer.status !== 401) break;
   }
@@ -195,7 +252,10 @@ async function call(origin: string, keys: string[], method: string, path: string
 /** The command's answer to a request that did not succeed. A message of RPA Control is shown only as fixed, printable text. */
 function refused(command: string, origin: string, r: { status: number; json: any } | { unreachable: string }): Outcome {
   if ('unreachable' in r) {
-    return failed(command, 'UNREACHABLE', `Could not reach RPA Control's admin API at ${origin} (${r.unreachable}).`, 'Check --admin-url: the admin listener (RPA_CONTROL_ADMIN_LISTEN), reachable from this computer.');
+    const fix = origin.startsWith('https:')
+      ? 'Check --admin-url: the admin listener (RPA_CONTROL_ADMIN_LISTEN), reachable from this computer. Over https, check --ca-file (the CA or the certificate the listener serves) and --tls-name (the name in its certificate, by default the host of --admin-url).'
+      : 'Check --admin-url: the admin listener (RPA_CONTROL_ADMIN_LISTEN), reachable from this computer.';
+    return failed(command, 'UNREACHABLE', `Could not reach RPA Control's admin API at ${origin} (${r.unreachable}).`, fix);
   }
   const code = typeof r.json?.error === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(r.json.error) ? r.json.error : undefined;
   if (!code) {
@@ -228,11 +288,11 @@ function feedsRefused(command: string, origin: string, r: { status: number; json
 }
 
 /** What `control` does once its input is checked. */
-async function perform(command: string, origin: string, keys: string[], sub: string, args: string[], values: Record<string, any>): Promise<Outcome> {
+async function perform(command: string, admin: Admin, keys: string[], sub: string, args: string[], values: Record<string, any>): Promise<Outcome> {
   if (sub === 'token' && args[0] === 'list') {
     if (args.length !== 1) return usageError(command, 'The token commands are: control token --pool <p>, control token list, control token revoke <id>.', CONTROL_USAGE);
-    const r = await call(origin, keys, 'GET', '/v1/admin/tokens');
-    if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.tokens)) return refused(command, origin, r);
+    const r = await call(admin, keys, 'GET', '/v1/admin/tokens');
+    if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.tokens)) return refused(command, admin.origin, r);
     // Only the fields shown here: whatever else an answer holds is neither printed nor passed on.
     const tokens = (r.json.tokens as Json[]).map((t) => ({ id: t.id, pool: t.pool, usesLeft: t.usesLeft, createdAt: t.createdAt, expiresAt: t.expiresAt, ended: t.ended }));
     const rows = tokens.map((t) => [t.id, t.pool, `${t.usesLeft} ${t.usesLeft === 1 ? 'use' : 'uses'} left`, `expires ${t.expiresAt}`, t.ended === true ? 'ended' : 'active'].map((v) => printable(String(v))));
@@ -248,8 +308,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
   if (sub === 'token' && args[0] === 'revoke') {
     const id = args[1];
     if (args.length !== 2 || !KEY_ID.test(id)) return usageError(command, 'Give the id of one enrollment token, as control token list shows it: npx n8n-nodes-rpa control token revoke <id>.', CONTROL_USAGE);
-    const r = await call(origin, keys, 'POST', `/v1/admin/tokens/${id.toLowerCase()}/revoke`);
-    if ('unreachable' in r || r.status !== 200 || r.json?.ended !== true) return refused(command, origin, r);
+    const r = await call(admin, keys, 'POST', `/v1/admin/tokens/${id.toLowerCase()}/revoke`);
+    if ('unreachable' in r || r.status !== 200 || r.json?.ended !== true) return refused(command, admin.origin, r);
     return {
       env: { ok: true, command, data: { id: r.json.id, pool: r.json.pool, ended: true } },
       text: `Enrollment token ${printable(String(r.json.id))} for pool ${printable(String(r.json.pool))} is ended: no machine can enroll with it.`,
@@ -267,8 +327,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
       body.hours = whole(values.hours, 1, 168);
       if (body.hours === undefined) return usageError(command, '--hours needs a whole number from 1 to 168.', CONTROL_USAGE);
     }
-    const r = await call(origin, keys, 'POST', '/v1/admin/tokens', body);
-    if ('unreachable' in r || r.status !== 201 || typeof r.json?.token !== 'string' || !/^rpa_et_[A-Za-z0-9_-]{43}$/.test(r.json.token)) return refused(command, origin, r);
+    const r = await call(admin, keys, 'POST', '/v1/admin/tokens', body);
+    if ('unreachable' in r || r.status !== 201 || typeof r.json?.token !== 'string' || !/^rpa_et_[A-Za-z0-9_-]{43}$/.test(r.json.token)) return refused(command, admin.origin, r);
     const t = r.json;
     const uses = Number(t.uses);
     const text = [
@@ -281,8 +341,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
   }
 
   if (sub === 'machines') {
-    const r = await call(origin, keys, 'GET', '/v1/admin/machines');
-    if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.machines)) return refused(command, origin, r);
+    const r = await call(admin, keys, 'GET', '/v1/admin/machines');
+    if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.machines)) return refused(command, admin.origin, r);
     const machines: Json[] = r.json.machines;
     const rows = machines.map((m) => [m.name, m.pool, m.status, m.online === true ? (m.busy === true ? 'online, busy' : 'online') : 'offline', m.lastSeen ?? 'never seen'].map((v) => printable(String(v))));
     const widths = [0, 1, 2, 3].map((i) => Math.max(...rows.map((row) => row[i].length), 0));
@@ -294,8 +354,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
 
   if (sub === 'pools') {
     if (args.length !== 0) return usageError(command, 'control pools takes no argument.', CONTROL_USAGE);
-    const r = await call(origin, keys, 'GET', '/v1/admin/pools');
-    if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.pools)) return refused(command, origin, r);
+    const r = await call(admin, keys, 'GET', '/v1/admin/pools');
+    if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.pools)) return refused(command, admin.origin, r);
     const count = (v: unknown) => (Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : 0);
     // Only the fields shown here: whatever else an answer holds is neither printed nor passed on.
     const pools = (r.json.pools as Json[]).map((p) => ({
@@ -317,8 +377,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
 
   if (sub === 'audit') {
     if (args.length !== 0) return usageError(command, 'control audit takes no argument.', CONTROL_USAGE);
-    const r = await call(origin, keys, 'GET', '/v1/admin/audit');
-    if ('unreachable' in r || r.status !== 200 || typeof r.json?.backlog !== 'number') return refused(command, origin, r);
+    const r = await call(admin, keys, 'GET', '/v1/admin/audit');
+    if ('unreachable' in r || r.status !== 200 || typeof r.json?.backlog !== 'number') return refused(command, admin.origin, r);
     const a = r.json;
     const text = (v: unknown) => printable(String(v));
     const count = (n: number) => `${n} ${n === 1 ? 'event' : 'events'}`;
@@ -340,8 +400,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
   if (sub === 'approve' || sub === 'release' || sub === 'revoke') {
     const name = args[0];
     if (args.length !== 1 || !NAME.test(name)) return usageError(command, `Give one machine name (${NAME_RULE}): npx n8n-nodes-rpa control ${sub} <name>.`, CONTROL_USAGE);
-    const r = await call(origin, keys, 'POST', `/v1/admin/machines/${name}/${sub}`);
-    if ('unreachable' in r || r.status !== 200 || typeof r.json?.status !== 'string') return refused(command, origin, r);
+    const r = await call(admin, keys, 'POST', `/v1/admin/machines/${name}/${sub}`);
+    if ('unreachable' in r || r.status !== 200 || typeof r.json?.status !== 'string') return refused(command, admin.origin, r);
     const after = sub === 'approve' ? '' : sub === 'revoke'
       ? ' Its connection was dropped, and RPA Control refuses it and its key from now on. To take it out of service on the machine itself, uninstall the RPA Supervisor there.'
       : ' Its connection was dropped; the machine must enroll again, with a token of the same pool.';
@@ -350,8 +410,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
 
   if (sub === 'key') {
     if (args[0] === 'list' && args.length === 1) {
-      const r = await call(origin, keys, 'GET', '/v1/admin/client-keys');
-      if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.clientKeys)) return refused(command, origin, r);
+      const r = await call(admin, keys, 'GET', '/v1/admin/client-keys');
+      if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.clientKeys)) return refused(command, admin.origin, r);
       // Only the fields shown here: whatever else an answer holds is neither printed nor passed on.
       const valueOf = (v: Json) => ({ id: v.id, createdAt: v.createdAt, expiresAt: v.expiresAt ?? null, expired: v.expired === true, connections: Number(v.connections ?? 0) });
       const clientKeys = (r.json.clientKeys as Json[]).map((k) => ({
@@ -385,8 +445,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
         body.expiresAt = expiry(values.expires);
         if (!body.expiresAt) return usageError(command, '--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30).', CONTROL_USAGE);
       }
-      const r = await call(origin, keys, 'POST', `/v1/admin/client-keys/${id.toLowerCase()}/rotate`, body);
-      if ('unreachable' in r || r.status !== 201) return refused(command, origin, r);
+      const r = await call(admin, keys, 'POST', `/v1/admin/client-keys/${id.toLowerCase()}/rotate`, body);
+      if ('unreachable' in r || r.status !== 201) return refused(command, admin.origin, r);
       const clientKey = r.json?.clientKey;
       if (typeof clientKey !== 'string' || !BOUND_CLIENT_KEY.test(clientKey) || typeof r.json?.oldValue?.id !== 'string' || typeof r.json?.value?.id !== 'string') {
         return failed(command, 'KEY_NOT_BOUND', 'RPA Control did not hand out the new value with its address (rpa_ck_…@host), so it is not shown: the RPA Control credential takes only that form.', 'Upgrade RPA Control to the version of this command; then end the value made now (control key list shows it) and rotate again.');
@@ -411,8 +471,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
       if (args.length !== 2 || !KEY_ID.test(id) || !KEY_ID.test(valueId)) {
         return usageError(command, 'Give the id of the client key and of one of its values, as control key rotate and control key list show them: npx n8n-nodes-rpa control key revoke <id> --value <value id>.', CONTROL_USAGE);
       }
-      const r = await call(origin, keys, 'POST', `/v1/admin/client-keys/${id.toLowerCase()}/values/${valueId.toLowerCase()}/revoke`);
-      if ('unreachable' in r || r.status !== 200 || typeof r.json?.value?.revokedAt !== 'string') return refused(command, origin, r);
+      const r = await call(admin, keys, 'POST', `/v1/admin/client-keys/${id.toLowerCase()}/values/${valueId.toLowerCase()}/revoke`);
+      if ('unreachable' in r || r.status !== 200 || typeof r.json?.value?.revokedAt !== 'string') return refused(command, admin.origin, r);
       const k = r.json;
       return {
         env: { ok: true, command, data: { id: k.id, name: k.name, value: { id: k.value.id, revokedAt: k.value.revokedAt } } },
@@ -422,8 +482,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
     if (args[0] === 'revoke') {
       const id = args[1];
       if (args.length !== 2 || !KEY_ID.test(id)) return usageError(command, 'Give the id of one client key, as control key list shows it: npx n8n-nodes-rpa control key revoke <id>.', CONTROL_USAGE);
-      const r = await call(origin, keys, 'POST', `/v1/admin/client-keys/${id.toLowerCase()}/revoke`);
-      if ('unreachable' in r || r.status !== 200 || typeof r.json?.revokedAt !== 'string') return refused(command, origin, r);
+      const r = await call(admin, keys, 'POST', `/v1/admin/client-keys/${id.toLowerCase()}/revoke`);
+      if ('unreachable' in r || r.status !== 200 || typeof r.json?.revokedAt !== 'string') return refused(command, admin.origin, r);
       const k = r.json;
       return {
         env: { ok: true, command, data: { id: k.id, name: k.name, revokedAt: k.revokedAt } },
@@ -447,8 +507,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
       body.expiresAt = expiry(values.expires);
       if (!body.expiresAt) return usageError(command, '--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30).', CONTROL_USAGE);
     }
-    const r = await call(origin, keys, 'POST', '/v1/admin/client-keys', body);
-    if ('unreachable' in r || r.status !== 201) return refused(command, origin, r);
+    const r = await call(admin, keys, 'POST', '/v1/admin/client-keys', body);
+    if ('unreachable' in r || r.status !== 201) return refused(command, admin.origin, r);
     const clientKey = r.json?.clientKey;
     if (typeof clientKey !== 'string' || !BOUND_CLIENT_KEY.test(clientKey)) {
       return failed(command, 'KEY_NOT_BOUND', 'RPA Control did not hand out the client key with its address (rpa_ck_…@host), so it is not shown: the RPA Control credential takes only that form.', 'Upgrade RPA Control to the version of this command, then make the key again (the one made now is unused: an admin can revoke it).');
@@ -502,8 +562,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
       body.limit = whole(values.limit, 1, MAX_RUNS_AT_ONCE);
       if (body.limit === undefined) return usageError(command, FEEDS_TEXTS.limit, CONTROL_USAGE);
     }
-    const r = await call(origin, keys, 'POST', '/v1/admin/queues', body);
-    if ('unreachable' in r || r.status !== 201 || typeof r.json?.name !== 'string') return feedsRefused(command, origin, r, feeds);
+    const r = await call(admin, keys, 'POST', '/v1/admin/queues', body);
+    if ('unreachable' in r || r.status !== 201 || typeof r.json?.name !== 'string') return feedsRefused(command, admin.origin, r, feeds);
     const made = printable(String(r.json.name));
     const fed = typeof r.json.feeds === 'string' && Number.isSafeInteger(r.json.limit)
       ? `; it feeds ${printable(r.json.feeds)}, which takes ${r.json.limit} runs at once`
@@ -515,8 +575,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
   }
 
   if (sub === 'feeds' && args[0] === 'list' && args.length === 1) {
-    const r = await call(origin, keys, 'GET', '/v1/admin/feeds');
-    if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.feeds)) return feedsRefused(command, origin, r);
+    const r = await call(admin, keys, 'GET', '/v1/admin/feeds');
+    if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.feeds)) return feedsRefused(command, admin.origin, r);
     const count = (v: unknown) => (Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : 0);
     const countOrNull = (v: unknown) => (Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : null);
     // Only the fields shown here: whatever else an answer holds (who set a limit, and when) is neither printed nor passed on.
@@ -550,10 +610,10 @@ async function perform(command: string, origin: string, keys: string[], sub: str
     if (values.limit === undefined) return usageError(command, FEEDS_TEXTS.setLimitMissing, CONTROL_USAGE);
     const limit = whole(values.limit, 1, MAX_RUNS_AT_ONCE);
     if (limit === undefined) return usageError(command, FEEDS_TEXTS.limit, CONTROL_USAGE);
-    const r = await call(origin, keys, 'POST', '/v1/admin/feeds', { feeds, limit });
+    const r = await call(admin, keys, 'POST', '/v1/admin/feeds', { feeds, limit });
     const s = 'unreachable' in r || r.status !== 200 ? undefined : r.json;
     if (typeof s?.feeds !== 'string' || !Number.isSafeInteger(s.limit) || !Number.isSafeInteger(s.from) || typeof s.changed !== 'boolean') {
-      return feedsRefused(command, origin, r);
+      return feedsRefused(command, admin.origin, r);
     }
     const set = { feeds: s.feeds as string, limit: s.limit as number, from: s.from as number, changed: s.changed as boolean };
     const name = printable(set.feeds);
@@ -573,8 +633,8 @@ async function perform(command: string, origin: string, keys: string[], sub: str
     }
     const to = values.to;
     if (!RESOLVE_TO.includes(to)) return usageError(command, '--to needs new, done or failed: new runs the item again (a write that went out may be made twice), done and failed end it.', CONTROL_USAGE);
-    const r = await call(origin, keys, 'POST', `/v1/admin/items/${id}/resolve`, { to });
-    if ('unreachable' in r || r.status !== 200 || typeof r.json?.status !== 'string') return refused(command, origin, r);
+    const r = await call(admin, keys, 'POST', `/v1/admin/items/${id}/resolve`, { to });
+    if ('unreachable' in r || r.status !== 200 || typeof r.json?.status !== 'string') return refused(command, admin.origin, r);
     // Only the fields shown here: whatever else an answer holds (its error text) is neither printed nor passed on.
     const item = { id: r.json.id, ...(typeof r.json.reference === 'string' ? { reference: r.json.reference } : {}), queue: r.json.queue, status: r.json.status, attempts: r.json.attempts };
     const what = item.status === 'new' ? 'it is claimed again, as its next attempt' : `it is ${printable(item.status)} and is not run again`;
@@ -603,7 +663,34 @@ export async function controlCommand(argv: string[]): Promise<Outcome> {
   if (!sub) return usageError(COMMAND, 'Say which control command: token, token list, token revoke, machines, pools, approve, release, revoke, key create, key list, key rotate, key revoke, queue create, feeds list, feeds set, item resolve or audit.', CONTROL_USAGE);
   const origin = adminOrigin(values['admin-url'] ?? DEFAULT_ADMIN_URL);
   if (!origin) return usageError(command, '--admin-url must be https://…, or http:// to this computer (localhost, 127.0.0.1), without a user name or password: the admin key is sent to it.', CONTROL_USAGE);
+  const send = adminSend(command, origin, values);
+  if (typeof send !== 'function') return send;
   const keys = await adminKey(command, values);
   if (!Array.isArray(keys)) return keys;
-  return perform(command, origin, keys, sub, args, values);
+  return perform(command, { origin, send }, keys, sub, args, values);
+}
+
+/** How a request reaches the admin listener: the runtime's fetch, or over https with --ca-file and --tls-name. */
+function adminSend(command: string, origin: string, values: { 'ca-file'?: string; 'tls-name'?: string }): Send | Outcome {
+  const caFile = values['ca-file'];
+  const tlsName = values['tls-name'];
+  if (caFile === undefined && tlsName === undefined) return fetchSend;
+  if (!origin.startsWith('https:')) return usageError(command, '--ca-file and --tls-name are for an https:// --admin-url: the admin listener serves TLS.', CONTROL_USAGE);
+  const name = (tlsName ?? new URL(origin).hostname).replace(/^\[(.*)\]$/, '$1').toLowerCase();
+  if (isIP(name) === 0 && !TLS_NAME.test(name)) return usageError(command, '--tls-name needs the host name the certificate names (such as rpa.example.com), or an IP address.', CONTROL_USAGE);
+  if (caFile === undefined) return tlsSend(undefined, name);
+  const fix = 'Give a PEM file with the CA or the certificate the admin listener serves (for RPA Control, the file RPA_CONTROL_TLS_CERT_FILE names, or its CA). It holds no private key.';
+  const notRead = failed(command, 'CA_FILE_NOT_READ', 'The --ca-file could not be read.', fix);
+  const text = readTextFile(caFile, MAX_CA_FILE_BYTES, { notFile: notRead, tooLarge: notRead, unreadable: notRead });
+  if (typeof text !== 'string') return text;
+  // A private key in the file is refused, and never repeated: the file is for what the client trusts.
+  if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text)) return failed(command, 'CA_FILE_INVALID', 'The --ca-file holds a private key: it must hold certificates only.', fix);
+  if (!text.includes('-----BEGIN CERTIFICATE-----')) return failed(command, 'CA_FILE_INVALID', 'The --ca-file holds no PEM certificate.', fix);
+  try {
+    // allowPartialTrustChain: the listener's own certificate may be the one trusted, with no CA above it.
+    return tlsSend(createSecureContext({ ca: text, allowPartialTrustChain: true }), name);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return failed(command, 'CA_FILE_INVALID', `The --ca-file holds no certificate that can be trusted${typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? ` (${code})` : ''}.`, fix);
+  }
 }

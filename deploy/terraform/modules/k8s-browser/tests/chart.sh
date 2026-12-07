@@ -86,6 +86,8 @@ for vars in "$HERE"/values/*.tfvars; do
       expect_in "RPA Queue's ServiceMonitor for kube-prometheus-stack" ServiceMonitor rpa-browser-queue '^    release: kube-prometheus-stack$'
       expect_in "RPA Control's ServiceMonitor with its metrics token" ServiceMonitor rpa-browser-control '^          name: rpa-control-metrics$'
       expect_in "RPA Queue's ServiceMonitor with its metrics token" ServiceMonitor rpa-browser-queue '^          name: rpa-queue-metrics$'
+      expect_in "RPA Control's ServiceMonitor with the CA ConfigMap" ServiceMonitor rpa-browser-control '^            name: rpa-ca$'
+      expect_in "RPA Queue's ServiceMonitor with the CA ConfigMap" ServiceMonitor rpa-browser-queue '^            name: rpa-ca$'
       expect "the load balancer's TCP check" 'aws-load-balancer-healthcheck-protocol: "?TCP"?$'; refuse "a load balancer check on /healthz" 'healthcheck-path'
       expect_in "RPA Control's Deployment with 2 replicas" Deployment rpa-browser-control '^  replicas: 2$'
       expect_in "RPA Queue's Deployment with 2 replicas" Deployment rpa-browser-queue '^  replicas: 2$'

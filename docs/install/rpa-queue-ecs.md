@@ -144,11 +144,18 @@ your computer, with the admin key. The key is printed once, in your terminal.
    aws secretsmanager get-secret-value --secret-id <ARN of rpa-queue-admin-key> --query SecretString --output text > admin-key
    ```
 
-4. Make the queue, then a key for it:
+   Keep the certificate of the CA that issued RPA Queue's certificate at hand as well, in PEM (`queue-ca.pem` here).
+   The admin listener serves HTTPS with RPA Queue's certificate, which names `rpa-queue.internal.example.com` and
+   not the forwarded `127.0.0.1`.
+
+4. Make the queue, then a key for it. `--ca-file` is trusted for these calls alone, and `--tls-name` is the name the
+   certificate is checked against, the first of `public_hosts`:
 
    ```sh
-   npx n8n-nodes-rpa control queue create invoices --feeds browser --limit 40 --admin-key-file admin-key
-   npx n8n-nodes-rpa control key create --queues invoices --admin-key-file admin-key
+   npx n8n-nodes-rpa control queue create invoices --feeds browser --limit 40 --admin-url https://127.0.0.1:8081 \
+     --ca-file queue-ca.pem --tls-name rpa-queue.internal.example.com --admin-key-file admin-key
+   npx n8n-nodes-rpa control key create --queues invoices --admin-url https://127.0.0.1:8081 \
+     --ca-file queue-ca.pem --tls-name rpa-queue.internal.example.com --admin-key-file admin-key
    ```
 
    - `--feeds browser` says that browser bots work the queue's items. A queue for desktop bots names its Windows pool
@@ -170,8 +177,10 @@ your computer, with the admin key. The key is printed once, in your terminal.
 To see or change a limit later, forward the port and copy the admin key again (steps 1 to 3), then:
 
 ```sh
-npx n8n-nodes-rpa control feeds list --admin-key-file admin-key
-npx n8n-nodes-rpa control feeds set browser --limit 60 --admin-key-file admin-key
+npx n8n-nodes-rpa control feeds list --admin-url https://127.0.0.1:8081 \
+  --ca-file queue-ca.pem --tls-name rpa-queue.internal.example.com --admin-key-file admin-key
+npx n8n-nodes-rpa control feeds set browser --limit 60 --admin-url https://127.0.0.1:8081 \
+  --ca-file queue-ca.pem --tls-name rpa-queue.internal.example.com --admin-key-file admin-key
 ```
 
 `feeds list` shows each thing a queue feeds with its limit, its runs in progress and its items ready. A lower limit
@@ -238,12 +247,15 @@ off, the items wait in the queue untouched: no attempt and no deferral is spent.
 RPA Queue asks, and RPA Control answers. RPA Control never connects to RPA Queue and holds no key of it.
 
 1. Make a read-only client key on RPA Control for every pool the queues feed. Reach RPA Control's admin listener as
-   [section 5](#5-make-a-queue-key) reaches RPA Queue's, with RPA Control's task and RPA Control's admin key. The key
-   goes from the command into a file that only you can read, and from there into a secret:
+   [section 5](#5-make-a-queue-key) reaches RPA Queue's, with RPA Control's task, RPA Control's admin key, the CA of RPA
+   Control's certificate and its first public host (`rpa.example.com` here). With TLS at an application load balancer
+   RPA Control's admin listener is plain HTTP: leave out the three flags before `--admin-key-file`. The key goes from
+   the command into a file that only you can read, and from there into a secret:
 
    ```sh
    umask 077
-   npx n8n-nodes-rpa control key create --read-only --pools finance --admin-key-file control-admin-key | tail -n 1 > control-key
+   npx n8n-nodes-rpa control key create --read-only --pools finance --admin-url https://127.0.0.1:8081 \
+     --ca-file control-ca.pem --tls-name rpa.example.com --admin-key-file control-admin-key | tail -n 1 > control-key
    aws secretsmanager create-secret --name rpa-queue-control-key --secret-string file://control-key
    rm -f control-key control-admin-key
    ```

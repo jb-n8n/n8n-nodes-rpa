@@ -5,9 +5,12 @@
 // a certificate and key (RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE: TLS 1.2 or later, Node's default
 // cipher suites and key exchange groups, the TLS handshake within the request head's time limit; with
 // RPA_CONTROL_TLS_POST_QUANTUM=require TLS 1.3 with a hybrid ML-KEM group only, config.mjs serviceTlsOptions), and plain
-// HTTP otherwise, for a TLS proxy in front. The admin listener is always plain HTTP. Which paths belong to which is
-// fixed here, and a route for the other listener's paths cannot be registered (it throws), so an admin route can never
-// be reached from the network the machines use, and the reverse. /healthz is on both. A replica that does not lead (leader.mjs) answers /healthz
+// HTTP otherwise, for a TLS proxy in front. The admin listener serves HTTPS with the same certificate and key when it is
+// not loopback-only (server.mjs decides it, tls-client.mjs adminServesTls), always with the default options (TLS 1.2 or
+// later, Node's groups, whatever TLS_POST_QUANTUM says, so that a scraper, an ingress controller and the health command
+// connect in every mode), and plain HTTP otherwise. Which paths belong to which is fixed here, and a route for the
+// other listener's paths cannot be registered (it throws), so an admin route can never be reached from the network the
+// machines use, and the reverse. /healthz is on both. A replica that does not lead (leader.mjs) answers /healthz
 // and /metrics, and every other route and upgrade with 503 not_leader and Retry-After: 1; on the admin listener it
 // passes every other request on to the leader instead (admin-forward.mjs), and answers 503 not_leader only when it
 // cannot.
@@ -32,6 +35,10 @@
 // (queues.mjs). The count is the server's own (getConnections, the number maxConnections is checked against), so with
 // TLS a connection counts from its first byte, its handshake included. Per-address limits are the legs' own. An
 // upgraded connection has TCP keep-alive on (UPGRADED_KEEPALIVE_MS).
+//
+// The admin listener also runs the requests a replica that does not lead passed on (admin-forward.mjs) over in-memory
+// connections (acceptInner). Those never go through a TLS handshake: with TLS they are handed to a plain HTTP server
+// object that never listens and has the same handlers, routes and limits as the listener.
 //
 // The stop has two parts, so that the legs can close their upgraded sockets in between (server.mjs): drain(graceMs)
 // takes no new connections and lets requests in progress finish, then closes the HTTP connections left; after the legs'
@@ -264,15 +271,14 @@ const loggedPath = (path) => redact(path === undefined ? '(not a path)' : path.l
  *   maxConnections?: number, tls?: { cert: string, key: string, postQuantum?: 'prefer' | 'require' }, leading?: () => boolean,
  *   forwarding?: ReturnType<typeof import('./admin-forward.mjs').createAdminForwarding>, role?: typeof IMAGE_ROLE }} options
  *   role: the service's (config.role), whose name the listener's messages give (the image's unless given); maxConnections:
- *   none when absent; tls: the service listener's certificate chain and key (config.tls), HTTPS and WSS instead of
- *   plain HTTP; leading: whether this replica leads (leader.mjs isLeader; default: always); forwarding: the admin
+ *   none when absent; tls: the certificate chain and key (config.tls), HTTPS and WSS instead of plain HTTP (the
+ *   service listener with the options of its TLS_POST_QUANTUM mode, the admin listener with the default ones); leading: whether this replica leads (leader.mjs isLeader; default: always); forwarding: the admin
  *   listener's, which then passes requests on to the leader instead of answering 503 not_leader
  */
 export function createListener(kind, { log, proxies, limits: limitOptions = {}, maxConnections, tls, leading = () => true, forwarding, role = IMAGE_ROLE }) {
   const limits = { ...DEFAULT_LIMITS, ...limitOptions };
   const texts = httpMessages(role);
   if (kind !== 'service' && kind !== 'admin') throw new TypeError(`unknown listener ${kind}`);
-  if (tls !== undefined && kind !== 'service') throw new TypeError('only the service listener serves TLS');
   if (forwarding !== undefined && kind !== 'admin') throw new TypeError('only the admin listener passes requests on to the leader');
   /** @type {Map<string, Map<string, Function>>} exact path -> method -> handler */
   const exact = new Map();
@@ -348,12 +354,17 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     maxHeaderSize: limits.maxHeaderSize,
   };
   // A TLS handshake that has not finished within the request head's limit is dropped (Node's own default is 120 s).
+  // TLS_POST_QUANTUM is the service listener's alone: the admin listener always has the default options.
   const server = tls
-    ? createHttpsServer({ ...httpOptions, cert: tls.cert, key: tls.key, ...serviceTlsOptions(tls.postQuantum), handshakeTimeout: limits.headersTimeout })
+    ? createHttpsServer({ ...httpOptions, cert: tls.cert, key: tls.key, ...serviceTlsOptions(kind === 'service' ? tls.postQuantum : undefined), handshakeTimeout: limits.headersTimeout })
     : createServer(httpOptions);
+  // The admin listener's in-memory connections (acceptInner): with TLS a plain HTTP server that never listens, with the
+  // same handlers below; without TLS the listener's own server, which takes them as it takes any connection.
+  const inner = kind !== 'admin' ? undefined : tls ? createServer(httpOptions) : server;
+  const servers = inner === undefined || inner === server ? [server] : [server, inner];
   // Node's own header count limit drops or refuses extra fields depending on the version; with it off, every field is
   // kept (the head is still at most maxHeaderSize) and the count is checked below the same way on every version.
-  server.maxHeadersCount = 0;
+  for (const s of servers) s.maxHeadersCount = 0;
   if (maxConnections !== undefined) server.maxConnections = maxConnections;
   const shares = maxConnections === undefined ? undefined : connectionShares(maxConnections);
   const tooManyHeaders = (req) => req.rawHeaders.length > 2 * limits.maxHeaders;
@@ -388,7 +399,7 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
   const httpSockets = new Set();
   let draining = false;
   let socketClosed;
-  server.on(tls ? 'secureConnection' : 'connection', (socket) => {
+  const tracked = (socket) => {
     sockets.add(socket);
     httpSockets.add(socket);
     socket.on('close', () => {
@@ -396,9 +407,11 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
       httpSockets.delete(socket);
       socketClosed?.();
     });
-  });
+  };
+  server.on(tls ? 'secureConnection' : 'connection', tracked);
+  if (inner !== undefined && inner !== server) inner.on('connection', tracked);
 
-  server.on('request', (req, res) => {
+  const onRequest = (req, res) => {
     const started = process.hrtime.bigint();
     const path = targetPath(req.url);
     res.setHeader('Cache-Control', 'no-store');
@@ -447,9 +460,9 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     if (forwarding?.applies(req, leading())) return forwarding.handle(req, res, ctx, { leading, run, notLeader }).then(undefined, failed);
     if (!leading()) return notLeader();
     return run();
-  });
+  };
 
-  server.on('upgrade', (req, socket, head) => {
+  const onUpgrade = (req, socket, head) => {
     httpSockets.delete(socket);
     socket.on('error', () => {});
     socket.setKeepAlive(true, UPGRADED_KEEPALIVE_MS);
@@ -492,11 +505,11 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
       log.info('upgrade refused', { listener: kind, path: loggedPath(path), status: 429, error: 'too_many_connections' });
       return refuseUpgrade(socket, 429, 'too_many_connections', texts.too_many_connections, NO_ROOM_HEADERS);
     });
-  });
+  };
 
   // A request the parser refuses. Its raw bytes (err.rawPacket) can hold an Authorization header: only the code is
   // logged, and the answer is a bare status.
-  server.on('clientError', (err, socket) => {
+  const onClientError = (err, socket) => {
     if (err.code === 'ECONNRESET' || !socket.writable) {
       socket.destroy();
       return;
@@ -504,7 +517,23 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     const status = err.code === 'HPE_HEADER_OVERFLOW' ? 431 : err.code === 'ERR_HTTP_REQUEST_TIMEOUT' ? 408 : 400;
     log.info('bad request', { listener: kind, status, code: typeof err.code === 'string' ? err.code : 'error' });
     socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
-  });
+  };
+
+  for (const s of servers) {
+    s.on('request', onRequest);
+    s.on('upgrade', onUpgrade);
+    s.on('clientError', onClientError);
+  }
+
+  /**
+   * Runs an in-memory connection (admin-forward.mjs: a request passed on by a replica that does not lead) on this
+   * listener's handlers, never through a TLS handshake. The admin listener's only.
+   * @param {import('node:stream').Duplex} socket
+   */
+  function acceptInner(socket) {
+    if (inner === undefined) throw new TypeError('only the admin listener runs requests passed on to the leader');
+    inner.emit('connection', socket);
+  }
 
   /** Resolves once `set` is empty (checked on every closed socket) or after ms, whichever is first. */
   function emptied(set, ms) {
@@ -528,9 +557,9 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
   async function drain(graceMs) {
     draining = true;
     if (server.listening) server.close();
-    server.closeIdleConnections();
+    for (const s of servers) s.closeIdleConnections();
     await emptied(httpSockets, graceMs);
-    server.closeAllConnections();
+    for (const s of servers) s.closeAllConnections();
     for (const s of httpSockets) s.destroy();
   }
 
@@ -553,5 +582,5 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     return out;
   }
 
-  return { kind, server, route, upgrade, limits, drain, closeRemaining, shares, crowded, connections, routes };
+  return { kind, server, route, upgrade, limits, drain, closeRemaining, shares, crowded, connections, routes, acceptInner, tls: tls !== undefined };
 }

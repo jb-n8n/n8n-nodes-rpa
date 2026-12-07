@@ -133,6 +133,11 @@ queue:
 - `queue.publicHosts` is empty by default. n8n then reaches RPA Queue at its Service,
   `https://rpa-browser-queue.rpa.svc.cluster.local`. Set it when your cluster's domain is not `cluster.local`, or to
   give RPA Queue a name of your own.
+- `queue.serviceMonitor` scrapes `/metrics` on the admin listener, which serves HTTPS with RPA Queue's certificate,
+  checked against the first public host. For a certificate from a private CA, name a ConfigMap with that CA's
+  certificate in `queue.serviceMonitor.caConfigMap` (with the `k8s-browser` module,
+  `service_monitor.ca_config_map = { name = "rpa-ca" }`), never the TLS Secret
+  ([Monitoring](../reference/monitoring.md)).
 - `queue.replicas` is 1 by default. Set 2 to keep RPA Queue up while a pod is replaced: one pod leads and the other
   takes over. Both are endpoints of the Service, so about half of n8n's first tries reach the one that does not lead,
   which answers `503 not_leader`; the RPA node and the RPA Queue Trigger ask again on a new connection within a

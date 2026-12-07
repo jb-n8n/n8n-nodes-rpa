@@ -950,11 +950,12 @@ the gated keys and the export folder. n8n cannot switch it off.
   has a letter but no write word is clicked twice before approval (in the repair and again in its proof). Listing only buttons such as Save, Post or Submit protects nothing
   new (their words already stop probe mode) and removes the one rule that guarded the others, such as "Process" or
   "Close period".
-- In the mode where nobody is signed in, the supervisor signs the bot user in when a connection arrives at the
-  runner's port (or the browser's, when it is installed). It does not read the connection or check the sender's
-  address first, and the token is checked afterwards by the runner or the browser. So anyone who can reach those ports
-  can cause a sign-in and keep the session open for a while, but cannot run anything without the token. The firewall
-  rule's `-AllowFrom` addresses are the only limit on who can do that. Give it only n8n's address.
+- In the mode where nobody is signed in, the machine dials out to RPA Control, and the supervisor listens on no
+  address. It signs the bot user in for two reasons only: a run RPA Control opens on a data channel, and the
+  installer's first sign-in. The runner listens on `127.0.0.1` only. The installer asks for the first sign-in through
+  named events that SYSTEM owns, that only SYSTEM and Administrators may open (the bot user cannot), and that the
+  service and the installer use only with exactly that owner and access list. A direct install is for a signed-in bot
+  user: there the runner and the browser listen themselves and check their token inside TLS.
 
 ## Post-quantum cryptography
 
@@ -974,6 +975,7 @@ none. This product does not claim conformance to CNSA 2.0.
 | RPA Control behind a load balancer or an ingress that ends TLS (and the console behind your TLS proxy) | That proxy's TLS settings decide. Between the proxy and RPA Control the traffic is plain HTTP on your network. On AWS with the `aws-ecs-control` module and `type = "application"`, the listener's `load_balancer.ssl_policy` decides; the module's default, `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, accepts TLS 1.3 and 1.2 and offers the hybrid groups on TLS 1.3, and `ELBSecurityPolicy-TLS13-1-3-PQ-2025-09` accepts TLS 1.3 only ([module README, Post-quantum key exchange](../../deploy/terraform/modules/aws-ecs-control/README.md#post-quantum-key-exchange)). With `type = "network"`, TLS passes through to RPA Control and the rows above apply. An ingress controller offers what its TLS library and its settings offer (for ingress-nginx, the OpenSSL it is built with and its `ssl-ecdh-curve` option). | The credential test, as above: it names what n8n and the proxy agreed. `RPA_CONTROL_TLS_POST_QUANTUM=require` cannot be used here: RPA Control refuses to start with it when it does not serve TLS itself. |
 | n8n to the browser service | With TLS on the browser gate (`wss://`: `BROWSER_GATE_TLS_KEY_FILE` and `BROWSER_GATE_TLS_CERT_FILE`, `tls.existingSecret` in the Helm chart, the TLS secrets of the ECS module, or the browser on a Windows machine), the gate is a Node.js server with Node's default groups and n8n offers `X25519MLKEM768` first: post-quantum when both run Node.js 22.20 or later (24.5 or later on Node.js 24). The metrics port then serves TLS with the same certificate. Without a certificate the address is `ws://`: no TLS at all, so that traffic, the token included, is not encrypted, post-quantum or otherwise. That is acceptable only on one host's own container network, as in the Compose stack ([Kubernetes](../deploy/kubernetes.md#4-create-the-token-secret), [Amazon ECS](../deploy/aws-ecs.md#4-the-token-secret)). | No test names it. |
 | n8n to a Windows runner directly (`-AllowFrom`) | The runner serves TLS with Windows' own TLS: post-quantum only where Windows has the groups and an administrator turned them on, as for a Windows machine above. n8n offers `X25519MLKEM768` first. | No test names it. |
+| An admin host, a scraper or a proxy to the admin listener of RPA Control or RPA Queue (admin API, console, `/metrics`), and the hop between two replicas | Off the loopback, with a certificate in the service, the admin listener serves HTTPS with the default TLS settings of the image's Node.js. `RPA_CONTROL_TLS_POST_QUANTUM=require` does not apply to it. The client's TLS decides what it offers. | No test names it. |
 | RPA Control to PostgreSQL | The database URL asks for TLS (`sslmode`), and the server is PostgreSQL 18 or later, built with OpenSSL 3.5 or later, with `ssl_groups` naming `X25519MLKEM768`. PostgreSQL 16 and 17 cannot. RPA Control offers the group first. The `aws-ecs-control` module's RDS database is PostgreSQL 18 with a parameter group whose `ssl_groups` is `X25519MLKEM768:X25519:prime256v1`, where RDS's own default for 18 has no ML-KEM group ([module README, Post-quantum key exchange](../../deploy/terraform/modules/aws-ecs-control/README.md#post-quantum-key-exchange)). In the Compose stack the database connection has no TLS at all: it stays on the one Compose network. | The server's settings. |
 | RPA Control to the audit receiver, and the RPA node's own audit events | RPA Control offers `X25519MLKEM768` first, and so does n8n on Node.js 22.20 or later. The receiver's TLS decides. | The receiver's settings. |
 | RPA Control to the identity provider (the console's sign-in) | RPA Control offers `X25519MLKEM768` first. The identity provider's TLS decides. | The provider's settings. |
@@ -983,8 +985,9 @@ RPA Control (with the Helm chart, `control.tls.postQuantum: require`; in this ve
 cannot set it): the listener then accepts only TLS 1.3 with a hybrid ML-KEM group and refuses every other client in
 the handshake ([Post-quantum key exchange](../../images/control/README.md#post-quantum-key-exchange)). Before you set
 it, every Windows machine must have the groups turned on and n8n must run on Node.js 22.20 or later. With
-`require` the chart's probes do not use the kubelet's HTTPS request: they run the image's own health check on the
-admin listener, plain HTTP on the pod's loopback. The AWS network load balancer's health check is a client of AWS's: we have not tested whether it
+`require` the chart's probes do not use the kubelet's HTTPS request: they run the image's own health check, on the
+image's Node.js, which offers the hybrid group. `require` applies to the service listener only: the admin listener keeps
+the default TLS settings. The AWS network load balancer's health check is a client of AWS's: we have not tested whether it
 offers a hybrid group, and if it does not, it fails.
 
 ### What is already safe against a quantum computer
@@ -1017,6 +1020,23 @@ be collected today and broken later the way recorded traffic can: it matters onc
 whoever has one could forge an approval, answer as a machine, or present a certificate for a name. Both formats carry
 a version (`pw-steps/3`, `rpa-control/1`), so a new signature algorithm is a new version of the format.
 `maxApprovalDays` in the [instance policy](instance-policy.md) bounds how long one approval is trusted.
+
+## What crosses a network in clear
+
+These connections can cross a network in clear:
+
+- **A proxy that ends TLS.** Between the proxy and the service, the service listener is plain HTTP on your network:
+  client keys, machine traffic and the answers cross it in clear.
+- **The admin listener without a certificate in the service.** On the loopback (the default) the admin listener is
+  plain HTTP, and nothing leaves the host or the pod. On any other address it serves HTTPS whenever the service has its
+  certificate (`TLS_CERT_FILE` and `TLS_KEY_FILE`). Without one, as with `control.tls.mode: proxy` or behind an AWS
+  application load balancer, the admin key, the console's cookie, the metrics token and the answers cross the network
+  in clear between the proxy, the scraper or the admin host and the service. Keep that network to them alone
+  (`networkPolicy.admin.from`, `admin_security_group_ids`).
+- **The hop between two replicas** is encrypted and authenticated under a key the replicas share through the database,
+  inside HTTPS when the admin listener serves it, so it does not cross in clear in either case.
+- **Inside one Compose project or one Kubernetes namespace.** The browser's default `ws://` address has no TLS, and
+  neither has the Compose stack's database connection. Both stay on that network.
 
 ## Accepted risks
 

@@ -48,7 +48,11 @@ output "notes" {
     !local.migrate ? "No migration task (no migrate_database_url_secret_arn): run entrypoint.sh migrate with the owner role before each upgrade." : (
       var.migrate_on_apply ? "" : "migrate_on_apply is false: before each upgrade, apply the migration task alone, run migrate_command and check that it prints 0, then apply (README: Upgrades without the AWS CLI)."
     ),
-    length(var.admin_security_group_ids) > 0 ? "The admin listener (8081) is reachable from admin_security_group_ids on the task's address (aws ecs describe-tasks); it is plain HTTP inside the VPC." : "The admin listener stays on the task's loopback: set admin_security_group_ids to reach it from an admin host.",
+    length(var.admin_security_group_ids) == 0 ? "The admin listener stays on the task's loopback: set admin_security_group_ids to reach it from an admin host." : (
+      local.tls_in_task
+      ? "The admin listener (8081) is reachable from admin_security_group_ids on the task's address (aws ecs describe-tasks). It serves HTTPS with the task's certificate: an admin host or a scraper trusts its CA and checks the name ${split(":", var.public_hosts[0])[0]} (npx n8n-nodes-rpa control: --ca-file and --tls-name)."
+      : "The admin listener (8081) is reachable from admin_security_group_ids on the task's address (aws ecs describe-tasks). TLS ends at the application load balancer, so the admin listener is plain HTTP inside the VPC, and the admin key and the metrics token cross it in clear."
+    ),
     var.admin_key_secret_arn == null ? "The admin key is off (no admin_key_secret_arn)." : "",
     length(var.admin_security_group_ids) > 0 && var.metrics_token_secret_arn == null ? "/metrics refuses every request (no metrics_token_secret_arn): give a metrics token to scrape it." : "",
   ])

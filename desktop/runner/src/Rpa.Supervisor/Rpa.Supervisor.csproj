@@ -1,8 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The RPA Supervisor, RpaSupervisor.exe: the Windows service "RPA Supervisor" (no arguments) that signs the bot
-       user in over a Remote Desktop connection from the machine to itself when n8n connects, and signs it out when the
-       work is done; and that connection's host process (rdp-host), which the service starts, one per connection. The
-       logic is in Rpa.Supervisor.Core. Publish: dotnet publish -c Release -r win-x64. -->
+  <!-- The RPA Supervisor, RpaSupervisor.exe: the Windows service "RPA Supervisor" (no arguments) that dials out to RPA
+       Control, signs the bot user in over a Remote Desktop connection from the machine to itself for each run RPA
+       Control opens, and signs it out when the work is done; and that connection's host process (rdp-host), which the
+       service starts, one per connection. It listens on no address. The logic is in Rpa.Supervisor.Core. Publish:
+       dotnet publish -c Release -r win-x64. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>

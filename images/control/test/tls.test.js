@@ -1,6 +1,8 @@
 // RPA Control's own TLS (RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE): the service listener serves HTTPS
-// and WSS itself, the admin listener stays plain HTTP on its own port, and the image's health check works with and
-// without it, with the health token of its file (and fails at once, with one line, without it). The key exchange
+// and WSS itself; the admin listener serves HTTPS with the same certificate unless RPA_CONTROL_ADMIN_LISTEN is
+// loopback-only (then it stays plain HTTP), always with the default TLS options; the image's health check and the
+// `control` commands reach it over TLS, trusting the certificate file alone and checking the first public host, with
+// the health token of its file (and the health check fails at once, with one line, without it). The key exchange
 // (RPA_CONTROL_TLS_POST_QUANTUM): the group the listener chose is read from its
 // ServerHello on the wire (tls-helpers.js serverHelloRelay), and what the client runtime reports is checked beside it.
 // A stand-in pool; no database. The certificates are made with openssl (tls-helpers.js).
@@ -14,12 +16,20 @@ import { request } from 'node:https';
 import { createServer } from 'node:net';
 import { connect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
+import { runAdminCli } from '../src/admin-cli.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { createControl } from '../src/server.mjs';
-import { fakePool, get, getHealth, LOOPBACK, memoryLog, TEST_PASSWORD, testConfig, upgradeRequest } from './service-helpers.js';
+import { createControl, start } from '../src/server.mjs';
+import { adminServesTls, isLoopbackHost } from '../src/tls-client.mjs';
+import { startPgStub } from './pg-stub.js';
+import {
+  ADMIN_KEY_PATH, adminKeyEnv, fakePool, get, getHealth, healthLine, LOOPBACK, memoryLog, METRICS_LINE, METRICS_TOKEN_PATH, raw, TEST_ADMIN_KEY,
+  TEST_HEALTH_TOKEN_FILE, TEST_METRICS_TOKEN, TEST_PASSWORD, testConfig, upgradeRequest, withToken,
+} from './service-helpers.js';
 import { issuedCertificate, serverHelloRelay, testCa, testCertificate } from './tls-helpers.js';
 
 const SERVER = testCertificate('rpa.example.com');
+/** A certificate with the DNS name only, as `entrypoint.sh init` makes them: a client at 127.0.0.1 must check the name. */
+const DNS_ONLY = testCertificate('rpa.example.com', { ip: false });
 const CERT_PATH = '/run/secrets/rpa-control/tls_cert.pem';
 const KEY_PATH = '/run/secrets/rpa-control/tls_key.pem';
 const HEALTHCHECK = fileURLToPath(new URL('../healthcheck.mjs', import.meta.url));
@@ -32,9 +42,14 @@ const NAMES_HYBRID_GROUP = NODE_MAJOR > 24 || (NODE_MAJOR === 24 && NODE_MINOR >
 /** The TLS options of the engine's worker-leg client (packages/engine/src/desktop/control-client.ts), Node's own groups. */
 const ENGINE_CLIENT = { minVersion: 'TLSv1.2', ALPNProtocols: ['http/1.1'], servername: 'rpa.example.com' };
 
-/** A config with the service listener's certificate and key (read from a map, as testConfig reads the database URL). */
-function tlsConfig(served = SERVER, extra = {}) {
-  const files = { '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`, [CERT_PATH]: served.cert, [KEY_PATH]: served.key };
+/**
+ * A config with the service listener's certificate and key (read from a map, as testConfig reads the database URL; the
+ * test admin key and metrics token files too, read only when extra names them).
+ */
+function tlsConfig(served = SERVER, extra = {}, url = `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`) {
+  const files = {
+    '/run/secrets/db-url': url, [CERT_PATH]: served.cert, [KEY_PATH]: served.key, [ADMIN_KEY_PATH]: `${TEST_ADMIN_KEY}\n`, [METRICS_TOKEN_PATH]: `${TEST_METRICS_TOKEN}\n`,
+  };
   const env = { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url', RPA_CONTROL_TLS_CERT_FILE: CERT_PATH, RPA_CONTROL_TLS_KEY_FILE: KEY_PATH, ...extra };
   return loadConfig(env, { readFile: (path) => files[path] });
 }
@@ -52,9 +67,9 @@ function tokenEnv(control, token = control.healthToken) {
   return { RPA_CONTROL_HEALTH_TOKEN_FILE: file };
 }
 
-async function withControl(fn, config = tlsConfig()) {
+async function withControl(fn, config = tlsConfig(), pool = fakePool()) {
   const memory = memoryLog();
-  const control = createControl({ config, pool: fakePool(), log: memory.log, health: { cacheMs: 0, timeoutMs: 1000 } });
+  const control = createControl({ config, pool, log: memory.log, health: { cacheMs: 0, timeoutMs: 1000 } });
   await control.listen(LOOPBACK);
   try {
     await fn({ control, ...memory, service: control.address('service'), admin: control.address('admin') });
@@ -83,7 +98,7 @@ function httpsGet(base, path, options = {}) {
   });
 }
 
-test('with a certificate and its key the service listener answers over HTTPS, TLS 1.2 or later; the admin listener stays plain HTTP', async () => {
+test('with a certificate and its key the service listener answers over HTTPS, TLS 1.2 or later; an admin listener on the loopback (the default) stays plain HTTP', async () => {
   await withControl(async ({ control, service, admin }) => {
     assert.match(service, /^https:\/\/127\.0\.0\.1:\d+$/);
     assert.match(admin, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -177,7 +192,7 @@ test('require: the image\'s health check (a Node client) passes against the list
   await withControl(async ({ control, service, admin }) => {
     const env = { ...tokenEnv(control), RPA_CONTROL_TLS_CERT_FILE: SERVER.certFile, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_SERVICE_LISTEN: `127.0.0.1:${new URL(service).port}` };
     assert.equal(await healthcheck(env), 0);
-    // The form the Helm chart's probes run under require: the admin listener, plain HTTP.
+    // An admin listener on the loopback: plain HTTP (the chart's form, on every address, is the test of require below).
     assert.equal(await healthcheck({ ...env, RPA_CONTROL_ADMIN_LISTEN: `127.0.0.1:${new URL(admin).port}` }, ['--admin-listener']), 0, 'the admin listener');
   }, tlsConfig(SERVER, { RPA_CONTROL_TLS_POST_QUANTUM: 'require' }));
 });
@@ -273,20 +288,20 @@ test('the image\'s health check asks /healthz over HTTPS when the TLS settings a
   }, testConfig());
 });
 
-test('with --admin-listener the health check asks /healthz on the admin listener over plain HTTP, and takes no other argument', { timeout: 30_000 }, async () => {
+test('with --admin-listener the health check asks /healthz on an admin listener on the loopback over plain HTTP, and takes no other argument', { timeout: 30_000 }, async () => {
   const admin = ['--admin-listener'];
-  // The TLS settings are there, as in the pod: the admin listener ignores them, it never serves TLS.
+  // The TLS settings are there, as in the pod: an admin listener on the loopback does not serve TLS, nor does the check.
   let token;
   const env = (adminListen) => ({ ...token, RPA_CONTROL_TLS_CERT_FILE: SERVER.certFile, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_ADMIN_LISTEN: adminListen });
   await withControl(async ({ control, service, admin: adminAt }) => {
     token = tokenEnv(control);
     const port = new URL(adminAt).port;
-    assert.match(adminAt, /^http:\/\//, 'the admin listener is plain HTTP');
+    assert.match(adminAt, /^http:\/\//, 'the admin listener on the loopback is plain HTTP');
     assert.equal(await healthcheck(env(`127.0.0.1:${port}`), admin), 0, '200 from the admin listener');
-    // A port alone, or a wildcard host, is asked at 127.0.0.1, as the chart's 8081 is.
-    assert.equal(await healthcheck(env(port), admin), 0, 'a port alone');
-    assert.equal(await healthcheck(env(`0.0.0.0:${port}`), admin), 0, 'a wildcard host');
-    // Pointed at the TLS service listener it fails: the argument never makes it speak TLS.
+    // A port alone or a wildcard host is every address: the check then speaks TLS, which this listener does not.
+    assert.equal(await healthcheck(env(port), admin), 1, 'a port alone: TLS to a plain listener');
+    assert.equal(await healthcheck(env(`0.0.0.0:${port}`), admin), 1, 'a wildcard host: TLS to a plain listener');
+    // Pointed at the TLS service listener as a loopback address it fails: plain HTTP to TLS.
     assert.equal(await healthcheck(env(`127.0.0.1:${new URL(service).port}`), admin), 1, 'plain HTTP to the TLS listener');
     // The argument rules: one argument, that one, once.
     assert.equal(await healthcheck(env(`127.0.0.1:${port}`), ['--admin-listeners']), 1, 'an argument it does not know');
@@ -307,9 +322,161 @@ test('with --admin-listener the health check asks /healthz on the admin listener
   assert.equal(await healthcheck(env(`127.0.0.1:${freePort}`), admin), 1, 'no listener');
 });
 
-test('the health check never turns certificate validation off', () => {
+/** The TLS options of a client that trusts the DNS_ONLY certificate and checks its name. */
+const DNS_ONLY_CLIENT = { ca: DNS_ONLY.cert, servername: 'rpa.example.com' };
+
+/** A promise's answer, or { error } when it rejects. */
+const outcome = (promise) => promise.then((r) => r, (error) => ({ error }));
+
+test('the admin listener serves HTTPS with the certificate unless it is loopback-only: on every address, another IP address or a host name it does, on the loopback (127.0.0.0/8, ::1, localhost) it stays plain HTTP', { timeout: 30_000 }, async () => {
+  for (const host of ['127.0.0.1', '127.0.0.2', '127.255.255.254', '::1', '[::1]', '0:0:0:0:0:0:0:1', '::ffff:127.0.0.1', 'localhost', 'LocalHost']) {
+    assert.equal(isLoopbackHost(host), true, host);
+  }
+  for (const host of [undefined, '', '0.0.0.0', '::', '10.0.0.5', '128.0.0.1', 'fd00::5', '::2', 'rpa-control', 'localhost.example.com', 'rpa.example.com']) {
+    assert.equal(isLoopbackHost(host), false, String(host));
+  }
+  assert.equal(adminServesTls(undefined, false), false, 'without a certificate the admin listener is plain HTTP');
+  assert.equal(adminServesTls(undefined, true), true);
+  assert.equal(adminServesTls('127.0.0.1', true), false);
+  for (const [listen, tls] of [
+    ['127.0.0.1:9444', false], ['127.0.0.2:9444', false], ['[::1]:9444', false], ['localhost:9444', false],
+    ['9444', true], ['0.0.0.0:9444', true], ['[::]:9444', true], ['10.0.0.5:9444', true], ['rpa-control.internal:9444', true],
+  ]) {
+    // Every control here listens on 127.0.0.1 (LOOPBACK): the setting decides, not the address the test reaches it at.
+    await withControl(async ({ control, admin }) => {
+      assert.equal(control.admin.tls, tls, listen);
+      if (tls) {
+        assert.match(admin, /^https:\/\/127\.0\.0\.1:\d+$/, listen);
+        assert.equal((await httpsGet(admin, '/healthz', { ...DNS_ONLY_CLIENT, headers: tokenHeaders(control) })).status, 200, listen);
+        assert.equal((await httpsGet(admin, '/healthz', DNS_ONLY_CLIENT)).status, 401, `${listen}: without the token`);
+      } else {
+        assert.match(admin, /^http:\/\/127\.0\.0\.1:\d+$/, listen);
+        assert.equal((await getHealth(control, 'admin')).status, 200, listen);
+      }
+    }, tlsConfig(DNS_ONLY, { RPA_CONTROL_ADMIN_LISTEN: listen }));
+  }
+  // Without the TLS settings the admin listener on every address is plain HTTP, as the service listener is.
+  await withControl(async ({ control, admin }) => {
+    assert.equal(control.admin.tls, false);
+    assert.match(admin, /^http:\/\//);
+    assert.equal((await getHealth(control, 'admin')).status, 200);
+  }, testConfig({ RPA_CONTROL_ADMIN_LISTEN: '9444' }));
+});
+
+test('a plain HTTP request to the admin listener that serves TLS gets no answer of HTTP: no status of success, no header, no data', { timeout: 30_000 }, async () => {
+  await withControl(async ({ control, admin }) => {
+    const plain = admin.replace('https:', 'http:');
+    for (const [path, line] of [['/metrics', METRICS_LINE], ['/healthz', healthLine(control)], ['/v1/admin/machines', `Authorization: Bearer ${TEST_ADMIN_KEY}\r\n`]]) {
+      const r = await raw(plain, `GET ${path} HTTP/1.1\r\nHost: rpa.example.com\r\n${line}\r\n`);
+      assert.equal(r.closedBy, 'server', `${path}: the listener ends the connection`);
+      assert.doesNotMatch(r.data, /HTTP\/1\.[01] [123]\d\d/, `${path}: no answer that is not a refusal`);
+      for (const part of ['rpa_control_', 'Content-Type', '{', 'machines']) assert.ok(!r.data.includes(part), `${path}: no ${part}`);
+    }
+    await assert.rejects(get(plain, '/healthz', withToken(control.healthToken)), 'fetch over plain HTTP fails');
+    // Over TLS the same listener answers.
+    assert.equal((await httpsGet(admin, '/metrics', { ...DNS_ONLY_CLIENT, headers: { authorization: `Bearer ${TEST_METRICS_TOKEN}` } })).status, 200);
+  }, tlsConfig(DNS_ONLY, { RPA_CONTROL_ADMIN_LISTEN: '9444', RPA_CONTROL_METRICS_TOKEN_FILE: METRICS_TOKEN_PATH, ...adminKeyEnv() }));
+});
+
+/** A stand-in pool for the admin API's machine list: no machine, an audit event written, the health check's answer. */
+function adminPool() {
+  const query = async (q) => {
+    const text = typeof q === 'string' ? q : q.text;
+    if (text.includes('INSERT INTO audit_outbox')) return { rows: [{ source_seq: '0' }] };
+    if (text.includes('FROM machines')) return { rows: [] };
+    return { rows: [{ ok: 1 }] };
+  };
+  return { query, connect: async () => ({ query, release() {} }), end: async () => {} };
+}
+
+test('the health command with --admin-listener and a control command reach an admin listener that serves TLS, trusting the certificate file alone and checking the first public host', { timeout: 30_000 }, async () => {
+  const other = testCertificate('rpa.example.com', { ip: false });
+  await withControl(async ({ control, admin }) => {
+    const port = new URL(admin).port;
+    const token = tokenEnv(control);
+    const env = (adminListen, more = {}) => ({ ...token, RPA_CONTROL_TLS_CERT_FILE: DNS_ONLY.certFile, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_ADMIN_LISTEN: adminListen, ...more });
+    const probe = ['--admin-listener'];
+    // The chart's form: a port alone (every address), asked at 127.0.0.1 over HTTPS with the public host as the name.
+    assert.equal(await healthcheck(env(port), probe), 0, 'a port alone');
+    assert.equal(await healthcheck(env(`0.0.0.0:${port}`), probe), 0, 'a wildcard host');
+    assert.equal(await healthcheck(env(port, { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com:8443,other.example.com' }), probe), 0, 'the first public host, port dropped');
+    assert.equal(await healthcheck(env(port, { RPA_CONTROL_PUBLIC_HOSTS: 'other.example.com' }), probe), 1, 'a public host the certificate does not name');
+    assert.equal(await healthcheck(env(port, { RPA_CONTROL_TLS_CERT_FILE: other.certFile }), probe), 1, 'another certificate for the same name');
+    const noHost = await runHealthcheck(env(port, { RPA_CONTROL_PUBLIC_HOSTS: '' }), probe);
+    assert.deepEqual([noHost.code, noHost.stderr], [1, 'healthcheck.mjs: RPA_CONTROL_PUBLIC_HOSTS is not set: the certificate is checked against its first host\n'], 'no public host: refused before a request');
+    const missing = await runHealthcheck(env(port, { RPA_CONTROL_TLS_CERT_FILE: `${DNS_ONLY.certFile}.missing` }), probe);
+    assert.deepEqual([missing.code, missing.stderr], [1, 'healthcheck.mjs: the file RPA_CONTROL_TLS_CERT_FILE names cannot be read (ENOENT)\n']);
+    const { RPA_CONTROL_TLS_CERT_FILE: _file, ...plain } = env(port);
+    assert.equal(await healthcheck(plain, probe), 1, 'plain HTTP to the TLS listener');
+    for (const r of [noHost, missing]) assert.ok(!r.stderr.includes('rpa_ht_') && !r.stderr.includes('BEGIN') && !r.stderr.includes(DNS_ONLY.dir), 'no token, certificate or path');
+
+    // `control machines` in the container: the same address, over HTTPS, the admin key from its file.
+    const files = { [CERT_PATH]: DNS_ONLY.cert, [ADMIN_KEY_PATH]: `${TEST_ADMIN_KEY}\n` };
+    const cliEnv = { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_ADMIN_LISTEN: port, RPA_CONTROL_TLS_CERT_FILE: CERT_PATH, RPA_CONTROL_TLS_KEY_FILE: KEY_PATH, ...adminKeyEnv() };
+    const cli = async (e, read = files) => {
+      let out = '';
+      let err = '';
+      const code = await runAdminCli(['machines'], { env: e, readFile: (p) => read[p], out: (x) => (out += `${x}\n`), err: (x) => (err += `${x}\n`) });
+      return { code, out, err };
+    };
+    const ok = await cli(cliEnv);
+    assert.equal(ok.code, 0, ok.err);
+    assert.match(ok.out, /^No machine has enrolled yet\.$/m);
+    const wrongName = await cli({ ...cliEnv, RPA_CONTROL_PUBLIC_HOSTS: 'other.example.com' });
+    assert.equal(wrongName.code, 2);
+    assert.match(wrongName.err, /^RPA Control's admin listener does not answer at https:\/\/127\.0\.0\.1:\d+ over TLS checked against RPA_CONTROL_TLS_CERT_FILE and the first host of RPA_CONTROL_PUBLIC_HOSTS \(ERR_TLS_CERT_ALTNAME_INVALID\)\.$/m);
+    const otherCert = await cli(cliEnv, { ...files, [CERT_PATH]: other.cert });
+    assert.equal(otherCert.code, 2, 'another certificate for the same name: nothing is sent');
+    assert.match(otherCert.err, /does not answer at https:\/\/127\.0\.0\.1:\d+ over TLS/);
+    const noName = await cli({ ...cliEnv, RPA_CONTROL_PUBLIC_HOSTS: '' });
+    assert.deepEqual([noName.code, noName.err], [2, 'RPA_CONTROL_PUBLIC_HOSTS is required: the admin listener serves TLS, and its certificate is checked against the first host of RPA_CONTROL_PUBLIC_HOSTS\n']);
+    for (const r of [ok, wrongName, otherCert, noName]) {
+      const shown = r.out + r.err;
+      assert.ok(!shown.includes(TEST_ADMIN_KEY) && !shown.includes('BEGIN') && !shown.includes(CERT_PATH), 'no key, certificate or path');
+    }
+  }, tlsConfig(DNS_ONLY, { RPA_CONTROL_ADMIN_LISTEN: '9444', ...adminKeyEnv() }), adminPool());
+});
+
+test('require: TLS_POST_QUANTUM stays the service listener\'s; the admin listener keeps the default options (TLS 1.2, classical groups), and the chart\'s probe passes there', { timeout: 15_000 }, async () => {
+  await withControl(async ({ control, service, admin }) => {
+    assert.match(admin, /^https:/);
+    const headers = tokenHeaders(control);
+    for (const [name, options] of [['a default client', {}], ['a client limited to X25519', { ecdhCurve: 'X25519' }], ['a TLS 1.2 client', { maxVersion: 'TLSv1.2' }]]) {
+      const r = await outcome(httpsGet(admin, '/healthz', { ...DNS_ONLY_CLIENT, ...options, headers }));
+      assert.equal(r.error, undefined, `${name}: ${r.error?.code}`);
+      assert.equal(r.status, 200, `the admin listener takes ${name}`);
+    }
+    const refused = await outcome(httpsGet(service, '/healthz', { ...DNS_ONLY_CLIENT, ecdhCurve: 'X25519', headers }));
+    assert.match(`${refused.error?.code} ${refused.error?.message}`, /alert/i, 'the service listener refuses a classical group');
+    // The chart's probe under require: --admin-listener, the admin listener on every address, over HTTPS.
+    const env = { ...tokenEnv(control), RPA_CONTROL_TLS_CERT_FILE: DNS_ONLY.certFile, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_ADMIN_LISTEN: new URL(admin).port };
+    assert.equal(await healthcheck(env, ['--admin-listener']), 0);
+  }, tlsConfig(DNS_ONLY, { RPA_CONTROL_TLS_POST_QUANTUM: 'require', RPA_CONTROL_ADMIN_LISTEN: '9444' }));
+});
+
+test('start: the start line says whether the admin listener serves TLS', { timeout: 15_000 }, async () => {
+  for (const [listen, tls] of [['9444', true], ['127.0.0.1:9444', false]]) {
+    const stub = await startPgStub();
+    const { log, entries } = memoryLog();
+    let control;
+    try {
+      control = await start(tlsConfig(DNS_ONLY, { RPA_CONTROL_ADMIN_LISTEN: listen, RPA_CONTROL_HEALTH_TOKEN_FILE: TEST_HEALTH_TOKEN_FILE }, stub.url()), { log, listen: LOOPBACK });
+      const started = entries().find((e) => e.msg === 'started');
+      assert.equal(started.adminTls, tls, listen);
+      assert.match(started.admin, tls ? /^https:\/\// : /^http:\/\//, listen);
+      assert.ok(!JSON.stringify(entries()).includes('BEGIN'), 'no certificate or key in the log');
+    } finally {
+      await control?.close(100);
+      await stub.close();
+    }
+  }
+});
+
+test('the health check and the TLS client it shares never turn certificate validation off', () => {
   // The option and Node's environment switch (written so that this file does not name them either).
-  assert.doesNotMatch(readFileSync(HEALTHCHECK, 'utf8'), /reject_?[U]nauthorized/i);
+  for (const file of [HEALTHCHECK, fileURLToPath(new URL('../src/tls-client.mjs', import.meta.url))]) {
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /reject_?[U]nauthorized/i, file);
+  }
 });
 
 test('the health check without its token: no file yet, a file that holds no health token, or a token of another start: exit 1 at once with one line that names the setting, never the token or a stack trace', { timeout: 30_000 }, async () => {

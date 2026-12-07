@@ -32,6 +32,7 @@ import { inspect } from 'node:util';
 import { audienceOf, parseSecret, secretHash } from '../protocol/messages.mjs';
 import { ipv6Groups, isIpv4Mapped } from './address.mjs';
 import { IMAGE_ROLE, ROLES } from './role.mjs';
+import { adminServesTls, firstPublicHost } from './tls-client.mjs';
 
 export class ConfigError extends Error {
   constructor(message) {
@@ -56,7 +57,8 @@ const CONTROL_SETTINGS = Object.freeze({
   RPA_CONTROL_SERVICE_LISTEN: '[host:]port of the service listener (machines and workers); default 8080 on every address',
   RPA_CONTROL_SERVICE_MAX_CONNECTIONS:
     'connections the service listener holds at most, 64 to 65536 (default 8192); machines hold at most three quarters of them, and the last 64 (an eighth when that is less) are kept for short requests such as /healthz',
-  RPA_CONTROL_ADMIN_LISTEN: '[host:]port of the admin listener (console, admin API, metrics); default 127.0.0.1:8081',
+  RPA_CONTROL_ADMIN_LISTEN:
+    '[host:]port of the admin listener (console, admin API, metrics); default 127.0.0.1:8081. With RPA_CONTROL_TLS_CERT_FILE and a host that is not the loopback (127.0.0.0/8, ::1, localhost; a port alone is every address) it serves HTTPS with the same certificate',
   RPA_CONTROL_TLS_CERT_FILE:
     "a file holding the service listener's certificate chain in PEM, the server's own certificate first; with RPA_CONTROL_TLS_KEY_FILE the service listener serves HTTPS and WSS itself (TLS 1.2 or later)",
   RPA_CONTROL_TLS_KEY_FILE:
@@ -927,16 +929,29 @@ export function closeSetting(name, settings = SETTINGS) {
 }
 
 /**
- * What the admin command line uses of the settings, and nothing else: the admin listener and the admin key, read by the
- * same rules as the service. The command line runs beside the service (docker compose exec, kubectl exec) with the
- * container's environment but not through a start script that fills in other settings (the Compose stack's names the
- * audit key's file), so it does not check or read a setting it does not use; the service checks every one at start.
+ * What the admin command line uses of the settings, and nothing else: the admin listener, the admin key, and when the
+ * admin listener serves TLS (tls-client.mjs adminServesTls: TLS_CERT_FILE is set and the admin host is not
+ * loopback-only) the certificate it trusts and the name it checks (`tls`: { cert, name }, the first host of
+ * PUBLIC_HOSTS without its port; undefined for plain HTTP), read by the same rules as the service. The command line runs
+ * beside the service (docker compose exec, kubectl exec) with the container's environment but not through a start
+ * script that fills in other settings (the Compose stack's names the audit key's file), so it does not check or read a
+ * setting it does not use; the service checks every one at start.
  */
 export function loadAdminCliConfig(env = process.env, { readFile = readSecretFile, role = IMAGE_ROLE } = {}) {
   const P = role.settingsPrefix;
+  const admin = listen(env, `${P}ADMIN_LISTEN`, DEFAULT_ADMIN_HOST, DEFAULT_ADMIN_PORT);
+  let tls;
+  if (adminServesTls(admin.host, value(env, `${P}TLS_CERT_FILE`) !== '')) {
+    const name = firstPublicHost(value(env, `${P}PUBLIC_HOSTS`));
+    if (name === '') {
+      throw new ConfigError(`${P}PUBLIC_HOSTS is required: the admin listener serves TLS, and its certificate is checked against the first host of ${P}PUBLIC_HOSTS`);
+    }
+    tls = Object.freeze({ cert: pemFile(env, `${P}TLS_CERT_FILE`, readFile, MAX_CERTIFICATE_FILE_BYTES), name });
+  }
   return Object.freeze({
-    admin: Object.freeze(listen(env, `${P}ADMIN_LISTEN`, DEFAULT_ADMIN_HOST, DEFAULT_ADMIN_PORT)),
+    admin: Object.freeze(admin),
     adminKey: adminKey(env, readFile, P),
+    tls,
   });
 }
 
