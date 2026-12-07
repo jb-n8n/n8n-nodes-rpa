@@ -64,8 +64,8 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
   passwords a sign-in types and the pages cross that network in clear.
 - **Checked:** in n8n's process, every request against the sites and writes the run may use, and every redirect hop
   against addresses on your own network ([Browser runs](security.md#browser-runs)).
-- **Not defended:** what a page does on a GET, and DNS lookups by a remote browser
-  ([Accepted risks](security.md#accepted-risks)).
+- **Not defended:** what a page does on a GET, DNS lookups by a remote browser, and a page that takes over its
+  browser, which then reaches the other sessions of its pod ([Accepted risks](security.md#accepted-risks)).
 
 ### n8n and RPA Control
 
@@ -213,7 +213,7 @@ The risks the project accepts are written where they apply. This page does not r
 earlier review and the risks it left are in [Earlier review](#earlier-review).
 
 - [Accepted risks](security.md#accepted-risks) in the security reference: an agent connected as the owner can sign; the test-run and MCP refusals are tripwires, not walls; GET side effects; DNS
-  lookups; Data Table write access; secrets drawn inside images or canvas; evidence, change lists and step intents as the run reported
+  lookups; Data Table write access; a page that takes over its browser; secrets drawn inside images or canvas; evidence, change lists and step intents as the run reported
   them; retries; a compromised RPA Control; a proxy that inspects TLS where no CA is pinned; a run that waits holding
   a worker slot; the break-glass admin key; an audit receiver down for more than seven days.
 - [Desktop runs](security.md#desktop-runs): ordinary app data reaches the chat model's provider; text drawn without UI
