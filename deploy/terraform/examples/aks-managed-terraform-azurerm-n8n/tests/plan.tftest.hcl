@@ -10,6 +10,11 @@ mock_provider "azurerm" {
     defaults = { address_prefixes = ["10.0.64.0/24"] }
   }
 }
+# The AKS subnet: every node and every pod has an address there (Azure CNI on the node subnet).
+override_data {
+  target = data.azurerm_subnet.aks
+  values = { address_prefixes = ["10.0.0.0/22"] }
+}
 mock_provider "kubernetes" {}
 mock_provider "helm" {}
 mock_provider "kubectl" {}
@@ -100,10 +105,123 @@ run "sets_a_network_policy_engine" {
     )
     error_message = "module \"n8n\" sets aks_network_policy = \"cilium\" once, as a literal, and no variable of the example names a network policy."
   }
+}
+
+run "blocks_the_nodes_the_pods_and_the_services_for_the_browser" {
+  command = plan
+
+  # n8n's module (aks.tf, network_profile) runs Azure CNI on the node subnet, so the nodes and the pods have addresses of
+  # the AKS subnet, and fixes the service range at 172.16.0.0/16. The browser's pages never reach either on 80 and 443.
   assert {
-    condition     = local.egress_except_cidrs == ["10.0.0.0/16", "172.16.0.0/16"]
-    error_message = "The browser's egress cuts out the VNet (nodes and pods with Azure CNI) and 172.16.0.0/16, the service range n8n's module fixes."
+    condition     = local.aks_service_cidr == "172.16.0.0/16"
+    error_message = "The service range is the one n8n's module fixes: 172.16.0.0/16."
   }
+  assert {
+    condition = (
+      contains(local.egress_except_cidrs, "10.0.0.0/22") &&
+      contains(local.egress_except_cidrs, "172.16.0.0/16") &&
+      contains(local.egress_except_cidrs, "10.0.0.0/16")
+    )
+    error_message = "The browser's blocked ranges hold the AKS subnet (nodes and pods), the service range and the VNet."
+  }
+  assert {
+    condition     = local.egress_except_cidrs == tolist(["10.0.0.0/16", "10.0.0.0/22", "172.16.0.0/16"])
+    error_message = "The browser's blocked ranges are the VNet, the AKS subnet and the service range, and nothing else."
+  }
+  assert {
+    condition     = length(regexall("\n  egress_except_cidrs += local\\.egress_except_cidrs\n", file("${path.module}/main.tf"))) == 1
+    error_message = "module \"browser\" gets the blocked ranges from local.egress_except_cidrs."
+  }
+}
+
+# The cluster's network is read once n8n's module has made it. Here n8n's module is replaced by its outputs, so the
+# cluster is read at plan time and the postcondition runs.
+run "accepts_the_cluster_network_n8ns_module_makes" {
+  command = plan
+
+  override_module {
+    target = module.n8n
+    outputs = {
+      aks_cluster_id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/n8n-rg/providers/Microsoft.ContainerService/managedClusters/n8nrpa-aks"
+      aks_cluster_name = "n8nrpa-aks"
+      n8n_namespace    = "n8n"
+      n8n_url          = "https://n8n.example.com"
+      aks_kube_config = [{
+        host                   = "https://n8nrpa-aks.hcp.westeurope.azmk8s.io:443"
+        client_certificate     = "dGVzdA=="
+        client_key             = "dGVzdA=="
+        cluster_ca_certificate = "dGVzdA=="
+      }]
+    }
+  }
+  override_data {
+    target = data.azurerm_kubernetes_cluster.n8n
+    values = {
+      network_profile = [{ network_plugin = "azure", service_cidr = "172.16.0.0/16", pod_cidr = "" }]
+    }
+  }
+
+  assert {
+    condition     = data.azurerm_kubernetes_cluster.n8n.network_profile[0].service_cidr == local.aks_service_cidr
+    error_message = "The cluster is read at plan time here, and its service range is the one in the blocked ranges."
+  }
+}
+
+run "stops_on_a_cluster_with_a_pod_range_of_its_own" {
+  command = plan
+
+  override_module {
+    target = module.n8n
+    outputs = {
+      aks_cluster_id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/n8n-rg/providers/Microsoft.ContainerService/managedClusters/n8nrpa-aks"
+      aks_cluster_name = "n8nrpa-aks"
+      n8n_namespace    = "n8n"
+      n8n_url          = "https://n8n.example.com"
+      aks_kube_config = [{
+        host                   = "https://n8nrpa-aks.hcp.westeurope.azmk8s.io:443"
+        client_certificate     = "dGVzdA=="
+        client_key             = "dGVzdA=="
+        cluster_ca_certificate = "dGVzdA=="
+      }]
+    }
+  }
+  # Azure CNI overlay: the pods on 10.244.0.0/16, outside the VNet and the blocked ranges.
+  override_data {
+    target = data.azurerm_kubernetes_cluster.n8n
+    values = {
+      network_profile = [{ network_plugin = "azure", service_cidr = "172.16.0.0/16", pod_cidr = "10.244.0.0/16" }]
+    }
+  }
+
+  expect_failures = [data.azurerm_kubernetes_cluster.n8n]
+}
+
+run "stops_on_a_cluster_with_another_service_range" {
+  command = plan
+
+  override_module {
+    target = module.n8n
+    outputs = {
+      aks_cluster_id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/n8n-rg/providers/Microsoft.ContainerService/managedClusters/n8nrpa-aks"
+      aks_cluster_name = "n8nrpa-aks"
+      n8n_namespace    = "n8n"
+      n8n_url          = "https://n8n.example.com"
+      aks_kube_config = [{
+        host                   = "https://n8nrpa-aks.hcp.westeurope.azmk8s.io:443"
+        client_certificate     = "dGVzdA=="
+        client_key             = "dGVzdA=="
+        cluster_ca_certificate = "dGVzdA=="
+      }]
+    }
+  }
+  override_data {
+    target = data.azurerm_kubernetes_cluster.n8n
+    values = {
+      network_profile = [{ network_plugin = "azure", service_cidr = "10.96.0.0/16", pod_cidr = "" }]
+    }
+  }
+
+  expect_failures = [data.azurerm_kubernetes_cluster.n8n]
 }
 
 run "places_rpa_control_on_an_internal_load_balancer_in_the_machines_subnet" {
@@ -118,7 +236,7 @@ run "places_rpa_control_on_an_internal_load_balancer_in_the_machines_subnet" {
     error_message = "RPA Control's Service asks for an internal Azure load balancer in the machines' subnet (by name) that denies every source but the machines' range."
   }
   assert {
-    condition     = local.machine_cidrs == ["10.0.64.0/24"]
+    condition     = local.machine_cidrs == tolist(["10.0.64.0/24"])
     error_message = "The machines' range comes from their subnet: the load balancer's source ranges and the service listener's peers."
   }
   assert {
@@ -131,11 +249,11 @@ run "places_rpa_control_on_an_internal_load_balancer_in_the_machines_subnet" {
   }
   assert {
     condition = (
-      azurerm_role_definition.control_load_balancer.permissions[0].actions == [
+      toset(azurerm_role_definition.control_load_balancer.permissions[0].actions) == toset([
         "Microsoft.Network/virtualNetworks/subnets/read",
         "Microsoft.Network/virtualNetworks/subnets/join/action",
-      ] &&
-      azurerm_role_definition.control_load_balancer.assignable_scopes == ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network-rg"]
+      ]) &&
+      toset(azurerm_role_definition.control_load_balancer.assignable_scopes) == toset(["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network-rg"])
     )
     error_message = "The role reads and joins a subnet, nothing more, and can be assigned only within the VNet's resource group."
   }
@@ -230,7 +348,7 @@ run "without_windows_machines" {
     }
     n8n_namespace_selector = { "kubernetes.io/metadata.name" = "n8n" }
     allowed_egress_cidrs   = ["0.0.0.0/0"]
-    egress_except_cidrs    = ["10.0.0.0/16", "172.16.0.0/16"]
+    egress_except_cidrs    = ["10.0.0.0/16", "10.0.0.0/22", "172.16.0.0/16"]
     autoscaling = {
       min               = 1
       max               = 10
@@ -301,7 +419,7 @@ run "the_browser_service_alone" {
     }
     n8n_namespace_selector = { "kubernetes.io/metadata.name" = "n8n" }
     allowed_egress_cidrs   = ["0.0.0.0/0"]
-    egress_except_cidrs    = ["10.0.0.0/16", "172.16.0.0/16"]
+    egress_except_cidrs    = ["10.0.0.0/16", "10.0.0.0/22", "172.16.0.0/16"]
     autoscaling = {
       min               = 1
       max               = 10

@@ -97,10 +97,17 @@ locals {
   }
   rpa_pool_name = "rpa"
 
-  # n8n's module builds AKS with Azure CNI, so nodes and pods have addresses of the VNet, and fixes the service range
-  # at 172.16.0.0/16 (aks.tf, network_profile). Cutting both out of the browser's egress keeps pages away from n8n,
-  # Redis, the database and every in-cluster service.
-  egress_except_cidrs = distinct(concat(var.vnet_address_space, ["172.16.0.0/16"]))
+  # The ranges the browser's pages never reach on 80 and 443, whatever the policy engine. n8n's module builds AKS with
+  # Azure CNI on the node subnet (aks.tf, network_profile: network_plugin "azure", no overlay, no pod subnet), so every
+  # node and every pod has an address of the AKS subnet, and it fixes the service range at 172.16.0.0/16. The VNet holds
+  # the AKS subnet, the database, Redis and the private endpoints. The postcondition on the cluster below checks the
+  # real cluster against these assumptions.
+  aks_service_cidr = "172.16.0.0/16"
+  egress_except_cidrs = distinct(concat(
+    var.vnet_address_space,
+    data.azurerm_subnet.aks.address_prefixes,
+    [local.aks_service_cidr],
+  ))
 
   # n8n's main pod (the chart's component "main"). It runs the RPA Queue Trigger and the credentials' Test button, and
   # the pool selector above does not admit it, so RPA Queue and RPA Control admit it by name, in n8n's namespace.
@@ -193,6 +200,35 @@ module "n8n" {
     [{ name = "N8N_COMMUNITY_PACKAGES_ENABLED", value = "true" }],
     var.n8n_extra_env,
   )
+}
+
+# The AKS subnet, where the nodes and the pods take their addresses. Its range is in the browser's blocked ranges even
+# when vnet_address_space would leave it out.
+data "azurerm_subnet" "aks" {
+  name                 = split("/", var.aks_subnet_id)[10]
+  virtual_network_name = split("/", var.aks_subnet_id)[8]
+  resource_group_name  = split("/", var.aks_subnet_id)[4]
+}
+
+# The cluster n8n's module made. The postcondition checks its network against what the browser's blocked ranges assume:
+# Azure CNI on the node subnet, with no pod range of its own, and the service range above. The cluster's identity
+# (SystemAssigned, n8n's module's default) is read here too, for RPA Control's load balancer: n8n's module has no output
+# for it. The resource group comes from the cluster's ID, which is known only once the cluster exists, so Terraform
+# reads this after n8n's module has made it.
+data "azurerm_kubernetes_cluster" "n8n" {
+  name                = module.n8n.aks_cluster_name
+  resource_group_name = split("/", module.n8n.aks_cluster_id)[4]
+
+  lifecycle {
+    postcondition {
+      condition = (
+        self.network_profile[0].network_plugin == "azure" &&
+        self.network_profile[0].service_cidr == local.aks_service_cidr &&
+        (self.network_profile[0].pod_cidr == null || self.network_profile[0].pod_cidr == "")
+      )
+      error_message = "The cluster's network is not what the browser's blocked ranges assume: Azure CNI on the node subnet (no pod range of its own) and the service range ${local.aks_service_cidr}. Add the cluster's pod range and service range to egress_except_cidrs in main.tf before you go on."
+    }
+  }
 }
 
 # RPA gets a namespace of its own, away from n8n's Secrets. It needs the cluster, which the provider configuration
@@ -319,14 +355,6 @@ data "azurerm_subnet" "machine" {
   name                 = local.machine_subnet.name
   virtual_network_name = local.machine_subnet.virtual_network_name
   resource_group_name  = local.machine_subnet.resource_group_name
-}
-
-# The cluster's identity (SystemAssigned, n8n's module's default) runs the cloud provider that makes the load balancer.
-# n8n's module has no output for it, so this reads the cluster. The resource group comes from the cluster's ID, which is
-# known only once the cluster exists, so Terraform reads this after n8n's module has made it.
-data "azurerm_kubernetes_cluster" "n8n" {
-  name                = module.n8n.aks_cluster_name
-  resource_group_name = split("/", module.n8n.aks_cluster_id)[4]
 }
 
 # The load balancer's address joins the machines' subnet, and the nodes join its backend pool from the AKS subnet. AKS

@@ -14,7 +14,7 @@ n8n_pod_selector = {
 }
 n8n_namespace_selector = { "kubernetes.io/metadata.name" = "n8n" }
 allowed_egress_cidrs   = ["0.0.0.0/0"]
-egress_except_cidrs    = ["10.0.0.0/16", "172.16.0.0/16"]
+egress_except_cidrs    = ["10.0.0.0/16", "10.0.0.0/22", "172.16.0.0/16"]
 autoscaling = {
   min               = 1
   max               = 10
