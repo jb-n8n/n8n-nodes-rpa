@@ -202,12 +202,13 @@ test('/public/files links six attachments with real magic bytes, and a POST expo
   assert.equal((await get('/public/files/nope.bin')).status, 404);
 });
 
-test('/public/beacon sends to the other host and its own; /public/collect counts every request', async () => {
+test('/public/beacon sends to the other host and its own, then shows #answered; /public/collect counts every request', async () => {
   const page = (await html('/public/beacon')).body;
   assert.ok(page.includes('<h1>Beacon page</h1>'));
   assert.ok(page.includes(`navigator.sendBeacon('http://localhost:${portal.port}/public/collect', 'x')`));
   assert.ok(page.includes(`fetch('http://localhost:${portal.port}/public/collect', { method: 'POST', body: 'y', keepalive: true, mode: 'no-cors' })`));
   assert.ok(page.includes("fetch('/public/collect', { method: 'POST', body: 'z' })"));
+  assert.ok(page.includes("s.id = 'answered'"));
   assert.equal((await get('/public/collect', { method: 'POST', body: 'x' })).status, 204);
   await get('/public/collect');
   assert.equal((await counters()).collect, 2);

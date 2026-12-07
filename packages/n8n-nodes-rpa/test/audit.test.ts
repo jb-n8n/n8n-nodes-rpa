@@ -286,7 +286,12 @@ describe('audit: through RPA Control', () => {
     const target = control(stub);
     const first = sender.send(target, event(1));
     await vi.waitFor(() => expect(stub.requests.length).toBeGreaterThan(1), { timeout: 5_000 });
+    // The clock moves on only once a request was answered 429. That ends the row of 503 answers, and the sender sends
+    // one request at a time, so every 503 was handled before: none can read the later clock as ten minutes without a
+    // leader and pick the 30 s wait. From here the waits are the 10 ms backoff.
+    const before = stub.requests.length;
     answer = 429;
+    await vi.waitFor(() => expect(stub.requests.length).toBeGreaterThan(before), { timeout: 5_000 });
     now += DIRECT_DELIVERY.retryMs * 10;
     const second = sender.send(target, event(2));
     await vi.waitFor(() => expect(stub.requests.filter((r) => lines(r.body).length === 2).length).toBeGreaterThan(0), { timeout: 5_000 });

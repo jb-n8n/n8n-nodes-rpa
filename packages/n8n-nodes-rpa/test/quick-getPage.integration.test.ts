@@ -17,9 +17,9 @@ beforeAll(async () => {
 afterAll(async () => { await portal.close(); });
 beforeEach(() => { portal.reset(); });
 
-const getPage = (url: string, fields: IDataObject = {}) =>
+const getPage = (url: string, fields: IDataObject = {}, options: IDataObject = {}) =>
   executeQuickOp(
-    harness({ params: quickParams('getPage', { url, ...fields }, { allowPrivateNetwork: true }), credentials: BROWSER, continueOnFail: true }),
+    harness({ params: quickParams('getPage', { url, ...fields }, { allowPrivateNetwork: true, ...options }), credentials: BROWSER, continueOnFail: true }),
     engine,
     'getPage',
   );
@@ -71,7 +71,10 @@ describe('Get Page against the sandbox (real engine)', () => {
   });
 
   it('/public/beacon: beacons and POSTs are blocked and listed, the run still succeeds, nothing reaches the collector (Node)', async () => {
-    const [[item]] = await getPage(`${portal.url}/public/beacon`);
+    // The load event does not wait for the page's fetches: the run waits for #answered, which the page shows only once
+    // the browser has answered its same-host POST. The session records a refused request before it refuses it, so by
+    // then the POST is in blockedRequests.
+    const [[item]] = await getPage(`${portal.url}/public/beacon`, {}, { waitFor: { locator: { findBy: 'css', css: '#answered' } } });
     expect(item.json.error).toBeUndefined();
     expect(item.json.status).toBe(200);
     expect(item.json.blockedRequests).toContainEqual({ method: 'POST', host: portal.host, path: '/public/collect' });
