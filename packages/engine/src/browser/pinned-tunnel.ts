@@ -73,6 +73,8 @@ export async function openPinnedTunnel(
     }
     taken = true;
     track(client);
+    // The remote protocol sends many small messages: each one goes out at once, on both sockets of the tunnel.
+    client.setNoDelay(true);
     client.on('error', () => client.destroy());
     let upstream: TLSSocket;
     try {
@@ -86,6 +88,7 @@ export async function openPinnedTunnel(
       return;
     }
     track(upstream);
+    upstream.setNoDelay(true);
     // The client's bytes are read and held here until the pin matched. Reading them is what shows the client leaving
     // while the handshake runs.
     let held: Buffer[] = [];
