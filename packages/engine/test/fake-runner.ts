@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type Server, type TLSSocket } from 'node:tls';
 import { acceptKey, encodeFrame, FrameReader, OPCODE } from '../src/desktop/ws.js';
-import { RUNNER_ERROR_CODES as E, type RunnerNode, type RunnerTarget, type Segment } from '../src/desktop/protocol.js';
+import { OLDEST_RUNNER_VERSION, RUNNER_ERROR_CODES as E, type RunnerNode, type RunnerTarget, type Segment } from '../src/desktop/protocol.js';
 import type { UiaCond, UiaRowCond, WindowSel } from '../src/types.js';
 import { hidesValue } from '../src/secrets/credential-field.js';
 import { gridText, namelessCommandRefusal, noWriteControlRefusal } from './runner-text.js';
@@ -307,7 +307,10 @@ export interface FakeRunnerOptions {
   lookRefusal?: string;
   /** The authenticator's web view helper does not descend from the app (some other program started it). */
   helperOutsideRun?: boolean;
-  /** What hello reports: the runner's version (default 0.3.0-fake; null: no version field) and protocol (default 1). */
+  /**
+   * What hello reports: the runner's version (default OLDEST_RUNNER_VERSION with -fake, the Windows package of this
+   * release; null: no version field) and protocol (default 1).
+   */
   version?: string | null;
   protocol?: number;
 }
@@ -425,7 +428,7 @@ export class FakeRunner {
     this.noLookMethod = opts.noLookMethod ?? false;
     this.lookRefusal = opts.lookRefusal;
     this.helperOutsideRun = opts.helperOutsideRun ?? false;
-    this.version = opts.version === undefined ? '0.3.0-fake' : opts.version;
+    this.version = opts.version === undefined ? `${OLDEST_RUNNER_VERSION}-fake` : opts.version;
     this.protocol = opts.protocol ?? 1;
     this.cert = selfSignedCert();
     this.fingerprint = this.cert.fingerprint;

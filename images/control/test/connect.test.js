@@ -334,7 +334,7 @@ test('101 at once, pings while waiting, then one ready naming the machine and ch
     assert.match(ready.channel, /^[0-9a-f]{32}$/);
     assert.equal(m.channel, ready.channel, 'the machine holds that channel');
     const hello = await w.call(1, 'hello');
-    assert.deepEqual(hello, { jsonrpc: '2.0', id: 1, result: { protocol: 1, runner: { version: '0.3.0', os: 'fake', session: { interactive: true, locked: false } } } });
+    assert.deepEqual(hello, { jsonrpc: '2.0', id: 1, result: { protocol: 1, runner: { version: '0.4.0', os: 'fake', session: { interactive: true, locked: false } } } });
     const begun = await w.call(2, 'run.begin', { runId: 'r1', leaseMs: 60_000 });
     assert.equal(begun.result.exportDir, 'C:\\RPA\\export\\r1');
   }, { rows: [row], keys: { [KEY]: { pools: ['finance'] } }, limits: { pingIntervalMs: 50 } });

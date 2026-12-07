@@ -50,7 +50,7 @@ describe('a runner the node does not run on is refused before any run begins', (
   });
 
   it('a runner older than the oldest, or one without a version, is runner_unavailable and names the Windows package upgrade', async () => {
-    for (const version of ['0.2.9', '0.2.0', '0.1.9', '0.0.0', '0.0.0-fake', 'dev', null]) {
+    for (const version of ['0.3.9', '0.3.0', '0.2.9', '0.2.0', '0.1.9', '0.0.0', '0.0.0-fake', 'dev', null]) {
       const r = await runPlain({ version });
       if (r.ok) throw new Error(`expected a refusal for ${version}`);
       expect({ code: r.code, message: r.message }).toEqual({ code: 'runner_unavailable', message: runnerTooOld(version ?? undefined, OLDEST_RUNNER_VERSION) });
@@ -93,6 +93,6 @@ describe('a runner the node does not run on is refused before any run begins', (
   it('reads a version as major.minor.patch: the oldest and later run, a pre-release or build of the oldest too', () => {
     const o = OLDEST_RUNNER_VERSION;
     for (const ok of [o, `${o}-fake`, `${o}-rc.1`, `${o}+abc`, '0.99.0', '99.0.0']) expect(runnerVersionTooOld(ok), ok).toBe(false);
-    for (const old of ['0.2.9', '0.2.0', '0.0.0', '0.1.99', '', '0.3', `v${o}`, `${o} `, '00000000001.0.0', undefined, 2, null]) expect(runnerVersionTooOld(old), String(old)).toBe(true);
+    for (const old of ['0.3.9', '0.3.0', '0.3.0-beta.1', '0.2.9', '0.2.0', '0.0.0', '0.1.99', '', '0.3', `v${o}`, `${o} `, '00000000001.0.0', undefined, 2, null]) expect(runnerVersionTooOld(old), String(old)).toBe(true);
   });
 });

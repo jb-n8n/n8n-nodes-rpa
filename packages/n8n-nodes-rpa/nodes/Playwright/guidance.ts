@@ -173,7 +173,7 @@ export const DECIDED_BY: Record<ErrorCode, DecidedBy> = {
 };
 
 /** This package's version: the errors reference is linked at its tag (test/error-catalogue.test.ts pins it to package.json). */
-export const PACKAGE_VERSION = '0.3.0';
+export const PACKAGE_VERSION = '0.4.0';
 /** The errors reference at this version's tag, where each code and each message is explained. */
 export const ERRORS_DOCS = `https://github.com/jb-n8n/n8n-nodes-rpa/blob/v${PACKAGE_VERSION}/docs/reference/errors.md`;
 /** policy_violation because a step opened an address that looks like an action (the engine's blockedActionAddress). */

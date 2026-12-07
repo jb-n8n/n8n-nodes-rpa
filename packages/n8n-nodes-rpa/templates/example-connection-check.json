@@ -49,7 +49,7 @@
         "url": "={{ $('Site to check').item.json.url }}",
         "shippedWorkflow": {
           "id": "example-connection-check",
-          "version": "0.3.0"
+          "version": "0.4.0"
         }
       },
       "id": "0c0e1d2a-3b4c-4d5e-8f60-000000000004",
