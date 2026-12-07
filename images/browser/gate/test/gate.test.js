@@ -1,10 +1,10 @@
 // The token gate in front of the Playwright run-server. node:test, no dependencies.
-import { test, after } from 'node:test';
+import { test, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
 import { Server as HttpsServer, request as httpsRequest } from 'node:https';
-import { connect, createServer as createTcpServer } from 'node:net';
+import { connect, createServer as createTcpServer, Socket } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -1068,6 +1068,27 @@ test('with tls an authorised wss upgrade is forwarded and a plain ws upgrade to 
   // Half a pair, or an empty one, would make a TLS server with nothing to serve.
   for (const tls of [{ key }, { cert }, {}, 'on', { key: '', cert }, { key, cert: '' }, { key: '', cert: '' }]) {
     assert.throws(() => createGate({ token: TOKEN, upstreamPort: 1, upstreamPath: UPSTREAM_PATH, tls }), /tls must be \{ key, cert \}/);
+  }
+});
+
+test('small messages are sent at once: Nagle is off on the session socket (plain and TLS) and on the socket to the run-server', async (t) => {
+  const { key, cert } = selfSignedCert();
+  for (const tls of [undefined, { key, cert }]) {
+    const { gate: g, port, upstream: up } = await ownGate(t, tls ? { tls } : {});
+    const setNoDelay = mock.method(Socket.prototype, 'setNoDelay');
+    t.after(() => setNoDelay.mock.restore());
+    let session;
+    // Runs before the gate's own handler: the calls counted are the ones the gate makes for this session.
+    g.server.prependListener('upgrade', (_req, socket) => { session = socket; setNoDelay.mock.resetCalls(); });
+    const { status, socket } = tls ? await upgradeTls(port, cert, AUTH) : await upgrade(port, AUTH);
+    assert.equal(status, 101);
+    socket.write('ping');
+    await once(socket, 'data');
+    const on = setNoDelay.mock.calls.filter((c) => c.arguments[0] === true).map((c) => c.this);
+    assert.ok(on.includes(session), `the session socket (${tls ? 'tls' : 'plain'})`);
+    assert.ok(on.some((s) => s !== session && s.remotePort === up.port), `the socket to the run-server (${tls ? 'tls' : 'plain'})`);
+    socket.destroy();
+    setNoDelay.mock.restore();
   }
 });
 

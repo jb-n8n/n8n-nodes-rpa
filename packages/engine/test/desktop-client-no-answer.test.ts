@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const opened = vi.hoisted(() => ({ hosts: [] as string[], sockets: [] as (import('node:events').EventEmitter & { destroyed: boolean })[] }));
 vi.mock('node:tls', () => ({
   connect: (options: { host: string }) => {
-    const socket = Object.assign(new EventEmitter(), { destroyed: false, destroy() { socket.destroyed = true; } });
+    const socket = Object.assign(new EventEmitter(), { destroyed: false, destroy() { socket.destroyed = true; }, setNoDelay() { return socket; } });
     opened.hosts.push(options.host);
     opened.sockets.push(socket);
     return socket;
