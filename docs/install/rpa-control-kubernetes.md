@@ -306,7 +306,10 @@ control:
   connection comes back from the cluster's outbound address, which must then be in `loadBalancerSourceRanges` (and in
   `control.networkPolicy.service.from` if you set it). Through an internal one that keeps the client's address, n8n's
   pods on a node that runs an RPA Control pod cannot connect, so the rewrite is the way.
-- **Keeping the rewrite on EKS.** CoreDNS is a managed add-on there, and the add-on puts back what you edit in its
+- **Keeping the rewrite on EKS.** CoreDNS on EKS is either a managed add-on or the default one that the cluster came
+  with. `aws eks list-addons --cluster-name <name>` tells which: with `coredns` in the list it is managed, without it
+  it is not. If it is not managed, edit the `coredns` ConfigMap in `kube-system` (`kubectl -n kube-system edit configmap
+  coredns`) and the rewrite stays. If it is managed, the add-on puts back what you edit in its
   ConfigMap. Keep the rewrite in the add-on's configuration values instead: `corefile` holds the whole Corefile. Read
   the current one (`kubectl -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}'`), add
   `rewrite name exact rpa.example.com rpa-browser-control.rpa.svc.cluster.local` as the first line inside the `.:53`
