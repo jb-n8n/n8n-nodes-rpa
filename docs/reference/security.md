@@ -954,7 +954,9 @@ the gated keys and the export folder. n8n cannot switch it off.
   address. It signs the bot user in for two reasons only: a run RPA Control opens on a data channel, and the
   installer's first sign-in. The runner listens on `127.0.0.1` only. The installer asks for the first sign-in through
   named events that SYSTEM owns, that only SYSTEM and Administrators may open (the bot user cannot), and that the
-  service and the installer use only with exactly that owner and access list. A direct install is for a signed-in bot
+  service and the installer use only with exactly that owner and access list. For that first sign-in the supervisor
+  reaches the runner as for a run, on `127.0.0.1` with the pinned certificate and the token, and closes the connection
+  at once. Nothing new listens for it. A direct install is for a signed-in bot
   user: there the runner and the browser listen themselves and check their token inside TLS.
 
 ## Post-quantum cryptography

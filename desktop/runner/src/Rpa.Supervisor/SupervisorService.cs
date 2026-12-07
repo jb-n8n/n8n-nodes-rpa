@@ -10,7 +10,8 @@ namespace Rpa.Supervisor;
 /// <summary>
 /// The Windows service "RPA Supervisor" (SYSTEM). It listens on no address. It reads install.json; when mode is
 /// unattended it signs the bot user in for each run RPA Control opens and out when the work is done (SessionManager),
-/// and once when the installer asks for the first sign-in through its local signals (FirstSignInSignals). When
+/// and once when the installer asks for the first sign-in through its local signals (FirstSignInSignals), which it
+/// answers once the runner in that session has answered (FirstSignIn.ReachRunnerAsync). When
 /// connection is outbound, in any mode, the machine dials out to RPA Control; until the machine is enrolled (the
 /// installer starts the service before its enrollment step) the service says so in its log and does not dial. With
 /// neither it writes one line to its log and does nothing. Its log and state file are in
@@ -95,13 +96,20 @@ internal sealed class SupervisorService : ServiceBase
         }
 
         var sessions = new WindowsSessions();
-        _manager = new SessionManager(sessions, new RdpHostProcess(sessions, _log, options.ScreenWidth, options.ScreenHeight), new RemoteDesktopService(), options, _log,
+        var manager = new SessionManager(sessions, new RdpHostProcess(sessions, _log, options.ScreenWidth, options.ScreenHeight), new RemoteDesktopService(), options, _log,
             TimeProvider.System);
-        // Made before the start completes, so that the installer, which starts the service and then asks, finds them.
-        _signIn = FirstSignInSignals.Serve(_manager.EnsureAsync, _log);
+        _manager = manager;
+        var botUser = BotUserOf(install);
+        // The first sign-in reaches the runner as a run does (RunnerDialer), within the time a run has for the sign-in and
+        // the runner together. Made before the start completes, so that the installer, which starts the service and then
+        // asks, finds them.
+        var runner = new RunnerDialer(options.RunnerPort, SupervisorFiles.RunnerToken(DataDirectory, botUser, _log),
+            SupervisorFiles.RunnerFingerprint(DataDirectory, botUser, _log), TimeProvider.System);
+        var ready = TimeSpan.FromSeconds(options.ReadySeconds);
+        _signIn = FirstSignInSignals.Serve(stop => FirstSignIn.ReachRunnerAsync(manager, runner, ready, _log, TimeProvider.System, stop), _log);
         _log.Info($"The RPA Supervisor started for {options.User}: it signs {options.User} in for the runs RPA Control opens, and listens on no address; " +
             $"the session is signed out after {options.IdleSeconds} s without a run; its desktop is {options.ScreenWidth} x {options.ScreenHeight}.");
-        if (outbound) StartConnector(options, options.RunnerPort, BotUserOf(install));
+        if (outbound) StartConnector(options, options.RunnerPort, botUser);
         else _log.Info($"{InstallFilePath} does not set {InstallFile.Connection} to \"{InstallFile.Outbound}\" yet: this machine is not enrolled with RPA Control, and the RPA Supervisor takes no runs until it is.");
     }
 

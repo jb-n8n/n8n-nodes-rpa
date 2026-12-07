@@ -38,9 +38,9 @@ internal sealed class FirstSignInSignals : IDisposable
 
     public FirstSignInEvents Events { get; }
 
-    /// <summary>The service's side: makes the events and answers their asks with ensure (FirstSignIn.Listen) until
+    /// <summary>The service's side: makes the events and answers their asks with answer (FirstSignIn.Listen) until
     /// Dispose. Null when they cannot be made or one of that name is not trusted (logged).</summary>
-    public static FirstSignInSignals? Serve(Func<CancellationToken, Task> ensure, ISupervisorLog log)
+    public static FirstSignInSignals? Serve(Func<CancellationToken, Task> answer, ISupervisorLog log)
     {
         var security = new EventWaitHandleSecurity();
         security.SetOwner(LocalSystem);
@@ -69,7 +69,7 @@ internal sealed class FirstSignInSignals : IDisposable
         }
         var events = new FirstSignInEvents(made[0], made[1], made[2]);
         var stop = new CancellationTokenSource();
-        var listener = Task.Factory.StartNew(() => FirstSignIn.Listen(events, ensure, log, stop.Token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var listener = Task.Factory.StartNew(() => FirstSignIn.Listen(events, answer, log, stop.Token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         return new FirstSignInSignals(events, stop, listener);
     }
 

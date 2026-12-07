@@ -6,7 +6,8 @@ namespace Rpa.Supervisor.Core;
 /// Control opens is relayed.</param>
 /// <param name="IdleSeconds">The session is signed out when no run has held it for this long; 0 signs it out as soon
 /// as the last run ends.</param>
-/// <param name="ReadySeconds">How long a run waits for the session and the runner together.</param>
+/// <param name="ReadySeconds">How long a run, and the installer's first sign-in, waits for the session and the runner
+/// together.</param>
 /// <param name="StateFile">The JSON file that names the session the supervisor created and its last failure; empty
 /// keeps them in memory only.</param>
 /// <param name="ScreenWidth">The width of the bot user's desktop, in pixels.</param>

@@ -16,7 +16,9 @@
 #      step: the undo removes the user and the data directory the run made, and the same command with the good token
 #      then installs. It makes no firewall rule and records an unattended install that dials out; the installer's
 #      first sign-in goes through the RPA Supervisor's local signal (RpaSupervisor.exe sign-in) and the service signs
-#      the bot user in for it; nothing listens on the runner's or the browser's port (or 10000 above them) but on the
+#      the bot user in for it and answers once the runner in that session has answered, so runner.log has the runner's
+#      first start (its new certificate, its listening line) from before the install ended; nothing listens on the
+#      runner's or the browser's port (or 10000 above them) but on the
 #      loopback, and the RPA Supervisor listens on nothing; the machine comes online, rpa connection prints no
 #      Connection Line, and neither what the install says, install.log nor the supervisor's log holds the token.
 #      Both runs reach RPA Control through a forward proxy that asks for a user name and password
@@ -163,6 +165,7 @@ try {
   $global:LASTEXITCODE = 0
   $said = @(& $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Package 'Install-Rpa.ps1') -User $OutboundUser -ControlUrl $controlUrl -EnrollmentTokenFile "$Work\enrollment-token" -Name $OutboundName @route -Force 2>&1 | ForEach-Object { "$_" })
   $code = $LASTEXITCODE
+  $installEnded = [DateTimeOffset]::UtcNow
   Remove-Item -LiteralPath "$Work\enrollment-token"
   $said | ForEach-Object { Write-Host "  | $_" }
   Write-Host ("  the install took {0:n0} s" -f ((Get-Date) - $started).TotalSeconds)
@@ -177,9 +180,22 @@ try {
   $record = Get-Content -Raw -LiteralPath (Join-Path $Install 'install.json') -Encoding UTF8 | ConvertFrom-Json
   Assert ($record.connection -eq 'outbound' -and $record.mode -eq 'unattended' -and $record.user -eq $OutboundUser) 'install.json records an unattended install that dials out'
   Assert ($record.runnerPort -eq 8765 -and $null -eq $record.browserPort -and $record.browser -eq $false) 'install.json records the runner port and no browser'
-  # The first sign-in: the installer raised the RPA Supervisor's local signal, and the service signed the bot user in.
-  Assert (@($said | Where-Object { $_ -like "    waiting for the first sign-in of $OutboundUser through the RPA Supervisor (up to 120 s)" }).Count -eq 1 -and @($said | Where-Object { $_ -like "    $OutboundUser was signed in after * s" }).Count -eq 1) "the installer's first sign-in of $OutboundUser went through the RPA Supervisor"
+  # The first sign-in: the installer raised the RPA Supervisor's local signal, and the service signed the bot user in
+  # and answered once the runner in that session had answered.
+  Assert (@($said | Where-Object { $_ -like "    waiting for the first sign-in of $OutboundUser through the RPA Supervisor (up to 120 s)" }).Count -eq 1 -and @($said | Where-Object { $_ -like "    $OutboundUser was signed in, and the runner answered after * s" }).Count -eq 1) "the installer's first sign-in of $OutboundUser went through the RPA Supervisor and the runner answered"
   Assert ($supervisorLog.Contains('The installer asked for the first sign-in of the bot user.') -and $supervisorLog.Contains("Signed $OutboundUser in: session")) "the supervisor's log says the installer asked and $OutboundUser was signed in"
+  Assert ($supervisorLog -match 'The first sign-in is done: the bot user is signed in, and the runner in its session answered after \d+ s\.') "the supervisor's log says the runner answered the first sign-in"
+  # The runner started for the first time during the install: runner.log already has the certificate it makes on its
+  # first start and its listening line, both written before the install ended. The data directory is new (the refused
+  # install above removed it) and no run was asked for yet, so these lines come from the install's first sign-in. This
+  # is read right after the install, before the bot user is signed out for the runs below.
+  $runnerLines = @(Get-Content -LiteralPath (Join-Path $data 'logs\runner.log') -ErrorAction SilentlyContinue)
+  $runnerLines | ForEach-Object { Write-Host "  runner.log | $_" }
+  function Get-LoggedAt([string]$line) { [DateTimeOffset]::ParseExact($line.Substring(0, 24), "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal) }
+  $certificateLine = @($runnerLines | Where-Object { $_ -like '* INFO generated a new self-signed certificate' }) | Select-Object -First 1
+  $listeningLine = @($runnerLines | Where-Object { $_ -like '* INFO RPA runner listening on wss://*:8765/rpa/v1, fingerprint *' }) | Select-Object -First 1
+  Assert ($certificateLine -and $listeningLine) "runner.log has the runner's first start after the install: its new certificate and its listening line"
+  Assert ((Get-LoggedAt $certificateLine) -le (Get-LoggedAt $listeningLine) -and (Get-LoggedAt $listeningLine) -le $installEnded) "the runner made its certificate and listened before the install ended ($certificateLine | $listeningLine)"
   Wait-Online $OutboundName
   Assert-NothingListens 'install with -ControlUrl'
   $shown = @(& (Join-Path $Install 'rpa.cmd') connection 2>&1 | ForEach-Object { "$_" })

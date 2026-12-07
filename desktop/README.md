@@ -190,8 +190,11 @@ firewall rule for Remote Desktop), stores the bot user's password in the LSA sec
 start scripts read `mode` from `install.json` and let the runner listen on `127.0.0.1` (`RPA_RUNNER_BIND`) at its one
 port.
 
-After the service starts, the installer runs `RpaSupervisor.exe sign-in` and waits up to 120 s, so that the bot user's
-profile exists before the first run. The command and the service talk through three named events,
+After the service starts, the installer runs `RpaSupervisor.exe sign-in` and waits up to 120 s. The service signs the
+bot user in, then reaches the runner in that session as it does for a run: on `127.0.0.1`, with the runner's pinned
+certificate and its token, within 90 s for both. It closes that connection at once and answers. So the bot user's
+profile and the runner's certificate exist before the first run, and the idle time starts only after the answer. The
+installer then says `<user> was signed in, and the runner answered after <n> s`. The command and the service talk through three named events,
 `Global\RPA Supervisor sign in`, `Global\RPA Supervisor signed in` and `Global\RPA Supervisor sign-in failed`. The
 service makes them with an access list of its own: SYSTEM owns them and has full control, Administrators may only wait
 on them, set them and read their owner and access list, and nobody else, the bot user included, may open them. Both
