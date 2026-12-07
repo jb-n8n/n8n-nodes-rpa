@@ -74,8 +74,8 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - Docs: the monitoring page lists RPA Queue's metrics and alerts. The scaling guide says where queue backlog waits, how
   the browser limit and the autoscaler's ceiling fit together, and what a tool that powers a Windows pool reads.
 - A new credential, **RPA Queue**, for the work queue service. The work queue operations, List Review Items and the
-  RPA Queue Trigger take it and no other credential. The RPA Queue address is `https://` only, and its client key goes
-  only to the address stored with it.
+  RPA Queue Trigger take it and no other credential. The RPA Queue address is `https://` (`http://` only for `localhost` and
+  `127.0.0.1`), and its client key goes only to the address stored with it.
 - Setup: `setup --queue <url>` makes the RPA Queue credential and tests it. The client key comes from the environment
   variable `RPA_QUEUE_KEY` or from `--queue-key-file`, never from a flag, and `--queue-ca-file` gives the CA
   certificate. With no other setup option beside it, the run makes only that credential. A profile written with
@@ -158,8 +158,7 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   attempts. A defer may name `maxDeferrals`: an item that was deferred that often already goes to review with the
   reason `deferred` and an alert, and keeps its attempt. "Run it again" sets the count back to 0.
 - RPA Control shows each pool's capacity: active machines, machines online and free, runs waiting and the longest
-  wait. It is on the console's Machines page, in `GET /v1/admin/pools` and in `control pools`. `/metrics` stays free
-  of pool names.
+  wait. It is on the console's Machines page, in `GET /v1/admin/pools` and in `control pools`.
 - **Send to Review After (Deferrals)** on Defer Queue Item. List Review Items outputs `deferrals`.
 - RPA Control: `GET /v1/pools` on the service listener gives a client key the capacity of its pools (machines online
   and free, runs waiting, the longest wait), answered by the replica that leads.
@@ -402,6 +401,15 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   carries pool names in that label, as RPA Queue's carries queue names.
 - The RPA Queue Trigger and the audit sender ask about every 30 seconds once a minute has passed in which no replica
   of the service led. The first minute is as before, and the first other answer brings the quick tries back.
+- RPA Control on Docker Compose: every secret file is readable by its owner only (mode 600) and owned by the user of
+  the container that reads it. RPA Control reads `database_password`, `tls_key.pem`, the admin key, the audit key and
+  the metrics token as user id 1000. Its database reads the password from a file of its own, the new
+  `postgres_password` in the same folder, as user id 70. The install page gives the `chown` lines for a Linux host
+  whose user id differs, and the commands on every page make a secret file readable by its owner only from the start.
+- RPA Queue and RPA Control: the log redacts metrics tokens and health tokens wherever they appear, as it does the
+  other keys and tokens. The `control` commands and the setup commands refuse one on a command line.
+- `deploy/scripts/rpa-secrets.sh` says, beside the audit key's chart value, that it goes together with
+  `<key>.audit.url`: the chart refuses one without the other.
 
 ### Fixed
 
@@ -416,6 +424,8 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   asks the replica that leads at once.
 - `machines migrate` counted a Run Steps node without a **Runs On** value as one that connects to a Windows machine
   directly. The node's default is **A Browser**, and the command now reads it so.
+- Audit events: a `policy.refuse` for an RPA Queue address that the instance policy does not list names the rule
+  `services.queue`. It named `services.control`, or no rule.
 
 - Two replicas of RPA Queue or RPA Control: a request from n8n that reaches the replica that does not lead is asked
   again on a new connection after a quarter of a second, up to 12 times, before the longer waits begin. It waited a
@@ -442,6 +452,10 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - Windows: the direct unattended install (n8n connecting to a machine where nobody is signed in), the browser on an
   unattended Windows machine, `rpa enroll -KeepInbound`, and `runnerInnerPort`, `browserInnerPort` and
   `listenAddresses` in `install.json`. Unattended browser work runs in the browser service.
+- Windows installer: the move of an installed machine from automatic sign-in to unattended, with its question and
+  `-Unattended:$false` as its way back. An unattended machine is installed as one, with `-ControlUrl`.
+- The error guidance for a Windows package too old for row targets and `readTable`. The node refuses a Windows package
+  older than its own release as a whole.
 - The `aws-ecs-browser` module's input `metrics_cidrs` and the browser task's metrics port. On ECS the browser
   service reports through the metric lines in its log stream, which CloudWatch reads.
 - **Upgrading from 0.3.0 or earlier.** This release is installed new. The work queues an install made in RPA Control
