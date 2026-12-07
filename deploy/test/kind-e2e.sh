@@ -34,12 +34,12 @@
 #    receiver must have verified the machine.enroll and key.use events, `control audit` must come to a backlog of 0, and
 #    no pod log may hold the HMAC key or the collector's token.
 # 10. helm upgrade with control.tls.postQuantum require: RPA Control ready again (the probes run the image's health
-#    check, now on the admin listener), the fake machine connects again and is online, and in the cluster a client offering the hybrid
+#    check, on the service listener), the fake machine connects again and is online, and in the cluster a client offering the hybrid
 #    X25519MLKEM768 is accepted while one offering X25519 alone is refused in the handshake.
 # 11. RPA Queue: builds images/control with --target queue and loads it; a second Postgres (RPA Queue's own database)
 #    and a certificate for its Service from the test CA; helm upgrade with queue.enabled (two replicas, its admin key
 #    from rpa-queue, its metrics token from rpa-queue-metrics) and networkPolicy.enabled for the whole release. Its migration Job ends, both pods are ready and exactly one leads
-#    (rpa_queue_leader, read in each pod with its metrics token),
+#    (rpa_queue_leader, read in each pod with its metrics token, over HTTPS: the admin listener is on the pod's address),
 #    RPA Control is ready again and the fake machine online. `queue-key` prints a key bound to RPA Queue's address. A pod
 #    with n8n's labels (deploy/test/queue-client.mjs) adds an item, claims it and completes it over TLS with the test CA,
 #    and RPA Queue answers /v1/connect and /v1/machines with 404. Then n8n's own queue client (the node package's
@@ -695,7 +695,7 @@ h upgrade "$RELEASE" "$ROOT/deploy/helm/rpa-browser" -f "$WORK/values.yaml" -f "
 k rollout status "deploy/$RELEASE-control" --timeout=180s >/dev/null \
   || fail "RPA Control did not become ready with control.tls.postQuantum require (its probes run the image's health check)"
 PROBE="$(k get "deploy/$RELEASE-control" -o jsonpath='{.spec.template.spec.containers[0].readinessProbe.exec.command}')"
-case "$PROBE" in *healthcheck.mjs*--admin-listener*) ;; *) fail "the readiness probe is not the image's health check: $PROBE" ;; esac
+case "$PROBE" in *--admin-listener*) fail "the readiness probe asks the admin listener: $PROBE" ;; *healthcheck.mjs*) ;; *) fail "the readiness probe is not the image's health check: $PROBE" ;; esac
 say "PASS helm upgrade with control.tls.postQuantum require: RPA Control ready on the image's health check ($(since "$T") s)"
 T="$EPOCHREALTIME"
 reconnected() {
@@ -849,14 +849,20 @@ h upgrade "$RELEASE" "$ROOT/deploy/helm/rpa-browser" -f "$WORK/values.yaml" -f "
 k rollout status "deploy/$RELEASE-queue" --timeout=180s >/dev/null || fail "RPA Queue did not become ready"
 say "PASS helm upgrade added RPA Queue: its migration Job ended and both pods are ready ($(since "$T") s)"
 # Exactly one of the two leads: rpa_queue_leader on each pod's admin listener, read in the pod on its loopback with the
-# metrics token from the file the chart mounts (RPA_QUEUE_METRICS_TOKEN_FILE).
+# metrics token from the file the chart mounts (RPA_QUEUE_METRICS_TOKEN_FILE). With networkPolicy.enabled the admin
+# listener is on the pod's address and serves HTTPS with RPA Queue's certificate, so the read uses the image's own TLS
+# client (src/tls-client.mjs, as the health command and the control commands do): it trusts RPA_QUEUE_TLS_CERT_FILE
+# alone and checks the first host of RPA_QUEUE_PUBLIC_HOSTS.
 leaders() {
   local n=0 pod value
   for pod in $(k get pods -l "app.kubernetes.io/name=rpa-queue,app.kubernetes.io/component=queue" -o name); do
     # shellcheck disable=SC2016 # JavaScript, not shell
-    value="$(k exec "$pod" -- node -e '
-      const token = require("node:fs").readFileSync(process.env.RPA_QUEUE_METRICS_TOKEN_FILE, "utf8").split("\n")[0];
-      fetch("http://127.0.0.1:8081/metrics", { headers: { authorization: `Bearer ${token}` } }).then((r) => r.text()).then((t) => {
+    value="$(k exec "$pod" -- node --input-type=module -e '
+      import { readFileSync } from "node:fs";
+      import { firstPublicHost, pinnedFetch, pinnedTlsOptions } from "/opt/rpa-queue/src/tls-client.mjs";
+      const token = readFileSync(process.env.RPA_QUEUE_METRICS_TOKEN_FILE, "utf8").split("\n")[0];
+      const tls = pinnedTlsOptions(readFileSync(process.env.RPA_QUEUE_TLS_CERT_FILE, "utf8"), firstPublicHost(process.env.RPA_QUEUE_PUBLIC_HOSTS));
+      pinnedFetch(tls)("https://127.0.0.1:8081/metrics", { headers: { authorization: `Bearer ${token}` } }).then((r) => r.text()).then((t) => {
         const line = t.split("\n").find((l) => l.startsWith("rpa_queue_leader "));
         process.stdout.write(line ? line.split(" ")[1] : "missing");
       }).catch(() => process.stdout.write("error"));' 2>/dev/null)" || return 1

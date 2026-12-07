@@ -160,10 +160,14 @@ Secret, mounted as a file, and `control.service_monitor` sends it from the same 
 The monitoring stack reads that Secret, so it holds the token and nothing else. Give the monitoring stack read access
 to it only, never to `rpa-control`:
 
+With `tls_mode = "pod"` the admin listener serves HTTPS with the certificate of `tls_secret_name`, and the
+ServiceMonitor checks it against the first public host. For a certificate from a private CA, `ca_config_map` names a
+ConfigMap with that CA's certificate (key `ca.crt` by default). Never name the TLS Secret there: it holds the private key.
+
 ```hcl
     metrics_token   = { secret_name = "rpa-control-metrics" } # key metrics-token
     admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" } }]
-    service_monitor = { enabled = true }
+    service_monitor = { enabled = true, ca_config_map = { name = "rpa-ca" } } # kubectl -n <namespace> create configmap rpa-ca --from-file=ca.crt=./ca.pem
 ```
 
 The probes run the image's health command in the container, so they need no input. `/healthz` answers only a request
@@ -192,7 +196,8 @@ or ConfigMap and its key, never given:
 ```
 
 RPA Queue needs a database, a certificate and an admin key of its own. With `control` set, the module refuses
-RPA Control's. `metrics_token` and `service_monitor` work as `control`'s, with the Secret `rpa-queue-metrics`. Without `public_hosts`, n8n reaches RPA Queue at its Service in the cluster,
+RPA Control's. `metrics_token` and `service_monitor` work as `control`'s, with the Secret `rpa-queue-metrics`. Its
+admin listener always serves HTTPS, so a ServiceMonitor with a private CA needs `service_monitor.ca_config_map`. Without `public_hosts`, n8n reaches RPA Queue at its Service in the cluster,
 `https://<release_name>-queue.<namespace>.svc.cluster.local`, and the certificate must name that host. Its service
 listener admits the pods of `n8n_pod_selector`. List other n8n pods in `service_from`, for example the main instance
 when `n8n_pod_selector` names the workers only:

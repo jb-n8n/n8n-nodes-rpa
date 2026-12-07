@@ -277,6 +277,13 @@ run "passes_the_metrics_token_secret_on" {
     )
     error_message = "The metrics token secret goes on to aws-ecs-control, which gives it to the task as a file (aws-ecs-control/tests/rpa_queue.tftest.hcl)."
   }
+  assert {
+    condition = (
+      anytrue([for n in output.notes : strcontains(n, "It serves HTTPS with the task's certificate") && strcontains(n, "checks the name rpa-queue.internal.example.com")]) &&
+      !anytrue([for n in output.notes : strcontains(n, "plain HTTP")])
+    )
+    error_message = "RPA Queue always has TLS in the task: the notes say its admin listener serves HTTPS, and which name to check."
+  }
 }
 
 # Following the machines of the Windows pools the queues feed: off unless control_url is set. What the task then gets

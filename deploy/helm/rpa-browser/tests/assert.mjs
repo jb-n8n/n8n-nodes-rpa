@@ -66,7 +66,7 @@ const SETS = [
       serviceFrom: [{ ipBlock: { cidr: '198.51.100.0/24' } }],
       adminFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'monitoring' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'prometheus' } } }],
       databaseTo: [{ ipBlock: { cidr: '10.20.0.0/24' } }],
-      serviceMonitor: true, ingress: false,
+      serviceMonitor: true, monitorCa: { name: 'rpa-control-ca', key: 'ca.crt' }, ingress: false,
       audit: {
         url: 'https://siem.example.com:8443/rpa-audit', port: 8443, secret: { name: 'rpa-control-audit', key: 'hmac-key' },
         authorization: { name: 'rpa-control-audit', key: 'authorization' },
@@ -806,12 +806,11 @@ function controlChecks(set, all, t) {
   t('control: probes run the image\'s health command, in every TLS mode', () => {
     const ctr = container();
     // /healthz refuses every request without the health token the process wrote under /tmp, so the kubelet cannot ask it
-    // itself: the health command in the container reads the token and asks with it. The service listener, or with
-    // control.tls.postQuantum require the same /healthz on the admin listener (plain HTTP on the loopback), as its HTTPS
-    // request may offer no hybrid group. 5 s for its own 4 s limit and Node's start. Readiness too is /healthz, true on
-    // the replica that does not lead: a readiness true on the leader only would keep the other out of a rollout's count,
-    // and a rolling update would never complete.
-    const command = ['node', '/opt/rpa-control/healthcheck.mjs', ...(c.postQuantum === 'require' ? ['--admin-listener'] : [])];
+    // itself: the health command in the container reads the token and asks with it, on the service listener in every
+    // mode (with control.tls.postQuantum require too: the image's own Node offers the hybrid groups). 5 s for its own 4 s
+    // limit and Node's start. Readiness too is /healthz, true on the replica that does not lead: a readiness true on the
+    // leader only would keep the other out of a rollout's count, and a rolling update would never complete.
+    const command = ['node', '/opt/rpa-control/healthcheck.mjs'];
     assert.deepEqual(ctr.readinessProbe, { exec: { command }, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 2 });
     assert.deepEqual(ctr.livenessProbe, { exec: { command }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 });
     assert.ok(!JSON.stringify(deployment()).includes('httpGet'), 'no probe asks /healthz without the token');
@@ -906,7 +905,16 @@ function controlChecks(set, all, t) {
     assert.ok(matches(sm.spec.selector.matchLabels, named('Service', `${base}-admin`).metadata.labels), 'the ServiceMonitor selects the admin Service');
     assert.ok(!matches(sm.spec.selector.matchLabels, named('Service', base).metadata.labels), 'and not the service listener');
     assert.deepEqual(sm.spec.namespaceSelector, { matchNames: [set.namespace] });
-    assert.deepEqual(sm.spec.endpoints.map((e) => [e.port, e.path, e.scheme]), [['admin', '/metrics', 'http']]);
+    // TLS in the pod: the admin listener (on the pod's address) serves HTTPS with the service's certificate, and the scrape
+    // checks it against the first public host and the CA of control.serviceMonitor.caConfigMap (Prometheus's own roots
+    // without one). TLS at a proxy: plain HTTP, as before.
+    const scheme = c.tls === 'pod' ? 'https' : 'http';
+    assert.deepEqual(sm.spec.endpoints.map((e) => [e.port, e.path, e.scheme]), [['admin', '/metrics', scheme]]);
+    assert.deepEqual(sm.spec.endpoints[0].tlsConfig, c.tls === 'pod'
+      ? { serverName: c.publicHosts.split(',')[0].split(':')[0], ...(c.monitorCa ? { ca: { configMap: c.monitorCa } } : {}) }
+      : undefined);
+    // The monitoring stack never reads the Secret that holds the private key.
+    if (c.tlsSecret) assert.ok(!JSON.stringify(sm).includes(`"${c.tlsSecret}"`), 'the ServiceMonitor never names the TLS Secret');
     // The scrape sends the metrics token the pod reads, from the same Secret and key; the token is in no manifest.
     assert.deepEqual(sm.spec.endpoints[0].authorization, { type: 'Bearer', credentials: c.metricsToken });
     assert.equal(sm.metadata.labels.release, 'kube-prometheus-stack');
@@ -1152,6 +1160,10 @@ function queueChecks(set, all, t) {
     if (q.serviceMonitor) {
       assert.ok(matches(monitors[0].spec.selector.matchLabels, named('Service', `${base}-admin`).metadata.labels), 'the ServiceMonitor selects the admin Service');
       assert.deepEqual(monitors[0].spec.endpoints.map((e) => e.authorization), [{ type: 'Bearer', credentials: q.metricsToken }], 'the scrape sends the metrics token of queue.metricsToken');
+      // RPA Queue always has TLS in the pod: the scrape is HTTPS, checked against the first public host, with
+      // Prometheus's own roots here (no queue.serviceMonitor.caConfigMap), and never names the TLS Secret.
+      assert.deepEqual(monitors[0].spec.endpoints.map((e) => [e.scheme, e.tlsConfig]), [['https', { serverName: q.publicHosts.split(',')[0].split(':')[0] }]]);
+      assert.ok(!JSON.stringify(monitors[0]).includes(`"${q.tlsSecret}"`), 'the ServiceMonitor never names the TLS Secret');
     }
     const migrate = job();
     assert.equal(migrate.metadata.name, `${base}-migrate`);

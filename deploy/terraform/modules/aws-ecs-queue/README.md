@@ -17,7 +17,7 @@ Everything else is as `aws-ecs-control`'s README describes it: [secrets as files
 ## What it creates
 
 - **Load balancer:** an internal network load balancer on 443, reached from `n8n_security_group_ids` only, with no public address and no address range. TCP passes through, and RPA Queue serves TLS with the certificate and key in Secrets Manager (`tls_certificate_secret_arn`, `tls_key_secret_arn`). The certificate is for the first of `public_hosts`, the name n8n dials.
-- **Security groups:** the load balancer's (443 from n8n), the task's (8080 from the load balancer only, and out to the database, DNS, the platform on 443, with `audit_url` the audit collector and, with `control_url`, RPA Control: `control_cidrs` on the port of `control_url`) and, with `rds`, the database's. The admin listener (8081: admin API and `/metrics`) is never behind the load balancer. It stays on the task's loopback unless `admin_security_group_ids` admits named security groups to it.
+- **Security groups:** the load balancer's (443 from n8n), the task's (8080 from the load balancer only, and out to the database, DNS, the platform on 443, with `audit_url` the audit collector and, with `control_url`, RPA Control: `control_cidrs` on the port of `control_url`) and, with `rds`, the database's. The admin listener (8081: admin API and `/metrics`) is never behind the load balancer. It stays on the task's loopback unless `admin_security_group_ids` admits named security groups to it, and then serves HTTPS with the task's certificate.
 - **Task:** one Fargate task, or two of which one leads. The container's health check runs the image's health command, which sends the health token `/healthz` asks for, and the load balancer checks TCP, as in `aws-ecs-control`. A read-only root filesystem, no capabilities, no task role, no ECS Exec, an execution role that reads exactly the task's secrets, and the log group `/ecs/<name>`.
 - **Migration task:** with `rds`, or with `migrate_database_url_secret_arn`, the one-off task `<name>-migrate` runs `entrypoint.sh migrate` as the owner role before the service takes a new image.
 - **With `rds`:** a private, encrypted, Multi-AZ PostgreSQL 18 with deletion protection, backups, storage that grows, and two generated role passwords, as in `aws-ecs-control`.
@@ -129,7 +129,7 @@ The client keys n8n uses are made through the admin listener with RPA Queue's ad
 
 - `queue_address`: `https://<first public host>`, the URL of the RPA Queue credential in n8n.
 - `load_balancer_dns_name`: point the first public host's DNS name at it, in a zone n8n's tasks resolve.
-- `cluster_name`, `service_name`, `log_group_name`, `metrics_port`: for monitoring and scaling. `/metrics` (the `rpa_queue_*` series) is on `metrics_port` of the task's address, reached from `admin_security_group_ids` only, with the token of `metrics_token_secret_arn` as `Authorization: Bearer`.
+- `cluster_name`, `service_name`, `log_group_name`, `metrics_port`: for monitoring and scaling. `/metrics` (the `rpa_queue_*` series) is on `metrics_port` of the task's address, reached from `admin_security_group_ids` only, over HTTPS with the task's certificate, with the token of `metrics_token_secret_arn` as `Authorization: Bearer`.
 - `load_balancer_security_group_id`, `security_group_id`, `rds`, `migrate_command` and `notes`, as in `aws-ecs-control`.
 
 ## Requirements

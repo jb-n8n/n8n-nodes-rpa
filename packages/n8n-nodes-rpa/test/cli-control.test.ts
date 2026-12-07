@@ -1,9 +1,11 @@
 // `npx n8n-nodes-rpa control …` (setup/control-admin.mts): an RPA Control admin's commands through the admin API,
 // against a stand-in admin API on 127.0.0.1. The admin key comes from a file or standard input, never the command
 // line; a token or client key is printed once; nothing is sent before the input is checked.
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,20 +29,36 @@ let seen: Seen[];
 let answer: (r: Seen) => { status: number; body: unknown };
 let url: string;
 
+/** The stand-in admin API: it records each request and answers with `answer`. */
+const standIn: RequestListener = (req: IncomingMessage, res: ServerResponse) => {
+  let text = '';
+  req.on('data', (c) => (text += c));
+  req.on('end', () => {
+    const r: Seen = { method: req.method ?? '', path: req.url ?? '', authorization: req.headers.authorization, body: text ? JSON.parse(text) : undefined };
+    seen.push(r);
+    const a = answer(r);
+    res.writeHead(a.status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(a.body));
+  });
+};
+
+/**
+ * A new key and its self-signed certificate naming `host` as a DNS name only, as the certificates of RPA Control's
+ * `entrypoint.sh init` do, made with the openssl command line into the test folder. Test material only.
+ */
+function testCertificate(host: string): { certFile: string; keyFile: string; cert: string; key: string } {
+  const at = mkdtempSync(join(dir, 'tls-'));
+  const certFile = join(at, 'tls_cert.pem');
+  const keyFile = join(at, 'tls_key.pem');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-sha256', '-days', '2',
+    '-subj', `/CN=${host}`, '-addext', `subjectAltName=DNS:${host}`, '-keyout', keyFile, '-out', certFile], { stdio: ['ignore', 'ignore', 'pipe'] });
+  return { certFile, keyFile, cert: readFileSync(certFile, 'utf8'), key: readFileSync(keyFile, 'utf8') };
+}
+
 beforeEach(async () => {
   seen = [];
   answer = () => ({ status: 500, body: { error: 'internal_error', message: 'not set' } });
-  server = createServer((req: IncomingMessage, res) => {
-    let text = '';
-    req.on('data', (c) => (text += c));
-    req.on('end', () => {
-      const r: Seen = { method: req.method ?? '', path: req.url ?? '', authorization: req.headers.authorization, body: text ? JSON.parse(text) : undefined };
-      seen.push(r);
-      const a = answer(r);
-      res.writeHead(a.status, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(a.body));
-    });
-  });
+  server = createServer(standIn);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
@@ -671,6 +689,71 @@ describe('npx n8n-nodes-rpa control', () => {
     answer = () => ({ status: 302, body: {} });
     expect((await control('machines', ...auth())).code).toBe(EXIT.problems);
     expect(seen).toHaveLength(1);
+  });
+
+  it('over https, --ca-file is the only trust and --tls-name the name checked: through a port forward to 127.0.0.1 it works', async () => {
+    const own = testCertificate('rpa.example.com');
+    const other = testCertificate('rpa.example.com');
+    const tls = createHttpsServer({ cert: own.cert, key: own.key }, standIn);
+    await new Promise<void>((resolve) => tls.listen(0, '127.0.0.1', resolve));
+    try {
+      const https = `https://127.0.0.1:${(tls.address() as AddressInfo).port}`;
+      answer = () => ({ status: 200, body: { machines: [] } });
+      const ok = await control('machines', '--admin-url', https, '--ca-file', own.certFile, '--tls-name', 'rpa.example.com', '--admin-key-file', KEY_FILE);
+      expect(ok.code).toBe(EXIT.ok);
+      expect(seen).toEqual([{ method: 'GET', path: '/v1/admin/machines', authorization: `Bearer ${ADMIN_KEY}`, body: undefined }]);
+
+      // The name defaults to the URL's host: the certificate names no IP address, so the handshake fails and nothing is sent.
+      // So it does with no --ca-file (the system's CAs do not hold this certificate) and with another certificate.
+      for (const [args, code] of [
+        [['--ca-file', own.certFile], 'ERR_TLS_CERT_ALTNAME_INVALID'],
+        [['--tls-name', 'rpa.example.com'], 'DEPTH_ZERO_SELF_SIGNED_CERT'],
+        [['--ca-file', other.certFile, '--tls-name', 'rpa.example.com'], undefined],
+        [['--ca-file', own.certFile, '--tls-name', 'other.example.com'], 'ERR_TLS_CERT_ALTNAME_INVALID'],
+      ] as const) {
+        const r = await control('machines', '--admin-url', https, ...args, '--admin-key-file', KEY_FILE, '--json');
+        expect(r.code, args.join(' ')).toBe(EXIT.problems);
+        const error = JSON.parse(r.out).error;
+        expect(error.code).toBe('UNREACHABLE');
+        expect(error.message).toMatch(/\(no connection, [A-Z][A-Z0-9_]+\)\.$/);
+        if (code) expect(error.message).toContain(code);
+        expect(error.fix).toContain('--ca-file');
+        for (const s of [ADMIN_KEY, 'BEGIN', own.cert.split('\n')[1]]) expect(r.out + r.err).not.toContain(s);
+      }
+      expect(seen).toHaveLength(1);
+
+      // No redirect is followed over https either.
+      answer = () => ({ status: 302, body: {} });
+      expect((await control('machines', '--admin-url', https, '--ca-file', own.certFile, '--tls-name', 'rpa.example.com', '--admin-key-file', KEY_FILE)).code).toBe(EXIT.problems);
+      expect(seen).toHaveLength(2);
+    } finally {
+      await new Promise<void>((resolve) => tls.close(() => resolve()));
+    }
+  });
+
+  it('--ca-file and --tls-name: https only, a host name, a file of certificates; each refused before anything is sent', async () => {
+    const own = testCertificate('rpa.example.com');
+    const withKey = join(dir, 'with-key.pem');
+    writeFileSync(withKey, `${own.cert}${own.key}`, { mode: 0o600 });
+    const notPem = join(dir, 'not-pem.txt');
+    writeFileSync(notPem, 'not a certificate');
+    const https = 'https://127.0.0.1:1';
+    for (const [args, exit, code] of [
+      [['--admin-url', url, '--ca-file', own.certFile], EXIT.usage, 'USAGE'],
+      [['--admin-url', url, '--tls-name', 'rpa.example.com'], EXIT.usage, 'USAGE'],
+      [['--admin-url', https, '--tls-name', '*.example.com'], EXIT.usage, 'USAGE'],
+      [['--admin-url', https, '--tls-name', 'rpa example'], EXIT.usage, 'USAGE'],
+      [['--admin-url', https, '--ca-file', join(dir, 'missing.pem')], EXIT.problems, 'CA_FILE_NOT_READ'],
+      [['--admin-url', https, '--ca-file', dir], EXIT.problems, 'CA_FILE_NOT_READ'],
+      [['--admin-url', https, '--ca-file', withKey], EXIT.problems, 'CA_FILE_INVALID'],
+      [['--admin-url', https, '--ca-file', notPem], EXIT.problems, 'CA_FILE_INVALID'],
+    ] as const) {
+      const r = await control('machines', ...args, '--admin-key-file', KEY_FILE, '--json');
+      expect(r.code, args.join(' ')).toBe(exit);
+      if (code !== 'USAGE') expect(JSON.parse(r.out).error.code, args.join(' ')).toBe(code);
+      for (const s of [ADMIN_KEY, own.key.split('\n')[1], own.cert.split('\n')[1]]) expect(r.out + r.err).not.toContain(s);
+    }
+    expect(seen).toEqual([]);
   });
 
   it('a refusal of RPA Control names its code; a file that is not an admin key is refused before anything is sent', async () => {

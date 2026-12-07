@@ -291,7 +291,8 @@ export const WORKFLOW_COPY_ENTRY_USAGE = [
   '  --json                 print one JSON object: data.code, data.nodes and data.nodeNames (see npx n8n-nodes-rpa help).',
 ].join('\n');
 export const CONTROL_USAGE = [
-  'Usage: npx n8n-nodes-rpa control <command> [--admin-url <url>] (--admin-key-file <file> | --admin-key-stdin) [--json]',
+  'Usage: npx n8n-nodes-rpa control <command> [--admin-url <url>] [--ca-file <file>] [--tls-name <name>]',
+  '                                  (--admin-key-file <file> | --admin-key-stdin) [--json]',
   '',
   "An admin's commands, through the admin API of RPA Control, or of RPA Queue for work queues. A person runs them, with",
   "that service's admin key. Each service refuses the other's commands in one sentence.",
@@ -351,6 +352,10 @@ export const CONTROL_USAGE = [
   '',
   '  --admin-url <url>      the admin listener of RPA Control (default http://127.0.0.1:8081). https, or http only to',
   '                         this computer.',
+  '  --ca-file <file>       with https: a PEM file trusted for this call instead of the system\'s CAs (a CA, or the',
+  '                         certificate the admin listener serves).',
+  '  --tls-name <name>      with https: the name the certificate must carry (default the host of --admin-url), such as',
+  '                         the public host through a port forward to https://127.0.0.1:<port>.',
   '  --admin-key-file <f>   a file holding the admin key (rpa_ak_…); while the key is changed, two keys on two lines.',
   '  --admin-key-stdin      read the admin key from standard input instead.',
   '  --json                 print one JSON object (see npx n8n-nodes-rpa help).',
