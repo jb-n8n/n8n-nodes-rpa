@@ -7,7 +7,7 @@ import { fillFormProperties } from './fillForm.js';
 import { optionsProperty, QUICK_OPERATIONS } from './options.js';
 import { pdfProperties } from './pdf.js';
 import { QUEUE_OPERATION_OPTIONS, QUEUE_OPERATIONS, queueProperties } from './queues.js';
-import { definedTwice, RUNS_ON_PROPERTY, runStepsProperties, SHARE_ACROSS_WORKERS_PROPERTY } from './runSteps.js';
+import { definedTwice, keepQueueItemLockedProperties, RUNS_ON_PROPERTY, runStepsProperties, SHARE_ACROSS_WORKERS_PROPERTY } from './runSteps.js';
 import { screenshotProperties } from './screenshot.js';
 import { signStepsProperties } from './signSteps.js';
 import { SHIPPED_WORKFLOW_PARAMETER } from '../shipped-workflows.js';
@@ -123,5 +123,5 @@ export const SHIPPED_WORKFLOW_PROPERTY: INodeProperties = {
 
 export const properties: INodeProperties[] = [
   OPERATIONS, ...definedTwice(RUNS_ON_PROPERTY, 'operation', ['importSteps']), URL_PROPERTY, ...QUICK_PROPERTIES, ...runStepsProperties, ...signStepsProperties, ...importStepsProperties,
-  ...queueProperties, ...definedTwice(SHARE_ACROSS_WORKERS_PROPERTY, 'runsOn', ['browserAndDesktop']), optionsProperty, SHIPPED_WORKFLOW_PROPERTY,
+  ...queueProperties, ...keepQueueItemLockedProperties, ...definedTwice(SHARE_ACROSS_WORKERS_PROPERTY, 'runsOn', ['browserAndDesktop']), optionsProperty, SHIPPED_WORKFLOW_PROPERTY,
 ];

@@ -1,6 +1,6 @@
 import type { INodeProperties } from 'n8n-workflow';
 import { RUNS_ON_DEFAULT, RUNS_ON_NAMES, RUNS_ON_OPERATIONS, SHARE_ACROSS_WORKERS, type RunsOn } from '../config.js';
-import { BURSTS_BELONG_IN_A_QUEUE } from './queues.js';
+import { BURSTS_BELONG_IN_A_QUEUE, queueProperties } from './queues.js';
 
 const runSteps = { show: { operation: ['runSteps'] } };
 
@@ -298,6 +298,34 @@ export const desktopConnectionProperties: INodeProperties[] = [
       "Whether every input item runs in one session on one machine: one sign-in, one start of the app, then the steps once per item with that item's Variables. Only Options → Variables may differ between items. The session stops at the first failed item, and the items after it fail with not_started. Must be set directly, not with an expression.",
     displayOptions: desktopConnection(),
   },
+];
+
+/** Keep Queue Item Locked: the parameter's name (operations/runSteps.ts, queue-lease.ts). */
+export const KEEP_QUEUE_ITEM_LOCKED = 'keepQueueItemLocked';
+/** What Keep Queue Item Locked does, in the words the field and the docs use. */
+export const KEEP_QUEUE_ITEM_LOCKED_DESCRIPTION =
+  'Whether Run Steps keeps the claimed work queue item locked while it runs: for 2 minutes at a time, renewed every 40 seconds and once more when it ends. If the n8n worker is lost, the item goes to review within about 2 minutes. It needs Item ID, Lock Token and an RPA Queue credential, and does not work with One Session for All Items. Must be set directly, not with an expression.';
+
+/**
+ * Keep Queue Item Locked and the item it keeps locked (queue-lease.ts). Typed, never an expression: it decides whether
+ * the RPA Queue slot shows on Run Steps (Playwright.node.ts), so two definitions, A Windows desktop app and the rest, as
+ * definedTwice says why. On, it shows Item ID and Lock Token of the queue operations, with their names and defaults:
+ * the same fields, a second definition each for Run Steps. They come after the queue operations' own, so that n8n's
+ * workflow builders (the MCP's get_node_types) still read those first.
+ */
+export const keepQueueItemLockedProperties: INodeProperties[] = [
+  ...definedTwice({
+    displayName: 'Keep Queue Item Locked',
+    name: KEEP_QUEUE_ITEM_LOCKED,
+    type: 'boolean',
+    noDataExpression: true,
+    default: false,
+    description: KEEP_QUEUE_ITEM_LOCKED_DESCRIPTION,
+    displayOptions: runSteps,
+  }, 'runsOn', ['desktop']),
+  ...queueProperties
+    .filter((p) => p.name === 'queueItemId' || p.name === 'lockToken')
+    .map((p): INodeProperties => ({ ...p, displayOptions: { show: { operation: ['runSteps'], [KEEP_QUEUE_ITEM_LOCKED]: [true] } } })),
 ];
 
 export const runStepsProperties: INodeProperties[] = [
