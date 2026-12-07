@@ -203,8 +203,9 @@ else is refused, and the first sign-in is then skipped with a warning. A first s
 warning too, not a failed install: the first run then takes longer. The service signs the bot user in for these two
 reasons only, a run RPA Control opens and this first sign-in.
 
-An upgrade keeps unattended mode and its idle time. `Uninstall-Rpa.ps1` puts back what it changed. The install guide, [`docs/install/windows.md`](../docs/install/windows.md), section 4, "Running
-with nobody signed in", is the user's side of this.
+An upgrade keeps unattended mode and its idle time. `Uninstall-Rpa.ps1` puts back what it changed. The install guide,
+[`docs/install/windows.md`](../docs/install/windows.md), section 4, "Running with nobody signed in", is the user's
+side of this.
 
 The service reads `install.json` in the install directory (`%ProgramFiles%\RPA Runner`), which the installer writes:
 

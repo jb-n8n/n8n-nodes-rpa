@@ -414,7 +414,7 @@ function Get-RpaUnattendedNotice([string]$User, [int]$IdleSeconds, [string[]]$St
     $lines += '  - The password of {0} is stored on this machine for the RPA Supervisor. An administrator of this machine' -f $User
     $lines += '    can read it.'
   }
-  $lines +='  - While someone is signed in as {0}, at the console or over Remote Desktop, runs are refused.' -f $User
+  $lines += '  - While someone is signed in as {0}, at the console or over Remote Desktop, runs are refused.' -f $User
   $lines += '  Uninstall-Rpa.ps1 puts these settings back to what they were.'
   $lines
 }
