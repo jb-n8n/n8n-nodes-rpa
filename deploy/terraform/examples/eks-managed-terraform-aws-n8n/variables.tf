@@ -90,6 +90,17 @@ variable "node_max" {
   default     = 13
 }
 
+variable "n8n_graceful_shutdown_timeout" {
+  description = "Seconds a stopped n8n pod waits for its running executions to finish. Keep it above the longest RPA run: its wait for a free browser session (300 by default, 600 at most) plus its Max Seconds. The pod's termination grace period is this plus 60."
+  type        = number
+  default     = 900
+
+  validation {
+    condition     = var.n8n_graceful_shutdown_timeout >= 1 && var.n8n_graceful_shutdown_timeout == floor(var.n8n_graceful_shutdown_timeout)
+    error_message = "n8n_graceful_shutdown_timeout must be a whole number of seconds, 1 or more."
+  }
+}
+
 variable "n8n_extra_env" {
   description = "More environment variables for every n8n pod. No secrets: they are stored in the Helm release and in Terraform state."
   type = list(object({
