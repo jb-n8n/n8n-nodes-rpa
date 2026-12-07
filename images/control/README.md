@@ -37,7 +37,7 @@ which reads RPA_QUEUE_ names only: set RPA_QUEUE_PUBLIC_HOSTS instead`). RPA Con
 same way. There is no alias. The settings are those of the table under [Settings](#settings) with the image's
 prefix. RPA Queue has no `REQUIRE_POLICY` and no `APPROVE_NEW_MACHINES`, which belong to the machine side, and three
 settings of its own ([Following a pool's machines](#following-a-pools-machines)), which RPA Control refuses.
-RPA Control refuses to start with `RPA_CONTROL_MACHINES` set, whatever its value: the switch of 0.3.0 is gone, RPA
+RPA Control refuses to start with `RPA_CONTROL_MACHINES` set, whatever its value: it is not a setting, RPA
 Control always runs its machine side, and work queues without machines are the RPA Queue image.
 
 A database belongs to one of the two: the first image to migrate an empty database records itself as its owner, in a
@@ -361,7 +361,7 @@ gets `401` `unauthorized` with `WWW-Authenticate: Bearer`, as `/healthz` does, a
 its own `/metrics`. One way to make a token:
 
 ```sh
-printf 'rpa_mt_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" > metrics-token
+(umask 077 && printf 'rpa_mt_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" > metrics-token)
 ```
 
 To change the token without a gap, put the new one on a second line, restart, move the scraper to it, then remove
@@ -756,8 +756,7 @@ new value and one refusal, never a third value or a value replaced after it was 
 is rotated only with `--expires` (without it: `key_expired`, 409). The only value of a key cannot be revoked on its
 own (`last_value`, 409): revoke the key. Every rotation and every value ended is an audit event
 (`client-key.rotate`, `client-key.revoke-value`), and `bot.run` names the value a run used (`clientKey.value`). To end
-the new value instead (it leaked before you used it), revoke it by its id the same way. An older RPA Control (a rollback
-by one release) accepts only the key's first value: rotate after the upgrade is complete.
+the new value instead (it leaked before you used it), revoke it by its id the same way.
 
 #### Changing the admin key
 
@@ -810,7 +809,7 @@ in `--tls-name`.
 Make an admin key once, into a file only the service can read:
 
 ```sh
-printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > admin-key
+(umask 077 && printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > admin-key)
 ```
 
 ### Console
@@ -988,7 +987,7 @@ to switch roles:
   DDL, and it works through a pooler.
 
 Error codes (`MigrationError.code`): `gap`, `name`, `checksum`, `ahead`, `behind` (verify only), `lock`, `name_clash`,
-`key_clash`.
+`key_clash`, `owner` (the database belongs to the other image) and `earlier` (a database of an earlier release).
 
 ## Tests
 
