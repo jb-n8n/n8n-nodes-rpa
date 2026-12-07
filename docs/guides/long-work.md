@@ -3,7 +3,8 @@
 **For:** someone building a bot, and the person who operates it. **What:** three ways to run work that is many items or longer than one run, and what each does when an item fails.
 
 A run of **Run Steps** lasts at most 10 minutes, the wait for a free machine through RPA Control included, and no
-setting raises it ([n8n operator reference](../reference/operator.md)).
+setting raises it ([n8n operator reference](../reference/operator.md)). A browser run waits for a free browser
+session first, up to 10 more minutes.
 
 ## Which to use
 
