@@ -2,7 +2,8 @@
 # Keep it in step with the example's main.tf. The browser service scales with KEDA on the Prometheus the example
 # installs (kube-prometheus-stack), which scrapes it through a PodMonitor. RPA Queue and RPA Control run two replicas
 # each, with their admin keys, audit delivery and a ServiceMonitor each. RPA Control serves TLS in the pod behind an
-# internal network load balancer of the AWS Load Balancer Controller in the machines' subnets.
+# internal network load balancer of the AWS Load Balancer Controller in the machines' subnets. The browser's gate serves
+# TLS too.
 namespace         = "rpa-browser"
 token_secret_name = "rpa-browser-token"
 image             = { repository = "ghcr.io/example/rpa-browser", tag = "1.63.0" }
@@ -28,6 +29,9 @@ pod_monitor_enabled = true
 pod_monitor_labels  = { release = "kube-prometheus-stack" }
 
 metrics_token_secret_name = "rpa-browser-metrics"
+# TLS on the gate: wss:// for n8n's workers, and the PodMonitor scrapes over HTTPS with the operator's CA.
+tls_secret_name           = "rpa-browser-tls"
+pod_monitor_ca_config_map = { name = "rpa-ca" }
 
 n8n_url = "https://n8n.example.com"
 control = {

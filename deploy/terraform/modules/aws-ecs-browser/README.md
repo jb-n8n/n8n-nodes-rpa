@@ -53,6 +53,27 @@ export RPA_BROWSER_TOKEN="$(aws secretsmanager get-secret-value --region <region
 
 To bring your own token, create a secret whose whole `SecretString` is the token (32 characters or more). Pass its full ARN, including the 6-character suffix, as `existing_token_secret_arn`. If the secret uses a customer managed KMS key, pass that key as `token_kms_key_arn`, so the execution role may decrypt it. Don't read the secret with a `data "aws_secretsmanager_secret_version"`: that copies the token into state.
 
+## The certificate
+
+With `tls_certificate_secret_arn` and `tls_key_secret_arn`, the gate serves `wss://` on port 3000, so the token crosses the VPC encrypted. The load balancer passes TCP through, so TLS ends in the task. Without them, the endpoint is plain `ws://` and the token crosses the VPC in clear.
+
+Put the certificate chain in PEM (the server's certificate first) in one secret, and its unencrypted private key in PEM in another, each as the whole `SecretString`. Pass their full ARNs. They are never the token's secret. Encrypt them with the `aws/secretsmanager` key, or with the key `token_kms_key_arn` names, so the execution role may decrypt them.
+
+At start, ECS puts the two values into the environment of a short shell, the image's own `/bin/sh`. The shell writes each one to a file in `/tmp/rpa-secrets` that only the image's user can read, removes both from its environment, then runs the image's entrypoint under `tini`. Neither the gate nor the run-server has them in its environment, and nothing prints them. The health command, which ECS starts in the container every 10 s, starts with the container's configured environment as every command ECS starts there does, the two values and the token included. It reads only the health token's file and starts nothing.
+
+**The certificate cannot carry the load balancer's generated name**, which AWS picks at the first apply. So n8n checks the certificate one of two ways:
+- by its SHA-256 fingerprint in the RPA Browser credential's **Certificate Fingerprint (SHA-256)**: add `--browser-fingerprint <sha256>` to the setup command. The certificate's name and issuer are then not checked, so a self-signed certificate works too.
+- by its name: point a DNS name of your own at the load balancer (for example an alias record in a private hosted zone), have the certificate carry that name from a CA n8n trusts (a public CA, or your own CA in `NODE_EXTRA_CA_CERTS` on every n8n process), and use `wss://<that name>:3000/` as the endpoint in place of `browser_endpoint`.
+
+The fingerprint is not a secret. `n8n_settings.notes` prints the command that reads it from the certificate's secret:
+
+```sh
+--browser-fingerprint "$(aws secretsmanager get-secret-value --region <region> --secret-id '<tls_certificate_secret_arn>' \
+  --query SecretString --output text | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2)"
+```
+
+The gate reads the certificate at start. After you renew it, force a new deployment (`aws ecs update-service --cluster <cluster> --service <name> --force-new-deployment`), and with a fingerprint update the credential.
+
 ## Example
 
 ```hcl
@@ -75,6 +96,10 @@ module "rpa_browser" {
   allowed_egress_cidrs = ["203.0.113.0/24"]
   # Image pull, the token secret and logs go out through a NAT gateway.
   platform_egress_cidrs = ["0.0.0.0/0"]
+
+  # wss://: the gate's certificate and its key. Leave both out for plain ws://.
+  tls_certificate_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser-tls-cert-AbCdEf"
+  tls_key_secret_arn         = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser-tls-key-GhIjKl"
 }
 
 output "rpa_browser" {
@@ -92,7 +117,7 @@ npx 'n8n-nodes-rpa@<version>' setup --url 'https://n8n.example.com' --browser-ur
 unset N8N_API_KEY RPA_BROWSER_TOKEN
 ```
 
-Add `--project-id <id>` to work in that n8n project instead of your personal one.
+Add `--project-id <id>` to work in that n8n project instead of your personal one. With TLS, add `--browser-fingerprint` as [The certificate](#the-certificate) shows, unless n8n trusts the certificate by its name.
 
 ## Inputs
 
@@ -119,6 +144,8 @@ Add `--project-id <id>` to work in that n8n project instead of your personal one
 | `deregistration_delay_seconds` | `number` | `null` | The NLB's deregistration delay, 0 to 3600. `null` means `max_run_seconds + 60`, at most 3600. Shorter scales in and deploys faster: protection, not this delay, keeps busy tasks running. The scale-in cooldown is `max(300, delay + 180)`. |
 | `existing_token_secret_arn` | `string` | `null` | Use this secret instead of generating one. |
 | `token_kms_key_arn` | `string` | `null` | The token secret's customer managed KMS key, if any. It is also used for the generated secret. |
+| `tls_certificate_secret_arn` | `string` | `null` | A secret whose whole `SecretString` is the gate's certificate chain in PEM. With `tls_key_secret_arn` the endpoint is `wss://`. See [The certificate](#the-certificate). |
+| `tls_key_secret_arn` | `string` | `null` | A secret whose whole `SecretString` is that certificate's unencrypted private key in PEM. Both or neither, and never the token's secret. |
 | `launch_type` | `string` | `"FARGATE"` | `FARGATE` or `EC2` (see Security notes). |
 | `log_retention_days` | `number` | `30` | Log retention. |
 | `tags` | `map(string)` | `{}` | Tags for every resource. |
@@ -129,7 +156,7 @@ Add `--project-id <id>` to work in that n8n project instead of your personal one
 
 | Name | Description |
 |---|---|
-| `browser_endpoint` | `ws://<nlb-dns>:3000/` |
+| `browser_endpoint` | `wss://<nlb-dns>:3000/` with the TLS secrets, `ws://<nlb-dns>:3000/` without. |
 | `token_secret_arn` | The token secret's ARN (never its value). |
 | `security_group_id` | The tasks' security group. |
 | `load_balancer_security_group_id` | The NLB's security group. Allow TCP 3000 to it if n8n's egress is restricted. |
@@ -208,12 +235,13 @@ ECS only stops unprotected tasks, so scale-in waits for sessions to end.
 - **Security groups have no exceptions.** With `allowed_egress_cidrs = ["0.0.0.0/0"]`, the browser can also reach this VPC's own services on 80 and 443, such as an internal ALB in front of n8n. It still can't reach n8n's 5678, Redis 6379 or Postgres 5432, which aren't opened. Narrow the list to the customer's portals where you can. For domain allowlists, route egress through AWS Network Firewall or another transparent filtering gateway: the gate passes no proxy settings to the browser ([AWS ECS runbook](../../../../docs/deploy/aws-ecs.md)).
 - **Platform egress is shared.** `platform_egress_cidrs` opens 443 for the registry, Secrets Manager and Logs, and the browser can use it too: Fargate has one network interface per task. VPC endpoints keep that path inside AWS.
 - **The token stays out of Terraform.** See [The token](#the-token).
+- **Without the TLS secrets, the token crosses the VPC in clear**, with the passwords a `signIn` step types and the pages. Whoever can watch that traffic can read them. With them, port 3000, the task's only port, serves TLS. See [The certificate](#the-certificate).
 - **Hardening:**
   - all Linux capabilities dropped
   - never privileged
   - non-root user (the image's `pwuser`)
   - no public IP
-  - least-privilege inline IAM policies: the execution role can read the token secret, write its log stream, and pull from ECR (only when the image is in ECR) and decrypt with `token_kms_key_arn` (only when set)
+  - least-privilege inline IAM policies: the execution role can read the token secret (and the two TLS secrets when set), write its log stream, and pull from ECR (only when the image is in ECR) and decrypt with `token_kms_key_arn` (only when set)
   - a task role trust policy with `aws:SourceAccount` and `aws:SourceArn`
   - a read-only root filesystem, as in the Helm chart (next item)
 - **`initProcessEnabled` is left unset.** The image already runs `tini` as PID 1 (`ENTRYPOINT ["/usr/bin/tini", "--", ...]`), which reaps the browser's orphaned processes and forwards SIGTERM to the supervisor. ECS's init would put a second `tini` in front of it, adding a signal hop and a "not PID 1" warning.
@@ -221,7 +249,7 @@ ECS only stops unprotected tasks, so scale-in waits for sessions to end.
   - Fargate creates a bind mount owned by root with mode 0755, unless the image declares that path as a `VOLUME`: then it copies the image's contents there, and the owner and permissions the Dockerfile set ([bind mounts](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/bind-mounts.html)). The `rpa-browser` image declares `VOLUME ["/tmp"]`, root-owned 1777 like a normal `/tmp`, so `pwuser` can write it.
   - An image of your own needs the same `VOLUME` line and mode, or the browser can't start.
   - Checked with docker (`images/browser/test/container.test.js`: `--read-only` with a volume at `/tmp`, a screenshot through the gate); the Fargate copy itself is a first-apply check in the runbook.
-- **EC2 launch type.** On EC2 the task can reach the instance metadata service, and through it the instance role, unless the ECS agent runs with `ECS_AWSVPC_BLOCK_IMDS=true`. Set it, or stay on Fargate.
+- **EC2 launch type.** On EC2 the task can reach the instance metadata service, and through it the instance role, unless the ECS agent runs with `ECS_AWSVPC_BLOCK_IMDS=true`. Set it, or stay on Fargate. On an EC2 host, whoever may run `docker inspect` also reads a container's configured environment, the token and the TLS key included.
 
 ## Provider facts
 
@@ -270,5 +298,6 @@ These go on the runbook's first-apply checklist:
 
 The security group rules for `n8n_security_group_ids` and `platform_egress_prefix_list_ids` are keyed by position, so IDs created in the same root (unknown at plan) work. `terraform test` can't pass an unknown value between runs ("Reference to unknown value"), so this was checked in a scratch root instead: with an ID from a `terraform_data` resource, the plan succeeds, while `toset(...)` keys fail with "Invalid for_each argument".
 - the token: a write-only version fed by the ephemeral password, `secrets.valueFrom`, no token in the environment, no output, variable or stored random resource that could hold it, and an existing secret skipping generation
-- the IAM policies: the task role allows only `ecs:UpdateTaskProtection` on the cluster's tasks, and the execution role reads only the token secret
+- the IAM policies: the task role allows only `ecs:UpdateTaskProtection` on the cluster's tasks, and the execution role reads only the token secret (and the two TLS secrets when set)
+- TLS: without it, no entry shell and no TLS settings. With it, the two secrets, the file paths, the entry script, the `wss://` outputs and the notes on the load balancer's name
 - the task's hardening and the input validations

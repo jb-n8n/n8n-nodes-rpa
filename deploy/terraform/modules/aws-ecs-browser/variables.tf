@@ -246,6 +246,40 @@ variable "token_kms_key_arn" {
   }
 }
 
+variable "tls_certificate_secret_arn" {
+  description = "Full ARN of a Secrets Manager secret whose whole SecretString is the gate's certificate chain in PEM (the server's certificate first). With it and tls_key_secret_arn the gate serves TLS and the endpoint is wss://, so the token crosses the VPC encrypted. Read at task start: force a new deployment after renewing it. Null: plain ws://."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.tls_certificate_secret_arn == null || can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+-[A-Za-z0-9]{6}$", var.tls_certificate_secret_arn))
+    error_message = "tls_certificate_secret_arn must be a full Secrets Manager secret ARN, ending in the 6-character suffix."
+  }
+}
+
+variable "tls_key_secret_arn" {
+  description = "Full ARN of the secret whose whole SecretString is that certificate's unencrypted private key in PEM. Both or neither."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.tls_key_secret_arn == null || can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+-[A-Za-z0-9]{6}$", var.tls_key_secret_arn))
+    error_message = "tls_key_secret_arn must be a full Secrets Manager secret ARN, ending in the 6-character suffix."
+  }
+  validation {
+    condition     = (var.tls_certificate_secret_arn == null) == (var.tls_key_secret_arn == null)
+    error_message = "Set tls_certificate_secret_arn and tls_key_secret_arn together, or neither."
+  }
+  validation {
+    condition = var.tls_key_secret_arn == null || (
+      var.tls_key_secret_arn != var.tls_certificate_secret_arn &&
+      var.tls_key_secret_arn != var.existing_token_secret_arn &&
+      var.tls_certificate_secret_arn != var.existing_token_secret_arn
+    )
+    error_message = "The certificate, its key and the gate token are three different secrets."
+  }
+}
+
 variable "launch_type" {
   description = "FARGATE (default) or EC2. On EC2 the browser shares the instance's network path to the instance metadata service unless the ECS agent runs with ECS_AWSVPC_BLOCK_IMDS=true; see the README."
   type        = string

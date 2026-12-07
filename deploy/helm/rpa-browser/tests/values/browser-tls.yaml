@@ -1,0 +1,12 @@
+# On top of keda.yaml: TLS on the gate from a Secret of its own (keys named otherwise than tls.crt and tls.key), so the
+# session port serves wss:// and the metrics port HTTPS, and the PodMonitor scrapes over HTTPS with a private CA from a
+# ConfigMap.
+tls:
+  existingSecret: rpa-browser-tls
+  certKey: chain.pem
+  keyKey: key.pem
+metrics:
+  podMonitor:
+    caConfigMap:
+      name: rpa-browser-ca
+      key: ca.pem

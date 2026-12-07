@@ -12,6 +12,13 @@
 # health check runs the image's health command (GET /healthz with the health token the gate writes to /tmp at start),
 # and ECS replaces a task whose check fails. The gate's metrics port stays closed: on ECS the gate reports through EMF
 # lines in the log stream.
+#
+# TLS (tls_certificate_secret_arn and tls_key_secret_arn). The gate reads its certificate and key from files, and ECS
+# has no secret files. So the container starts with a short shell (the image's own /bin/sh, no other code): ECS puts
+# the two secrets into that shell's environment (secrets.valueFrom, fetched by the execution role at start), the shell
+# writes each one to /tmp/rpa-secrets (mode 0600, owned by the image's user, on the task's own /tmp), removes them from
+# its environment and then execs the image's entrypoint under tini. Neither the gate nor the run-server has them in its
+# environment, and nothing is printed. Without TLS the container keeps the image's entrypoint.
 
 locals {
   container_name = "rpa-browser"
@@ -19,7 +26,22 @@ locals {
   # metric series. The scaling policy reads the same value.
   metric_service_name = "${local.cluster_name}/${var.name}"
 
-  container = {
+  tls         = var.tls_certificate_secret_arn != null
+  secrets_dir = "/tmp/rpa-secrets"
+  # printf is the shell's builtin, so no value is ever on a command line. A fixed text: nothing of a secret is
+  # interpolated into it. tini stays PID 1, as with the image's own ENTRYPOINT.
+  entry_script = <<-EOT
+    set -eu
+    umask 077
+    mkdir -p ${local.secrets_dir}
+    put() { if [ -n "$2" ]; then printf '%s' "$2" > "${local.secrets_dir}/$1"; fi; }
+    put tls_cert.pem "$${RPA_ECS_TLS_CERT:-}"
+    put tls_key.pem "$${RPA_ECS_TLS_KEY:-}"
+    unset RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY
+    exec /usr/bin/tini -- /opt/rpa-browser/entrypoint.sh
+  EOT
+
+  container = merge({
     name      = local.container_name
     image     = var.image
     essential = true
@@ -28,7 +50,7 @@ locals {
       { name = "gate", containerPort = 3000, protocol = "tcp" },
     ]
 
-    environment = [
+    environment = concat([
       { name = "BROWSER_GATE_PORT", value = "3000" },
       { name = "BROWSER_GATE_MAX_SESSIONS", value = tostring(var.sessions_per_task) },
       { name = "BROWSER_GATE_DRAIN_SECONDS", value = tostring(var.max_run_seconds) },
@@ -39,10 +61,17 @@ locals {
       # The root filesystem is read-only: fontconfig and other caches go to /tmp (as in the Helm chart).
       { name = "XDG_CACHE_HOME", value = "/tmp/.cache" },
       { name = "XDG_CONFIG_HOME", value = "/tmp/.config" },
-    ]
+      ], !local.tls ? [] : [
+      { name = "BROWSER_GATE_TLS_CERT_FILE", value = "${local.secrets_dir}/tls_cert.pem" },
+      { name = "BROWSER_GATE_TLS_KEY_FILE", value = "${local.secrets_dir}/tls_key.pem" },
+    ])
 
-    # The token comes from Secrets Manager at task start; it is never in the task definition.
-    secrets = [{ name = "BROWSER_GATE_TOKEN", valueFrom = local.token_secret_arn }]
+    # The token comes from Secrets Manager at task start; it is never in the task definition. So do the certificate and
+    # its key, which the entry shell turns into files.
+    secrets = concat([{ name = "BROWSER_GATE_TOKEN", valueFrom = local.token_secret_arn }], !local.tls ? [] : [
+      { name = "RPA_ECS_TLS_CERT", valueFrom = var.tls_certificate_secret_arn },
+      { name = "RPA_ECS_TLS_KEY", valueFrom = var.tls_key_secret_arn },
+    ])
 
     privileged = false
     # The image's tini is PID 1 (images/browser/Dockerfile: ENTRYPOINT /usr/bin/tini -- entrypoint.sh) and reaps the
@@ -83,7 +112,7 @@ locals {
         max-buffer-size = "4m"
       }
     }
-  }
+  }, !local.tls ? {} : { entryPoint = ["/bin/sh", "-c", local.entry_script, local.container_name] })
 }
 
 resource "aws_cloudwatch_log_group" "this" {

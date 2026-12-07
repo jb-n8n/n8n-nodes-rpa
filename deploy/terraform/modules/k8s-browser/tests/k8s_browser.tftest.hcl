@@ -305,6 +305,94 @@ run "the_endpoint_output_uses_the_service_dns_name" {
   }
 }
 
+run "without_tls_nothing_of_it_reaches_the_chart" {
+  command = plan
+
+  variables {
+    pod_monitor_enabled       = true
+    metrics_token_secret_name = "rpa-browser-metrics"
+  }
+
+  assert {
+    condition     = !contains(keys(yamldecode(helm_release.this.values[0])), "tls")
+    error_message = "Without tls_secret_name the chart gets no tls value, so it renders as before."
+  }
+  assert {
+    condition     = yamldecode(helm_release.this.values[0]).metrics.podMonitor == { enabled = true, labels = {} }
+    error_message = "Without pod_monitor_ca_config_map the PodMonitor values are as before."
+  }
+  assert {
+    condition     = startswith(output.browser_endpoint, "ws://") && !anytrue([for n in output.n8n_settings.notes : strcontains(n, "serves TLS")])
+    error_message = "Without tls_secret_name the endpoint is ws:// and the notes say nothing of TLS."
+  }
+}
+
+run "tls_gives_the_gate_a_certificate_and_the_outputs_say_wss" {
+  command = plan
+
+  variables {
+    release_name              = "browsers"
+    tls_secret_name           = "rpa-browser-tls"
+    pod_monitor_enabled       = true
+    metrics_token_secret_name = "rpa-browser-metrics"
+    pod_monitor_ca_config_map = { name = "rpa-ca" }
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.this.values[0]).tls == { existingSecret = "rpa-browser-tls" }
+    error_message = "tls_secret_name reaches the chart as tls.existingSecret, with the chart's default keys."
+  }
+  assert {
+    condition = (
+      contains(keys(jsondecode(file("${helm_release.this.chart}/values.schema.json")).properties.tls.properties), "existingSecret") &&
+      contains(keys(jsondecode(file("${helm_release.this.chart}/values.schema.json")).properties.metrics.properties.podMonitor.properties), "caConfigMap")
+    )
+    error_message = "tls.existingSecret and metrics.podMonitor.caConfigMap are value names of the chart's schema."
+  }
+  assert {
+    condition     = yamldecode(helm_release.this.values[0]).metrics.podMonitor.caConfigMap == { name = "rpa-ca", key = "ca.crt" }
+    error_message = "pod_monitor_ca_config_map reaches the chart as metrics.podMonitor.caConfigMap, key ca.crt by default."
+  }
+  assert {
+    condition     = output.browser_endpoint == "wss://browsers.automation.svc.cluster.local:3000/"
+    error_message = "With tls_secret_name the endpoint is wss://."
+  }
+  assert {
+    condition     = output.n8n_settings.rpa_browser_credential.endpoint == "wss://browsers.automation.svc.cluster.local:3000/"
+    error_message = "The credential settings carry the wss:// endpoint."
+  }
+  assert {
+    condition     = output.configure_command == "npx 'n8n-nodes-rpa@<version>' setup --url '<n8n URL>' --browser-url 'wss://browsers.automation.svc.cluster.local:3000/'"
+    error_message = "configure_command gives the wss:// endpoint."
+  }
+  assert {
+    condition     = anytrue([for n in output.n8n_settings.notes : strcontains(n, "automation/rpa-browser-tls") && strcontains(n, "browsers.automation.svc.cluster.local") && strcontains(n, "--browser-fingerprint")])
+    error_message = "The notes name the certificate's Secret, the name it should carry, and the fingerprint option."
+  }
+}
+
+run "refuses_the_token_secret_as_the_tls_secret" {
+  command = plan
+
+  variables {
+    tls_secret_name           = "rpa-browser-token"
+    metrics_token_secret_name = "rpa-browser-metrics"
+  }
+
+  expect_failures = [var.tls_secret_name]
+}
+
+run "refuses_the_metrics_secret_as_the_tls_secret" {
+  command = plan
+
+  variables {
+    tls_secret_name           = "rpa-browser-metrics"
+    metrics_token_secret_name = "rpa-browser-metrics"
+  }
+
+  expect_failures = [var.tls_secret_name]
+}
+
 run "node_package_and_n8n_url_overrides" {
   command = plan
 
@@ -352,9 +440,9 @@ run "no_output_contains_a_token_value" {
   assert {
     condition = alltrue([
       for m in regexall("variable \"([a-z0-9_]+)\"", file("${path.module}/variables.tf")) :
-      !can(regex("token|password|secret|api_key", m[0])) || contains(["token_secret_name", "token_secret_key", "metrics_token_secret_name", "metrics_token_secret_key"], m[0])
+      !can(regex("token|password|secret|api_key", m[0])) || contains(["token_secret_name", "token_secret_key", "metrics_token_secret_name", "metrics_token_secret_key", "tls_secret_name"], m[0])
     ])
-    error_message = "No variable may carry a token, password, secret or API key value; only token_secret_name, token_secret_key, metrics_token_secret_name and metrics_token_secret_key name a Secret."
+    error_message = "No variable may carry a token, password, secret or API key value; only token_secret_name, token_secret_key, metrics_token_secret_name, metrics_token_secret_key and tls_secret_name name Secrets."
   }
   assert {
     condition     = !can(regex("kubernetes_secret|random_password|random_string|ephemeral", file("${path.module}/main.tf")))
@@ -545,6 +633,14 @@ run "refuses_extra_values_that_override_module_inputs" {
   command = plan
   variables {
     extra_values = ["nodeSelector:\n  kubernetes.io/arch: amd64\n", "egress:\n  allowedCIDRs: [10.0.0.0/8]\n"]
+  }
+  expect_failures = [var.extra_values]
+}
+
+run "refuses_extra_values_that_set_tls" {
+  command = plan
+  variables {
+    extra_values = ["tls:\n  existingSecret: rpa-browser-tls\n"]
   }
   expect_failures = [var.extra_values]
 }

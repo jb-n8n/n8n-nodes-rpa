@@ -4,13 +4,14 @@
 #   deploy/scripts/rpa-secrets.sh --namespace <namespace> [--control] [--queue] [--dry-run]
 #
 #   rpa-browser-token    key token: the browser service's token (always)
+#   rpa-browser-metrics  key metrics-token: the token that reads the browser service's /metrics (always)
 #   rpa-control          keys admin-key and hmac-key: RPA Control's admin key and audit signing key (--control)
 #   rpa-control-metrics  key metrics-token: the token that reads RPA Control's /metrics (--control)
 #   rpa-queue            keys admin-key and hmac-key: the same for RPA Queue (--queue)
 #   rpa-queue-metrics    key metrics-token: the same for RPA Queue (--queue)
 #
 # The metrics tokens have Secrets of their own because the monitoring stack reads them: give it read access to those
-# two Secrets only, never to rpa-control or rpa-queue.
+# Secrets only, never to rpa-browser-token, rpa-control or rpa-queue.
 #
 # What each value is made of, 32 random bytes from openssl rand each time:
 #   token      64 lower-case hex characters (the browser service takes 32 characters or more, without spaces)
@@ -52,9 +53,9 @@ usage() {
   cat <<'EOF'
 Usage: deploy/scripts/rpa-secrets.sh --namespace <namespace> [--control] [--queue] [--dry-run]
 
-Makes, only where missing, the Secrets of the values RPA generates: rpa-browser-token (always), rpa-control and
-rpa-control-metrics (with --control), rpa-queue and rpa-queue-metrics (with --queue). Never replaces a Secret that
-exists and never prints a value. Then lists what it made, what it kept and what is still needed from you, and the
+Makes, only where missing, the Secrets of the values RPA generates: rpa-browser-token and rpa-browser-metrics
+(always), rpa-control and rpa-control-metrics (with --control), rpa-queue and rpa-queue-metrics (with --queue). Never
+replaces a Secret that exists and never prints a value. Then lists what it made, what it kept and what is still needed from you, and the
 chart values that name the Secrets.
 EOF
 }
@@ -212,6 +213,7 @@ need() {
 }
 
 make_secret rpa-browser-token token:hex
+make_secret rpa-browser-metrics metrics-token:metrics
 if [ "$control" = 1 ]; then
   make_secret rpa-control admin-key:admin hmac-key:hex
   make_secret rpa-control-metrics metrics-token:metrics
@@ -227,6 +229,8 @@ chart_values() {
   $1.metricsToken.existingSecret: rpa-$1-metrics (give the monitoring stack read access to this Secret only)
 "
 }
+values="  metrics.token.existingSecret: rpa-browser-metrics (give the monitoring stack read access to this Secret only)
+"
 if [ "$control" = 1 ]; then chart_values control; fi
 if [ "$queue" = 1 ]; then chart_values queue; fi
 

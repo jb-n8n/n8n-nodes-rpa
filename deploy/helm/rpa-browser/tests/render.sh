@@ -138,6 +138,24 @@ must_fail 'KEDA with a scrape interval of 0s' 'metrics.podMonitor.interval must 
   --set-string metrics.podMonitor.interval=0s
 must_fail 'KEDA with a scrape interval without a unit' 'metrics.podMonitor.interval must be a scrape interval' "${BASE[@]}" \
   --set-string metrics.podMonitor.interval=15
+# TLS on the gate: the certificate and its key in a Secret of their own, never the gate token's or the metrics token's.
+must_fail 'the gate token Secret as the TLS Secret' 'tls.existingSecret names the Secret of the gate token' "${BASE[@]}" \
+  --set tls.existingSecret=rpa-browser-token
+must_fail 'the metrics token Secret as the TLS Secret' 'tls.existingSecret names the Secret of the metrics token' "${BASE[@]}" \
+  --set tls.existingSecret=rpa-browser-metrics
+must_fail 'a typo in a tls value' 'tls.*(certkey|additional)' "${BASE[@]}" --set tls.certkey=tls.crt
+# With TLS and no caConfigMap the PodMonitor checks the Service's name against Prometheus's own roots.
+helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" -f "$HERE/values/browser-tls.yaml" --set metrics.podMonitor.caConfigMap.name= \
+  >"$WORK/browser-tls-roots.yaml"
+got="$(sed -n '/^      scheme: https$/,/^      relabelings:$/p' "$WORK/browser-tls-roots.yaml" | tr -d ' ' | tr '\n' ' ')"
+[ "$got" = 'scheme:https tlsConfig: serverName:rpa-browser.rpa.svc.cluster.local relabelings: ' ] \
+  || { echo "render.sh: with tls and no metrics.podMonitor.caConfigMap the PodMonitor must name only the server: got $got" >&2; exit 1; }
+# Without tls.existingSecret a caConfigMap changes nothing: the render is the one without it.
+helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" >"$WORK/browser-plain.yaml"
+helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" --set metrics.podMonitor.caConfigMap.name=rpa-browser-ca >"$WORK/browser-plain-ca.yaml"
+cmp -s "$WORK/browser-plain.yaml" "$WORK/browser-plain-ca.yaml" \
+  || { echo "render.sh: without tls.existingSecret, metrics.podMonitor.caConfigMap must render nothing" >&2; exit 1; }
+echo "ok: with tls the PodMonitor names the server and, when given, the CA's ConfigMap; without tls nothing of it renders"
 
 # RPA Control (control.enabled): the same rule for every secret (an existing Secret, mounted as a file), one or two
 # replicas, the one address, and a NetworkPolicy per listener.

@@ -9,7 +9,8 @@ export declare function isLoopback(hostname: string): boolean;
 export declare function parseN8nUrl(value: string | undefined, flag: string): { problem: string } | { problem?: undefined; origin: string; base: string; plaintext: boolean };
 export declare const MIN_BROWSER_TOKEN_LENGTH: number;
 export declare function parseBrowserUrl(value: string | undefined, flag: string, what?: string): { problem: string } | { problem?: undefined; href: string };
-export declare function browserCredentialData(href: string, token: string): { mode: string; wsUrl: string; token: string; privateNetwork: boolean };
+export declare function parseBrowserFingerprint(value: string | undefined, flag: string): { problem: string } | { problem?: undefined; fingerprint: string };
+export declare function browserCredentialData(href: string, token: string, fingerprint?: string): { mode: string; wsUrl: string; token: string; privateNetwork: boolean; fingerprint?: string };
 
 export interface ApiResponse {
   status: number;

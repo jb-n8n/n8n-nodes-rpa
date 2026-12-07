@@ -618,6 +618,14 @@ run "the_task_is_hardened" {
     error_message = "initProcessEnabled stays unset: the image brings tini."
   }
   assert {
+    condition     = !can(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint)
+    error_message = "Without TLS the container keeps the image's entrypoint."
+  }
+  assert {
+    condition     = !anytrue([for e in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment : startswith(e.name, "BROWSER_GATE_TLS_")])
+    error_message = "Without TLS the gate gets no TLS settings."
+  }
+  assert {
     condition     = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].readonlyRootFilesystem == true
     error_message = "The root filesystem is read-only, as in the Helm chart."
   }
@@ -786,4 +794,94 @@ run "require_policy_turns_the_gate_switch_on" {
     condition     = contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "BROWSER_GATE_REQUIRE_POLICY", value = "1" })
     error_message = "require_policy sets BROWSER_GATE_REQUIRE_POLICY=1."
   }
+}
+
+run "tls_gives_the_gate_its_certificate_as_files_and_the_outputs_say_wss" {
+  command = plan
+
+  variables {
+    n8n_url                    = "https://n8n.example.com"
+    tls_certificate_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser-tls-cert-AbCdEf"
+    tls_key_secret_arn         = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser-tls-key-GhIjKl"
+  }
+
+  assert {
+    condition = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets == [
+      { name = "BROWSER_GATE_TOKEN", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser-token-AbCdEf" },
+      { name = "RPA_ECS_TLS_CERT", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser-tls-cert-AbCdEf" },
+      { name = "RPA_ECS_TLS_KEY", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser-tls-key-GhIjKl" },
+    ]
+    error_message = "The certificate and its key come from Secrets Manager at task start, beside the token."
+  }
+  assert {
+    condition = (
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "BROWSER_GATE_TLS_CERT_FILE", value = "/tmp/rpa-secrets/tls_cert.pem" }) &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "BROWSER_GATE_TLS_KEY_FILE", value = "/tmp/rpa-secrets/tls_key.pem" })
+    )
+    error_message = "The gate reads the certificate and its key from the files the entry shell writes."
+  }
+  assert {
+    condition = (
+      length(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint) == 4 &&
+      slice(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint, 0, 2) == ["/bin/sh", "-c"] &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[3] == "rpa-browser"
+    )
+    error_message = "The container starts with the image's own shell and the entry script."
+  }
+  assert {
+    # The script writes each value with the shell's printf under umask 077, unsets both before the gate starts, and
+    # hands over to tini and the image's entrypoint. It names no ARN and no value.
+    condition = (
+      startswith(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "set -eu\numask 077\nmkdir -p /tmp/rpa-secrets\n") &&
+      endswith(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "put tls_cert.pem \"$${RPA_ECS_TLS_CERT:-}\"\nput tls_key.pem \"$${RPA_ECS_TLS_KEY:-}\"\nunset RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY\nexec /usr/bin/tini -- /opt/rpa-browser/entrypoint.sh\n") &&
+      !strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "arn:")
+    )
+    error_message = "The entry script writes the two files, unsets the variables and execs tini with the image's entrypoint."
+  }
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.execution.policy).Statement : s.Resource if contains(flatten([s.Action]), "secretsmanager:GetSecretValue")
+      ] == [
+      "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser-token-AbCdEf",
+      ["arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser-tls-cert-AbCdEf", "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser-tls-key-GhIjKl"],
+    ]
+    error_message = "The execution role reads the token's secret and the two TLS secrets, nothing else."
+  }
+  assert {
+    condition     = [for p in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].portMappings : p.containerPort] == [3000]
+    error_message = "With TLS too, the gate's port is the only one: no metrics port on ECS."
+  }
+  assert {
+    condition = (
+      output.browser_endpoint == "wss://rpa-browser-0123456789.elb.eu-west-1.amazonaws.com:3000/" &&
+      output.n8n_settings.rpa_browser_credential.endpoint == "wss://rpa-browser-0123456789.elb.eu-west-1.amazonaws.com:3000/" &&
+      output.configure_command == "npx 'n8n-nodes-rpa@<version>' setup --url 'https://n8n.example.com' --browser-url 'wss://rpa-browser-0123456789.elb.eu-west-1.amazonaws.com:3000/'"
+    )
+    error_message = "With TLS the endpoint, the credential settings and configure_command say wss://."
+  }
+  assert {
+    condition = anytrue([
+      for n in output.n8n_settings.notes :
+      strcontains(n, "cannot carry the load balancer's generated name") && strcontains(n, "--browser-fingerprint") && strcontains(n, "a DNS name of your own")
+    ])
+    error_message = "The notes say the certificate cannot name the load balancer, so the credential pins its fingerprint or the operator gives a DNS name of their own."
+  }
+}
+
+run "refuses_a_certificate_without_its_key" {
+  command = plan
+  variables {
+    tls_certificate_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser-tls-cert-AbCdEf"
+  }
+  expect_failures = [var.tls_key_secret_arn]
+}
+
+run "refuses_the_token_secret_as_the_tls_key" {
+  command = plan
+  variables {
+    existing_token_secret_arn  = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:team/rpa-browser-token-XyZ123"
+    tls_certificate_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser-tls-cert-AbCdEf"
+    tls_key_secret_arn         = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:team/rpa-browser-token-XyZ123"
+  }
+  expect_failures = [var.tls_key_secret_arn]
 }

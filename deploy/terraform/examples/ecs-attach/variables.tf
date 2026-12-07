@@ -44,6 +44,18 @@ variable "max_tasks" {
   default     = 10
 }
 
+variable "tls_certificate_secret_arn" {
+  description = "Full ARN of a Secrets Manager secret holding the gate's certificate chain in PEM. With tls_key_secret_arn the endpoint is wss://, so the token crosses the VPC encrypted. Null: plain ws://."
+  type        = string
+  default     = null
+}
+
+variable "tls_key_secret_arn" {
+  description = "Full ARN of the secret holding that certificate's unencrypted private key in PEM. Both or neither."
+  type        = string
+  default     = null
+}
+
 variable "n8n_url" {
   description = "n8n's base URL, for configure_command. Null: a placeholder."
   type        = string

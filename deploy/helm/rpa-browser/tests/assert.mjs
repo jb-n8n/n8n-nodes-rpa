@@ -105,6 +105,12 @@ const KEDA = SETS.find((s) => s.name === 'keda');
 KEDA.interval = '15s';
 KEDA.rateWindow = '75s';
 SETS.push({ ...KEDA, name: 'keda-window', values: ['keda', 'keda-window'], interval: '1m30s', rateWindow: '450s' });
+// The keda set again with TLS on the gate (values/browser-tls.yaml on top of values/keda.yaml): the certificate from a
+// Secret of its own, and the PodMonitor's CA from a ConfigMap.
+SETS.push({
+  ...KEDA, name: 'browser-tls', values: ['keda', 'browser-tls'],
+  tls: { secret: 'rpa-browser-tls', certKey: 'chain.pem', keyKey: 'key.pem' }, podMonitorCa: { name: 'rpa-browser-ca', key: 'ca.pem' },
+});
 
 // The control-pod set again with control.tls.postQuantum require: values/control-pq.yaml on top of values/control-pod.yaml.
 const CONTROL_POD = SETS.find((s) => s.name === 'control-pod');
@@ -555,6 +561,53 @@ for (const set of SETS) {
     for (const [, label, value] of matchers.filter(([, l]) => l !== 'reason')) {
       assert.equal(labelValues[label], value, `the query's ${label}="${value}" is what the PodMonitor writes for these pods`);
     }
+  });
+
+  t('with tls the gate serves TLS from its own Secret as files, and the PodMonitor scrapes over HTTPS without the key; without it nothing of TLS renders', () => {
+    const deployment = one(items, 'Deployment');
+    const pod = deployment.spec.template.spec;
+    const c = gateContainer(deployment);
+    const env = Object.fromEntries((c.env ?? []).map((e) => [e.name, e]));
+    const [pm] = ofKind(items, 'PodMonitor');
+    if (!set.tls) {
+      assert.equal(env.BROWSER_GATE_TLS_CERT_FILE, undefined);
+      assert.equal(env.BROWSER_GATE_TLS_KEY_FILE, undefined);
+      assert.ok(!pod.volumes.some((v) => v.name === 'tls'), 'no tls volume');
+      assert.ok(!c.volumeMounts.some((m) => m.mountPath.startsWith('/run/secrets/rpa-browser/tls')), 'no tls mount');
+      if (pm) {
+        assert.equal(pm.spec.podMetricsEndpoints[0].scheme, undefined, 'plain HTTP scrape');
+        assert.equal(pm.spec.podMetricsEndpoints[0].tlsConfig, undefined, 'no tlsConfig');
+      }
+      return;
+    }
+    assert.notEqual(set.tls.secret, set.secret.name, 'never the gate token Secret');
+    assert.notEqual(set.tls.secret, set.metricsToken?.name, 'never the metrics token Secret');
+    assert.deepEqual(env.BROWSER_GATE_TLS_CERT_FILE, { name: 'BROWSER_GATE_TLS_CERT_FILE', value: '/run/secrets/rpa-browser/tls/tls.crt' });
+    assert.deepEqual(env.BROWSER_GATE_TLS_KEY_FILE, { name: 'BROWSER_GATE_TLS_KEY_FILE', value: '/run/secrets/rpa-browser/tls/tls.key' });
+    assert.equal(env.BROWSER_GATE_METRICS_HOST, undefined, 'the metrics port listens where the session port does');
+    const mounts = c.volumeMounts.filter((m) => m.mountPath === '/run/secrets/rpa-browser/tls');
+    assert.equal(mounts.length, 1);
+    assert.equal(mounts[0].readOnly, true);
+    const volume = pod.volumes.find((v) => v.name === mounts[0].name);
+    assert.deepEqual(volume.secret, {
+      secretName: set.tls.secret, defaultMode: 0o440,
+      items: [{ key: set.tls.certKey, path: 'tls.crt' }, { key: set.tls.keyKey, path: 'tls.key' }],
+    });
+    assert.ok(!JSON.stringify(deployment).includes('PRIVATE KEY'), 'no key in the manifest');
+    // The readiness probe stays the health command: it asks over HTTPS when BROWSER_GATE_TLS_CERT_FILE is set.
+    assert.deepEqual(c.readinessProbe.exec, { command: ['node', '/opt/rpa-browser/gate/healthcheck.mjs'] });
+
+    const [ep] = pm.spec.podMetricsEndpoints;
+    assert.equal(ep.scheme, 'https');
+    assert.deepEqual(ep.tlsConfig, {
+      serverName: `${set.release}.${set.namespace}.svc.cluster.local`,
+      ca: { configMap: { name: set.podMonitorCa.name, key: set.podMonitorCa.key } },
+    });
+    // The monitoring stack reads only the metrics token's Secret and the CA's ConfigMap: never the key's or the token's.
+    const monitor = JSON.stringify(pm);
+    assert.ok(!monitor.includes(`"${set.tls.secret}"`), 'the PodMonitor never names the Secret with the private key');
+    assert.ok(!monitor.includes(`"${set.secret.name}"`), 'the PodMonitor never names the gate token Secret');
+    assert.equal((monitor.match(/"secret"|keySecret|"cert"/g) ?? []).length, 0, 'no client certificate or Secret in tlsConfig');
   });
 
   t('the demand query keeps its guarantees through restarts, drains and quiet times', () => {

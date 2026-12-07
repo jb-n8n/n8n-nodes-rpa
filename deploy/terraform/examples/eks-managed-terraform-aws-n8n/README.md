@@ -30,7 +30,7 @@ You can install less than the whole shape: see [Less than the whole shape](#less
 - **A VPC** with public and private subnets in at least two Availability Zones. The subnets need the EKS and load balancer tags that n8n's module documents.
 - **Subnets for the Windows machines** (`machine_subnet_ids`), one per Availability Zone. RPA Control's internal load balancer goes in them, and only their ranges reach RPA Control. The AWS Load Balancer Controller takes them from the Service's `aws-load-balancer-subnets` annotation ([subnet discovery](https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/deploy/subnet_discovery/)).
 - **A PostgreSQL server for RPA Queue and RPA Control**, reachable from the private subnets, for example Amazon RDS for PostgreSQL 16 or later. Each service gets a database and two roles of its own on it. It may be the server n8n uses, but never n8n's database. Its range is `rpa_database_cidrs`.
-- **Two certificates** from a certificate authority you run: one for RPA Control's address (`control_host`, for example `rpa.example.com`), which the machines and n8n trust, and one for RPA Queue's name in the cluster, `rpa-browser-queue.rpa-browser.svc.cluster.local`. For a trial, [the compose page](../../../../docs/install/rpa-control.md#2-the-secret-files-and-env) makes a CA and a certificate with `openssl`.
+- **Three certificates** from a certificate authority you run: one for RPA Control's address (`control_host`, for example `rpa.example.com`), which the machines and n8n trust, one for RPA Queue's name in the cluster, `rpa-browser-queue.rpa-browser.svc.cluster.local`, and one for the browser service's name in the cluster, `rpa-browser.rpa-browser.svc.cluster.local`. For a trial, [the compose page](../../../../docs/install/rpa-control.md#2-the-secret-files-and-env) makes a CA and a certificate with `openssl`.
 - **An audit collector** that takes HTTPS, for example your SIEM's intake (`audit_url`, and its addresses in `audit_cidrs`).
 - **An n8n Enterprise license** with `feat:workerPools`. n8n's default multi-main topology also needs `feat:multipleMainInstances`. n8n's module writes the key into a Kubernetes Secret, so it is in Terraform state. n8n's module also accepts `n8n_license_key_secret_ref` instead, to keep the key out of state, but this example does not pass it. To use it, edit `main.tf`: pass it in the `module "n8n"` block in place of `n8n_license_key`, and give the `n8n_license_key` variable a default or remove it. Then make the Secret in step 5 of the [Apply order](#apply-order).
 - **The licence's tenant.** A key that belongs to a tenant other than the default needs `N8N_LICENSE_TENANT_ID` in n8n's settings, or activation fails with "reservation ID not found" and the install rolls back. n8n's module has no input for it, so add `{ name = "N8N_LICENSE_TENANT_ID", value = "<tenant id>" }` to the `n8n_extra_env` variable. The value is a plain setting, not a secret.
@@ -80,15 +80,16 @@ Run the commands from the repository root unless a step says otherwise. On this 
    terraform init
    ```
 
-2. Make the cluster, its nodes, both namespaces and the browser token, and nothing else yet:
+2. Make the cluster, its nodes, both namespaces and the browser's two tokens, and nothing else yet:
 
    ```sh
    terraform apply \
      -target=module.n8n.kubernetes_namespace.n8n \
-     -target=kubernetes_secret_v1.gate_token
+     -target=kubernetes_secret_v1.gate_token \
+     -target=kubernetes_secret_v1.browser_metrics_token
    ```
 
-   The first target brings in the cluster and the node group. The second brings in the RPA namespace and the token Secret `rpa-browser-token`, written write-only. Neither brings in n8n's release or the RPA release.
+   The first target brings in the cluster and the node group. The second brings in the RPA namespace and the token Secret `rpa-browser-token`, the third the metrics token Secret `rpa-browser-metrics`, both written write-only. None brings in n8n's release or the RPA release.
 3. Configure kubectl, with your region and `cluster_name` (`n8n-cluster` by default):
 
    ```sh
@@ -102,12 +103,17 @@ Run the commands from the repository root unless a step says otherwise. On this 
    deploy/scripts/rpa-secrets.sh --namespace rpa-browser --control --queue
    ```
 
-   It keeps `rpa-browser-token`, which step 2 made. It makes `rpa-control` and `rpa-queue`, each with an admin key under `admin-key` and an audit signing key under `hmac-key`, and `rpa-control-metrics` and `rpa-queue-metrics`, each with a metrics token under `metrics-token` and nothing else. No value is shown or written to a file. It ends with the list `still needed`, with the page and heading that say how to make each one.
+   It keeps `rpa-browser-token` and `rpa-browser-metrics`, which step 2 made. It makes `rpa-control` and `rpa-queue`, each with an admin key under `admin-key` and an audit signing key under `hmac-key`, and `rpa-control-metrics` and `rpa-queue-metrics`, each with a metrics token under `metrics-token` and nothing else. No value is shown or written to a file. It ends with the list `still needed`, with the page and heading that say how to make each one.
 5. Make what the list names, by hand, in the namespace `rpa-browser`:
    - **The two databases and their roles** on your PostgreSQL server, and the Secrets `rpa-control-database` and `rpa-queue-database`, each with the keys `url` and `owner-url`. Follow [RPA Control: 2. The database](../../../../docs/install/rpa-control-kubernetes.md#2-the-database) and [3. The secrets](../../../../docs/install/rpa-control-kubernetes.md#3-the-secrets), then [RPA Queue: 2. The database and the secrets](../../../../docs/install/rpa-queue-kubernetes.md#2-the-database-and-the-secrets). The cluster runs now, so the one-off psql pod those pages show works for a database in private subnets.
    - **The database CA ConfigMaps** `rpa-control-database-ca` and `rpa-queue-database-ca`, from your provider's CA bundle (Amazon RDS needs them), with `&sslrootcert=...` in the URLs as those pages show.
    - **The certificates**: `rpa-control-tls` for `control_host`, and `rpa-queue-tls` for `rpa-browser-queue.rpa-browser.svc.cluster.local`.
-   - **The CA ConfigMap** `rpa-ca`, from the public certificate of the CA that issued those two (both CAs in one file when they differ). Prometheus trusts it when it scrapes RPA Control and RPA Queue over HTTPS. Never put a key in it:
+   - **The browser's certificate**: the TLS Secret `rpa-browser-tls` for `rpa-browser.rpa-browser.svc.cluster.local`, from the same CA. The script does not list it, as plain `ws://` needs none, but this example turns TLS on:
+
+     ```sh
+     kubectl -n rpa-browser create secret tls rpa-browser-tls --cert=rpa-browser.crt --key=rpa-browser.key
+     ```
+   - **The CA ConfigMap** `rpa-ca`, from the public certificate of the CA that issued those three (all CAs in one file when they differ). Prometheus trusts it when it scrapes the browser pods, RPA Control and RPA Queue over HTTPS. Never put a key in it:
 
      ```sh
      kubectl -n rpa-browser create configmap rpa-ca --from-file=ca.crt=./ca.pem
@@ -140,11 +146,12 @@ Run the commands from the repository root unless a step says otherwise. On this 
       read -rs N8N_API_KEY && export N8N_API_KEY   # paste the API key, nothing is echoed
       npx n8n-nodes-rpa@<version> setup \
         --url "$(terraform -chdir=deploy/terraform/examples/eks-managed-terraform-aws-n8n output -raw n8n_url)" \
-        --browser-url "$(terraform -chdir=deploy/terraform/examples/eks-managed-terraform-aws-n8n output -raw browser_endpoint)"
+        --browser-url "$(terraform -chdir=deploy/terraform/examples/eks-managed-terraform-aws-n8n output -raw browser_endpoint)" \
+        --browser-fingerprint "$(openssl x509 -in rpa-browser.crt -noout -fingerprint -sha256 | cut -d= -f2)"
       unset N8N_API_KEY RPA_BROWSER_TOKEN
       ```
 
-      `terraform output -raw configure_command` prints the same `npx` command with the URL and the endpoint filled in. It expects both variables exported as above and never carries them. The command creates the **RPA Browser** credential (Browser Server mode, Private Network Endpoint on) and the import form, the API key way ([how](../../../../docs/reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)). Add `--project-id <id>` to work in the project that will run RPA workflows instead of your personal project. The project id is in the project's URL in n8n (`/projects/<id>/...`).
+      The endpoint is `wss://`. The fingerprint pins the browser's certificate in the credential, so n8n needs no CA file. Leave `--browser-fingerprint` out when n8n trusts your CA through `NODE_EXTRA_CA_CERTS`. After a renewal, run the command again. `terraform output -raw configure_command` prints the same `npx` command with the URL and the endpoint filled in. It expects both variables exported as above and never carries them. The command creates the **RPA Browser** credential (Browser Server mode, the certificate's fingerprint, Private Network Endpoint off for a `wss://` endpoint) and the import form, the API key way ([how](../../../../docs/reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)). Add `--project-id <id>` to work in the project that will run RPA workflows instead of your personal project. The project id is in the project's URL in n8n (`/projects/<id>/...`).
    3. Assign each project that runs RPA workflows to the `rpa` pool: **Project → Settings → Worker Pools**. n8n lists a pool there only while one of its workers runs, which is why `rpa_pool_min_replicas` defaults to 1.
 9. Make the first queue and its key:
 
@@ -175,9 +182,9 @@ Delete blocks rather than switch them off. Each block in `main.tf` says what it 
 - Delete what the list above names.
 - In `main.tf`, also delete the `queue` argument and the block `RPA Queue and RPA Control: where their database and the audit collector are`.
 - In `variables.tf`, also delete the section `RPA Queue and RPA Control`.
-- The apply order is then one `terraform apply` after step 1, then step 8 and the browser check of step 11. The example makes the token Secret itself, so nothing is made by hand.
+- The apply order is then one `terraform apply` after step 1, then step 8 and the browser check of step 11. The example makes both token Secrets itself, so only the browser's certificate `rpa-browser-tls` and the ConfigMap `rpa-ca` are made by hand, before that apply.
 
-**Without the Prometheus** (scaling on CPU through the metrics-server of n8n's module): delete the resource `helm_release.prometheus` and its locals, and in `module "browser"` delete `prometheus_server`, `metrics_from`, `pod_monitor_enabled`, `pod_monitor_labels`, `metrics_token_secret_name`, every `admin_from` and every `service_monitor`. Also delete `browser_metrics_token`, both the ephemeral resource and the Secret. The chart then scales the browser on CPU (`hpa-cpu`).
+**Without the Prometheus** (scaling on CPU through the metrics-server of n8n's module): delete the resource `helm_release.prometheus` and its locals, and in `module "browser"` delete `prometheus_server`, `metrics_from`, `pod_monitor_enabled`, `pod_monitor_labels`, `pod_monitor_ca_config_map`, `metrics_token_secret_name`, every `admin_from` and every `service_monitor`. Also delete `browser_metrics_token`, both the ephemeral resource and the Secret. The chart then scales the browser on CPU (`hpa-cpu`).
 
 ## What the example sets
 
@@ -219,7 +226,7 @@ The browser does not admit the main pod, so the RPA Browser credential's **Test*
 
 **The admin keys** work until `admin_key_expires`. After that time both services refuse them. Set a later time and apply again when you need them.
 
-**Scraping.** kube-prometheus-stack 94.5.0 runs the Prometheus Operator and one Prometheus in the namespace `monitoring`, without Grafana, Alertmanager, the exporters or the default rules. It scrapes the browser pods through the chart's PodMonitor, and RPA Queue and RPA Control through their ServiceMonitors, each with the metrics token from its own Secret (`rpa-browser-metrics`, `rpa-queue-metrics`, `rpa-control-metrics`). The two ServiceMonitors scrape over HTTPS, check each certificate against its first public host and trust the CA in the ConfigMap `rpa-ca`. Each of these Secrets holds nothing else, because the Prometheus Operator reads it. The example makes the browser's metrics token like the gate token: generated, written write-only, never in the plan or the state. Each monitor carries `release: kube-prometheus-stack`, the label this Prometheus selects. Each admin NetworkPolicy admits the Prometheus pods and nothing else. The values are in [Monitoring](../../../../docs/reference/monitoring.md). To be told when an alert fires, load the alert rules as a PrometheusRule ([The alert rules](../../../../docs/reference/monitoring.md#the-alert-rules)) and add an Alertmanager of yours.
+**Scraping.** kube-prometheus-stack 94.5.0 runs the Prometheus Operator and one Prometheus in the namespace `monitoring`, without Grafana, Alertmanager, the exporters or the default rules. It scrapes the browser pods through the chart's PodMonitor, and RPA Queue and RPA Control through their ServiceMonitors, each with the metrics token from its own Secret (`rpa-browser-metrics`, `rpa-queue-metrics`, `rpa-control-metrics`). The two ServiceMonitors scrape over HTTPS, check each certificate against its first public host and trust the CA in the ConfigMap `rpa-ca`. The browser's PodMonitor scrapes over HTTPS too, and checks the gate's certificate for `rpa-browser.rpa-browser.svc.cluster.local` against the same ConfigMap. No monitor names a TLS Secret, so the Prometheus Operator never reads a private key. Each of these Secrets holds nothing else, because the Prometheus Operator reads it. The example makes the browser's metrics token like the gate token: generated, written write-only, never in the plan or the state. Each monitor carries `release: kube-prometheus-stack`, the label this Prometheus selects. Each admin NetworkPolicy admits the Prometheus pods and nothing else. The values are in [Monitoring](../../../../docs/reference/monitoring.md). To be told when an alert fires, load the alert rules as a PrometheusRule ([The alert rules](../../../../docs/reference/monitoring.md#the-alert-rules)) and add an Alertmanager of yours.
 
 **Scaling.** KEDA, which n8n's module installs, scales the browser on the sessions in use plus the runs waiting, from that Prometheus, between `browser_min_replicas` and `browser_max_replicas`. RPA Queue's limit for the browser belongs with `browser_max_replicas`, as step 9 of the [Apply order](#apply-order) says.
 
@@ -229,7 +236,7 @@ The browser does not admit the main pod, so the RPA Browser credential's **Test*
 |---|---|
 | `n8n_url` | n8n's URL. |
 | `kubectl_config_command` | Configures kubectl for the cluster. |
-| `browser_endpoint` | `ws://rpa-browser.rpa-browser.svc.cluster.local:3000/` |
+| `browser_endpoint` | `wss://rpa-browser.rpa-browser.svc.cluster.local:3000/` |
 | `browser_token_command` | Reads the gate token into `RPA_BROWSER_TOKEN`. |
 | `n8n_settings` | Queue mode, the RPA Browser credential settings, the node package and notes. |
 | `configure_command` | The setup command (`--url`, `--browser-url`), with `<version>` to replace by the version of the RPA node in your n8n. It reads `N8N_API_KEY` and `RPA_BROWSER_TOKEN` from the environment and never carries them. |

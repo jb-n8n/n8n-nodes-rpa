@@ -56,7 +56,7 @@ export async function removeBrowserTrial() {
  * when the address and token are not used, and the mode is never changed. Through n8n's command line nothing is
  * replaced: its import replaces all of a credential's settings at once.
  */
-export async function offerBrowser(inputs: Inputs, ref: Ref, browser: { href: string; token: string }, projectId: string | undefined): Promise<void> {
+export async function offerBrowser(inputs: Inputs, ref: Ref, browser: { href: string; token: string; fingerprint?: string }, projectId: string | undefined): Promise<void> {
   const what = `the RPA Browser "${clean(ref.name, ref.id)}" (id ${clean(ref.id)})`;
   const kept = `${what[0].toUpperCase()}${what.slice(1)} was kept as it is: its address and token were not changed.`;
   const yes = (answer: string) => /^y(es)?$/i.test(answer);
@@ -69,14 +69,18 @@ export async function offerBrowser(inputs: Inputs, ref: Ref, browser: { href: st
     return;
   }
   say(`Your project has ${what}.`);
-  say('Only its Endpoint URL and Token would change: its Mode, Connection Line, Certificate Fingerprint, Private Network Endpoint and its other settings stay as they are. In Local Browser mode, or with a Connection Line filled in, it does not use the Endpoint URL and Token: change it in n8n instead.');
-  if (!yes(await ask(`Replace its address and token with ${browser.href} and the token in RPA_BROWSER_TOKEN? (y/N) `))) {
+  // --browser-fingerprint: the Certificate Fingerprint changes with the address and token.
+  const pin = browser.fingerprint;
+  say(pin
+    ? 'Only its Endpoint URL, Token and Certificate Fingerprint would change: its Mode, Connection Line, Private Network Endpoint and its other settings stay as they are. In Local Browser mode, or with a Connection Line filled in, it does not use them: change it in n8n instead.'
+    : 'Only its Endpoint URL and Token would change: its Mode, Connection Line, Certificate Fingerprint, Private Network Endpoint and its other settings stay as they are. In Local Browser mode, or with a Connection Line filled in, it does not use the Endpoint URL and Token: change it in n8n instead.');
+  if (!yes(await ask(`Replace its address and token with ${browser.href} and the token in RPA_BROWSER_TOKEN${pin ? `, and its Certificate Fingerprint with ${pin}` : ''}? (y/N) `))) {
     say(kept);
     return;
   }
-  const tried = await tryBrowser(inputs, browserCredentialData(browser.href, browser.token), projectId);
+  const tried = await tryBrowser(inputs, browserCredentialData(browser.href, browser.token, pin), projectId);
   const replace = async (how: string) => {
-    await replaceData(inputs.client, ref, BROWSER.type, { wsUrl: browser.href, token: browser.token }, { partial: true });
+    await replaceData(inputs.client, ref, BROWSER.type, { wsUrl: browser.href, token: browser.token, ...(pin ? { fingerprint: pin } : {}) }, { partial: true });
     say(`Replaced the address and token of ${what}: it now points at ${browser.href}, ${how}. Its other settings stayed as they were.`);
   };
   if (tried.result === 'connected') return replace(`after they passed the test (${tried.message})`);

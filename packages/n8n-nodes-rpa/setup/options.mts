@@ -105,6 +105,10 @@ export const USAGE = [
   '                         RPA_BROWSER_TOKEN, and sets it on Import steps. With one your project has, it keeps that one\'s',
   '                         address and token. With an API key, it asks at a terminal whether to replace only those two:',
   '                         tested first, never printed; its mode and other settings stay.',
+  '  --browser-fingerprint <sha256>  with a wss:// --browser-url: the SHA-256 fingerprint of the browser service\'s',
+  '                         certificate (64 hex digits, colons optional), written to the credential\'s Certificate',
+  '                         Fingerprint. n8n then trusts that certificate alone, without its name or chain. Not needed when',
+  '                         n8n trusts the certificate\'s authority already.',
   '  --sample-site          for the compose stack\'s sample site: makes the RPA Site Login "RPA Site Login (sample site)" with',
   '                         the sample values of the browser guide, picks it as --site-login does, and turns on Allow Private',
   '                         Network. Only for the sample site: make a real site\'s Site Login in n8n, and give --site-login.',
@@ -517,6 +521,8 @@ export interface Options {
   signingKey?: string;
   newFormPassword: boolean;
   browserUrl?: string;
+  /** --browser-fingerprint: the SHA-256 fingerprint of the browser service's certificate, with a wss:// --browser-url. */
+  browserFingerprint?: string;
   /** --control: RPA Control's address, for the RPA Control credential. */
   control?: string;
   /** --control-key-file: the file that holds RPA Control's client key (never the key itself). */
@@ -576,7 +582,7 @@ export function readOptions(argv: string[]): Options | 'help' {
       options: {
         url: { type: 'string' }, approver: { type: 'string' }, 'form-login': { type: 'string' }, 'allow-http': { type: 'boolean' }, 'show-signing-key': { type: 'boolean' },
         'replace-signing-key': { type: 'boolean' }, 'signing-key': { type: 'string' },
-        'new-form-password': { type: 'boolean' }, 'browser-url': { type: 'string' },
+        'new-form-password': { type: 'boolean' }, 'browser-url': { type: 'string' }, 'browser-fingerprint': { type: 'string' },
         control: { type: 'string' }, 'control-key-file': { type: 'string' }, 'control-ca-file': { type: 'string' }, 'control-pool': { type: 'string' }, 'project-id': { type: 'string' },
         queue: { type: 'string' }, 'queue-key-file': { type: 'string' }, 'queue-ca-file': { type: 'string' },
         'site-login': { type: 'string' }, 'desktop-runner': { type: 'string' }, 'allow-private-network': { type: 'boolean' }, 'code-workflow': { type: 'string' },
@@ -649,6 +655,9 @@ export function readOptions(argv: string[]): Options | 'help' {
   if (values.control !== undefined && values['control-key-file'] === undefined) {
     throw new Stop('--control needs --control-key-file: the file that holds the client key RPA Control made for this n8n.', 2);
   }
+  if (values['browser-fingerprint'] !== undefined && values['browser-url'] === undefined) {
+    throw new Stop("--browser-fingerprint applies only with --browser-url, the browser service's address.", 2);
+  }
   for (const flag of ['control-key-file', 'control-ca-file', 'control-pool'] as const) {
     if (values[flag] !== undefined && values.control === undefined) throw new Stop(`--${flag} applies only with --control, RPA Control's address.`, 2);
   }
@@ -672,6 +681,7 @@ export function readOptions(argv: string[]): Options | 'help' {
     signingKey,
     newFormPassword: values['new-form-password'] === true,
     browserUrl: values['browser-url'],
+    ...(values['browser-fingerprint'] !== undefined ? { browserFingerprint: values['browser-fingerprint'] } : {}),
     control: values.control,
     controlKeyFile: values['control-key-file'],
     controlCaFile: values['control-ca-file'],
@@ -715,7 +725,7 @@ export interface Inputs {
   /** When the API key expires (seconds since 1970), from the key itself: null when it never does, undefined when the key does not say. */
   keyExpires?: number | null;
   line?: string;
-  browser?: { href: string; token: string };
+  browser?: { href: string; token: string; fingerprint?: string };
   /** --browser-url without RPA_BROWSER_TOKEN: the address given. The project's RPA Browser is then used as it is. */
   browserWithoutToken?: string;
   /**

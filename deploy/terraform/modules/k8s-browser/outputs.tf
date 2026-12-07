@@ -3,7 +3,8 @@
 # export them).
 
 locals {
-  browser_endpoint = "ws://${var.release_name}.${var.namespace}.svc.cluster.local:3000/"
+  browser_host     = "${var.release_name}.${var.namespace}.svc.cluster.local"
+  browser_endpoint = "${var.tls_secret_name == "" ? "ws" : "wss"}://${local.browser_host}:3000/"
   token_secret_ref = "${var.namespace}/${var.token_secret_name}"
   n8n_url          = coalesce(var.n8n_url, "<n8n URL>")
 }
@@ -27,6 +28,7 @@ output "n8n_settings" {
     notes = compact([
       "Run n8n in queue mode (EXECUTIONS_MODE=queue) and install the community package ${var.node_package_name} on the main instance and the workers.",
       "RPA Browser credential: Browser Server mode, endpoint ${local.browser_endpoint}, token from the \"${var.token_secret_key}\" key of Secret ${local.token_secret_ref}.",
+      var.tls_secret_name == "" ? "" : "The gate serves TLS with the certificate in Secret ${var.namespace}/${var.tls_secret_name}, which should name ${local.browser_host}. n8n trusts it by its CA (a public CA, or NODE_EXTRA_CA_CERTS on every n8n process), or by its SHA-256 fingerprint in the credential's Certificate Fingerprint field: add --browser-fingerprint <sha256> to configure_command for that. Restart the Deployment after renewing the certificate.",
       "configure_command runs the setup command, which creates that credential and the import form through n8n's public API. It reads both secrets from the environment; export them rather than pasting them (shell history): export RPA_BROWSER_TOKEN=\"$(kubectl -n ${var.namespace} get secret ${var.token_secret_name} -o jsonpath='{.data.${replace(var.token_secret_key, ".", "\\.")}}' | base64 -d)\" and read -rs N8N_API_KEY && export N8N_API_KEY (paste the key, then Enter; nothing is echoed). Add --project-id <id> to work in a project rather than your personal one. Never put the token in Terraform.",
       var.network_policy_enabled ? "The NetworkPolicy admits only pods matching n8n_pod_selector${length(var.n8n_namespace_selector) > 0 ? " in namespaces matching n8n_namespace_selector" : " in ${var.namespace}"}; it needs a CNI that enforces NetworkPolicy." : "",
       var.network_policy_enabled && length(var.allowed_egress_cidrs) == 0 && length(var.egress_fqdns) == 0 ? "allowed_egress_cidrs and egress_fqdns are empty, so the browser can reach no site." : "",

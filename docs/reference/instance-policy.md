@@ -180,6 +180,12 @@ one was put in the file, remove it and replace that key pair, since its private 
   certificate the credential accepts will do. Only a `wss://` or `https://` address can have them: a certificate is
   pinned only over TLS.
 
+`ws://` and `wss://` are different services, even at the same host and port. For example, when the browser service
+on Kubernetes gets a certificate, its RPA Browser credential moves from
+`ws://rpa-browser.rpa-browser.svc.cluster.local:3000/` to `wss://rpa-browser.rpa-browser.svc.cluster.local:3000/`. A
+policy that lists only `ws://rpa-browser.rpa-browser.svc.cluster.local:3000` then refuses it: list
+`wss://rpa-browser.rpa-browser.svc.cluster.local:3000` in its place.
+
 The product writes no query on a browser address: the Connection Line becomes `wss://<host>:<port>`, and the setup
 command's `--browser-url` refuses one, so with `services.browser` set a credential that has a query was written by
 hand.

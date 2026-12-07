@@ -4,15 +4,17 @@
 
 The RPA browser service for n8n workers. Each pod runs the `rpa-browser` image: Playwright's run-server behind the token gate. A pod serves at most `sessionsPerReplica` browser sessions, reports metrics on port 9464 when it has a metrics token, and drains on scale-in. The chart works with Helm 3 and Helm 4 (`apiVersion: v2`).
 
-The token goes from `openssl` to the Secret through a pipe, so it is in no command line and no shell history. The key of the Secret is `token` (the chart's `token.key`):
+The token goes from `openssl` to the Secret through a pipe, so it is in no command line and no shell history. The key of the Secret is `token` (the chart's `token.key`). The gate's certificate, for the Service's name, goes into a TLS Secret of its own (see [TLS](#tls)):
 
 ```sh
 kubectl create namespace rpa-browser
 openssl rand -hex 32 | tr -d '\n' \
   | kubectl -n rpa-browser create secret generic rpa-browser-token --from-file=token=/dev/stdin
+kubectl -n rpa-browser create secret tls rpa-browser-tls --cert=rpa-browser.crt --key=rpa-browser.key
 helm install rpa-browser deploy/helm/rpa-browser -n rpa-browser \
   --set image.repository=ghcr.io/jb-n8n/rpa-browser --set image.tag=<version> \
   --set token.existingSecret=rpa-browser-token \
+  --set tls.existingSecret=rpa-browser-tls \
   --set n8n.podSelector.app\\.kubernetes\\.io/name=n8n \
   --set n8n.namespaceSelector.kubernetes\\.io/metadata\\.name=n8n \
   --set 'egress.allowedCIDRs={0.0.0.0/0}' --set 'egress.exceptCIDRs={10.0.0.0/8}'
@@ -20,11 +22,23 @@ helm install rpa-browser deploy/helm/rpa-browser -n rpa-browser \
 
 `n8n.namespaceSelector` names n8n's namespace (here `n8n`); without it, only pods in the release namespace are admitted.
 
-Use the RPA Browser credential in Browser Server mode, with endpoint `ws://<release>.<namespace>.svc.cluster.local:3000/` and the token from the secret.
+Use the RPA Browser credential in Browser Server mode, with endpoint `wss://<release>.<namespace>.svc.cluster.local:3000/` and the token from the secret. Without `tls.existingSecret` the endpoint is `ws://` and the same address.
+
+`deploy/scripts/rpa-secrets.sh --namespace rpa-browser` makes the token's Secret and the metrics token's Secret, `rpa-browser-metrics`, in place of the `openssl` line.
 
 `values.yaml` documents every value. The sections below are the parts that need a decision, or a check on the first install.
 
 `requirePolicy: true` makes the gate refuse a session from an n8n process that sends no instance policy hash (`BROWSER_GATE_REQUIRE_POLICY`; see [Services that require a policy](../../../docs/reference/instance-policy.md#services-that-require-a-policy)). It is off by default.
+
+## TLS
+
+With `tls.existingSecret`, the gate serves `wss://` on port 3000 and HTTPS on the metrics port, with one certificate. The token and the metrics token then cross the cluster network encrypted. Without it, the endpoint is plain `ws://` and the token crosses the cluster network in clear. Plain `ws://` is acceptable only on one host's own container network, as in the Compose stack.
+
+- The Secret holds the certificate chain and its key, under `tls.crt` and `tls.key` (`tls.certKey`, `tls.keyKey`). It is never the token's or the metrics token's Secret: the chart refuses both.
+- The pods mount the two keys as files that only the gate's user can read (mode 0440, group of the pod's `fsGroup`).
+- The certificate should name the Service, `<release>.<namespace>.svc.cluster.local`. Neither the chart nor the image makes one: take it from your CA, cert-manager included.
+- n8n trusts it by its CA (a public CA, or your own CA in `NODE_EXTRA_CA_CERTS` on every n8n process), or by its SHA-256 fingerprint in the credential's **Certificate Fingerprint (SHA-256)**. The setup command writes the fingerprint with `--browser-fingerprint <sha256>`.
+- The gate reads the files at start. After a renewal, restart the Deployment with `kubectl -n rpa-browser rollout restart deploy/rpa-browser`. Each old pod drains first.
 
 ## Drain and eviction
 
@@ -76,7 +90,7 @@ With `keda`, the service scales on sessions in use plus runs waiting. A run that
 
 The gate opens its metrics port (9464) only with a metrics token. Every scrape sends it as a Bearer token. Without it there are no metrics, so `metrics.podMonitor.enabled` and the `keda` mode refuse to render without `metrics.token.existingSecret`.
 
-Put the token in a Secret of its own. The monitoring stack reads this Secret, so it holds the metrics token and nothing else. The chart refuses the gate token's Secret here. The token is `rpa_mt_` and at least 43 base64url characters:
+Put the token in a Secret of its own. The monitoring stack reads this Secret, so it holds the metrics token and nothing else. The chart refuses the gate token's Secret here. `deploy/scripts/rpa-secrets.sh` makes it as `rpa-browser-metrics`. By hand, the token is `rpa_mt_` and at least 43 base64url characters:
 
 ```sh
 printf 'rpa_mt_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" \
@@ -86,7 +100,8 @@ helm upgrade rpa-browser deploy/helm/rpa-browser -n rpa-browser --reuse-values \
 ```
 
 - The pod reads the key `metrics-token` (`metrics.token.key`) as a file. The PodMonitor points its `authorization` at the same Secret and key.
-- Give your Prometheus read access to this Secret only. It never needs the gate token's Secret.
+- Give your Prometheus read access to this Secret only. It never needs the gate token's Secret or the TLS Secret.
+- With `tls.existingSecret`, the PodMonitor scrapes with `scheme: https` and checks the certificate for `<release>.<namespace>.svc.cluster.local`. When your own CA issued it, `metrics.podMonitor.caConfigMap` (`name`, and `key`, by default `ca.crt`) names a ConfigMap with the CA's certificate. The PodMonitor never names the TLS Secret.
 - Each peer in `metrics.from` names pods or namespaces by their labels. An empty selector would admit every pod, so the chart refuses it.
 
 ## Egress

@@ -232,8 +232,9 @@ locals {
   prometheus_server         = "http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090"
   prometheus_peer           = { namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }, pod_selector = { "app.kubernetes.io/name" = "prometheus" } }
   prometheus_monitor_labels = { release = "kube-prometheus-stack" }
-  # The ConfigMap rpa-ca (key ca.crt) that you make from the public certificate of the CA that issued rpa-control-tls and
-  # rpa-queue-tls (README, Apply order, step 5). The monitors scrape over HTTPS and trust it. Never the TLS Secrets.
+  # The ConfigMap rpa-ca (key ca.crt) that you make from the public certificate of the CA that issued rpa-control-tls,
+  # rpa-queue-tls and rpa-browser-tls (README, Apply order, step 5). The monitors scrape over HTTPS and trust it. Never
+  # the TLS Secrets.
   prometheus_ca = { name = "rpa-ca" }
 }
 
@@ -262,6 +263,9 @@ module "browser" {
   namespace         = kubernetes_namespace_v1.rpa_browser.metadata[0].name
   token_secret_name = kubernetes_secret_v1.gate_token.metadata[0].name
   image             = var.browser_image
+  # The gate's certificate for rpa-browser.rpa-browser.svc.cluster.local, from your CA: n8n connects over wss://, so
+  # the token never crosses the cluster network in clear.
+  tls_secret_name = "rpa-browser-tls"
 
   n8n_pod_selector       = var.n8n_pod_selector != null ? var.n8n_pod_selector : local.rpa_pool_selector
   n8n_namespace_selector = { "kubernetes.io/metadata.name" = module.n8n.namespace }
@@ -281,6 +285,8 @@ module "browser" {
   metrics_from        = [local.prometheus_peer]
   pod_monitor_enabled = true
   pod_monitor_labels  = local.prometheus_monitor_labels
+  # The PodMonitor scrapes over HTTPS and checks the gate's certificate against your CA.
+  pod_monitor_ca_config_map = local.prometheus_ca
   # The PodMonitor sends it on every scrape; the gate opens its metrics port only with it.
   metrics_token_secret_name = kubernetes_secret_v1.browser_metrics_token.metadata[0].name
 

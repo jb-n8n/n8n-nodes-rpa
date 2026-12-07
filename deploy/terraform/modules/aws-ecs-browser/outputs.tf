@@ -3,7 +3,7 @@
 # export them).
 
 locals {
-  browser_endpoint = "ws://${aws_lb.this.dns_name}:3000/"
+  browser_endpoint = "${local.tls ? "wss" : "ws"}://${aws_lb.this.dns_name}:3000/"
   n8n_url          = coalesce(var.n8n_url, "<n8n URL>")
   open_egress      = contains(var.allowed_egress_cidrs, "0.0.0.0/0") || contains(var.allowed_egress_cidrs, "::/0")
 }
@@ -42,6 +42,7 @@ output "n8n_settings" {
     notes = compact([
       "Run n8n in queue mode (EXECUTIONS_MODE=queue) and install the community package ${var.node_package_name} on the main instance and the workers.",
       "RPA Browser credential: Browser Server mode, endpoint ${local.browser_endpoint}, token from Secrets Manager. Export it in your shell, never paste it: export RPA_BROWSER_TOKEN=\"$(aws secretsmanager get-secret-value --region ${local.region} --secret-id '${local.token_secret_arn}' --query SecretString --output text)\"",
+      !local.tls ? "" : "The gate serves TLS with the certificate in ${var.tls_certificate_secret_arn}. That certificate cannot carry the load balancer's generated name, so n8n checks it by its SHA-256 fingerprint in the credential's Certificate Fingerprint field: add --browser-fingerprint \"$(aws secretsmanager get-secret-value --region ${local.region} --secret-id '${var.tls_certificate_secret_arn}' --query SecretString --output text | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2)\" to configure_command. Or point a DNS name of your own at the load balancer, have the certificate carry it from a CA n8n trusts (a public CA, or NODE_EXTRA_CA_CERTS on every n8n process), and use wss://<that name>:3000/ as the endpoint. After renewing the certificate, force a new deployment of the service (and update the fingerprint).",
       "configure_command runs the setup command, which creates that credential and the import form through n8n's public API. It reads both secrets from the environment: export the token as above and the API key with read -rs N8N_API_KEY && export N8N_API_KEY (paste it, then Enter; nothing is echoed). Add --project-id <id> to work in a project rather than your personal one. Never put the token in Terraform.",
       "Only the security groups in n8n_security_group_ids reach the browser service. If their egress is restricted, allow TCP 3000 to ${aws_security_group.lb.id}.",
       length(var.allowed_egress_cidrs) == 0 ? "allowed_egress_cidrs is empty, so the browser can reach no site." : "",

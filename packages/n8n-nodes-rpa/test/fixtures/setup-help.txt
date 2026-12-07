@@ -23,6 +23,10 @@ Most installs:
                          RPA_BROWSER_TOKEN, and sets it on Import steps. With one your project has, it keeps that one's
                          address and token. With an API key, it asks at a terminal whether to replace only those two:
                          tested first, never printed; its mode and other settings stay.
+  --browser-fingerprint <sha256>  with a wss:// --browser-url: the SHA-256 fingerprint of the browser service's
+                         certificate (64 hex digits, colons optional), written to the credential's Certificate
+                         Fingerprint. n8n then trusts that certificate alone, without its name or chain. Not needed when
+                         n8n trusts the certificate's authority already.
   --sample-site          for the compose stack's sample site: makes the RPA Site Login "RPA Site Login (sample site)" with
                          the sample values of the browser guide, picks it as --site-login does, and turns on Allow Private
                          Network. Only for the sample site: make a real site's Site Login in n8n, and give --site-login.

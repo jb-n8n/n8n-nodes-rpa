@@ -93,19 +93,26 @@ add each pool's machines online and free and its longest wait.
 
 ### Browser service
 
-`GET /metrics` on port 9464 of each replica (`BROWSER_GATE_METRICS_PORT`), plain HTTP, with
+`GET /metrics` on port 9464 of each replica (`BROWSER_GATE_METRICS_PORT`), with
 `Authorization: Bearer <metrics token>`. Any other call gets `401`. The gate opens the port only when
 `BROWSER_GATE_METRICS_TOKEN_FILE` names a file with the metrics token: one or two lines, each `rpa_mt_` and at least 43
 base64url characters. Two lines let you change the token without a gap. Without the file there is no metrics port.
-With TLS on, the gate serves it on `127.0.0.1` only; otherwise on the address `BROWSER_GATE_HOST` names, unless
-`BROWSER_GATE_METRICS_HOST` names another. The chart's NetworkPolicy admits only `metrics.from` to 9464 and its Service
-never carries the port. On ECS the port stays closed: the gate reports through EMF lines in its log stream.
+With TLS on the gate, the port serves HTTPS with the gate's certificate. Without it, plain HTTP. It listens on the
+address `BROWSER_GATE_HOST` names, unless `BROWSER_GATE_METRICS_HOST` names another. The chart's NetworkPolicy admits
+only `metrics.from` to 9464 and its Service never carries the port. On ECS the port stays closed: the gate reports
+through EMF lines in its log stream.
 
 In the chart, `metrics.token.existingSecret` names the Secret with the metrics token (key `metrics-token`, or
 `metrics.token.key`). The pods read it as a file, and the PodMonitor sends it on every scrape. Keep the browser's
-metrics token in a Secret of its own, for example `rpa-browser-metrics`, never in the gate token's Secret. Your
-monitoring stack reads the Secret a monitor names, so give it read access to that Secret only. The chart refuses the
-gate token's Secret here, and refuses `metrics.podMonitor.enabled` or KEDA without a metrics token Secret.
+metrics token in a Secret of its own, `rpa-browser-metrics`, which `deploy/scripts/rpa-secrets.sh` makes, never in the
+gate token's Secret. Your monitoring stack reads the Secret a monitor names, so give it read access to that Secret
+only. The chart refuses the gate token's Secret here, and refuses `metrics.podMonitor.enabled` or KEDA without a
+metrics token Secret.
+
+With `tls.existingSecret`, the PodMonitor scrapes over HTTPS and checks the certificate for the Service's name in the
+cluster (`<release>.<namespace>.svc.cluster.local`). When your own CA issued it, `metrics.podMonitor.caConfigMap`
+(`name`, and `key`, by default `ca.crt`) names a ConfigMap with the CA's certificate. The PodMonitor never names the
+TLS Secret, so the monitoring stack never reads the gate's private key.
 
 | Metric | What it counts |
 |---|---|

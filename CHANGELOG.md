@@ -239,7 +239,8 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
     own, because the monitoring stack reads it: `control.metricsToken.existingSecret`,
     `queue.metricsToken.existingSecret` and `metrics.token.existingSecret` in the chart, `metrics_token_secret_name`
     in the `k8s-browser` module. The ServiceMonitors and the PodMonitor send the token, and the chart refuses a
-    monitor or KEDA without one. `deploy/scripts/rpa-secrets.sh` makes `rpa-control-metrics` and `rpa-queue-metrics`.
+    monitor or KEDA without one. `deploy/scripts/rpa-secrets.sh` makes `rpa-browser-metrics`, `rpa-control-metrics` and
+    `rpa-queue-metrics`.
     On ECS, `metrics_token_secret_arn` gives RPA Control and RPA Queue theirs. The metric names, labels, alert rules
     and the dashboard are unchanged.
   - **Load balancers.** A network load balancer checks TCP. An application load balancer in front of RPA Control
@@ -268,6 +269,24 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
     An Ingress for the console needs an HTTPS backend ([the console](docs/install/rpa-control-console.md)).
   - **From your computer.** `npx n8n-nodes-rpa control` takes `--ca-file` (a CA or the certificate the listener
     serves) and `--tls-name` (the name in the certificate, for a port forward).
+- **The browser service can serve TLS from the chart and the Terraform modules**, so the token, the pages and what a
+  step types cross the network encrypted (`wss://`). It is off until you give a certificate, and plain `ws://`
+  installs are unchanged.
+  - **Chart.** `tls.existingSecret` names a Secret of type `kubernetes.io/tls` for the Service's name
+    (`certKey`, `keyKey`). The chart refuses the Secret of the token or of the metrics token. The `k8s-browser` module
+    takes `tls_secret_name`.
+  - **Metrics.** With a certificate the metrics port serves TLS too and listens where the session port listens. It
+    was plain on `127.0.0.1` in that case before. The PodMonitor scrapes over HTTPS and checks the certificate's
+    name, with your CA from `metrics.podMonitor.caConfigMap` (`pod_monitor_ca_config_map` in the module). It never
+    names the Secret that holds the key.
+  - **ECS.** `tls_certificate_secret_arn` and `tls_key_secret_arn` in the `aws-ecs-browser` module. The container
+    starts through a short shell that writes both to files only the image's user reads
+    ([The certificate](deploy/terraform/modules/aws-ecs-browser/README.md#the-certificate)).
+  - **n8n.** Nothing changes in how n8n trusts the browser service: a CA the n8n process trusts, or the
+    certificate's fingerprint in the RPA Browser credential. `npx n8n-nodes-rpa setup` takes
+    `--browser-fingerprint` with a `wss://` `--browser-url`.
+  - **The EKS example** turns TLS on with the Secret `rpa-browser-tls`, and its browser scrape trusts the same
+    ConfigMap `rpa-ca` as the other two.
 - The work queue patterns (`queue-work-items`, `queue-work-items-browser`) set **Items at Once** to 100, its most, so
   the limit on runs at once you give the queue decides how many items run. Lower Items at Once only to keep one
   workflow below the limit. A workflow built from a pattern earlier keeps the value it has, and the RPA Queue Trigger

@@ -26,6 +26,12 @@ variable "token_secret_name" {
   default     = "rpa-browser-token"
 }
 
+variable "tls_secret_name" {
+  description = "Name of an existing TLS Secret in namespace with the gate's certificate for rpa-browser.<namespace>.svc.cluster.local and its key. With it the endpoint is wss://, so the token crosses the cluster network encrypted. Empty: plain ws://."
+  type        = string
+  default     = ""
+}
+
 variable "image" {
   description = "The rpa-browser image: repository plus tag and/or digest. Its run-server must match the node's playwright-core (docs/reference/operator.md, Version matching)."
   type = object({

@@ -68,6 +68,21 @@ Pass the full ARN (with its 6-character suffix) as the module's `existing_token_
 
 **Rotation.** With the generated secret, raise `secret_string_wo_version` in the module's `secret.tf` from 1 to 2 and apply (it is a literal on purpose: the provider refuses an ephemeral value there). With your own secret, put a new value. Then force a new deployment (`aws ecs update-service --cluster <cluster> --service <name> --force-new-deployment`) and update n8n's credential. Tasks with open sessions stay protected until those end.
 
+**The certificate.** Give the gate a certificate, so the token crosses the VPC encrypted. The load balancer passes TCP through, and the gate serves `wss://` on port 3000. Put the certificate chain in PEM in one secret and its unencrypted private key in PEM in another, each as the whole `SecretString`, without the key on a command line:
+
+```sh
+aws secretsmanager create-secret --region <region> --name rpa-browser/tls-cert --secret-string file://rpa-browser.crt \
+  --query ARN --output text
+aws secretsmanager create-secret --region <region> --name rpa-browser/tls-key --secret-string file://rpa-browser.key \
+  --query ARN --output text
+```
+
+Pass the two full ARNs as `tls_certificate_secret_arn` and `tls_key_secret_arn`. The task writes them to files only the gate's user can read, and removes them from the environment before the gate starts. Neither the module nor the image makes a certificate.
+
+The certificate cannot carry the load balancer's generated name. So n8n either pins the certificate's SHA-256 fingerprint in the credential (section 6), and then a self-signed certificate works too, or you point a DNS name of your own at the load balancer, have the certificate carry that name from a CA n8n trusts, and use `wss://<that name>:3000/` as the endpoint. The gate reads the certificate at start: after a renewal, force a new deployment as for a token rotation.
+
+Plain `ws://`, without a certificate, is acceptable only where the network between n8n and the browser is one host's own container network, as in the compose stack of [Your first browser bot](../guides/browser-bot.md#1-start-n8n-and-the-browser). In a VPC, the token, the passwords a `signIn` step types and the pages cross the network in clear.
+
 ## 5. Deploy
 
 ```sh
@@ -81,6 +96,9 @@ image                  = "ghcr.io/jb-n8n/rpa-browser:<version>"
 n8n_security_group_ids = ["sg-0123456789abcdef0"]   # n8n's workers (and main, see below)
 allowed_egress_cidrs   = ["203.0.113.0/24"]         # the sites the browser may open on 80/443
 platform_egress_cidrs  = ["0.0.0.0/0"]              # required: image pull (GHCR), Secrets Manager, Logs through NAT
+# wss://: the two secrets of section 4. Leave both out for plain ws://.
+tls_certificate_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser/tls-cert-AbCdEf"
+tls_key_secret_arn         = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-browser/tls-key-GhIjKl"
 n8n_url                = "https://n8n.example.com"
 EOF
 terraform init
@@ -110,7 +128,7 @@ Targets turn `healthy` once the gate accepts connections on 3000: the NLB checks
 
 ## 6. Configure n8n
 
-The setup command creates the **RPA Browser** credential (Browser Server mode, the endpoint, the token, Private Network Endpoint on for a `ws://` endpoint) and the import form **RPA: Import and approve a bot** with that credential on it. It runs the API key way, as queue mode needs ([The setup command](../reference/operator.md#the-setup-command)). Run it again at any time: it reuses what your project has and says so.
+The setup command creates the **RPA Browser** credential (Browser Server mode, the endpoint, the token, the certificate's fingerprint when you give one, Private Network Endpoint on for a `ws://` endpoint) and the import form **RPA: Import and approve a bot** with that credential on it. It runs the API key way, as queue mode needs ([The setup command](../reference/operator.md#the-setup-command)). Run it again at any time: it reuses what your project has and says so.
 
 1. In n8n, create an API key as the owner or an admin: **Settings → n8n API → Create API key**, with **Scopes** on **All** and the shortest expiry ([how](../reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)). Revoke it when the command is done.
 2. From the repository root, put both secrets into your shell's environment without typing them into a command line, then run the command with the version of the RPA node in your n8n (**Settings → Community nodes**) in place of `<version>`:
@@ -125,13 +143,22 @@ The setup command creates the **RPA Browser** credential (Browser Server mode, t
    unset N8N_API_KEY RPA_BROWSER_TOKEN
    ```
 
+   With the certificate of section 4 on the load balancer's own name, add its SHA-256 fingerprint, which the credential then pins. The fingerprint is not a secret, and `n8n_settings.notes` prints this line with your region and ARN:
+
+   ```sh
+     --browser-fingerprint "$(aws secretsmanager get-secret-value --region <region> --secret-id '<tls_certificate_secret_arn>' \
+       --query SecretString --output text | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2)"
+   ```
+
+   With a DNS name of your own that the certificate carries, pass `--browser-url 'wss://<that name>:3000/'` instead, and no fingerprint. After a renewal, run the command again.
+
    `terraform output -raw configure_command` prints the same `npx` command with the URL and the endpoint filled in; it expects both variables exported as above and never carries them. The command reads both secrets from the environment only and never prints them.
 
 Add `--project-id <id>` to work in the project that will run RPA workflows rather than in your personal project; the id is in the project's URL in n8n (`/projects/<id>/...`). If the **RPA Site Login** of the site you'll automate is in n8n already, add `--site-login "<its name>"` to put it on the import form. Use an `https://` n8n URL: the command refuses `http://` to another machine, because the key and the token would cross the network unencrypted.
 
 The command stops early, with the reason, when the node package isn't installed (n8n doesn't know the credential type). An RPA Browser your project has already keeps its address and token: at a terminal the command asks whether to replace those two, and tests the new ones first.
 
-To set the credential up by hand instead: **+ → New credential → RPA Browser**, Mode **Browser Server**, Endpoint URL from `terraform output -raw browser_endpoint` (`ws://<internal NLB>:3000/`), the token, **Private Network Endpoint** on.
+To set the credential up by hand instead: **+ → New credential → RPA Browser**, Mode **Browser Server**, Endpoint URL from `terraform output -raw browser_endpoint` (`wss://<internal NLB>:3000/`), the token, and the fingerprint in **Certificate Fingerprint (SHA-256)**. Without a certificate, the Endpoint URL is `ws://<internal NLB>:3000/` with **Private Network Endpoint** on.
 
 ## 7. First day
 
@@ -170,7 +197,7 @@ Every RPA run holds one browser session from its first step to its last, and eac
   - The worst case is bounded by the task role, which allows only `ecs:UpdateTaskProtection` on this cluster's tasks: a page that found the agent endpoint could hold scale-in protection and delay scale-in. It could not read the token, which reaches the gate through `secrets`; the run-server and browsers start without it.
   - IAM can scope that action to the cluster, not to one task. A tag condition (`aws:ResourceTag` on the service's propagated tags) could narrow it to this service's tasks; how that applies to the agent's calls isn't verified, so it is a follow-up.
 - **The token on the task.** The gate and Chromium run as the same user (`pwuser`). A page that escaped Chromium and ran code as that user could read the token from the gate's `/proc/<pid>/environ`. With it, it could open sessions on this service, which only n8n's security groups reach. Rotate the token if you suspect a browser compromise.
-- **Plain `ws://` inside the VPC.** The module serves the gate without TLS, so the connection between n8n and the browser service carries the token, the passwords a `signIn` step types and the content of the pages in the clear inside the VPC. Whoever can watch that traffic can read them; keep n8n and the browser service in private subnets that only they use.
+- **TLS on the gate.** With `tls_certificate_secret_arn` and `tls_key_secret_arn`, port 3000, the task's only port, serves TLS. Without them, the connection between n8n and the browser service carries the token, the passwords a `signIn` step types and the content of the pages in the clear inside the VPC. Whoever can watch that traffic can read them.
 - **Hardening:** all capabilities dropped, never privileged, non-root, no public IP, inline least-privilege IAM, a task role trust policy limited to ECS in this account and region (`aws:SourceAccount`, `aws:SourceArn`), and a read-only root filesystem as in the Kubernetes chart. `/tmp` is a task bind mount: the image declares `VOLUME ["/tmp"]` (root-owned 1777), and Fargate copies that path's owner and mode into the mount, so `pwuser` can write it. An image of your own needs the same; the module README explains it.
 - **EC2 launch type.** On EC2 the task can reach the instance metadata service, and through it the instance role, unless the ECS agent runs with `ECS_AWSVPC_BLOCK_IMDS=true`. Set it, or stay on Fargate.
 
@@ -246,9 +273,11 @@ A CloudWatch alarm for runs that wait 10 minutes is in [Monitoring](../reference
    EOF
    export RPA_BROWSER_TOKEN="$(aws secretsmanager get-secret-value --region <region> --secret-id '<token secret ARN>' \
      --query SecretString --output text)"
-   N=8 HOLD=1200 ENDPOINT='ws://<internal NLB>:3000/' node hold-sessions.js
+   N=8 HOLD=1200 ENDPOINT='<browser_endpoint>' node hold-sessions.js
    unset RPA_BROWSER_TOKEN
    ```
+
+   With TLS, the script checks the certificate by its name and CA, as n8n does without a fingerprint. So point it at a DNS name of your own that the certificate carries (`wss://<that name>:3000/`), with your CA in `NODE_EXTRA_CA_CERTS` when it is not a public one.
 
    With 1 task of 4 sessions, N=8 holds 4 at once, then waits on `busy` until a second task is healthy, then opens the other 4. `AlarmHigh` goes to `ALARM` after a few one-minute datapoints above 70 % and the desired count rises: `aws ecs describe-services --cluster <cluster> --services rpa-browser --query 'services[0].desiredCount'`. While the sessions are open, `aws ecs get-task-protection --cluster <cluster> --tasks <task ID>` shows the busy tasks protected. After the script closes its sessions, scale-in waits for `AlarmLow` (about 15 minutes of low demand), then the cooldown, and each removed task then waits the deregistration delay.
 

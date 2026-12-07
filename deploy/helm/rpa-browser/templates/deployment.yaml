@@ -86,6 +86,13 @@ spec:
                   key: {{ .Values.token.key }}
             - name: BROWSER_GATE_PORT
               value: "3000"
+            {{- if .Values.tls.existingSecret }}
+            # Both ports serve TLS with this certificate (the metrics port too). The health command trusts this file alone.
+            - name: BROWSER_GATE_TLS_CERT_FILE
+              value: /run/secrets/rpa-browser/tls/tls.crt
+            - name: BROWSER_GATE_TLS_KEY_FILE
+              value: /run/secrets/rpa-browser/tls/tls.key
+            {{- end }}
             {{- if .Values.metrics.token.existingSecret }}
             - name: BROWSER_GATE_METRICS_PORT
               value: "9464"
@@ -132,6 +139,11 @@ spec:
               mountPath: /run/secrets/rpa-browser/metrics
               readOnly: true
             {{- end }}
+            {{- if .Values.tls.existingSecret }}
+            - name: tls
+              mountPath: /run/secrets/rpa-browser/tls
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -149,6 +161,17 @@ spec:
             items:
               - key: {{ .Values.metrics.token.key }}
                 path: metrics-token
+        {{- end }}
+        {{- if .Values.tls.existingSecret }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.tls.existingSecret }}
+            defaultMode: 288 # 0440
+            items:
+              - key: {{ .Values.tls.certKey }}
+                path: tls.crt
+              - key: {{ .Values.tls.keyKey }}
+                path: tls.key
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

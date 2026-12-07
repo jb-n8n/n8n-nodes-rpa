@@ -1,6 +1,6 @@
 # Two roles, both with inline policies only.
-# - Execution role (used by ECS to start the task): read the token secret, write the log stream, and pull from ECR only
-#   when the image is in ECR.
+# - Execution role (used by ECS to start the task): read the token secret (and with TLS the certificate's and its key's),
+#   write the log stream, and pull from ECR only when the image is in ECR.
 # - Task role (the gate's own credentials): only ecs:UpdateTaskProtection, which the ECS agent calls for the gate's
 #   PUT ${ECS_AGENT_URI}/task-protection/v1/state. The action's resource is a task
 #   (arn:<partition>:ecs:<region>:<account>:task/<cluster>/<id>) and it supports the ecs:cluster condition key
@@ -59,6 +59,12 @@ locals {
         Resource = "arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:${aws_cloudwatch_log_group.this.name}:*"
       },
     ],
+    [for s in [{
+      Sid      = "ReadGateCertificate"
+      Effect   = "Allow"
+      Action   = "secretsmanager:GetSecretValue"
+      Resource = [var.tls_certificate_secret_arn, var.tls_key_secret_arn]
+    }] : s if local.tls],
     [for s in [{
       Sid      = "DecryptGateToken"
       Effect   = "Allow"
