@@ -477,6 +477,10 @@ that add the items.
 - **Run to run.** In three runs of this test, 1 to 3 of the 60 jobs failed `busy` with 2 workers and 10 to 12 with 6.
   Through the work queue with the limit 4, none failed and none was deferred in any of them. With the limit 10, 0 to 3
   items were deferred, and the burst took 153 to 229 seconds.
+- **When many requests arrive at once, n8n sets how soon each has its answer.** RPA Queue answers an add in
+  milliseconds. The answer to the requester comes from n8n's webhook and worker pods, so it depends on whether they
+  have CPU to spare. Keep more than one worker running where bursts are expected, or give the workers more CPU. n8n
+  pods that have just started answer slowly for their first minutes.
 
 ### A pool of Windows machines at a fixed size
 
