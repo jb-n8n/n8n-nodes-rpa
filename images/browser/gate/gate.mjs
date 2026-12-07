@@ -419,9 +419,12 @@ export function createGate({
     };
 
     socket.setKeepAlive(true, KEEPALIVE_MS);
+    // The run's messages are small: each one goes out at once, on the client's socket (plain and TLS) and on the run-server's.
+    socket.setNoDelay(true);
     const upstream = connect({ host: upstreamHost, port: upstreamPort }, () => {
       upstream.setTimeout(0);
       upstream.setKeepAlive(true, KEEPALIVE_MS);
+      upstream.setNoDelay(true);
       // Replay the request to the secret path (the client's own path is dropped, its query kept), with the headers
       // minus the token, then the bytes already read, then pipe both ways. Host becomes the run-server's own address:
       // bound to loopback, it refuses (403) any Host but localhost, 127.0.0.1 or [::1] (DNS-rebinding protection),
