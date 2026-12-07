@@ -529,6 +529,14 @@ describe('check layout: exit 2 when it could not look', () => {
     const key = await check(['--api-key', N8N_KEY]);
     expect(key.code).toBe(2);
     expect(key.all).not.toContain(N8N_KEY);
+    // A metrics token or a health token is refused by its prefix as well.
+    for (const prefix of ['rpa_mt_', 'rpa_ht_']) {
+      const token = `${prefix}${randomBytes(32).toString('base64url')}`;
+      const t = await check(['--url', token]);
+      expect(t.code, prefix).toBe(2);
+      expect(t.all).toContain('on the command line is refused');
+      expect(t.all).not.toContain(token);
+    }
   });
 });
 

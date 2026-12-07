@@ -16,6 +16,9 @@ import { TEST_PASSWORD } from './service-helpers.js';
 const ADMIN_KEY = issueSecret('adminKey').secret;
 const TOKEN = issueSecret('enrollmentToken').secret;
 const CLIENT_KEY = issueSecret('clientKey').secret;
+/** Made-up values in the forms of the metrics token and the health token (rpa_mt_ / rpa_ht_ and 43 base64url characters). */
+const METRICS_TOKEN = `rpa_mt_${'made-up-metrics-token-'.padEnd(43, 'm')}`;
+const HEALTH_TOKEN = `rpa_ht_${'made-up-health-token-'.padEnd(43, 'h')}`;
 const FILES = {
   '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`,
   '/run/secrets/admin-key': `${ADMIN_KEY}\n`,
@@ -330,12 +333,14 @@ test('names follow the service\'s rule, the protocol\'s name format: what the se
 });
 
 test('a key or token on the command line, or a malformed command, is refused before anything is sent and never echoed', async () => {
-  for (const argv of [['token', '--pool', ADMIN_KEY], ['key', 'create', '--pools', CLIENT_KEY], ['approve', TOKEN], ['revoke', '../tokens'], ['token'], ['nope'], []]) {
+  for (const argv of [['token', '--pool', ADMIN_KEY], ['key', 'create', '--pools', CLIENT_KEY], ['approve', TOKEN], ['machines', METRICS_TOKEN], ['audit', '--after', HEALTH_TOKEN], ['revoke', '../tokens'], ['token'], ['nope'], []]) {
     const r = await cli(argv);
     assert.equal(r.code, 1, argv.join(' '));
     assert.deepEqual(r.sent, []);
-    for (const s of [ADMIN_KEY, CLIENT_KEY, TOKEN]) assert.ok(!(r.out + r.err).includes(s));
+    for (const s of [ADMIN_KEY, CLIENT_KEY, TOKEN, METRICS_TOKEN, HEALTH_TOKEN]) assert.ok(!(r.out + r.err).includes(s));
   }
+  // The metrics and health tokens are refused as the other secrets are, by their prefix, with the same sentence.
+  for (const s of [METRICS_TOKEN, HEALTH_TOKEN]) assert.match((await cli(['machines', s])).err, /A key or token on the command line is refused/);
 });
 
 test('the admin key off, a refusal and no answer are exit code 2 with the reason (1 is usage, as in npx n8n-nodes-rpa control)', async () => {

@@ -374,6 +374,14 @@ describe('machines migrate: input and refusals', () => {
     const r = await machines('--machine', `Runner A=${CLIENT_KEY}`);
     expect(r.code).toBe(EXIT.usage);
     expect((r.out + r.err)).not.toContain(CLIENT_KEY);
+    // A metrics token or a health token is refused by its prefix as well.
+    for (const prefix of ['rpa_mt_', 'rpa_ht_']) {
+      const token = `${prefix}${randomBytes(32).toString('base64url')}`;
+      const t = await machines('--machine', `Runner A=${token}`);
+      expect(t.code, prefix).toBe(EXIT.usage);
+      expect(t.out + t.err).toContain('on the command line is refused');
+      expect(t.out + t.err).not.toContain(token);
+    }
     expect(state.requests).toEqual([]);
   });
 
