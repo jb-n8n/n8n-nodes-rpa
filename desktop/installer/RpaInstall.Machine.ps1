@@ -113,14 +113,6 @@ function Read-RpaReachableAddress($AllowFrom, [scriptblock]$Read) {
   }
 }
 
-# The question the installer asks before it shows the Connection Line with its token. Returns whether the answer is
-# y or yes; Enter, any other answer, and a host that cannot ask (Read-Host fails without a console) are a no. -Read is
-# Read-Host.
-function Read-RpaYes([string]$Question, [scriptblock]$Read) {
-  try { $answer = [string](& $Read $Question) } catch { return $false }
-  @('y', 'yes') -contains $answer.Trim()
-}
-
 # Adds -Text (Get-RpaInstallLog's) to install.log in the install folder, where only administrators can change
 # anything; nothing when that folder is not there (a first install that failed before it copied the programs). The log
 # follows the rule of every log of the package (RotatingLogFile in the runner): when the text would take it past 50 MiB,

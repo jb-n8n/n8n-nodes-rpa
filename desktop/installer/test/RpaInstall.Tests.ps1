@@ -4071,7 +4071,7 @@ Describe 'The way back from -Unattended to automatic sign-in' {
   It 'Install-Rpa.ps1 ends with the short commands and no connection line, also after an unattended install; the log says when its own sign-in ends' {
     $source = (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir 'Install-Rpa.ps1')) -replace "`r`n", "`n"
     $closing = $source.Substring($source.IndexOf("Write-Host 'RPA is installed.'"))
-    $closing | Should -Not -Match 'Show-RpaConnection|Read-RpaYes'
+    $closing | Should -Not -Match 'Show-RpaConnection'
     $layout = @{ InstallDir = 'C:\Program Files\RPA Runner'; DataDir = $script:DataDir; SupervisorDir = "$($script:DataDir)\supervisor" }
     $parameters = New-UnattendedParameters @{ UnattendedGiven = $true }
     $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (New-TestFacts)
@@ -4753,30 +4753,6 @@ Describe "The installer's ending" {
     $all | Should -Not -Match '(?i)browser|3000'
   }
 
-  # Read-RpaYes, which the module still exports: the installer's ending no longer asks it.
-  Context 'the answer to the question' {
-    BeforeAll {
-      $script:Question = 'Show the Connection Line now? (y/N)'
-    }
-
-    It 'shows the token for <Answer>' -ForEach @(@{ Answer = 'y' }, @{ Answer = 'Y' }, @{ Answer = 'yes' }, @{ Answer = ' YES ' }, @{ Answer = "y`r" }, @{ Answer = "yes`r`n" }) {
-      $script:Asked = $null
-      Read-RpaYes $script:Question { param($Prompt) $script:Asked = $Prompt; $Answer } | Should -BeTrue
-      $script:Asked | Should -BeExactly $script:Question
-    }
-
-    It 'keeps the token hidden for <Why>' -ForEach @(
-      @{ Why = 'Enter'; Answer = '' }, @{ Why = 'n'; Answer = 'n' }, @{ Why = 'no'; Answer = 'no' }, @{ Why = 'yes and more'; Answer = 'yes please' }
-      @{ Why = 'YES on two lines'; Answer = "y`r`nes" }
-    ) {
-      Read-RpaYes $script:Question { $Answer } | Should -BeFalse
-    }
-
-    It 'keeps the token hidden when the host cannot ask' {
-      Read-RpaYes $script:Question { throw 'The host does not support reading from the console.' } | Should -BeFalse
-    }
-  }
-
   Context 'the install log' {
     It 'holds the time, the version, the notice, the steps and what the window said before, with Windows line ends' {
       $parameters = New-UnattendedParameters
@@ -4840,7 +4816,6 @@ Describe "The installer's ending" {
 
     It 'shows no Connection Line and asks nothing after the install' {
       $script:Closing | Should -Not -Match 'ShowTokens|Read-Host|Show-RpaConnection'
-      @([regex]::Matches($script:Whole, 'Read-RpaYes')).Count | Should -Be 0
     }
 
     It 'makes the ending from the plan, the parameters and the layout only' {
