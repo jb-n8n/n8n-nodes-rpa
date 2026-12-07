@@ -72,7 +72,7 @@ module "rpa_browser" {
 
   namespace         = "n8n"
   token_secret_name = "rpa-browser-token"
-  tls_secret_name   = "rpa-browser-tls" # wss://; leave it out for plain ws://
+  tls_secret_name   = "rpa-browser-tls" # wss://, leave it out for plain ws://
   image = {
     repository = "ghcr.io/jb-n8n/rpa-browser"
     tag        = "0.3.0"

@@ -115,7 +115,7 @@ n8n_namespace        = "n8n"
 image                = { repository = "ghcr.io/jb-n8n/rpa-browser", tag = "<version>" }
 allowed_egress_cidrs = ["0.0.0.0/0"]       # the sites the browser may open on 80/443
 vpc_cidrs            = ["10.0.0.0/16"]     # cut out of the allowed CIDRs, with the cluster's service range
-tls_secret_name      = "rpa-browser-tls"   # wss://; leave it out for plain ws://
+tls_secret_name      = "rpa-browser-tls"   # wss://, leave it out for plain ws://
 n8n_url              = "https://n8n.example.com"
 EOF
 terraform init

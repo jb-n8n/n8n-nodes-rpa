@@ -38,7 +38,7 @@ With `tls.existingSecret`, the gate serves `wss://` on port 3000 and HTTPS on th
 - The pods mount the two keys as files that only the gate's user can read (mode 0440, group of the pod's `fsGroup`).
 - The certificate should name the Service, `<release>.<namespace>.svc.cluster.local`. Neither the chart nor the image makes one: take it from your CA, cert-manager included.
 - n8n trusts it by its CA (a public CA, or your own CA in `NODE_EXTRA_CA_CERTS` on every n8n process), or by its SHA-256 fingerprint in the credential's **Certificate Fingerprint (SHA-256)**. The setup command writes the fingerprint with `--browser-fingerprint <sha256>`.
-- The gate reads the files at start. After a renewal, restart the Deployment (`kubectl -n rpa-browser rollout restart deploy/rpa-browser`; each old pod drains first).
+- The gate reads the files at start. After a renewal, restart the Deployment with `kubectl -n rpa-browser rollout restart deploy/rpa-browser`. Each old pod drains first.
 
 ## Drain and eviction
 
