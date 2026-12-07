@@ -3,8 +3,9 @@
 **For:** everyone, and security reviewers first. **What:** the parts of RPA for n8n, who connects to whom, and which
 part holds which key.
 
-Every solid arrow in the diagrams is a connection that one part opens to another; the label says what travels over it.
-A dotted arrow is a step inside n8n: the order of a workflow's nodes, or the steps a node reads.
+Every arrow in the diagrams is a connection that one part opens to another; the label says what travels over it.
+Inside the n8n box of the first diagram, an arrow is the order of a workflow's nodes, and the dotted line joins the
+chat model node to the RPA node that uses it.
 
 ## The whole system
 
@@ -12,18 +13,21 @@ A dotted arrow is a step inside n8n: the order of a workflow's nodes, or the ste
 graph TD
   PERSON["A person"]
   subgraph N8N["n8n: your workflow"]
+    direction LR
     START["A trigger: schedule, webhook, form"]
     TRIG["RPA Queue Trigger: one run for each queue item"]
     NODE["RPA node: runs a bot's approved steps"]
     MODEL["Chat model node: repairs steps"]
     REST["Your other nodes: record the result, notify people"]
+    START & TRIG --> NODE --> REST
+    NODE -.- MODEL
   end
-  PERSON -- "approves every version" --> NODE
-  START & TRIG -.-> NODE -.-> REST
-  NODE -.- MODEL --> PROVIDER["The model's provider"]
-  NODE -- "token" --> BROWSER["Browser service"] --> SITES["Websites"]
-  NODE & TRIG -- "client key" --> QUEUE["RPA Queue: work queues"]
-  NODE -- "client key" --> CTRL["RPA Control: Windows machines"]
+  PERSON -- "approves every version" --> N8N
+  N8N -- "repair requests" --> PROVIDER["The model's provider"]
+  N8N -- "token" --> BROWSER["Browser service"] --> SITES["Websites"]
+  N8N -- "queue client key" --> QUEUE["RPA Queue: work queues"]
+  N8N -- "client key" --> CTRL["RPA Control: Windows machines"]
+  QUEUE -- "read-only client key: counts of a pool's machines, only with pool following" --> CTRL
   CTRL ~~~ WIN["Windows Server machines"]
   WIN -- "dial out on 443, machine key" --> CTRL
   QUEUE --> QPG[("PostgreSQL: RPA Queue's database")]
