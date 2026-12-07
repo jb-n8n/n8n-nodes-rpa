@@ -304,7 +304,10 @@ export const desktopConnectionProperties: INodeProperties[] = [
 export const KEEP_QUEUE_ITEM_LOCKED = 'keepQueueItemLocked';
 /** What Keep Queue Item Locked does, in the words the field and the docs use. */
 export const KEEP_QUEUE_ITEM_LOCKED_DESCRIPTION =
-  'Whether Run Steps keeps the claimed work queue item locked while it runs: for 2 minutes at a time, renewed every 40 seconds and once more when it ends. If the n8n worker is lost, the item goes to review within about 2 minutes. It needs Item ID, Lock Token and an RPA Queue credential, and does not work with One Session for All Items. Must be set directly, not with an expression.';
+  'Whether Run Steps keeps the claimed work queue item locked while it waits and runs, renewing a 2-minute lock every 40 seconds. If the n8n worker is lost, the item goes to review within about 2 minutes.';
+/** What Keep Queue Item Locked needs, under the field. */
+export const KEEP_QUEUE_ITEM_LOCKED_HINT =
+  'Needs Item ID, Lock Token and an RPA Queue credential. Does not work with One Session for All Items.';
 
 /**
  * Keep Queue Item Locked and the item it keeps locked (queue-lease.ts). Typed, never an expression: it decides whether
@@ -321,6 +324,7 @@ export const keepQueueItemLockedProperties: INodeProperties[] = [
     noDataExpression: true,
     default: false,
     description: KEEP_QUEUE_ITEM_LOCKED_DESCRIPTION,
+    hint: KEEP_QUEUE_ITEM_LOCKED_HINT,
     displayOptions: runSteps,
   }, 'runsOn', ['desktop']),
   ...queueProperties

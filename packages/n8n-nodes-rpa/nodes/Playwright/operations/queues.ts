@@ -86,8 +86,11 @@ function rpaTime(value: unknown, label: string): string {
 const text = (ctx: NodeContext, name: string, i: number): string => asString(ctx.getNodeParameter(name, i, '')).trim();
 const wholeNumber = (ctx: NodeContext, name: string, i: number, fallback: number): number => Math.trunc(asNumber(ctx.getNodeParameter(name, i, fallback), fallback));
 
-/** Item ID and Lock Token of a claimed item, or a ConfigError that says what is missing. */
-function heldItem(ctx: NodeContext, i: number): { id: string; lockToken: string } {
+/**
+ * Item ID and Lock Token of a claimed item, or a ConfigError that says what is missing. Also read by Run Steps with Keep
+ * Queue Item Locked on (operations/runSteps.ts).
+ */
+export function heldItem(ctx: NodeContext, i: number): { id: string; lockToken: string } {
   const id = text(ctx, 'queueItemId', i);
   if (!id) throw new ConfigError(NO_ITEM_ID);
   const lockToken = text(ctx, 'lockToken', i);
