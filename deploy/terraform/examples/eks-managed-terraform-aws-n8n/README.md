@@ -151,7 +151,7 @@ Run the commands from the repository root unless a step says otherwise. On this 
       unset N8N_API_KEY RPA_BROWSER_TOKEN
       ```
 
-      The endpoint is `wss://`. The fingerprint pins the browser's certificate in the credential, so n8n needs no CA file. Leave `--browser-fingerprint` out when n8n trusts your CA through `NODE_EXTRA_CA_CERTS`. After a renewal, run the command again. `terraform output -raw configure_command` prints the same `npx` command with the URL and the endpoint filled in. It expects both variables exported as above and never carries them. The command creates the **RPA Browser** credential (Browser Server mode, the certificate's fingerprint, Private Network Endpoint off for a `wss://` endpoint) and the import form, the API key way ([how](../../../../docs/reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)). Add `--project-id <id>` to work in the project that will run RPA workflows instead of your personal project. The project id is in the project's URL in n8n (`/projects/<id>/...`).
+      The endpoint is `wss://`. The fingerprint pins the browser's certificate in the credential, so n8n needs no CA file. Leave `--browser-fingerprint` out when n8n trusts your CA through `NODE_EXTRA_CA_CERTS`. After a renewal, run the command again. `terraform output -raw configure_command` prints the `npx` command with the URL and the endpoint filled in and without the fingerprint, which Terraform does not know: add `--browser-fingerprint` as above. It expects both variables exported as above and never carries them. The command creates the **RPA Browser** credential (Browser Server mode, the certificate's fingerprint, Private Network Endpoint off for a `wss://` endpoint) and the import form, the API key way ([how](../../../../docs/reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)). Add `--project-id <id>` to work in the project that will run RPA workflows instead of your personal project. The project id is in the project's URL in n8n (`/projects/<id>/...`).
    3. Assign each project that runs RPA workflows to the `rpa` pool: **Project → Settings → Worker Pools**. n8n lists a pool there only while one of its workers runs, which is why `rpa_pool_min_replicas` defaults to 1.
 9. Make the first queue and its key:
 
@@ -197,7 +197,7 @@ Delete blocks rather than switch them off. Each block in `main.tf` says what it 
 - `n8n_extra_env`: `N8N_COMMUNITY_PACKAGES_ENABLED=true`, plus your additions.
 - `node_max = 13` (`node_max` variable). The RPA pods run on n8n's node group, and n8n's module's capacity check (`autoscaling_maxima_fit_node_group_capacity`) counts only n8n's pods. n8n's pods at their maxima request about 22.7 vCPU with the pool and the webhook sizing above. 10 browser pods add 20 vCPU (2 each), and RPA Queue's and RPA Control's four pods 1 vCPU. That is against about 3.6 vCPU per t3.xlarge.
 
-Keep the pool's capacity within the browser's: `rpa_pool_max_replicas * rpa_pool_concurrency` should not exceed `browser_max_replicas * 4` sessions. Each open run holds one session. A run that finds no free session waits up to 60 s, then fails `browser_unavailable`.
+Keep the pool's capacity within the browser's: `rpa_pool_max_replicas * rpa_pool_concurrency` should not exceed `browser_max_replicas * 4` sessions. Each open run holds one session. A run that finds no free session waits up to 60 s, then fails `busy` (`details.cause` `no_free_session`).
 
 **Which pods may open sessions.** The NetworkPolicy admits these pod labels in n8n's namespace:
 
@@ -239,7 +239,7 @@ The browser does not admit the main pod, so the RPA Browser credential's **Test*
 | `browser_endpoint` | `wss://rpa-browser.rpa-browser.svc.cluster.local:3000/` |
 | `browser_token_command` | Reads the gate token into `RPA_BROWSER_TOKEN`. |
 | `n8n_settings` | Queue mode, the RPA Browser credential settings, the node package and notes. |
-| `configure_command` | The setup command (`--url`, `--browser-url`), with `<version>` to replace by the version of the RPA node in your n8n. It reads `N8N_API_KEY` and `RPA_BROWSER_TOKEN` from the environment and never carries them. |
+| `configure_command` | The setup command (`--url`, `--browser-url`, without `--browser-fingerprint`), with `<version>` to replace by the version of the RPA node in your n8n. It reads `N8N_API_KEY` and `RPA_BROWSER_TOKEN` from the environment and never carries them. |
 
 ## Checks
 

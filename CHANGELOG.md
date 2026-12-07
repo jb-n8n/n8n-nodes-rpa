@@ -384,8 +384,8 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - RPA Control: `rpa_control_runs_waiting` and `rpa_control_machines` are by pool (`pool` label, and `status` for the
   machines), one sample per pool, `0` when nothing waits. The waiting number counts the runs in the line of the
   replica that leads, as `control pools` shows them. It no longer counts a run whose machine is opening its data
-  channel or a resume. The alert `RPAControlRunsWaiting` names the pool. The admin listener's `/metrics` has no
-  authentication and now carries pool names in that label, as RPA Queue's carries queue names.
+  channel or a resume. The alert `RPAControlRunsWaiting` names the pool. The admin listener's `/metrics` now
+  carries pool names in that label, as RPA Queue's carries queue names.
 - The RPA Queue Trigger and the audit sender ask about every 30 seconds once a minute has passed in which no replica
   of the service led. The first minute is as before, and the first other answer brings the quick tries back.
 
