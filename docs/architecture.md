@@ -9,32 +9,26 @@ A dotted arrow is a step inside n8n: the order of a workflow's nodes, or the ste
 ## The whole system
 
 ```mermaid
-graph LR
+graph TD
   PERSON["A person"]
   subgraph N8N["n8n: your workflow"]
     START["A trigger: schedule, webhook, form"]
     TRIG["RPA Queue Trigger: one run for each queue item"]
     NODE["RPA node: runs a bot's approved steps"]
-    MODEL["Chat model node"]
+    MODEL["Chat model node: repairs steps"]
     REST["Your other nodes: record the result, notify people"]
   end
-  BROWSER["Browser service"]
-  QUEUE["RPA Queue: work queues"]
-  CTRL["RPA Control: Windows machines"]
   PERSON -- "approves every version" --> NODE
   START & TRIG -.-> NODE -.-> REST
-  NODE -- "repairs" --> MODEL --> PROVIDER["The model's provider"]
-  NODE -- "token" --> BROWSER --> SITES["Websites"]
-  NODE & TRIG -- "client key" --> QUEUE
-  NODE -- "client key" --> CTRL
+  NODE -.- MODEL --> PROVIDER["The model's provider"]
+  NODE -- "token" --> BROWSER["Browser service"] --> SITES["Websites"]
+  NODE & TRIG -- "client key" --> QUEUE["RPA Queue: work queues"]
+  NODE -- "client key" --> CTRL["RPA Control: Windows machines"]
   CTRL ~~~ WIN["Windows Server machines"]
   WIN -- "dial out on 443, machine key" --> CTRL
   QUEUE --> QPG[("PostgreSQL: RPA Queue's database")]
   CTRL --> PG[("PostgreSQL: RPA Control's database")]
   QUEUE & CTRL -- "signed audit events" --> SIEM["Your SIEM"]
-  SIEM ~~~ PAD[" "] ~~~ PAD2[" "]
-  style PAD fill:none,stroke:none
-  style PAD2 fill:none,stroke:none
 ```
 
 The direct connection to one Windows machine is left out of this picture; it has [its own section](#the-direct-connection).

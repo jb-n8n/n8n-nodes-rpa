@@ -116,26 +116,21 @@ service. For desktop bots it talks to RPA Control, the control service that conn
 ```mermaid
 graph TD
   PERSON["A person"]
-  subgraph N8N["n8n"]
-    STEPS[("Data Tables: approved steps, run log")]
-    subgraph WF["Your workflow"]
-      START["A trigger: schedule, webhook, form"]
-      TRIG["RPA Queue Trigger: one run for each queue item"]
-      NODE["RPA node: runs a bot's approved steps"]
-      MODEL["Chat model node"]
-      REST["Your other nodes: record the result, notify people"]
-    end
+  subgraph N8N["n8n: your workflow"]
+    direction LR
+    START["A trigger: schedule, webhook, form"]
+    TRIG["RPA Queue Trigger: one run for each queue item"]
+    NODE["RPA node: runs a bot's approved steps"]
+    MODEL["Chat model node: repairs steps"]
+    REST["Your other nodes: record the result, notify people"]
+    START & TRIG --> NODE --> REST
+    NODE -.- MODEL
   end
-  BROWSER["Browser service"]
-  QUEUE["RPA Queue: work queues"]
-  CTRL["RPA Control: Windows machines"]
-  PERSON -- "approves every version" --> STEPS
-  STEPS -. "approved steps" .-> NODE
-  START & TRIG -.-> NODE -.-> REST
-  NODE -- "repairs" --> MODEL --> PROVIDER["The model's provider"]
-  NODE -- "token" --> BROWSER --> SITES["Websites"]
-  NODE & TRIG -- "client key" --> QUEUE
-  NODE -- "client key" --> CTRL
+  PERSON -- "approves every version" --> N8N
+  N8N -- "repair requests" --> PROVIDER["The model's provider"]
+  N8N -- "token" --> BROWSER["Browser service"] --> SITES["Websites"]
+  N8N -- "client key" --> QUEUE["RPA Queue: work queues"]
+  N8N -- "client key" --> CTRL["RPA Control: Windows machines"]
   CTRL ~~~ WIN["Windows Server machines"]
   WIN -- "dial out on 443, machine key" --> CTRL
   QUEUE --> QPG[("PostgreSQL: RPA Queue's database")]
