@@ -115,7 +115,7 @@ percent-encoding; a password of your own does, beyond letters, digits, `-`, `.`,
 
 The chart never creates a Secret and never takes a secret as a value. Each secret comes from a Secret you make in the
 release namespace (with the script and the commands below, or with External Secrets), and the chart mounts it into
-the pod as a file: RPA Control refuses a secret in its environment. RPA Control takes three: one for the values RPA
+the pod as a file: RPA Control refuses a secret in its environment. RPA Control takes four: two for the values RPA
 makes itself, one for the database URLs and one for the certificate. Make them in the folder of section 2, and remove
 it afterwards.
 
@@ -133,6 +133,7 @@ deploy/scripts/rpa-secrets.sh --namespace rpa --control --queue
   out when you do not install RPA Queue.
 - `rpa-browser-token` holds the browser service's token under `token`, the one
   [the runbook](../deploy/kubernetes.md#4-create-the-token-secret) makes. A token Secret that is there stays as it is.
+- `rpa-browser-metrics` holds the browser service's metrics token under `metrics-token`, with or without `--control` and `--queue`.
 
 Each value is 32 random bytes from `openssl rand`, which go through a pipe into `kubectl create`. No value is written to
 a file, put on a command line or shown on your terminal. The script makes a Secret only where it is missing. A Secret
@@ -441,7 +442,7 @@ The Job stays only when the migration failed; Helm deletes it once it succeeded.
 Point the DNS name at the load balancer's address (`kubectl -n rpa get service rpa-browser-control`, or your ingress),
 then check that RPA Control answers. In the cluster, the health command the probes run exits 0:
 `kubectl -n rpa exec deploy/rpa-browser-control -- node /opt/rpa-control/healthcheck.mjs`. Through the one address,
-test the RPA Control credential in n8n, or run `control machines` ([6. Admin commands](#6-admin-commands)).
+test the RPA Control credential in n8n. `control machines` ([6. Admin commands](#6-admin-commands)) asks inside the pod.
 
 The readiness and liveness probes run the image's health command in every TLS mode. It reads the health token the
 service writes to `/tmp/rpa-control/health-token` at start and asks `/healthz` with it. `/healthz` answers a request
@@ -522,8 +523,9 @@ and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on th
 - **The admin listener on the network.** With `networkPolicy.enabled` the admin listener (8081: admin API and
   `/metrics`) listens on the pod's address behind its own NetworkPolicy and the Service `rpa-browser-control-admin`.
   Only the pods and namespaces in `control.networkPolicy.admin.from` reach it, for example your Prometheus with
-  `control.serviceMonitor.enabled`. An address range is refused. `/metrics` asks for the token in
-  `control.metricsToken` (the Secret `rpa-control-metrics`, key `metrics-token`), which the ServiceMonitor sends. With
+  `control.serviceMonitor.enabled`. An address range is refused. `/metrics` asks for the token of
+  `control.metricsToken.existingSecret: rpa-control-metrics` (key `metrics-token`), which the ServiceMonitor sends.
+  Without it `/metrics` refuses every request, and the chart refuses `control.serviceMonitor.enabled`. With
   `control.tls.mode: pod` the admin listener on the pod's address serves HTTPS with the certificate of
   `control.tls.existingSecret`. The ServiceMonitor then scrapes over HTTPS and checks the certificate against the first
   of `control.publicHosts`. For a certificate from a private CA, put the CA in a ConfigMap and name it in
@@ -622,9 +624,7 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
     the channel were back 3.2 s to 3.7 s after each stop.
   - Ten enrollments of ten went through the balancer.
 - **Upgrade order.** `helm upgrade` as in [7. Upgrade and roll back](#7-upgrade-and-roll-back): the migration Job,
-  then one pod at a time. Do not rotate a client key (`control key rotate`) or add a second line to the admin key file
-  until every replica runs the new version: an older replica accepts only a client key's first value and does not start
-  with two lines in that file.
+  then one pod at a time.
 - **What you see on a failover.** In the logs: the new leader logs `leading` with its `epoch`; a replica that stops
   leading logs `stopped leading` with a `reason` (`released`: a planned stop; `taken`: the other took over; `fenced`: it
   could not renew in time). In the metrics: `rpa_control_leader` is 1 on the leader and 0 on the other
@@ -702,6 +702,9 @@ module "rpa_control" {
   the same for `key.pem` (`tls_key_secret_arn`), `admin-key` (`admin_key_secret_arn`), `hmac-key`
   (`audit_hmac_key_secret_arn`) and, to scrape `/metrics`, a metrics token in a secret of its own
   (`metrics_token_secret_arn`), which is the only one your scraper's role may read. Each command prints the ARN to give the module.
+  On ECS the script of section 3 makes none of the last three: make them in the folder of section 2 with
+  `(umask 077 && printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > admin-key)`, the
+  same with `rpa_mt_` into `metrics-token`, and `(umask 077 && openssl rand -hex 32 | tr -d '\n' > hmac-key)`.
   ECS has no secret files: a short shell at the start of the container writes each secret to a file on the task's own
   storage and removes it from the environment before RPA Control starts. That is why the module runs on Fargate only
   ([Secrets as files](../../deploy/terraform/modules/aws-ecs-control/README.md#secrets-as-files)).
@@ -710,7 +713,7 @@ module "rpa_control" {
   They can only be made once the database exists, so the first apply stops at the migration by design: make the two
   roles, then apply again. Its storage starts at 20 GiB (`rds.allocated_storage`) and RDS grows it when less than 10 %
   is free, up to `rds.max_allocated_storage` (100 GiB; at least 10 % above the allocated storage; `0` turns this off),
-  because a full disk stops the database. Finished items and audit events not yet delivered are what grows.
+  because a full disk stops the database. Audit events not yet delivered are what grows.
   Or, for a database you run, give `database_url_secret_arn` and `migrate_database_url_secret_arn` (secrets that hold
   the runtime and the owner URLs, with `&sslrootcert=/tmp/rpa-secrets/database_ca.pem` in place of the chart's path,
   and `database_ca_pem`) and `database_cidrs`, where the database is.
@@ -734,7 +737,7 @@ module "rpa_control" {
   With TLS at an application load balancer the admin listener serves plain HTTP inside the VPC:
   `npx n8n-nodes-rpa control machines --admin-key-file admin-key` (`http://127.0.0.1:8081` is the default). Keep the admin key
   in a file only you can read: unlike on Kubernetes, these commands run on your computer and need a copy, which
-  `aws secretsmanager get-secret-value --secret-id <its ARN> --query SecretString --output text > admin-key` writes. Remove `admin_security_group_ids` again when you are done.
+  `(umask 077 && aws secretsmanager get-secret-value --secret-id <its ARN> --query SecretString --output text > admin-key)` writes. Remove `admin_security_group_ids` again when you are done.
 - **Audit delivery.** Set `audit_url` (the collector's `https://` address), `audit_hmac_key_secret_arn` (a secret
   holding the key of [section 3](#3-the-secrets)) and `audit_cidrs` (where the collector is: the task's only egress to
   it, on the address's port). `audit_ca_pem` holds the CA of a collector whose certificate a private CA issued, and

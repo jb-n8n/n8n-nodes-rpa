@@ -78,7 +78,7 @@ a sample site, Mailpit for approval emails, and RPA Queue for work queues.
 
 ```bash
 git clone https://github.com/jb-n8n/n8n-nodes-rpa && cd n8n-nodes-rpa
-test -f .env || printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+test -f .env || (umask 077 && printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env)
 docker compose up --build -d
 ```
 
