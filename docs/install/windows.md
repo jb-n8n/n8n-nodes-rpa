@@ -189,13 +189,11 @@ a run fails `runner_unavailable` and says which. There are three ways:
 ### Running with nobody signed in
 
 The **RPA Supervisor** service (`runner\RpaSupervisor.exe`, as SYSTEM) holds the connection to RPA Control and listens
-on no address. When RPA Control sends a run, it signs the bot user in through a Remote Desktop connection from the
-machine to itself, waits until the runner listens on `127.0.0.1`, and carries the run to it. A run after a quiet time
-waits about 5 to 20 seconds for the sign-in. The bot user is local or a [domain user](windows-domain.md). At the end
-of the install, the supervisor signs the bot user in once and waits until the runner has started in that session and
-answered, as for a run (up to 90 s). This makes the bot user's profile and the runner's certificate, so the first run
-is as quick as the next ones. The installer says `<user> was signed in, and the runner answered after <n> s`. If that
-does not finish, the installer warns and the first run takes longer.
+on no address. For each run it signs the bot user in through a Remote Desktop connection from the machine to itself,
+waits until the runner listens on `127.0.0.1`, and carries the run to it. A run after a quiet time waits about 5 to 20
+seconds for the sign-in. The bot user is local or a [domain user](windows-domain.md). At the end of the install, the
+supervisor signs the bot user in once and waits up to 90 s for the runner to start and answer, so the first run does
+not wait for that. The installer then says `<user> was signed in, and the runner answered after <n> s`, or warns.
 
 A direct unattended install, with n8n connecting to a machine where nobody is signed in, is not offered. Unattended
 work goes through RPA Control. A direct install is for a machine where the bot user is signed in (`-AutoSignIn`, or by
