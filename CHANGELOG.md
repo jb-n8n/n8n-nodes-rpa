@@ -4,7 +4,7 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 [Semantic Versioning](https://semver.org/); until 1.0, a minor version may change behavior. The node is released with
 `v<version>` tags, the image with `browser-v<version>` tags, the Windows package with `desktop-v<version>` tags.
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-07)
 
 The node `n8n-nodes-rpa` 0.4.0, the images `ghcr.io/jb-n8n/rpa-browser:0.4.0` (Playwright 1.63.0),
 `ghcr.io/jb-n8n/rpa-control:0.4.0` and, new, `ghcr.io/jb-n8n/rpa-queue:0.4.0`, and the Windows package: the GitHub
@@ -29,7 +29,7 @@ node has one version, an approval is signed with a key pair and nothing else, an
   policy makes its install fail. AppLocker and App Control allow it by file hash or path, with new rules for each
   release
   ([Application control](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-fleet.md#8-application-control-and-checking-the-package)).
-- **Tested on n8n 2.45.3**, the oldest n8n it supports, **and n8n 2.49.9**, n8n's stable release on 2026-12-06: on
+- **Tested on n8n 2.45.3**, the oldest n8n it supports, **and n8n 2.49.9**, n8n's stable release on 2026-12-07: on
   every pull request that changes what the check builds or runs, and every night, a job installs the package into that
   n8n, checks that it loaded the node and every credential, runs the setup command, imports the shipped workflows,
   runs the Hello world example and moves one item through RPA Queue. n8n's beta (2.50.5 that day) runs the same check
