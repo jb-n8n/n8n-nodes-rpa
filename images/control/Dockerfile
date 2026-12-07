@@ -15,7 +15,7 @@
 # Node 22.20 or later (package.json engines): the first Node 22 whose OpenSSL (3.5) has the hybrid post-quantum key
 # exchange of TLS 1.3 (X25519MLKEM768); the image test checks it in the built image.
 
-FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS build
+FROM node:23-alpine@sha256:a34e14ef1df25b58258956049ab5a71ea7f0d498e41d0b514f4b8de09af09456 AS build
 
 WORKDIR /build
 COPY --chmod=0644 package.json package-lock.json ./
@@ -33,7 +33,7 @@ COPY --chmod=0644 healthcheck.mjs ./healthcheck.mjs
 COPY --chmod=0755 entrypoint.sh ./entrypoint.sh
 RUN find src migrations protocol -type d -exec chmod 0755 {} +
 
-FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS runtime
+FROM node:23-alpine@sha256:a34e14ef1df25b58258956049ab5a71ea7f0d498e41d0b514f4b8de09af09456 AS runtime
 
 # The service listener: port 8080 unless the SERVICE_LISTEN setting says otherwise. The admin listener is on
 # 127.0.0.1:8081 unless ADMIN_LISTEN says otherwise, and is not exposed here.
