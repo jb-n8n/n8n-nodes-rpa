@@ -1488,7 +1488,7 @@ Describe 'Get-RpaInstallPlan' {
       (Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true }) -Facts (New-TestFacts)).Refusals.Count | Should -Be 0
 
       $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true }) -Facts (New-TestFacts @{ UserExists = $true })
-      $plan.Refusals | Should -BeExactly @('-Unattended for the existing user rpa-runner needs -UserPassword: the RPA Supervisor signs rpa-runner in with it. A password the installer generated earlier is not known to anyone: set a new password for rpa-runner and pass it, or remove rpa-runner so the installer creates it again. A new password makes what the programs of rpa-runner protected with the old one unreadable (the entries of an authenticator application, the certificate of the runner), so where such data exists a new bot user (-User) is the safer way. After a new password the runner cannot read its certificate: remove it and put the new fingerprint into the n8n credential (docs/install/windows.md, section 10).')
+      $plan.Refusals | Should -BeExactly @('-Unattended for the existing user rpa-runner needs -UserPassword: the RPA Supervisor signs rpa-runner in with it. A password the installer generated earlier is not known to anyone: set a new password for rpa-runner and pass it, or remove rpa-runner so the installer creates it again. A new password makes what the programs of rpa-runner protected with the old one unreadable (the entries of an authenticator application, the certificate of the runner), so where such data exists a new bot user (-User) is the safer way. After a new password the runner cannot read its certificate: remove runner-certificate.pfx.bin from the data directory, and the runner makes a new one, which the RPA Supervisor reads itself, so nothing changes in n8n.')
       $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserExists = $true; UserPasswordWrong = $true })
       $plan.Refusals | Should -BeExactly @('The password given for rpa-runner is not correct.')
       $plan = Get-RpaInstallPlan -Parameters (New-UnattendedParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserExists = $true })
@@ -1505,7 +1505,7 @@ Describe 'Get-RpaInstallPlan' {
         DataFiles = @{ 'policy.json' = New-PathState 'ours'; 'token' = New-PathState 'ours'; 'browser-token' = New-PathState 'missing' }
         SupervisorDirState = New-PathState 'ours'
       }
-      $text = 'rpa-runner was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it, and the password the installer generated is not known to anyone, so this install cannot sign rpa-runner in unattended. Either set a new password for rpa-runner and run this again with -ControlUrl, the enrollment token and -Unattended -UserPassword <that password> (the runner then cannot read its certificate: remove it and put the new fingerprint into the n8n credential, docs/install/windows.md, section 10); or run Uninstall-Rpa.ps1 -RemoveData, remove rpa-runner and install again, which makes new tokens and Connection Lines. To have a person sign rpa-runner in instead, add -Unattended:$false.'
+      $text = 'rpa-runner was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it, and the password the installer generated is not known to anyone, so this install cannot sign rpa-runner in unattended. Either set a new password for rpa-runner and run this again with -ControlUrl, the enrollment token and -Unattended -UserPassword <that password> (the runner then cannot read its certificate: remove runner-certificate.pfx.bin from the data directory, and the runner makes a new one, which the RPA Supervisor reads itself, so nothing changes in n8n); or run Uninstall-Rpa.ps1 -RemoveData, remove rpa-runner and install again, which makes new tokens and Connection Lines. To have a person sign rpa-runner in instead, add -Unattended:$false.'
       foreach ($parameters in @((New-TestParameters @{ WithBrowser = $false }), (New-TestParameters @{ WithBrowser = $false; Force = $true }), (New-UnattendedParameters @{ UnattendedGiven = $true }))) {
         $plan = Get-RpaInstallPlan -Parameters $parameters -Facts $afterUninstall
         $plan.Refusals | Should -BeExactly @($text)
@@ -1529,15 +1529,15 @@ Describe 'Get-RpaInstallPlan' {
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ WithBrowser = $false; Force = $true }) -Facts $signedIn
       $plan.Refusals.Count | Should -Be 0
       $plan.Unattended | Should -BeFalse
-      # Under the MSI (msiexec /x ran the uninstaller), the same stop names the MSI's properties: BOTPASSWORD above all.
+      # Under the MSI (msiexec /x ran the uninstaller), the same stop names the MSI's properties: BOTPASSWORD_FILE above all.
       $msi = @{ WithBrowser = $false; Unattended = $true; UnattendedGiven = $true; Force = $true; FromMsi = $true; AllowFrom = @(); ControlUrl = 'https://rpa.example.com'; EnrollmentTokenFile = 'C:\token.txt' }
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters $msi) -Facts $afterUninstall
-      $plan.Refusals | Should -BeExactly @('rpa-runner was the bot user of an unattended install, and the uninstall removed the password stored for it: give the password of rpa-runner as BOTPASSWORD. When the installer made rpa-runner, nobody knows its password: set a new one for rpa-runner on this machine, remove runner-certificate.pfx.bin from the data directory (the runner cannot read it after a new password, and makes a new one), and give that as BOTPASSWORD.')
+      $plan.Refusals | Should -BeExactly @('rpa-runner was the bot user of an unattended install, and the uninstall removed the password stored for it: give the password of rpa-runner in a file, BOTPASSWORD_FILE. When the installer made rpa-runner, nobody knows its password: set a new one for rpa-runner on this machine, remove runner-certificate.pfx.bin from the data directory (the runner cannot read it after a new password, and makes a new one), and give that in BOTPASSWORD_FILE.')
       $plan.Steps.Count | Should -Be 0
       $domain = $afterUninstall.Clone()
       $domain.UserIsDomain = $true
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters ($msi + @{ User = 'CORP\rpa-bot' })) -Facts $domain
-      $plan.Refusals | Should -BeExactly @('CORP\rpa-bot was the bot user of an unattended install, and the uninstall removed the password stored for it. Give its password as BOTPASSWORD.')
+      $plan.Refusals | Should -BeExactly @('CORP\rpa-bot was the bot user of an unattended install, and the uninstall removed the password stored for it. Give its password in a file, BOTPASSWORD_FILE.')
       $msi.UserPassword = New-TestPassword
       (Get-RpaInstallPlan -Parameters (New-TestParameters $msi) -Facts $afterUninstall).Refusals.Count | Should -Be 0
       # The supervisor's folder of another user's install says nothing about this user.
@@ -1555,7 +1555,7 @@ Describe 'Get-RpaInstallPlan' {
       $plan.Steps | Should -Contain "store the bot user's password for the supervisor"
       # A failed run before took the stored password away again: it is not kept.
       $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true }) -Facts (New-OutboundFacts @{ InstalledSupervisorSecret = $false })
-      $plan.Refusals | Should -BeExactly @('-Unattended for the existing user rpa-runner needs -UserPassword: the RPA Supervisor signs rpa-runner in with it. A password the installer generated earlier is not known to anyone: set a new password for rpa-runner and pass it, or remove rpa-runner so the installer creates it again. A new password makes what the programs of rpa-runner protected with the old one unreadable (the entries of an authenticator application, the certificate of the runner), so where such data exists a new bot user (-User) is the safer way. After a new password the runner cannot read its certificate: remove it and put the new fingerprint into the n8n credential (docs/install/windows.md, section 10).')
+      $plan.Refusals | Should -BeExactly @('-Unattended for the existing user rpa-runner needs -UserPassword: the RPA Supervisor signs rpa-runner in with it. A password the installer generated earlier is not known to anyone: set a new password for rpa-runner and pass it, or remove rpa-runner so the installer creates it again. A new password makes what the programs of rpa-runner protected with the old one unreadable (the entries of an authenticator application, the certificate of the runner), so where such data exists a new bot user (-User) is the safer way. After a new password the runner cannot read its certificate: remove runner-certificate.pfx.bin from the data directory, and the runner makes a new one, which the RPA Supervisor reads itself, so nothing changes in n8n.')
     }
 
     It 'refuses -IdleSeconds without -Unattended' {
@@ -1932,7 +1932,7 @@ Describe 'Get-RpaInstallPlan' {
       $refusal = "-Proxy takes the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it: give the credentials with -ProxyCredentialFile or -ProxyCredential."
       $secure = New-Object Security.SecureString
       foreach ($char in $Text.ToCharArray()) { $secure.AppendChar($char) }
-      $msi = Get-RpaMsiParameters -Properties @{ CONTROL_URL = $script:ControlUrl; ENROLLMENT_TOKEN = (New-TestPassword); PROXY = $secure } -Install $null
+      $msi = Get-RpaMsiParameters -Properties @{ CONTROL_URL = $script:ControlUrl; RpaEnrollmentToken = (New-TestPassword); PROXY = $secure } -Install $null
       [Net.NetworkCredential]::new('', $msi.Parameters.Proxy).Password | Should -BeExactly $Text.Trim()
       foreach ($proxy in $Text, $msi.Parameters.Proxy) {
         $parameters = New-OutboundParameters @{ Proxy = $proxy }

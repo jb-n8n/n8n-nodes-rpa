@@ -199,14 +199,16 @@ function Read-RpaEnrollmentTokenFile([string]$Path) {
 # Install-Rpa.ps1 -FromMsi on the input: NAME=value for each, joined by ;. The hidden ones come last, the bot user's
 # password at the very end, so that no value needs escaping: each value runs up to ;<the next name>=, the last to the
 # end. A value that holds ;<the next name>= ends early and leaves that text in the next value, so a value that holds
-# ;<its own name>= is refused. Each proxy and CA parameter of Install-Rpa.ps1 has its property (a test holds the
-# two together): CONTROL_CA (-ControlCa), PROXY (-Proxy), PROXYUSER and PROXYPASSWORD (-ProxyCredential, and
-# -ProxyCredentialFile, the other way to give it).
-$script:MsiProperties = @('CONTROL_URL', 'MACHINENAME', 'BOTUSER', 'SIGNINMODE', 'WITHBROWSER', 'CONTROL_CA', 'ENROLLMENT_TOKEN', 'PROXY', 'PROXYUSER', 'PROXYPASSWORD', 'BOTPASSWORD')
+# ;<its own name>= is refused. The secrets are private properties (a lower-case letter in the name), which no command
+# line sets: the MSI's action RpaSecretFiles sets them from the files ENROLLMENT_TOKEN_FILE (RpaEnrollmentToken),
+# PROXY_CREDENTIAL_FILE (RpaProxyUser and RpaProxyPassword) and BOTPASSWORD_FILE (RpaBotPassword). Each proxy and CA
+# parameter of Install-Rpa.ps1 has its property (a test holds the two together): CONTROL_CA (-ControlCa), PROXY
+# (-Proxy), RpaProxyUser and RpaProxyPassword (-ProxyCredential, and -ProxyCredentialFile, the other way to give it).
+$script:MsiProperties = @('CONTROL_URL', 'MACHINENAME', 'BOTUSER', 'SIGNINMODE', 'WITHBROWSER', 'CONTROL_CA', 'RpaEnrollmentToken', 'PROXY', 'RpaProxyUser', 'RpaProxyPassword', 'RpaBotPassword')
 # Hidden in the MSI (MsiHiddenProperties): no MSI log shows them, and here they are SecureStrings. PROXY too, since a
 # PAC file's URL can hold a key in its query (and an address a password, which the plan refuses); the proxy's user
 # name with its password: neither appears in a message or a log.
-$script:MsiHiddenProperties = @('ENROLLMENT_TOKEN', 'PROXY', 'PROXYUSER', 'PROXYPASSWORD', 'BOTPASSWORD')
+$script:MsiHiddenProperties = @('RpaEnrollmentToken', 'PROXY', 'RpaProxyUser', 'RpaProxyPassword', 'RpaBotPassword')
 
 # The MSI's properties from -Reader (the installer's input, which the MSI's action writes), as a hashtable by name:
 # text for each property, a SecureString or nothing for a hidden one. Input in another form, or over 64 KiB, is
@@ -253,15 +255,15 @@ function Read-RpaMsiInput([IO.TextReader]$Reader) {
 # that is there (-Install, install.json as an object, or nothing). Returns Parameters (User, UserPassword, ControlUrl,
 # EnrollmentToken, Name, Proxy, ProxyCredential, ProxyCredentialGiven, ControlCa, Unattended, UnattendedGiven,
 # AutoSignIn, WithBrowser, Force), Refusals and Notes. The MSI installs machines that dial out to RPA Control only. A
-# first install enrolls with CONTROL_URL and ENROLLMENT_TOKEN, by the route PROXY, PROXYUSER, PROXYPASSWORD and
-# CONTROL_CA give (the plan checks them as it checks -Proxy, -ProxyCredential and -ControlCa); an upgrade of such a
-# machine keeps its connection with its route, user and data, and uses none of them. Nobody answers a question under
-# msiexec /qn, so Force is always on. SIGNINMODE is unattended unless it says otherwise.
+# first install enrolls with CONTROL_URL and the token of ENROLLMENT_TOKEN_FILE, by the route PROXY,
+# PROXY_CREDENTIAL_FILE and CONTROL_CA give (the plan checks them as it checks -Proxy, -ProxyCredential and
+# -ControlCa); an upgrade of such a machine keeps its connection with its route, user and data, and uses none of them.
+# Nobody answers a question under msiexec /qn, so Force is always on. SIGNINMODE is unattended unless it says otherwise.
 function Get-RpaMsiParameters([hashtable]$Properties, $Install) {
   $refusals = New-Object Collections.Generic.List[string]
   $notes = New-Object Collections.Generic.List[string]
   $parameters = @{
-    User = 'rpa-runner'; UserPassword = $Properties.BOTPASSWORD; ControlUrl = ''; EnrollmentToken = $null; Name = ''
+    User = 'rpa-runner'; UserPassword = $Properties.RpaBotPassword; ControlUrl = ''; EnrollmentToken = $null; Name = ''
     Proxy = $null; ProxyCredential = $null; ProxyCredentialGiven = $false; ControlCa = ''
     Unattended = $true; UnattendedGiven = $true; AutoSignIn = $false; WithBrowser = $false; Force = $true
   }
@@ -294,19 +296,19 @@ function Get-RpaMsiParameters([hashtable]$Properties, $Install) {
     $text = $null
   }
   $ca = ([string]$Properties.CONTROL_CA).Trim()
-  $proxyUser = $Properties.PROXYUSER
-  $proxyPassword = $Properties.PROXYPASSWORD
+  $proxyUser = $Properties.RpaProxyUser
+  $proxyPassword = $Properties.RpaProxyPassword
   if ($Install) {
     if ([string]$Install.connection -ne 'outbound') {
       $refusals.Add('RPA is installed on this machine, and n8n connects to it directly. The MSI installs and upgrades only machines that dial out to RPA Control: remove this install with Uninstall-Rpa.ps1 first, or upgrade it with Get-Rpa.ps1.')
-    } elseif ($url -or $name -or $proxy -or $ca -or $null -ne $Properties.ENROLLMENT_TOKEN -or $null -ne $proxyUser -or $null -ne $proxyPassword) {
-      $notes.Add('This machine is enrolled with RPA Control already, and the upgrade keeps that and its route: CONTROL_URL, MACHINENAME, PROXY, CONTROL_CA, ENROLLMENT_TOKEN, PROXYUSER and PROXYPASSWORD are not used, and the token keeps its uses. To change the route, run rpa set-route on the machine.')
+    } elseif ($url -or $name -or $proxy -or $ca -or $null -ne $Properties.RpaEnrollmentToken -or $null -ne $proxyUser -or $null -ne $proxyPassword) {
+      $notes.Add('This machine is enrolled with RPA Control already, and the upgrade keeps that and its route: CONTROL_URL, MACHINENAME, PROXY, CONTROL_CA, ENROLLMENT_TOKEN_FILE and PROXY_CREDENTIAL_FILE are not used, and the token keeps its uses. To change the route, run rpa set-route on the machine.')
     }
   } elseif (-not $url) {
-    $refusals.Add('The MSI installs a machine that dials out to RPA Control: give CONTROL_URL (its https address) and ENROLLMENT_TOKEN. To install a machine that n8n connects to, use Get-Rpa.ps1.')
+    $refusals.Add('The MSI installs a machine that dials out to RPA Control: give CONTROL_URL (its https address) and ENROLLMENT_TOKEN_FILE (the file with the enrollment token). To install a machine that n8n connects to, use Get-Rpa.ps1.')
   } else {
     $parameters.ControlUrl = $url
-    $parameters.EnrollmentToken = $Properties.ENROLLMENT_TOKEN
+    $parameters.EnrollmentToken = $Properties.RpaEnrollmentToken
     $parameters.Name = $name
     $parameters.Proxy = $proxy
     # The certificate's file on this machine, by its full path: the installer runs in the package's folder, not where
@@ -317,7 +319,7 @@ function Get-RpaMsiParameters([hashtable]$Properties, $Install) {
     $userName = ''
     if ($null -ne $proxyUser) { $userName = [Net.NetworkCredential]::new('', $proxyUser).Password.Trim() }
     if ([bool]$userName -ne ($null -ne $proxyPassword)) {
-      $refusals.Add("PROXYUSER and PROXYPASSWORD go together: give both for a proxy that asks for them, or neither, and the proxy gets this machine's account.")
+      $refusals.Add("The proxy's user name and password go together: PROXY_CREDENTIAL_FILE holds both for a proxy that asks for them. Without it, the proxy gets this machine's account.")
     } elseif ($userName) {
       $parameters.ProxyCredential = [Management.Automation.PSCredential]::new($userName, $proxyPassword)
       $parameters.ProxyCredentialGiven = $true
@@ -627,13 +629,13 @@ function Get-RpaInstallPlan {
     # A domain user's password is known to your directory and its owners: only the stored copy is gone. Under the MSI
     # (msiexec /x ran the uninstaller) the ways out are its properties.
     if ($Parameters.FromMsi -and $Facts.UserIsDomain) {
-      $afterUnattendedRefusal = ('{0} was the bot user of an unattended install, and the uninstall removed the password stored for it. Give its password as BOTPASSWORD.' -f $user)
+      $afterUnattendedRefusal = ('{0} was the bot user of an unattended install, and the uninstall removed the password stored for it. Give its password in a file, BOTPASSWORD_FILE.' -f $user)
     } elseif ($Parameters.FromMsi) {
-      $afterUnattendedRefusal = ('{0} was the bot user of an unattended install, and the uninstall removed the password stored for it: give the password of {0} as BOTPASSWORD. When the installer made {0}, nobody knows its password: set a new one for {0} on this machine, remove runner-certificate.pfx.bin from the data directory (the runner cannot read it after a new password, and makes a new one), and give that as BOTPASSWORD.' -f $user)
+      $afterUnattendedRefusal = ('{0} was the bot user of an unattended install, and the uninstall removed the password stored for it: give the password of {0} in a file, BOTPASSWORD_FILE. When the installer made {0}, nobody knows its password: set a new one for {0} on this machine, remove runner-certificate.pfx.bin from the data directory (the runner cannot read it after a new password, and makes a new one), and give that in BOTPASSWORD_FILE.' -f $user)
     } elseif ($Facts.UserIsDomain) {
       $afterUnattendedRefusal = ('{0} was the bot user of an install with -Unattended, and Uninstall-Rpa.ps1 removed the password stored for it. To have the RPA Supervisor sign {0} in again, run this again with -ControlUrl, the enrollment token and -Unattended -UserPassword (Read-Host ''Password of {0}'' -AsSecureString). To have a person sign {0} in instead, add -Unattended:$false.' -f $user)
     } else {
-      $afterUnattendedRefusal = ('{0} was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it, and the password the installer generated is not known to anyone, so this install cannot sign {0} in unattended. Either set a new password for {0} and run this again with -ControlUrl, the enrollment token and -Unattended -UserPassword <that password> (the runner then cannot read its certificate: remove it and put the new fingerprint into the n8n credential, docs/install/windows.md, section 10); or run Uninstall-Rpa.ps1 -RemoveData, remove {0} and install again, which makes new tokens and Connection Lines. To have a person sign {0} in instead, add -Unattended:$false.' -f $user)
+      $afterUnattendedRefusal = ('{0} was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it, and the password the installer generated is not known to anyone, so this install cannot sign {0} in unattended. Either set a new password for {0} and run this again with -ControlUrl, the enrollment token and -Unattended -UserPassword <that password> (the runner then cannot read its certificate: remove runner-certificate.pfx.bin from the data directory, and the runner makes a new one, which the RPA Supervisor reads itself, so nothing changes in n8n); or run Uninstall-Rpa.ps1 -RemoveData, remove {0} and install again, which makes new tokens and Connection Lines. To have a person sign {0} in instead, add -Unattended:$false.' -f $user)
     }
     # Without a mode, that install would end in another mode than the machine had: it stops and says why.
     if ($afterUnattended -and (Test-RpaNoModeGiven $Parameters)) { $refusals.Add($afterUnattendedRefusal) }
@@ -669,7 +671,7 @@ function Get-RpaInstallPlan {
         $refusals.Add(("-Unattended for the domain user {0} needs its password, which the RPA Supervisor signs {0} in with: -UserPassword (Read-Host 'Password of {0}' -AsSecureString). When your directory changes it, store the new one with rpa set-password." -f $user))
       }
       elseif ($Facts.UserExists -and -not $hasPassword -and -not $secretKept) {
-        $refusals.Add(('-Unattended for the existing user {0} needs -UserPassword: the RPA Supervisor signs {0} in with it. A password the installer generated earlier is not known to anyone: set a new password for {0} and pass it, or remove {0} so the installer creates it again. A new password makes what the programs of {0} protected with the old one unreadable (the entries of an authenticator application, the certificate of the runner), so where such data exists a new bot user (-User) is the safer way. After a new password the runner cannot read its certificate: remove it and put the new fingerprint into the n8n credential (docs/install/windows.md, section 10).' -f $user))
+        $refusals.Add(('-Unattended for the existing user {0} needs -UserPassword: the RPA Supervisor signs {0} in with it. A password the installer generated earlier is not known to anyone: set a new password for {0} and pass it, or remove {0} so the installer creates it again. A new password makes what the programs of {0} protected with the old one unreadable (the entries of an authenticator application, the certificate of the runner), so where such data exists a new bot user (-User) is the safer way. After a new password the runner cannot read its certificate: remove runner-certificate.pfx.bin from the data directory, and the runner makes a new one, which the RPA Supervisor reads itself, so nothing changes in n8n.' -f $user))
       }
       elseif ($Facts.UserExists -and $hasPassword -and $Facts.UserPasswordWrong -and -not $autoSignIn) {
         $refusals.Add(('The password given for {0} is not correct.' -f $user))

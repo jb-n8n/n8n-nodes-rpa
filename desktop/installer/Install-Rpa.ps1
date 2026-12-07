@@ -117,8 +117,10 @@
 #   -FromMsi       Read the MSI's properties from the input, one text the MSI's custom action writes there (NAME=value,
 #                  joined by ;): CONTROL_URL, MACHINENAME, BOTUSER, SIGNINMODE (unattended, the default. A machine that
 #                  dials out runs unattended, so autosignin and signedin are refused), WITHBROWSER (0 or 1), PROXY,
-#                  CONTROL_CA (a full path), and the hidden ENROLLMENT_TOKEN, PROXYUSER, PROXYPASSWORD and BOTPASSWORD,
-#                  which no MSI log shows and which reach this script on its input only, never as an argument. They
+#                  CONTROL_CA (a full path), and the hidden RpaEnrollmentToken, RpaProxyUser, RpaProxyPassword and
+#                  RpaBotPassword, which the MSI reads from the files ENROLLMENT_TOKEN_FILE, PROXY_CREDENTIAL_FILE and
+#                  BOTPASSWORD_FILE (it takes no secret on its command line), which no MSI log shows and which reach
+#                  this script on its input only, never as an argument. They
 #                  stand for -ControlUrl, -Name, -User, the sign-in mode, -WithBrowser, -Proxy, -ControlCa,
 #                  -EnrollmentToken, -ProxyCredential and -UserPassword, with -Force (nobody answers a question under
 #                  msiexec /qn). Without BOTUSER an upgrade keeps the user of the install. An upgrade of a machine that

@@ -1,6 +1,8 @@
 // The MSI's custom actions (Rpa.wxs). The first is immediate, so it runs as the account that started the install:
-//   ReadEnrollmentTokenFile  reads the enrollment token from the file ENROLLMENT_TOKEN_FILE names, once, and sets the
-//                   hidden ENROLLMENT_TOKEN to it (below).
+//   ReadSecretFiles  reads the enrollment token, the proxy's user name and password and the bot user's password from
+//                   the files ENROLLMENT_TOKEN_FILE, PROXY_CREDENTIAL_FILE and BOTPASSWORD_FILE name, once each, and
+//                   sets the hidden private properties RpaEnrollmentToken, RpaProxyUser, RpaProxyPassword and
+//                   RpaBotPassword to them (below).
 // The other two are deferred and not impersonated, so they run as SYSTEM:
 //   RunInstaller    runs Install-Rpa.ps1 -FromMsi from the package the MSI copied, and writes the MSI's properties to
 //                   its input;
@@ -31,70 +33,168 @@ namespace Rpa.Msi
     const string PackageName = "PACKAGE=";
     // Where the hidden properties start in the installer's part of the data, in their order (MsiHiddenProperties in
     // RpaInstall.Plan.ps1); each runs up to the next, the bot user's password to the end.
-    static readonly string[] HiddenNames = { ";ENROLLMENT_TOKEN=", ";PROXY=", ";PROXYUSER=", ";PROXYPASSWORD=", ";BOTPASSWORD=" };
+    static readonly string[] HiddenNames = { ";RpaEnrollmentToken=", ";PROXY=", ";RpaProxyUser=", ";RpaProxyPassword=", ";RpaBotPassword=" };
     // A value this short is not looked for in the output: replacing it there would garble every line.
     const int HiddenMinimum = 6;
-    // The limit of Install-Rpa.ps1 -EnrollmentTokenFile (Read-RpaEnrollmentTokenFile in RpaInstall.Plan.ps1), in bytes.
-    const int TokenFileLimit = 4096;
+    // The limit of Install-Rpa.ps1 -EnrollmentTokenFile and -ProxyCredentialFile (Read-RpaEnrollmentTokenFile and
+    // Read-RpaProxyCredentialFile in RpaInstall.Plan.ps1), in bytes, for each of the files below.
+    const int SecretFileLimit = 4096;
 
-    // ENROLLMENT_TOKEN_FILE: the full path of a file on a local drive that holds the enrollment token and nothing else.
-    // Scheduled on a first install and an upgrade when the property is given, before the actions that build
+    // A file that holds a secret: the public property that names it, what the messages call what it holds, the private
+    // properties it sets (in their order), the refusal for a file longer than that, how its text becomes their values
+    // (each refusal a SecretFileException), and what an upgrade keeps when the file is not there.
+    sealed class SecretFile
+    {
+      public readonly string Property;
+      public readonly string What;
+      public readonly string[] Sets;
+      public readonly string TooLong;
+      public readonly Func<string, string[]> Parse;
+      public readonly string Kept;
+
+      public SecretFile(string property, string what, string[] sets, string tooLong, Func<string, string[]> parse, string kept)
+      {
+        Property = property;
+        What = what;
+        Sets = sets;
+        TooLong = tooLong;
+        Parse = parse;
+        Kept = kept;
+      }
+    }
+
+    // The three files, in the order ReadSecretFiles reads them. The texts are those of Install-Rpa.ps1
+    // -EnrollmentTokenFile and -ProxyCredentialFile (a test compares them).
+    static readonly SecretFile[] SecretFiles =
+    {
+      new SecretFile("ENROLLMENT_TOKEN_FILE", "the enrollment token", new[] { "RpaEnrollmentToken" },
+        "The file is longer than an enrollment token: put only the token in it.", ParseToken, "keeps the enrollment and needs no token."),
+      new SecretFile("PROXY_CREDENTIAL_FILE", "the proxy's credentials", new[] { "RpaProxyUser", "RpaProxyPassword" },
+        "The file is longer than a user name and a password: put only those in it, one line each.", ParseProxyCredential, "keeps the route to RPA Control and needs no proxy credentials."),
+      new SecretFile("BOTPASSWORD_FILE", "the bot user's password", new[] { "RpaBotPassword" },
+        "The file is longer than a password: put only the password in it.", ParseBotPassword, "keeps the password stored for the bot user."),
+    };
+
+    // The public properties that once took these secrets on the command line: each name, the property of the file that
+    // takes the secret instead, and what goes into that file. The MSI declares them hidden only so that no log shows a
+    // value given to one, and this action stops the install when one is given.
+    static readonly string[][] Refused =
+    {
+      new[] { "ENROLLMENT_TOKEN", "ENROLLMENT_TOKEN_FILE", "the enrollment token" },
+      new[] { "PROXYUSER", "PROXY_CREDENTIAL_FILE", "the proxy's user name and password" },
+      new[] { "PROXYPASSWORD", "PROXY_CREDENTIAL_FILE", "the proxy's user name and password" },
+      new[] { "BOTPASSWORD", "BOTPASSWORD_FILE", "the bot user's password" },
+    };
+
+    // ENROLLMENT_TOKEN_FILE, PROXY_CREDENTIAL_FILE and BOTPASSWORD_FILE: each the full path of a file on a local drive
+    // that holds the secret and nothing else. Scheduled on every first install and upgrade, before the actions that build
     // RunInstaller's data. Immediate, so it runs as the account that started the install (SYSTEM for a management tool,
-    // the administrator at an elevated prompt) and reads only a file that account can read. It reads the file as
-    // Install-Rpa.ps1 -EnrollmentTokenFile does: at most 4096 bytes, its one line without the spaces around it, from a
-    // file only administrators can change (as Get-RpaFilePlaceProblem), and it does not follow a link. It sets the
-    // hidden ENROLLMENT_TOKEN to the token, which then reaches the installer as a token given as that property does: in
-    // the hidden RpaInstall, on the installer's input. It does not delete the file. It fails, and the install stops with
-    // 1603, when ENROLLMENT_TOKEN is given too or the file cannot be used; the MSI log names the property and the path,
-    // never what the file holds. An upgrade keeps the enrollment and needs no token: there a file that is not there
-    // is no error.
+    // the administrator at an elevated prompt) and reads only a file that account can read. First it empties the
+    // private properties it sets, so that nothing but these files gives them a value, and it stops the install when one
+    // of the properties in Refused is given: the MSI takes no secret on its command line. Then it reads each file that
+    // is given as Install-Rpa.ps1 -EnrollmentTokenFile does: at most 4096 bytes, from a file only administrators can
+    // change (as Get-RpaFilePlaceProblem), without following a link, and in the form the file's Parse takes. It sets
+    // the file's private properties, which reach the installer in the hidden RpaInstall, on the installer's input. It
+    // does not delete the files. It fails, and the install stops with 1603, when a file cannot be used; the MSI log
+    // names the property and the path, never what the file holds. An upgrade keeps the enrollment, its route and the
+    // stored password: there a file that is not there is no error.
     [CustomAction]
-    public static ActionResult ReadEnrollmentTokenFile(Session session)
+    public static ActionResult ReadSecretFiles(Session session)
     {
       try
       {
-        string path = session["ENROLLMENT_TOKEN_FILE"] ?? "";
-        if (!string.IsNullOrEmpty(session["ENROLLMENT_TOKEN"]))
+        foreach (SecretFile file in SecretFiles)
         {
-          session.Log("RPA: Give the enrollment token one way: ENROLLMENT_TOKEN_FILE or ENROLLMENT_TOKEN, not both.");
+          foreach (string name in file.Sets) session[name] = "";
+        }
+        bool refused = false;
+        foreach (string[] old in Refused)
+        {
+          if (string.IsNullOrEmpty(session[old[0]])) continue;
+          session.Log("RPA: The MSI takes no secret as a property: give " + old[2] + " in a file, " + old[1] + "=<full path>, not " + old[0] + ".");
+          refused = true;
+        }
+        if (refused)
+        {
           session.Log("RPA: Nothing was changed.");
           return ActionResult.Failure;
         }
         bool upgrade = !string.IsNullOrEmpty(session["WIX_UPGRADE_DETECTED"]);
-        string? token;
-        try { token = ReadTokenFile(path, upgrade); }
-        catch (TokenFileException problem)
+        foreach (SecretFile file in SecretFiles)
         {
-          session.Log("RPA: The enrollment token could not be read from ENROLLMENT_TOKEN_FILE " + path + ": " + problem.Message);
-          session.Log("RPA: Nothing was changed.");
-          return ActionResult.Failure;
+          string path = session[file.Property] ?? "";
+          if (path.Length == 0) continue;
+          string[]? values;
+          try { values = ReadSecretFile(path, upgrade, file); }
+          catch (SecretFileException problem)
+          {
+            session.Log("RPA: " + char.ToUpperInvariant(file.What[0]) + file.What.Substring(1) + " could not be read from " + file.Property + " " + path + ": " + problem.Message);
+            session.Log("RPA: Nothing was changed.");
+            return ActionResult.Failure;
+          }
+          if (values == null)
+          {
+            session.Log("RPA: " + file.Property + " " + path + " is not there. This is an upgrade, which " + file.Kept);
+            continue;
+          }
+          for (int i = 0; i < file.Sets.Length; i++)
+          {
+            string name = file.Sets[i];
+            session[name] = values[i];
+          }
+          Array.Clear(values, 0, values.Length);
+          session.Log("RPA: Read " + file.What + " from " + file.Property + " " + path + ". The MSI does not delete the file: remove it after the install.");
         }
-        if (token == null)
-        {
-          session.Log("RPA: ENROLLMENT_TOKEN_FILE " + path + " is not there. This is an upgrade, which keeps the enrollment and needs no token.");
-          return ActionResult.Success;
-        }
-        session["ENROLLMENT_TOKEN"] = token;
-        token = null;
-        session.Log("RPA: Read the enrollment token from ENROLLMENT_TOKEN_FILE " + path + ". The MSI does not delete the file: remove it after the install.");
         return ActionResult.Success;
       }
       catch (Exception error)
       {
-        // The type only: no message of an unexpected error can hold what the file holds.
-        session.Log("RPA: ENROLLMENT_TOKEN_FILE could not be read: " + error.GetType().Name + ".");
+        // The type only: no message of an unexpected error can hold what a file holds.
+        session.Log("RPA: The files of ENROLLMENT_TOKEN_FILE, PROXY_CREDENTIAL_FILE and BOTPASSWORD_FILE could not be read: " + error.GetType().Name + ".");
         return ActionResult.Failure;
       }
     }
 
-    sealed class TokenFileException : Exception
+    sealed class SecretFileException : Exception
     {
-      public TokenFileException(string message) : base(message) { }
+      public SecretFileException(string message) : base(message) { }
     }
 
-    // The token in the file at -given, or null for no such file during an upgrade. Each refusal is a TokenFileException
-    // whose message says why, without anything the file holds.
-    static string? ReadTokenFile(string given, bool upgrade)
+    // The enrollment token: the file's one line, without the spaces around it.
+    static string[] ParseToken(string text)
+    {
+      text = text.Trim();
+      if (text.Length == 0) throw new SecretFileException("The file is empty: put the enrollment token RPA Control made in it.");
+      if (text.IndexOfAny(new[] { '\r', '\n' }) >= 0) throw new SecretFileException("The file holds more than one line: put only the enrollment token in it.");
+      return new[] { text };
+    }
+
+    // The proxy's user name on the first line (without the spaces around it) and its password on the second, as
+    // Read-RpaProxyCredentialFile takes them: line breaks at the end are left out, and there must be exactly two lines.
+    static string[] ParseProxyCredential(string text)
+    {
+      string[] lines = text.TrimEnd('\r', '\n').Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+      if (lines.Length != 2 || lines[0].Trim().Length == 0 || lines[1].Length == 0)
+      {
+        Array.Clear(lines, 0, lines.Length);
+        throw new SecretFileException("The file does not hold the user name on its first line and the password on its second, and nothing else.");
+      }
+      return new[] { lines[0].Trim(), lines[1] };
+    }
+
+    // The bot user's password: the file's one line as it is (a password can start or end with a space), without the line
+    // break at its end.
+    static string[] ParseBotPassword(string text)
+    {
+      text = text.TrimEnd('\r', '\n');
+      if (text.Trim().Length == 0) throw new SecretFileException("The file is empty: put the password of the bot user in it.");
+      if (text.IndexOfAny(new[] { '\r', '\n' }) >= 0) throw new SecretFileException("The file holds more than one line: put only the password in it.");
+      return new[] { text };
+    }
+
+    // The values in the file at -given, as -file's Parse makes them, or null for no such file during an upgrade. Each
+    // refusal is a SecretFileException whose message says why, without anything the file holds.
+    static string[]? ReadSecretFile(string given, bool upgrade, SecretFile file)
     {
       string path = FullLocalPath(given);
       using (SafeFileHandle handle = CreateFile(path, GenericRead, FileShareRead, IntPtr.Zero, OpenExisting, FlagOpenReparsePoint, IntPtr.Zero))
@@ -105,11 +205,11 @@ namespace Rpa.Msi
           if (error == ErrorFileNotFound || error == ErrorPathNotFound)
           {
             if (upgrade) return null;
-            throw new TokenFileException("There is no such file.");
+            throw new SecretFileException("There is no such file.");
           }
-          if (error == ErrorAccessDenied && Directory.Exists(path)) throw new TokenFileException("It is a folder, not a file.");
-          if (error == ErrorAccessDenied) throw new TokenFileException("The account that runs the install cannot read it.");
-          throw new TokenFileException("Windows could not open it (error " + error + ").");
+          if (error == ErrorAccessDenied && Directory.Exists(path)) throw new SecretFileException("It is a folder, not a file.");
+          if (error == ErrorAccessDenied) throw new SecretFileException("The account that runs the install cannot read it.");
+          throw new SecretFileException("Windows could not open it (error " + error + ").");
         }
         // A regular file: not a device, a pipe, a folder or a link (the link itself was opened, not what it points to).
         // BY_HANDLE_FILE_INFORMATION as 13 numbers: [0] the attributes, [8] and [9] the size, high and low.
@@ -117,28 +217,24 @@ namespace Rpa.Msi
         if (GetFileType(handle) != FileTypeDisk || !GetFileInformationByHandle(handle, information) ||
             (information[0] & (AttributeDirectory | AttributeReparsePoint)) != 0)
         {
-          throw new TokenFileException("It is not a regular file.");
+          throw new SecretFileException("It is not a regular file.");
         }
         using (var stream = new System.IO.FileStream(handle, System.IO.FileAccess.Read))
         {
           string? place = PlaceProblem(path, stream.GetAccessControl());
-          if (place != null) throw new TokenFileException(place);
-          const string longer = "The file is longer than an enrollment token: put only the token in it.";
-          if ((((long)information[8] << 32) | information[9]) > TokenFileLimit) throw new TokenFileException(longer);
-          byte[] bytes = new byte[TokenFileLimit + 1];
+          if (place != null) throw new SecretFileException(place);
+          if ((((long)information[8] << 32) | information[9]) > SecretFileLimit) throw new SecretFileException(file.TooLong);
+          byte[] bytes = new byte[SecretFileLimit + 1];
           try
           {
             int count = 0;
             int read;
             while (count < bytes.Length && (read = stream.Read(bytes, count, bytes.Length - count)) > 0) count += read;
-            if (count > TokenFileLimit) throw new TokenFileException(longer);
+            if (count > SecretFileLimit) throw new SecretFileException(file.TooLong);
             // As [IO.File]::ReadAllText: UTF-8 unless a byte order mark says otherwise.
             string text;
             using (var reader = new System.IO.StreamReader(new System.IO.MemoryStream(bytes, 0, count), new UTF8Encoding(false), true)) text = reader.ReadToEnd();
-            text = text.Trim();
-            if (text.Length == 0) throw new TokenFileException("The file is empty: put the enrollment token RPA Control made in it.");
-            if (text.IndexOfAny(new[] { '\r', '\n' }) >= 0) throw new TokenFileException("The file holds more than one line: put only the enrollment token in it.");
-            return text;
+            return file.Parse(text);
           }
           finally { Array.Clear(bytes, 0, bytes.Length); }
         }
@@ -151,7 +247,7 @@ namespace Rpa.Msi
     {
       const string notLocal = "It is not the full path of a file on a local drive.";
       char drive = given.Length > 0 ? char.ToUpperInvariant(given[0]) : ' ';
-      if (given.Length < 4 || drive < 'A' || drive > 'Z' || given[1] != ':' || given[2] != '\\' || given.IndexOf(':', 2) >= 0) throw new TokenFileException(notLocal);
+      if (given.Length < 4 || drive < 'A' || drive > 'Z' || given[1] != ':' || given[2] != '\\' || given.IndexOf(':', 2) >= 0) throw new SecretFileException(notLocal);
       string full;
       System.IO.DriveType type;
       try
@@ -159,8 +255,8 @@ namespace Rpa.Msi
         full = Path.GetFullPath(given);
         type = new System.IO.DriveInfo(Path.GetPathRoot(full) ?? "").DriveType;
       }
-      catch (Exception) { throw new TokenFileException(notLocal); }
-      if (type != System.IO.DriveType.Fixed) throw new TokenFileException(notLocal);
+      catch (Exception) { throw new SecretFileException(notLocal); }
+      if (type != System.IO.DriveType.Fixed) throw new SecretFileException(notLocal);
       return full;
     }
 
