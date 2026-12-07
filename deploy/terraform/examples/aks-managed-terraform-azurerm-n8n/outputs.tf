@@ -4,8 +4,18 @@ output "n8n_url" {
 }
 
 output "kubectl_config_command" {
-  description = "Configures kubectl for the cluster."
+  description = "Configures kubectl for the cluster: the az aks get-credentials line with its resource group and name."
   value       = "az aks get-credentials --resource-group ${var.resource_group_name} --name ${module.n8n.aks_cluster_name}"
+}
+
+output "appgw_public_ip_address" {
+  description = "The public address of n8n's Application Gateway. Point n8n_domain's A record here when public_dns_zone_id is null."
+  value       = module.n8n.appgw_public_ip_address
+}
+
+output "control_address_command" {
+  description = "Prints the private address of RPA Control's internal load balancer once it has one: control_host's A record for the machines points there. Null without RPA Control."
+  value       = module.browser.control_address == null ? null : "kubectl -n ${kubernetes_namespace_v1.rpa_browser.metadata[0].name} get service rpa-browser-control -o jsonpath='{.status.loadBalancer.ingress[0].ip}'"
 }
 
 output "browser_endpoint" {

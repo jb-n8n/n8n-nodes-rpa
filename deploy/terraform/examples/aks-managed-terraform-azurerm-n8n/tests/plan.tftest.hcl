@@ -158,6 +158,7 @@ run "accepts_the_cluster_network_n8ns_module_makes" {
     target = data.azurerm_kubernetes_cluster.n8n
     values = {
       network_profile = [{ network_plugin = "azure", service_cidr = "172.16.0.0/16", pod_cidr = "" }]
+      identity        = [{ type = "SystemAssigned", principal_id = "11111111-1111-1111-1111-111111111111", tenant_id = "22222222-2222-2222-2222-222222222222" }]
     }
   }
 
@@ -190,6 +191,7 @@ run "stops_on_a_cluster_with_a_pod_range_of_its_own" {
     target = data.azurerm_kubernetes_cluster.n8n
     values = {
       network_profile = [{ network_plugin = "azure", service_cidr = "172.16.0.0/16", pod_cidr = "10.244.0.0/16" }]
+      identity        = [{ type = "SystemAssigned", principal_id = "11111111-1111-1111-1111-111111111111", tenant_id = "22222222-2222-2222-2222-222222222222" }]
     }
   }
 
@@ -218,6 +220,7 @@ run "stops_on_a_cluster_with_another_service_range" {
     target = data.azurerm_kubernetes_cluster.n8n
     values = {
       network_profile = [{ network_plugin = "azure", service_cidr = "10.96.0.0/16", pod_cidr = "" }]
+      identity        = [{ type = "SystemAssigned", principal_id = "11111111-1111-1111-1111-111111111111", tenant_id = "22222222-2222-2222-2222-222222222222" }]
     }
   }
 
@@ -258,8 +261,96 @@ run "places_rpa_control_on_an_internal_load_balancer_in_the_machines_subnet" {
     error_message = "The role reads and joins a subnet, nothing more, and can be assigned only within the VNet's resource group."
   }
   assert {
+    condition     = azurerm_role_definition.control_load_balancer.name == "RPA Control load balancer (n8nrpa, network-rg in 00000000-0000-0000-0000-000000000000)"
+    error_message = "The role's name is unique in the tenant: the prefix, the VNet's resource group and its subscription."
+  }
+  assert {
     condition     = module.browser.control_address == "https://rpa.example.com"
     error_message = "The machines and n8n dial RPA Control at control_host."
+  }
+  assert {
+    condition     = output.control_address_command == "kubectl -n rpa-browser get service rpa-browser-control -o jsonpath='{.status.loadBalancer.ingress[0].ip}'"
+    error_message = "control_address_command reads the load balancer's private address from RPA Control's Service."
+  }
+}
+
+run "gives_rpa_control_a_fixed_address_in_the_machines_subnet" {
+  command = plan
+
+  variables {
+    control_private_ip = "10.0.64.10"
+  }
+
+  assert {
+    condition     = local.control_service_annotations["service.beta.kubernetes.io/azure-load-balancer-ipv4"] == "10.0.64.10"
+    error_message = "With control_private_ip the load balancer takes that address."
+  }
+  assert {
+    condition     = length(local.control_service_annotations) == 4
+    error_message = "The fixed address adds one annotation to the three."
+  }
+}
+
+run "refuses_a_fixed_address_outside_the_machines_subnet" {
+  command = plan
+
+  variables {
+    control_private_ip = "10.0.65.10"
+  }
+
+  expect_failures = [data.azurerm_subnet.machine]
+}
+
+run "refuses_a_fixed_address_that_is_not_ipv4" {
+  command = plan
+
+  variables {
+    control_private_ip = "rpa.example.com"
+  }
+
+  expect_failures = [var.control_private_ip]
+}
+
+run "passes_node_sizes_tags_and_access_ranges_to_n8ns_module" {
+  command = plan
+
+  variables {
+    aks_node_vm_size             = "Standard_D8s_v5"
+    aks_system_node_vm_size      = "Standard_D4s_v5"
+    aks_node_count_min           = 1
+    common_tags                  = { owner = "platform" }
+    appgw_allowed_inbound_cidrs  = ["203.0.113.0/24"]
+    aks_api_authorized_ip_ranges = ["198.51.100.0/24"]
+  }
+
+  # The inputs reach n8n's module unchanged: each one is passed through by name.
+  assert {
+    condition = alltrue([
+      for name in ["common_tags", "appgw_allowed_inbound_cidrs", "aks_api_authorized_ip_ranges", "aks_node_count_min", "aks_node_vm_size", "aks_system_node_vm_size"] :
+      length(regexall("\n  ${name} += var\\.${name}\n", file("${path.module}/main.tf"))) == 1
+    ])
+    error_message = "module \"n8n\" gets the node sizes, the starting node count, the tags and both access ranges from the example's variables."
+  }
+  assert {
+    condition     = var.aks_node_vm_size == "Standard_D8s_v5" && var.aks_system_node_vm_size == "Standard_D4s_v5"
+    error_message = "The node sizes are the caller's."
+  }
+}
+
+run "keeps_n8ns_module_defaults_for_sizes_and_access" {
+  command = plan
+
+  assert {
+    condition = (
+      var.aks_node_vm_size == "Standard_D4s_v4" &&
+      var.aks_system_node_vm_size == null &&
+      var.aks_node_count_min == 2 &&
+      length(var.appgw_allowed_inbound_cidrs) == 0 &&
+      length(var.aks_api_authorized_ip_ranges) == 0 &&
+      length(var.common_tags) == 0 &&
+      var.control_private_ip == null
+    )
+    error_message = "The defaults are n8n's module's own: Standard_D4s_v4 for both pools, 2 nodes each to start, no tags, any address at the gateway and the API server, and an address Azure picks for RPA Control."
   }
 }
 

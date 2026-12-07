@@ -118,9 +118,45 @@ variable "rpa_pool_concurrency" {
 }
 
 variable "aks_node_count_max" {
-  description = "Most nodes in each of the two AKS node pools (system and n8nuser, Standard_D4s_v4 by default, about 3.6 vCPU schedulable each). At their maxima, n8n's pods with the rpa pool and this example's webhook sizing request about 22.7 vCPU, 10 browser pods 20 vCPU more (2 each), and the two replicas each of RPA Queue and RPA Control 1 vCPU (250m each), so 13 nodes, 7 in each pool. Lower it together with browser_max_replicas and the pool's maxima."
+  description = "Most nodes in each of the two AKS node pools (system and n8nuser, Standard_D4s_v4 by default, about 3.6 vCPU schedulable each). At their maxima, n8n's pods with the rpa pool and this example's webhook sizing request about 22.7 vCPU, 10 browser pods 20 vCPU more (2 each), and the two replicas each of RPA Queue and RPA Control 1 vCPU (250m each), so 13 nodes are needed and each pool may grow to 7. With another aks_node_vm_size, redo this sum with its vCPUs. Lower it together with browser_max_replicas and the pool's maxima."
   type        = number
   default     = 7
+}
+
+variable "aks_node_count_min" {
+  description = "Fewest nodes in each of the two AKS node pools, and the number each starts with. n8n's module defaults to 2, its floor for the multi-main topology across a node failure."
+  type        = number
+  default     = 2
+}
+
+variable "aks_node_vm_size" {
+  description = "VM size of the AKS nodes: the n8nuser pool, and the system pool unless aks_system_node_vm_size is set. The default is n8n's module's. Pick a size of a VM family your subscription has vCPU quota for (README, Requirements)."
+  type        = string
+  default     = "Standard_D4s_v4"
+}
+
+variable "aks_system_node_vm_size" {
+  description = "VM size of the AKS system pool only. Null: aks_node_vm_size."
+  type        = string
+  default     = null
+}
+
+variable "aks_api_authorized_ip_ranges" {
+  description = "IPv4 CIDRs that may reach the cluster's API server. Empty (n8n's module's default): any address. Terraform's and kubectl's machines must be in the list."
+  type        = list(string)
+  default     = []
+}
+
+variable "appgw_allowed_inbound_cidrs" {
+  description = "IPv4 CIDRs that may reach n8n's Application Gateway on 80 and 443. Empty (n8n's module's default): the internet. Third-party webhooks from outside the list fail."
+  type        = list(string)
+  default     = []
+}
+
+variable "common_tags" {
+  description = "Azure tags for every Azure resource n8n's module creates. The azurerm provider adds none by itself."
+  type        = map(string)
+  default     = {}
 }
 
 variable "n8n_graceful_shutdown_timeout" {
@@ -238,5 +274,16 @@ variable "machine_subnet_id" {
       startswith(lower(var.machine_subnet_id), lower("${var.vnet_id}/subnets/"))
     )
     error_message = "machine_subnet_id must be the resource ID of a subnet of vnet_id: the cloud provider puts an internal load balancer only in a subnet of the cluster's VNet."
+  }
+}
+
+variable "control_private_ip" {
+  description = "A fixed private IPv4 address in machine_subnet_id for RPA Control's internal load balancer, so you can point control_host at it before the apply. Null: Azure picks a free address of the subnet (README, Apply order, step 7)."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.control_private_ip == null ? true : can(regex("^(\\d{1,3}\\.){3}\\d{1,3}$", var.control_private_ip)) && can(cidrhost("${var.control_private_ip}/32", 0))
+    error_message = "control_private_ip must be null or an IPv4 address such as 10.0.64.10."
   }
 }

@@ -129,6 +129,10 @@ module "n8n" {
   resource_group_name  = var.resource_group_name
   friendly_name_prefix = var.friendly_name_prefix
 
+  # The azurerm provider tags nothing by itself. n8n's module puts these tags on every Azure resource it creates. The
+  # example's own Azure resources, the role for RPA Control's load balancer and its assignments, take no tags.
+  common_tags = var.common_tags
+
   # The network is yours: n8n's module takes the VNet and its subnets and creates none (README, Requirements).
   vnet_id                    = var.vnet_id
   aks_subnet_id              = var.aks_subnet_id
@@ -146,6 +150,11 @@ module "n8n" {
   create_public_dns_record                     = var.public_dns_zone_id != null
   public_dns_zone_id                           = var.public_dns_zone_id
 
+  # Who reaches n8n's Application Gateway (80 and 443) and the cluster's API server. Empty, n8n's module's default,
+  # admits any address (README, "What the example sets").
+  appgw_allowed_inbound_cidrs  = var.appgw_allowed_inbound_cidrs
+  aks_api_authorized_ip_ranges = var.aks_api_authorized_ip_ranges
+
   # The engine that enforces every NetworkPolicy of the RPA release. n8n's module sets none by default, and AKS then
   # accepts a NetworkPolicy and ignores it, so a page could reach Redis and the database. Cilium is the data plane
   # itself (n8n's module sets network_data_plane to cilium with it): no policy agent runs beside kube-proxy, as with
@@ -157,8 +166,12 @@ module "n8n" {
   n8n_image_tag   = var.n8n_image_tag
 
   # The browser pods share n8n's node pools, and n8n's capacity check counts only n8n's own pods. See
-  # aks_node_count_max.
-  aks_node_count_max = var.aks_node_count_max
+  # aks_node_count_max. A new subscription's vCPU quota per VM family can be below what the default size needs, so
+  # the size and the starting count are variables (README, Requirements).
+  aks_node_count_max      = var.aks_node_count_max
+  aks_node_count_min      = var.aks_node_count_min
+  aks_node_vm_size        = var.aks_node_vm_size
+  aks_system_node_vm_size = var.aks_system_node_vm_size
 
   # Worker pools need a chart that renders queueMode.workerGroups: no numbered chart release does yet, so this is
   # the official preview build (n8n's module accepts a prerelease version as that promise).
@@ -340,12 +353,16 @@ locals {
   # ranges become allow rules of the cluster's network security group, and the last annotation adds the rule that
   # denies every other source. With externalTrafficPolicy Local (the chart's default) the load balancer keeps the
   # machine's address and checks each node's health check node port, never the pod, so RPA Control's /healthz keeps
-  # its token and the NetworkPolicy needs no entry for the checks.
-  control_service_annotations = {
-    "service.beta.kubernetes.io/azure-load-balancer-internal"                      = "true"
-    "service.beta.kubernetes.io/azure-load-balancer-internal-subnet"               = local.machine_subnet.name
-    "service.beta.kubernetes.io/azure-deny-all-except-load-balancer-source-ranges" = "true"
-  }
+  # its token and the NetworkPolicy needs no entry for the checks. With control_private_ip the load balancer takes that
+  # address of the subnet, so control_host can point at it before the apply. Without it Azure picks a free one.
+  control_service_annotations = merge(
+    {
+      "service.beta.kubernetes.io/azure-load-balancer-internal"                      = "true"
+      "service.beta.kubernetes.io/azure-load-balancer-internal-subnet"               = local.machine_subnet.name
+      "service.beta.kubernetes.io/azure-deny-all-except-load-balancer-source-ranges" = "true"
+    },
+    var.control_private_ip == null ? {} : { "service.beta.kubernetes.io/azure-load-balancer-ipv4" = var.control_private_ip },
+  )
 
   # The resource group of the VNet, where the role below is defined.
   vnet_resource_group_id = join("/", slice(split("/", var.vnet_id), 0, 5))
@@ -355,13 +372,26 @@ data "azurerm_subnet" "machine" {
   name                 = local.machine_subnet.name
   virtual_network_name = local.machine_subnet.virtual_network_name
   resource_group_name  = local.machine_subnet.resource_group_name
+
+  lifecycle {
+    postcondition {
+      # An address that is not IPv4 is control_private_ip's own validation to refuse, so try() lets it through here.
+      condition = var.control_private_ip == null ? true : try(anytrue([
+        for prefix in self.address_prefixes :
+        cidrhost("${var.control_private_ip}/${split("/", prefix)[1]}", 0) == cidrhost(prefix, 0)
+      ]), true)
+      error_message = "control_private_ip must be an address of the machines' subnet (machine_subnet_id)."
+    }
+  }
 }
 
 # The load balancer's address joins the machines' subnet, and the nodes join its backend pool from the AKS subnet. AKS
 # needs to read and join both subnets for that, and n8n's module grants it nothing on either: its own ingress is the
 # Application Gateway. A role with those two actions and nothing else, assigned on the two subnets alone.
 resource "azurerm_role_definition" "control_load_balancer" {
-  name        = "RPA Control load balancer (${var.friendly_name_prefix})"
+  # Role names are unique in the Entra tenant, so the name carries the resource group it may be assigned in and its
+  # subscription.
+  name        = "RPA Control load balancer (${var.friendly_name_prefix}, ${split("/", var.vnet_id)[4]} in ${split("/", var.vnet_id)[2]})"
   scope       = local.vnet_resource_group_id
   description = "Lets AKS place RPA Control's internal load balancer in the machines' subnet: read and join a subnet."
 
