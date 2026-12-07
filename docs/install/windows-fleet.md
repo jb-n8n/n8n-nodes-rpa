@@ -73,8 +73,8 @@ The MSI reads the token from the file once, as the account that runs `msiexec`, 
 every command line. It refuses a file another user could change or replace, since the token picks the pool the
 machine enrolls in. The MSI does not delete the file: remove it after the install.
 
-The other way is the token itself, `ENROLLMENT_TOKEN=<token>` in place of `ENROLLMENT_TOKEN_FILE=…`. The MSI's log
-hides it, but the `msiexec` command line shows it while the install runs (section 4). Give one of the two, not both.
+The MSI also takes the token itself, `ENROLLMENT_TOKEN=<token>` in place of `ENROLLMENT_TOKEN_FILE=…`. Do not use it:
+the MSI's log hides it, but the `msiexec` command line shows it while the install runs (section 4). Give one of the two, not both.
 
 The properties:
 
@@ -82,7 +82,7 @@ The properties:
 |---|---|
 | `CONTROL_URL` | RPA Control's `https://` address. Needed for a first install. |
 | `ENROLLMENT_TOKEN_FILE` | The full path of a file that holds the enrollment token (`rpa_et_…`, section 4) and nothing else: one line, at most 4 KiB, on a local drive in a folder only administrators can change. Needed for a first install, or `ENROLLMENT_TOKEN`. The MSI does not delete the file. An upgrade does not need it. |
-| `ENROLLMENT_TOKEN` | The enrollment token itself, the other way to give it. Hidden: no MSI log shows it, but the command line does (section 4). |
+| `ENROLLMENT_TOKEN` | The enrollment token itself. Hidden: no MSI log shows it, but the command line does (section 4), so use `ENROLLMENT_TOKEN_FILE`. |
 | `MACHINENAME` | The name the machine enrolls under. Default: the computer's name. |
 | `BOTUSER` | The bot user. Default `rpa-runner`, which the install creates. A domain user, `DOMAIN\name` with the domain's short name, must exist in your directory: the install never creates or changes one ([windows-domain.md](windows-domain.md)). Without `BOTUSER`, an upgrade keeps the user of the install; an upgrade that names another `BOTUSER` moves the install to that user and replaces the tokens. |
 | `BOTPASSWORD` | The password of an existing `BOTUSER`, local or domain; needed for a domain user. Hidden. Leave it out for a user the install creates. When your directory changes a domain user's password, store the new one with `rpa set-password`. |
