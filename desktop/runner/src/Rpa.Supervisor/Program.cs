@@ -380,8 +380,9 @@ internal static class Program
     /// <summary>
     /// sign-in: the installer's first sign-in of the bot user (FirstSignIn), through the service's local signals
     /// (FirstSignInSignals), never a connection. Asks the running service once and waits up to FirstSignIn.Limit for its
-    /// answer. A service that is starting gets a few seconds to make its signals. Exit 0 when the bot user was signed in,
-    /// 1 when the sign-in failed (the service's log and state file say why), 3 when no answer came in time, 4 when the
+    /// answer. A service that is starting gets a few seconds to make its signals. Exit 0 when the bot user was signed in
+    /// and the runner in its session answered, 1 when the sign-in failed or the runner did not answer (the service's log
+    /// says why), 3 when no answer came in time, 4 when the
     /// service does not run in unattended mode, or this account may not open its signals, or they are not the service's,
     /// and 2 for wrong arguments. Only an administrator in an elevated window, or SYSTEM, can open them.
     /// </summary>
@@ -420,8 +421,8 @@ internal static class Program
         using (signals)
         {
             var answer = FirstSignIn.Ask(signals.Events, FirstSignIn.Limit);
-            if (answer == FirstSignIn.SignedIn) Console.WriteLine("The RPA Supervisor signed the bot user in.");
-            else if (answer == FirstSignIn.Failed) Console.Error.WriteLine("The RPA Supervisor could not sign the bot user in: its log (supervisor.log) and its state file say why.");
+            if (answer == FirstSignIn.SignedIn) Console.WriteLine("The RPA Supervisor signed the bot user in, and the runner in its session answered.");
+            else if (answer == FirstSignIn.Failed) Console.Error.WriteLine("The RPA Supervisor could not sign the bot user in, or the runner in its session did not answer: its log (supervisor.log) says why.");
             else Console.Error.WriteLine($"The RPA Supervisor did not answer within {FirstSignIn.Limit.TotalSeconds:0} s.");
             return answer;
         }
