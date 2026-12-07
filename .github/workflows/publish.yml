@@ -68,7 +68,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       # No dependency cache in a release run. Node 24, so that the tests of n8n's vm expression engine run too: its
       # isolated-vm 7 has no build for Node 22. CI's packages job runs the same commit on Node 22 and 24.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
@@ -127,7 +127,7 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       # No dependency cache in a release run.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           package-manager-cache: false
@@ -268,7 +268,7 @@ jobs:
           if grep -Eq 'workspace:|n8n-rpa-(engine|eval|sandbox|gate)' <<<"$manifest"; then echo "the manifest names a workspace package"; exit 1; fi
           echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
       # Trusted publishing needs npm 11.5.1 or later: Node 24 ships it (Node 22 ships npm 10), so nothing is installed here.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
