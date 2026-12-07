@@ -53,10 +53,32 @@ function workflow(name, steps, credential) {
   return { id: newId(), name, nodes, connections, settings: { executionOrder: 'v1' }, pinData: {}, active: false };
 }
 
+/**
+ * The first JSON object in what an n8n command printed. n8n may log lines before the object and after it (its task
+ * runner says when it has registered, at whatever moment that is), so the object ends where its braces close.
+ */
+function firstJsonObject(text) {
+  const start = text.indexOf('{');
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i >= 0 && i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === '\\') escaped = true;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return JSON.parse(text.slice(start, i + 1));
+  }
+  return JSON.parse(text.slice(Math.max(start, 0)));
+}
+
 /** Runs a workflow as n8n runs it, and returns the items each named node put out on `output` (its first by default). */
 function run(w, names, output = 0) {
   const out = n8n(['execute', `--id=${w.id}`, '--rawOutput']);
-  const result = JSON.parse(out.slice(out.indexOf('{')));
+  const result = firstJsonObject(out);
   const runData = result?.data?.resultData?.runData ?? result?.resultData?.runData;
   const error = result?.data?.resultData?.error ?? result?.resultData?.error;
   if (error) fail(`"${w.name}" failed: ${error.message}${error.description ? ` (${error.description})` : ''}`);

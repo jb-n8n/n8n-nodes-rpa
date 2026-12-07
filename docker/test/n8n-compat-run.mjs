@@ -42,6 +42,28 @@ function exported(command) {
 }
 
 /** n8n workflow ids are 16 letters and digits. */
+/**
+ * The first JSON object in what an n8n command printed. n8n may log lines before the object and after it (its task
+ * runner says when it has registered, at whatever moment that is), so the object ends where its braces close.
+ */
+function firstJsonObject(text) {
+  const start = text.indexOf('{');
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i >= 0 && i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === '\\') escaped = true;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return JSON.parse(text.slice(start, i + 1));
+  }
+  return JSON.parse(text.slice(Math.max(start, 0)));
+}
+
 const newId = () => randomBytes(12).toString('base64url').replace(/[-_]/g, 'x').slice(0, 16);
 
 try {
@@ -74,9 +96,9 @@ try {
   if (wrong.length) fail(`not in n8n exactly once after the import: ${wrong.join(', ')}`);
   console.log(`imported: ${shipped.length} shipped workflows are in n8n (${toImport.length} imported here, ${shipped.length - toImport.length} made by setup)`);
 
-  // Hello world, as n8n runs it. --rawOutput prints the run's data as JSON, after anything n8n logs first.
+  // Hello world, as n8n runs it. --rawOutput prints the run's data as JSON, among anything n8n logs.
   const out = n8n(['execute', `--id=${helloId}`, '--rawOutput']);
-  const run = JSON.parse(out.slice(out.indexOf('{')));
+  const run = firstJsonObject(out);
   const runData = run?.data?.resultData?.runData ?? run?.resultData?.runData;
   const error = run?.data?.resultData?.error ?? run?.resultData?.error;
   if (error) fail(`Hello world failed: ${error.message}${error.description ? ` (${error.description})` : ''}`);
