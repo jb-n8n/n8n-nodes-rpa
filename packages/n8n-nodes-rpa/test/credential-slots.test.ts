@@ -50,13 +50,18 @@ function stored(d: INodeTypeDescription, typeVersion: number, operations: (strin
   );
 }
 
-/** The credential type the code reads for this node, as the run's parameters set it (operations/queues.ts, listMachines.ts, runStepsParams.ts, the trigger). */
+/**
+ * The credential types the code reads for this node, as the run's parameters set it (operations/queues.ts,
+ * listMachines.ts, runStepsParams.ts, runSteps.ts for Keep Queue Item Locked, the trigger).
+ */
 function reads(d: INodeTypeDescription, run: INodeParameters): string[] {
   if (d === trigger) return [RPA_QUEUE_CREDENTIAL];
   const operation = String(run.operation);
   if (QUEUE_SERVICE_OPERATIONS.includes(operation)) return [RPA_QUEUE_CREDENTIAL];
   if (operation === 'listMachines') return [RPA_CONTROL_CREDENTIAL];
-  if (operation === 'runSteps' && run.desktopConnection === 'control') return [RPA_CONTROL_CREDENTIAL];
+  if (operation === 'runSteps') {
+    return [...(run.desktopConnection === 'control' ? [RPA_CONTROL_CREDENTIAL] : []), ...(run.keepQueueItemLocked === true ? [RPA_QUEUE_CREDENTIAL] : [])];
+  }
   return [];
 }
 
@@ -83,7 +88,7 @@ function disagreements(d: INodeTypeDescription, n: INode): string[] {
 
 const OPERATIONS = Object.keys(DISPATCH);
 /** The fields described twice, each as one field again (its show and hide conditions joined): what n8n would read without the second definition. */
-const TWICE = ['runsOn', 'desktopConnection', 'stepsFrom', 'shareAcrossWorkers'];
+const TWICE = ['runsOn', 'desktopConnection', 'stepsFrom', 'shareAcrossWorkers', 'keepQueueItemLocked'];
 const definitionsOf = (name: string) => node.properties.filter((p) => p.name === name);
 const showOf = (p: INodeProperties) => (p.displayOptions?.show ?? {}) as Show;
 const hideOf = (p: INodeProperties) => (p.displayOptions?.hide ?? {}) as Show;
@@ -93,6 +98,7 @@ const ONE_FIELD: Record<string, Pick<INodeProperties, 'displayOptions'>> = {
   desktopConnection: { displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'] } } },
   stepsFrom: { displayOptions: { show: { operation: ['runSteps'] } } },
   shareAcrossWorkers: { displayOptions: { show: { operation: ['runSteps', 'importSteps'] }, hide: { runsOn: ['desktop'] } } },
+  keepQueueItemLocked: { displayOptions: { show: { operation: ['runSteps'] } } },
 };
 function asOneDefinition(d: INodeTypeDescription): INodeTypeDescription {
   const properties: INodeProperties[] = [];
@@ -112,7 +118,7 @@ describe("n8n's rule for which credentials a node uses agrees with what the node
   });
 
   it('the credential entries name these fields, and every one of them but Operation is defined more than once', () => {
-    expect(named(node)).toEqual(['desktopConnection', 'operation', 'runsOn', 'shareAcrossWorkers', 'stepsFrom']);
+    expect(named(node)).toEqual(['desktopConnection', 'keepQueueItemLocked', 'operation', 'runsOn', 'shareAcrossWorkers', 'stepsFrom']);
     expect(named(trigger)).toEqual([]);
     expect(definitionsOf('operation')).toHaveLength(1);
     expect(definitionsOf('operation')[0].displayOptions).toBeUndefined();
@@ -132,6 +138,7 @@ describe("n8n's rule for which credentials a node uses agrees with what the node
       { show: { operation: ['runSteps', 'importSteps'] }, hide: { runsOn: ['desktop', 'browserAndDesktop'] } },
       { show: { operation: ['runSteps', 'importSteps'], runsOn: ['browserAndDesktop'] }, hide: {} },
     ]);
+    expect(split('keepQueueItemLocked')).toEqual([{ show: { operation: ['runSteps'] }, hide: { runsOn: ['desktop'] } }, { show: { operation: ['runSteps'], runsOn: ['desktop'] }, hide: {} }]);
     for (const name of TWICE) {
       const [a, b, ...more] = definitionsOf(name);
       expect(more, name).toEqual([]);
@@ -141,8 +148,9 @@ describe("n8n's rule for which credentials a node uses agrees with what the node
 
   it('RPA node: for every operation and every value of the fields its credential entries name, (a) every entry that shows is counted, (b) every type counted shows, (c) no type shows twice, (d) the type the node reads shows through its first entry', () => {
     const nodes = stored(node, NODE_VERSION, OPERATIONS);
-    // 17 operations x Runs On (4) x Desktop Connection (3) x Steps From (3) x Share Login Breaker Across Workers (3).
-    expect(nodes).toHaveLength(OPERATIONS.length * 4 * 3 * 3 * 3);
+    // 17 operations x Runs On (4) x Desktop Connection (3) x Steps From (3) x Share Login Breaker Across Workers (3) x
+    // Keep Queue Item Locked (3).
+    expect(nodes).toHaveLength(OPERATIONS.length * 4 * 3 * 3 * 3 * 3);
     expect(OPERATIONS).toHaveLength(17);
     expect(nodes.flatMap((n) => disagreements(node, n))).toEqual([]);
   });
@@ -152,14 +160,20 @@ describe("n8n's rule for which credentials a node uses agrees with what the node
     expect(changed.map((n) => JSON.stringify(n.parameters))).toEqual([]);
   });
 
-  it('RPA node: RPA Control shows only on Run Steps (not with A browser or Direct) and List Machines, RPA Queue only on the work queue operations and List Review Items, never both', () => {
+  it('RPA node: RPA Control shows only on Run Steps (not with A browser or Direct) and List Machines; RPA Queue only on the work queue operations, List Review Items and Run Steps with Keep Queue Item Locked on; both only on Run Steps', () => {
+    let keeps = 0;
     for (const n of stored(node, NODE_VERSION, OPERATIONS)) {
       const run = runParameters(n, node);
       const shown = (node.credentials ?? []).filter((c) => shows(c, run, n, node)).map((c) => c.name);
       const operation = String(run.operation);
-      expect(shown.includes(RPA_QUEUE_CREDENTIAL), JSON.stringify(n.parameters)).toBe(QUEUE_SERVICE_OPERATIONS.includes(operation));
+      const keep = operation === 'runSteps' && run.keepQueueItemLocked === true;
+      if (keep) keeps++;
+      expect(shown.includes(RPA_QUEUE_CREDENTIAL), JSON.stringify(n.parameters)).toBe(QUEUE_SERVICE_OPERATIONS.includes(operation) || keep);
       if (QUEUE_SERVICE_OPERATIONS.includes(operation)) expect(shown, JSON.stringify(n.parameters)).not.toContain(RPA_CONTROL_CREDENTIAL);
+      // Run Steps reads its own value: off, or not set, keeps the RPA Queue slot hidden.
+      if (operation === 'runSteps' && n.parameters.keepQueueItemLocked !== true) expect(shown, JSON.stringify(n.parameters)).not.toContain(RPA_QUEUE_CREDENTIAL);
     }
+    expect(keeps).toBeGreaterThan(0);
   });
 
   it('RPA Queue Trigger: (a) to (d) hold, and it shows and reads RPA Queue only', () => {

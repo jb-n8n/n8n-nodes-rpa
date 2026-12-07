@@ -804,6 +804,30 @@ describe('the work queues in the docs', () => {
     for (const page of [doc.operations, doc.operator, doc.desktopBot, doc.readme]) expect(page).toMatch(/\((?:\.\.\/guides\/|docs\/guides\/)?long-work\.md\)/);
   });
 
+  it('the patterns keep the item locked in Run steps: the guide says what happens when a worker or RPA Queue is lost, and no page names Extend lock', () => {
+    const g = flat(doc.longWork);
+    expect(g).toContain('**Run Steps keeps the item locked.** With **Keep Queue Item Locked** on, Run Steps sets the item\'s lock to 2 minutes from now as it starts');
+    for (const text of [
+      '**A worker lost while Run steps works.**', '**A worker lost before Run steps starts.**', '900 seconds unless you change it', '**The nodes between Run steps and Complete.**',
+      '**RPA Queue unreachable for more than 2 minutes while runs are in progress.**',
+    ]) expect(g, text).toContain(text);
+    for (const page of [doc.longWork, doc.operations, doc.readme]) expect(page).not.toContain('Extend lock');
+    const run = flat(section(doc.operations, '## Run Steps'));
+    expect(run).toContain('| **Keep Queue Item Locked**, **Item ID**, **Lock Token** | Off by default, typed in.');
+    expect(flat(section(doc.operations, '### Extend Queue Item Lock'))).toContain('Run Steps with **Keep Queue Item Locked** on extends the lock by itself while it runs');
+  });
+
+  it('the operations page says what to do about a feed that hands out nothing while items wait, with the admin commands as RPA Queue has them', () => {
+    const s = flat(section(doc.operations, '### A feed that hands out nothing while items wait'));
+    for (const text of ['`control feeds list`', '`control items <queue> --status in_progress`', '`control feeds set <feed> --limit <n>`', '`control item resolve <id> --to new|done|failed`']) {
+      expect(s, text).toContain(text);
+    }
+    const cli = read('images/control/src/admin-cli.mjs');
+    for (const usage of ['feeds list | feeds set <browser|pool:name> --limit <n>', 'items <queue> [--status <status>]', "'RUNS AT ONCE', 'IN PROGRESS', 'READY'", "'SINCE'"]) {
+      expect(cli, usage).toContain(usage);
+    }
+  });
+
   it('the errors page explains lock_lost and the other queue codes, and the Run Steps field nothingWritten', () => {
     const s = section(doc.errors, '## Work queues');
     for (const code of ['lock_lost', 'outcome_unknown', 'forbidden', 'unauthorized', 'rate_limited', 'not_leader', 'invalid_message', 'not_found', 'not_rpa_control', 'unreachable']) {

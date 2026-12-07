@@ -243,7 +243,8 @@ try {
     } else if (n.type === RPA_NODE && n.parameters?.operation === 'runSteps') {
       runs += 1;
       n.parameters = runParameters(n.parameters);
-      n.credentials = runCredentials;
+      // Keep Queue Item Locked is on in the pattern: Run steps reads the RPA Queue credential too.
+      n.credentials = { ...runCredentials, rpaQueueApi: queueCredential };
     }
   }
   if (triggers !== 1 || runs !== 1) fail(`queue-work-items-browser has ${triggers} RPA Queue Triggers and ${runs} Run steps, not one of each`);

@@ -129,8 +129,12 @@ async function prepareDesktopRun(ctx: NodeContext, engine: Engine, i: number, p:
  * model connected and a Goal, a run that drifted on signed steps is repaired once per execution, proven in a fresh start
  * of the app, and the repaired version comes out on Repaired Steps (never run until it is approved and signed); a repair
  * that failed is not tried again until a new version, a new Goal or a new AI Repair Reset Key (repair-stop.ts).
+ * `signal` cancels the run: the execution's cancel signal, joined by Run Steps with its queue lease when Keep Queue Item
+ * Locked is on.
  */
-export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: number, p: RunStepsParams, deps: GuardStoreDeps = {}, trail?: RunTrail): Promise<ItemOutcome> {
+export async function runDesktopStepsItem(
+  ctx: NodeContext, engine: Engine, i: number, p: RunStepsParams, deps: GuardStoreDeps = {}, trail?: RunTrail, signal: AbortSignal | undefined = ctx.getExecutionCancelSignal(),
+): Promise<ItemOutcome> {
   const node = ctx.getNode();
   const paired: IPairedItemData[] = [{ item: i }];
   const raw = p.steps.kind === 'steps' ? p.steps.raw : undefined;
@@ -195,7 +199,6 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     const refused = await trail.start({ bot: { ...id, ...(fp ? { keyFingerprint: fp } : {}) }, surface: 'desktop', secrets });
     if (refused) return configError(refused);
   }
-  const signal = ctx.getExecutionCancelSignal();
   let r: DesktopTaskResult;
   try {
     r = await engine.runDesktopTask({
