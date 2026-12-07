@@ -204,7 +204,9 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - The EKS example with n8n's Terraform module (`deploy/terraform/examples/eks-managed-terraform-aws-n8n`) sets the
   whole shape: RPA Queue and RPA Control with two replicas each, browser autoscaling with KEDA, a Prometheus that
   scrapes all three, both admin keys and audit delivery. Its README gives the apply order and the blocks to delete
-  for less.
+  for less. It uses n8n's module at 0.6.0 and needs Terraform 1.13 or later. The time a stopped n8n pod gives its
+  running executions is the variable `n8n_graceful_shutdown_timeout` (900 seconds), which a later apply can change.
+  The database is a `db.t3.medium`, sized for the connections of the example's pods at their maxima.
 - Windows: `RpaPolicy.exe` takes `--yes` and `--policy` when it runs as the SYSTEM account, so a management tool can
   allow an application without anyone at a console. As SYSTEM with nobody to answer and without `--yes`, it changes
   nothing and ends with exit code 1.
@@ -213,13 +215,21 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   only administrators can change. The MSI reads it once as the account that started the install, never shows it in
   a log, and does not delete it. Both properties given, or a file that cannot be used, stops the install with 1603
   and a log line that names the property. An upgrade needs no token file. The fleet page leads with the file form.
+- **Keep Queue Item Locked** on Run Steps. With it on, Run Steps keeps the claimed work queue item locked while it
+  waits and runs: it sets a 2-minute lock as it starts and renews it every 40 seconds. When the n8n worker that runs
+  the item is lost, the item goes to `review` about 2 minutes later and its place in the queue's limit is free again.
+  With a fixed lock the item held its place until that lock ran out, up to an hour. It needs **Item ID**, **Lock
+  Token** and the RPA Queue credential on Run Steps, and it does not work with **One Session for All Items**. When RPA
+  Queue answers a renewal `lock_lost`, the run stops at once and the item fails `lock_lost`. The guide for long work
+  has the cases.
 
 ### Changed
 
 - **Windows: an unattended machine always dials out to RPA Control, and the RPA Supervisor listens on no address.**
   The supervisor signs the bot user in for a run that RPA Control opens, and once at the end of the install. That
   first sign-in goes through a local signal (`RpaSupervisor.exe sign-in`) that only SYSTEM and administrators may
-  raise. In an unattended install the runner listens on `127.0.0.1` only. `-Unattended` without `-ControlUrl` is
+  raise, and it ends when the runner in the bot user's session has answered, so the first run finds the runner
+  started. In an unattended install the runner listens on `127.0.0.1` only. `-Unattended` without `-ControlUrl` is
   refused before anything changes, and on Windows Server an install for a new bot user with no sign-in mode needs
   `-ControlUrl` or a signed-in mode (`-AutoSignIn`, or `-UserPassword` with a person signing in). A direct install,
   where n8n connects to the machine, is for a signed-in bot user. `rpa enroll` enrolls again a machine that dials out
@@ -300,9 +310,13 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   release.
 - The queue patterns of `workflow new` (`queue-add-items`, `queue-work-items`, `queue-work-items-browser`) use the RPA
   Queue Trigger and the work queue nodes with the RPA Queue credential. Run steps of the desktop pattern keeps RPA
-  Control for the machines. The desktop pattern asks for a 900-second lock (it was 3,600) and waits at most 30 seconds
-  for a free machine, so an execution that is lost holds its item for 15 minutes and not an hour. A workflow with a
-  second Run Steps extends the lock again before it.
+  Control for the machines and waits at most 30 seconds for a free machine. The two work patterns have no Extend
+  step: their **Run steps** has **Keep Queue Item Locked** on, so an execution that is lost while it runs holds its
+  item for about 2 minutes and not an hour.
+- A run's small messages go out at once. The node's connections to the browser service over TLS, to a Windows runner
+  and to RPA Control, and the browser service's own connections for a session, send each message without waiting to
+  fill a packet (`TCP_NODELAY`). A browser run over TLS is about half a second quicker for it, and uses a little more
+  CPU on the n8n worker and in the browser pod.
 - Setup: `--control` connects the Windows machines.
 - The workflow file Import Steps writes and every `workflow new` pattern run the bot with Run Steps' **Steps From**
   set to **An Approved Bot**. A bot has one node less (no **Get active steps**) and no mapped Signature, Approved By
