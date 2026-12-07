@@ -320,7 +320,7 @@ them as they are. Keep them in your secret store. Its other settings, which are 
 | The admin key (`RPA_CONTROL_ADMIN_KEY_FILE`) | Make a new one ([Changing the admin key](../../images/control/README.md#changing-the-admin-key)). Nothing else depends on it. |
 | The audit key (`RPA_CONTROL_AUDIT_HMAC_KEY_FILE`), and the `Authorization` value | Make a new key and give the receiver the same one. Events wait in the outbox while the receiver refuses them; after 7 days of failed delivery they are marked abandoned and kept ([Delivery](audit-events.md#delivery)). |
 | The TLS certificate and key | A new certificate for the same name. A machine that pinned a CA accepts only a certificate that chains to that CA; for another CA, pin that CA with `rpa set-route -ControlCa` ([Changing the route](../install/windows-proxy.md#6-changing-the-route)). |
-| The database URL or password | Set a new password for the role in Postgres and write it into the file. |
+| The database URL or password | Set a new password for the role in Postgres and write it into the file. In the compose stack, write it into `database_password` and `postgres_password` alike. |
 | The console's client secret | Make a new one at the identity provider. |
 
 **Keep `RPA_CONTROL_PUBLIC_HOSTS`.** Machines sign for the host they dial, and client keys are bound to the first
