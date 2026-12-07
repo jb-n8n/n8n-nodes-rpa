@@ -4,7 +4,7 @@ import type { BrowserEndpoint, TrustInput } from 'n8n-rpa-engine';
 import type { NodeContext } from '../context.js';
 import type { Engine } from '../engine.js';
 import { executionPolicy } from '../policy-gate.js';
-import { auditKeyOf, POLICY_INVALID, type AuditPolicy, type PolicyState } from '../policy.js';
+import { auditKeyOf, POLICY_INVALID, QUEUE_LIST_MISSING, type AuditPolicy, type PolicyState } from '../policy.js';
 import { auditTarget, directRoute, type AuditTarget } from './direct.js';
 import { AUDIT_EVENT_VERSION, originOf, REQUIRED_WAIT_MS, scrub } from './format.js';
 
@@ -333,20 +333,27 @@ export function isPolicyRefusal(message: unknown): boolean {
   return typeof message === 'string' && (message.startsWith('instance policy: ') || message.startsWith(`${POLICY_INVALID}: `));
 }
 // `ai` only where the policy refuses a run that is all AI (a first run): "instance policy: ai is "off", ...".
-const RULE = /\b(services\.browser|services\.control|desktop\.direct|signing\.trustedKeys|signing\.required|ai(?= is "))\b/;
+const RULE = /\b(services\.browser|services\.control|services\.queue|desktop\.direct|signing\.trustedKeys|signing\.required|ai(?= is "))\b/;
+
+/** The rule a refusal names: the first in its message, and services.queue for QUEUE_LIST_MISSING, which names services.control first. */
+function ruleOf(message: string): string | undefined {
+  if (message.endsWith(QUEUE_LIST_MISSING)) return 'services.queue';
+  return RULE.exec(message)?.[1];
+}
 
 /** One policy.refuse for a refusal by the instance policy. */
 async function policyRefused(ctx: AuditContext, operation: string, message: string, name: unknown): Promise<void> {
+  const rule = ruleOf(message);
   await emitAudit(ctx, 'policy.refuse', {
     actor: workflowActor(ctx), outcome: 'refused', code: message.startsWith('instance policy: ') ? 'policy_violation' : POLICY_INVALID, operation,
-    ...(RULE.exec(message) ? { rule: RULE.exec(message)![1] } : {}),
+    ...(rule ? { rule } : {}),
     ...(typeof name === 'string' ? { bot: { name } } : {}),
   });
 }
 
 /**
  * One policy.refuse for a refusal by the instance policy outside an operation's items: the RPA Queue Trigger refusing to
- * start, or to poll again, at an RPA Control address the policy does not allow.
+ * start, or to poll again, at an RPA Queue address the policy does not allow.
  */
 export async function auditPolicyRefusal(ctx: AuditContext, operation: string, message: string): Promise<void> {
   if (isPolicyRefusal(message)) await policyRefused(ctx, operation, message, undefined);

@@ -12,14 +12,14 @@ import type { IDataObject, IExecuteFunctions, INodeExecutionData } from 'n8n-wor
 import { keyFingerprintOf, scriptHash, type Proposal, type Script, type TaskInput, type TaskResult } from 'n8n-rpa-engine';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import {
-  AUDIT_INSTANCE, AUDIT_SOURCE, auditEvent, NODE_AUDIT_EVENTS, REQUIRED_WAIT_MS,
+  AUDIT_INSTANCE, AUDIT_SOURCE, auditEvent, auditPolicyRefusal, NODE_AUDIT_EVENTS, REQUIRED_WAIT_MS,
 } from '../nodes/Playwright/audit/event.js';
 import { auditTarget, CONTROL_AUDIT_PATH, DIRECT_DELIVERY, DirectRoute, signBody, type AuditTarget } from '../nodes/Playwright/audit/direct.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
 import { NOT_LEADER_SLOW_AFTER_MS } from '../nodes/Playwright/control.js';
 import { repairedStepsJson } from '../nodes/Playwright/output.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
-import { auditKeyOf, readInstancePolicy, type PolicyState } from '../nodes/Playwright/policy.js';
+import { auditKeyOf, QUEUE_LIST_MISSING, readInstancePolicy, type PolicyState } from '../nodes/Playwright/policy.js';
 import { CLI_AUDIT_EVENTS, keysCommand } from '../setup/keys.mjs';
 import { privateKeyParts } from '../setup/keypair.mjs';
 import { fakeEngine, scriptOk, taskFail } from './fake-engine.js';
@@ -765,6 +765,19 @@ describe('audit: Run Steps', () => {
     route.events.length = 0;
     await failure(ctxOf(RUN_STEPS, { continueOnFail: false, credentials: { playwrightBrowserApi: { mode: 'playwright', wsUrl: 'wss://other.example.com/' } } }));
     expect(names()).toEqual(['policy.refuse:refused']);
+  });
+
+  it('a refusal of an RPA Queue address names services.queue as its rule, also when the policy sets only services.control', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith(undefined, { services: { control: [{ url: 'https://control.example.com' }] } }));
+    const ctx = ctxOf({});
+    await auditPolicyRefusal(ctx, 'rpaQueueTrigger', `instance policy: ${QUEUE_LIST_MISSING}`);
+    await auditPolicyRefusal(ctx, 'rpaQueueTrigger',
+      "instance policy: the RPA Queue credential's address https://other.example.com is not one of the services.queue addresses this n8n instance allows. Use an RPA Queue credential for an allowed address, or ask the n8n administrator.");
+    await auditPolicyRefusal(ctx, 'rpaQueueTrigger',
+      "instance policy: the RPA Control credential's address https://other.example.com is not one of the services.control addresses this n8n instance allows. Use an RPA Control credential for an allowed address, or ask the n8n administrator.");
+    expect(names()).toEqual(['policy.refuse:refused', 'policy.refuse:refused', 'policy.refuse:refused']);
+    expect(route.events.map((e) => e.rule)).toEqual(['services.queue', 'services.queue', 'services.control']);
+    for (const e of route.events) expect(e).toMatchObject({ code: 'policy_violation', operation: 'rpaQueueTrigger' });
   });
 
   it('ai "off": a first run, which is all AI, is refused as policy.refuse (rule ai); steps that run only lose their repair, and send no refusal', async () => {
