@@ -58,9 +58,10 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 
 - **Crosses:** the steps of a run, as browser commands; the pages and their requests.
 - **Authenticated by:** the RPA Browser credential's token and, where given, the certificate fingerprint of the
-  endpoint. With the chart, n8n reaches the browser pods over `ws://` inside the cluster: the gate admits a connection
-  only with the token, the chart's NetworkPolicy admits only n8n's pods to the gate's port, and the chart does not
-  encrypt the connection.
+  endpoint. The gate admits a connection only with the token, and the chart's NetworkPolicy admits only n8n's pods to
+  the gate's port. With a certificate (`tls.existingSecret` in the chart, the TLS secrets on ECS), n8n connects over
+  `wss://` and the token crosses the cluster or VPC encrypted. Without one, the address is `ws://`, and the token, the
+  passwords a sign-in types and the pages cross that network in clear.
 - **Checked:** in n8n's process, every request against the sites and writes the run may use, and every redirect hop
   against addresses on your own network ([Browser runs](security.md#browser-runs)).
 - **Not defended:** what a page does on a GET, and DNS lookups by a remote browser
