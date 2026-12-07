@@ -101,6 +101,8 @@ function openTls(addr: RunnerAddress, timeoutMs: number, signal?: AbortSignal): 
       host: addr.host, port: addr.port, ...(addr.servername ? { servername: addr.servername } : {}), rejectUnauthorized: false, ALPNProtocols: ['http/1.1'],
       minVersion: 'TLSv1.2',
     });
+    // The run's JSON-RPC messages are small: each one goes out at once.
+    socket.setNoDelay(true);
     const done = (err?: Error) => {
       clearTimeout(timer);
       clearTimeout(tcpTimer);

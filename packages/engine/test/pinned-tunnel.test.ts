@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { syncBuiltinESMExports } from 'node:module';
-import { connect as netConnect, createServer as createNetServer, type Server as NetServer, type Socket } from 'node:net';
+import { connect as netConnect, createServer as createNetServer, Socket as NetSocket, type Server as NetServer, type Socket } from 'node:net';
 import tls, { createServer as createTlsServer, type Server as TlsServer } from 'node:tls';
 import { openPinnedTunnel, type PinnedTunnel } from '../src/browser/pinned-tunnel.js';
 import { BROWSER_FINGERPRINT_INVALID, BROWSER_FINGERPRINT_MISMATCH, BROWSER_FINGERPRINT_NEEDS_WSS } from '../src/messages.js';
@@ -122,6 +122,21 @@ describe('the pinned tunnel to a wss:// browser server', () => {
     expect(received.toString('latin1')).toBe(UPGRADE);
     expect(tunnel.failure()).toBeUndefined();
     up.socket.destroy();
+  });
+
+  it('sends small messages at once: Nagle is off on the accepted loopback socket and on the TLS socket to the server', async () => {
+    const spy = vi.spyOn(NetSocket.prototype, 'setNoDelay');
+    try {
+      const tunnel = await open(served.fingerprint);
+      const up = rawUpgrade(tunnel.wsUrl);
+      expect(await up.answer).toMatch(/^HTTP\/1\.1 101 /);
+      const on = spy.mock.calls.map((args, i) => ({ args, socket: spy.mock.contexts[i] as Socket })).filter((c) => c.args[0] === true);
+      expect(on.some((c) => c.socket instanceof tls.TLSSocket)).toBe(true);
+      expect(on.some((c) => !(c.socket instanceof tls.TLSSocket))).toBe(true);
+      up.socket.destroy();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('accepts the fingerprint in lowercase, with spaces, and without colons', async () => {
