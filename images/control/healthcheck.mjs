@@ -19,13 +19,12 @@
 // request goes to. Without a first public host, a certificate file that cannot be read, an expired certificate or one
 // for another name: exit 1 (a line on stderr for the first two, which names the setting).
 //
-// With the one argument --admin-listener (the Helm chart's Kubernetes probes, with control.tls.postQuantum require) it
-// asks the same /healthz on the admin listener instead: RPA_CONTROL_ADMIN_LISTEN ([host:]port, default 127.0.0.1:8081,
-// a port alone or a wildcard host asked at 127.0.0.1). That listener serves TLS when RPA_CONTROL_TLS_CERT_FILE is set
-// and its host is not loopback-only (127.0.0.0/8, ::1, localhost), always with the default TLS options, and the check
-// then asks over HTTPS as above; plain HTTP otherwise. The kubelet's own HTTPS request to the service listener may
-// offer no hybrid post-quantum group, which that listener then refuses. Any other argument, a second one or the same
-// one twice: a line on stderr and exit 1.
+// With the one argument --admin-listener it asks the same /healthz on the admin listener instead: RPA_CONTROL_ADMIN_LISTEN
+// ([host:]port, default 127.0.0.1:8081, a port alone or a wildcard host asked at 127.0.0.1). That listener serves TLS
+// when RPA_CONTROL_TLS_CERT_FILE is set and its host is not loopback-only (127.0.0.0/8, ::1, localhost), always with the
+// default TLS options, and the check then asks over HTTPS as above; plain HTTP otherwise. The Docker health check and
+// the Helm chart's Kubernetes probes run it without the argument, on the service listener, in every TLS mode. Any other
+// argument, a second one or the same one twice: a line on stderr and exit 1.
 import { readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';

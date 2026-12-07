@@ -360,7 +360,7 @@ describe('the compose stacks', () => {
     const missing = run('rpa.example.com', ADDRESS);
     expect(missing.status).toBe(1);
     expect(missing.stdout).toBe('');
-    expect(missing.stderr).toMatch(/^cannot start: RPA_CONTROL_AUDIT_URL is set, and RPA Control signs every delivery with the key in \.\/control-secrets\/audit_hmac_key, which does not exist\. Make it with openssl rand -hex 32 > \.\/control-secrets\/audit_hmac_key/);
+    expect(missing.stderr).toMatch(/^cannot start: RPA_CONTROL_AUDIT_URL is set, and RPA Control signs every delivery with the key in \.\/control-secrets\/audit_hmac_key, which does not exist\. Make it with \(umask 077 && openssl rand -hex 32 > \.\/control-secrets\/audit_hmac_key\), owned by user id 1000/);
     // With the key file: the key and the CA from the folder.
     writeFileSync(join(secrets, 'audit_hmac_key'), 'not read here');
     const both = run('rpa.example.com', ADDRESS);
