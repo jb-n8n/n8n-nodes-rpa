@@ -9,7 +9,6 @@ the repair.
 
 > **Version 0.4.0** for self-hosted n8n 2.45 or later. Open source under the MIT license.
 > This project is not an official n8n product.
->
 > 0.4.0 is installed new. There is no upgrade from 0.3.0.
 
 | Component | Release |
@@ -258,9 +257,8 @@ and secrets.
 ## Security
 
 The [security reference](docs/reference/security.md) covers what a run may do, what signing and approval cover, and
-the agent guards.
-
-Every endpoint of the browser service, RPA Queue and RPA Control asks for a credential, health and metrics included.
+the agent guards. Every endpoint of the browser service, RPA Queue and RPA Control asks for a credential, health and
+metrics included.
 
 Approval uses two credentials. **RPA Step Signing** holds the private key that approves steps. **RPA Step
 Verification** holds the public keys that Run Steps checks. A workflow that holds only the verification credential
