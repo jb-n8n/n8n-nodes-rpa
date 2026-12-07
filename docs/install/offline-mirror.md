@@ -126,8 +126,8 @@ Set the image's repository to your registry and pin the digest from section 3:
 
 | Where it runs | The settings |
 | --- | --- |
-| The chart `deploy/helm/rpa-browser` | `image.repository` and `image.digest`; with RPA Control, `control.image.repository` and `control.image.digest` |
-| The Terraform module `k8s-browser` | `image = { repository, digest }`; with RPA Control, `control.image` the same way |
+| The chart `deploy/helm/rpa-browser` | `image.repository` and `image.digest`; with RPA Control, `control.image.repository` and `control.image.digest`; with RPA Queue, `queue.image.repository` and `queue.image.digest` |
+| The Terraform module `k8s-browser` | `image = { repository, digest }`; with RPA Control, `control.image` the same way; with RPA Queue, `queue.image` |
 | Amazon ECS (`aws-ecs-browser`, `aws-ecs-control`, `aws-ecs-queue`) | `image = "<registry>/<name>@sha256:<digest>"` |
 | Docker by hand | `docker run ... registry.example.com/rpa/rpa-browser@sha256:<digest>` ([n8n operator reference](../reference/operator.md#where-the-browser-runs)) |
 
@@ -149,7 +149,8 @@ Get-FileHash .\Get-Rpa.ps1   # the SHA-256 you noted on the mirror side
 .\Get-Rpa.ps1 -Zip .\rpa-windows-x64.zip -ControlUrl https://rpa.example.com -EnrollmentTokenFile <file>
 ```
 
-Add `-WithBrowser -BrowserZip .\rpa-browser-windows-x64.zip` for the browser. `Get-Rpa.ps1` compares each zip's
+For the browser on a machine that n8n connects to directly, add `-WithBrowser -BrowserZip .\rpa-browser-windows-x64.zip`.
+A machine that dials out to RPA Control (`-ControlUrl`) has no browser. `Get-Rpa.ps1` compares each zip's
 SHA-256 with its `.sha256` file and with the one the script names, and stops on a difference before anything is
 unpacked. It cannot check the attestation where `gh` cannot reach GitHub: one line says so and it goes on, so leave out
 `-RequireAttestation`, which would stop it. To upgrade, run the new release's `Get-Rpa.ps1` the same way, with
