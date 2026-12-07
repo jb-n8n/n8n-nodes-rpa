@@ -136,8 +136,17 @@ chart opens it on the pod's address behind a NetworkPolicy that admits only `con
 ECS module opens it only to the security groups in `admin_security_group_ids`. Never admit n8n: n8n runs user code.
 
 Each replica serves its own live numbers, so sum them over the replicas. The database numbers are the same on every
-replica, so take the highest, not the sum. When a replica cannot read the database, it leaves the database numbers out
-and `rpa_control_database_up` is `0`.
+replica, so take the highest, not the sum: a sum reads double with two replicas. When a replica cannot read the
+database, it leaves the database numbers out and `rpa_control_database_up` is `0`.
+
+- Sum over the replicas (this replica's own): `rpa_control_leader`, `rpa_control_machines_connected`,
+  `rpa_control_channels_open`, `rpa_control_service_connections`, `rpa_control_data_channel_open_timeouts_total`,
+  `rpa_control_audit_delivered_total` and `rpa_control_audit_delivery_failures_total`. `rpa_control_database_up` is each
+  replica's own read: take the lowest to see whether every replica can read.
+- Take the highest (the same on every replica): `rpa_control_machines`, `rpa_control_audit_outbox_pending`,
+  `rpa_control_audit_outbox_abandoned` and `rpa_control_audit_outbox_lag_seconds`.
+- `rpa_control_runs_waiting` has a number on the replica that leads and `0` on the others, so the sum and the highest
+  agree.
 
 | Metric | What it counts |
 |---|---|
@@ -166,9 +175,17 @@ Queue's certificate once it is open, and never to n8n. The chart opens it behind
 admits only `queue.networkPolicy.admin.from`. The ECS module `aws-ecs-queue` opens it only to the security groups in
 `admin_security_group_ids`.
 
-Sum the live numbers over the replicas and take the highest of the database numbers, as for RPA Control. It has no
-machine series: no `rpa_queue_machines_connected`, `rpa_queue_channels_open`, `rpa_queue_runs_waiting`,
-`rpa_queue_data_channel_open_timeouts_total` or `rpa_queue_machines`. They are absent, not `0`.
+Sum the live numbers over the replicas and take the highest of the database numbers, as for RPA Control. Sum
+`rpa_queue_leader`, `rpa_queue_service_connections`, `rpa_queue_audit_delivered_total` and
+`rpa_queue_audit_delivery_failures_total`, which are each replica's own, and take the lowest of `rpa_queue_database_up`.
+Take the highest of `rpa_queue_items`, `rpa_queue_oldest_ready_seconds`, the audit outbox gauges and the three
+`rpa_queue_feeds_limit`, `rpa_queue_feeds_in_progress` and `rpa_queue_feeds_demand`, which come from the database and
+read the same on every replica. `rpa_queue_feeds_may_run` and `rpa_queue_feeds_read_up` have a sample on the replica
+that leads only.
+
+RPA Queue has no machine series: no `rpa_queue_machines_connected`, `rpa_queue_channels_open`,
+`rpa_queue_runs_waiting`, `rpa_queue_data_channel_open_timeouts_total` or `rpa_queue_machines`. They are absent, not
+`0`.
 
 | Metric | What it counts |
 |---|---|
@@ -245,6 +262,12 @@ Then add the file below them, indented by two spaces, and apply it:
 sed 's/^/  /' deploy/monitoring/rpa-alerts.yaml >> rpa-alerts-rule.yaml
 kubectl -n rpa-browser apply -f rpa-alerts-rule.yaml
 ```
+
+The PrometheusRule exists at once. Prometheus lists its groups only a few minutes later, because the operator writes
+them into Prometheus's configuration and Prometheus then reloads it. A check right after the apply shows no
+`rpa-browser`, `rpa-control` or `rpa-queue` group, and that is not a failed install. Check with
+`kubectl -n rpa-browser get prometheusrule rpa-alerts`, then look at the rules page in Prometheus (or
+`GET /api/v1/rules`) a few minutes on.
 
 Each alert has the label `severity`: `page` (runs fail now) or `ticket` (runs wait or something needs a look). Route
 them in Alertmanager by that label.

@@ -363,7 +363,9 @@ Auth credential:
   `{ reference, status, final, failureKind, result }`, 404 when the queue holds no such item or no reference was
   given, or 503 when RPA Queue could not be asked. After a 503 the execution fails, so it shows in Executions.
 
-No answer holds the payload or an error text. The work is done or failed only once `final` is `true`.
+No answer holds the payload or an error text. The work is done or failed only once `final` is `true`. An item in
+`review` is `final` too: nothing more happens to it by itself, and a person decides next
+([Review: who decides](#review-who-decides), and "When a person decides" below).
 
 **Keep your own record only if you need one.** RPA Queue keeps every item's status, so a status page can ask it, and
 you need no tracking store. If you keep one anyway (a Data Table, a database), key it by the reference. Write its
