@@ -15,7 +15,6 @@
     'Get-RpaMachineFacts'
     'Get-RpaUninstallFacts'
     'Read-RpaReachableAddress'
-    'Read-RpaYes'
     'Get-RpaFilePlaceProblem'
     'Read-RpaEnrollmentTokenFile'
     'Read-RpaProxyCredentialFile'

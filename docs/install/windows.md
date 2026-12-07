@@ -205,9 +205,9 @@ What it changes:
 - the bot user's password is stored in the LSA secret `L$RpaRunnerBotPassword`, which SYSTEM and administrators can read,
 - the runner listens on `127.0.0.1` only, at its port (8765 by default).
 
-A bot user the installer creates gets a random password nobody knows. `Uninstall-Rpa.ps1`, or an install with
-`-Unattended:$false`, undoes these changes. After `Uninstall-Rpa.ps1` without `-RemoveData` the stored password is
-gone: [section 9](#9-upgrade-and-uninstall) says how to install again.
+A bot user the installer creates gets a random password nobody knows. `Uninstall-Rpa.ps1` undoes these changes.
+After `Uninstall-Rpa.ps1` without `-RemoveData` the stored password is gone: [section 9](#9-upgrade-and-uninstall)
+says how to install again.
 
 - **While someone is signed in as the bot user, runs are refused.** Record and inspect as an administrator.
 - **A new password** of the bot user: store it with `rpa set-password` (section 5). One an administrator set for a local
@@ -219,8 +219,7 @@ gone: [section 9](#9-upgrade-and-uninstall) says how to install again.
 
 `-AutoSignIn` stores the bot user's password where Windows keeps it for automatic sign-in (the LSA secret
 `DefaultPassword`), turns off the lock screen, the idle lock, sleep and the screen saver, and restarts nothing: restart
-the machine afterwards. Anyone who can reach the machine's screen or console gets the bot user's desktop. Moving
-between `-AutoSignIn` and `-Unattended` keeps the password.
+the machine afterwards. Anyone who can reach the machine's screen or console gets the bot user's desktop.
 
 By hand: sign in as the bot user at the console and leave the session open. Disconnecting a Remote Desktop session
 locks it: hand it back with `tscon <ID> /dest:console` (the ID from `query session`) before you close the window.

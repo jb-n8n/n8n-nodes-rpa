@@ -27,9 +27,8 @@ $script:KnownSteps = @(
   'remove the browser firewall rule', 'register the runner task', 'register the browser task',
   'remove the browser task', 'remove the browser token and certificate', 'write install.json', 'put back what -Unattended changed', 'store sign-in password',
   'keep the supervisor password for automatic sign-in', 'turn on automatic sign-in', 'keep the desktop unlocked',
-  'keep the automatic sign-in password for the supervisor',
-  'turn off automatic sign-in', 'allow the bot user to sign in through Remote Desktop', 'turn on Remote Desktop',
-  "store the bot user's password for the supervisor", 'sign the bot user out', 'register the supervisor service',
+  'allow the bot user to sign in through Remote Desktop', 'turn on Remote Desktop',
+  "store the bot user's password for the supervisor", 'register the supervisor service',
   'add the Start menu shortcut', 'start tasks', 'enroll this machine with RPA Control')
 
 # ---- connection address: begin (the same text in scripts\Show-RpaConnection.ps1 and RpaInstall.Machine.ps1; a test
@@ -112,14 +111,6 @@ function Read-RpaReachableAddress($AllowFrom, [scriptblock]$Read) {
     if (Get-ConnectionHost $answer) { return $answer }
     Write-Host ('{0} is not a host name, an IPv4 address or an IPv6 address.' -f $answer)
   }
-}
-
-# The question the installer asks before it shows the Connection Line with its token. Returns whether the answer is
-# y or yes; Enter, any other answer, and a host that cannot ask (Read-Host fails without a console) are a no. -Read is
-# Read-Host.
-function Read-RpaYes([string]$Question, [scriptblock]$Read) {
-  try { $answer = [string](& $Read $Question) } catch { return $false }
-  @('y', 'yes') -contains $answer.Trim()
 }
 
 # Adds -Text (Get-RpaInstallLog's) to install.log in the install folder, where only administrators can change
@@ -419,8 +410,6 @@ function Get-RpaMachineFacts {
     InstalledConnection        = $null
     InstalledSupervisorSecret  = $false
     InstalledIdleSeconds       = $null
-    AutoSignInPassword         = $null
-    AutoSignInPasswordProblem  = $null
     SupervisorPassword         = $null
     RemoteDesktopPort          = $null
     InstalledUnattendedChanges = $false
@@ -537,15 +526,8 @@ function Get-RpaMachineFacts {
       if ($code -eq 1326) { $facts.UserPasswordWrong = $true }
       elseif ($code -ne 0 -and $code -ne 1385) { $facts.UserPasswordProblem = (New-Object ComponentModel.Win32Exception $code).Message }
     }
-    # Moving an install with automatic sign-in for this user to -Unattended without -UserPassword: the password stored
-    # for automatic sign-in is read into memory and tried the same way; only the outcome is kept here.
-    $moving = ($Parameters.Unattended -or $keepsUnattended) -and $install -and $install.autoSignIn -eq $true -and $facts.InstalledForUser
-    if ($moving -and -not $Parameters.UserPassword) {
-      $checked = Test-RpaStoredPassword (Read-RpaAutoSignInPassword) $account
-      $facts.AutoSignInPassword = $checked.State
-      $facts.AutoSignInPasswordProblem = $checked.Problem
-    }
-    # The way back, -Unattended:$false -AutoSignIn without -UserPassword: the same for the password the supervisor has.
+    # The way back, -Unattended:$false -AutoSignIn without -UserPassword: the password the supervisor has is read into
+    # memory and tried the same way; only the outcome is kept here.
     $back = $Parameters.AutoSignIn -and -not $Parameters.Unattended -and $facts.InstalledSupervisorSecret -and $facts.InstalledForUser
     if ($back -and -not $Parameters.UserPassword) {
       $checked = Test-RpaStoredPassword (Read-RpaSupervisorPassword) $account
@@ -1145,9 +1127,9 @@ public static class RpaAccounts {
 '@
 }
 
-# What moving from automatic sign-in to -Unattended needs, compiled on its own (a PowerShell window that loaded the
-# helpers of an earlier installer has the other types already): reading an LSA secret into a SecureString (RpaLsaRead),
-# and the Windows sessions of a user and their sign-out (RpaSessions).
+# Compiled on its own (a PowerShell window that loaded the helpers of an earlier installer has the other types
+# already): reading an LSA secret into a SecureString (RpaLsaRead), for the way back from -Unattended to -AutoSignIn,
+# and the Windows sessions of a user and their sign-out (RpaSessions), for the undo of a failed run.
 function Add-RpaMoveTypes {
   if ('RpaSessions' -as [type]) { return }
   Add-Type -TypeDefinition @'
@@ -1243,9 +1225,7 @@ public static class RpaSessions {
 '@
 }
 
-# Signs every session of the bot user out (the console session automatic sign-in made, and any other), so that the
-# RPA Supervisor, which refuses runs while a session it did not make is there, can sign it in for each run. Programs
-# in those sessions end the way they end at any sign-out.
+# Signs every session of the bot user out. Programs in those sessions end the way they end at any sign-out.
 function Close-RpaBotSessions([hashtable]$Run) {
   Add-RpaMoveTypes
   foreach ($id in @([RpaSessions]::OfUser($Run.Account.Domain, $Run.Account.Name))) {
@@ -2528,8 +2508,6 @@ function Undo-RpaFailedRun([hashtable]$Run) {
   }
   $newIds = @()
   if (-not $keepNew) { $newIds = @($Run.NewChanges | ForEach-Object { Get-RpaChangeId $_ }) }
-  # A run that moved from automatic sign-in turns it on again, with the password it kept in memory.
-  if ($Run.AutoSignInTurnedOff) { $failed += @(Enable-RpaAutoSignInAgain $Run) }
   $result = @{ NotPutBack = @($failed | ForEach-Object { $_.Text }); UserKept = $null; Left = @() }
   if ($failed.Count -gt 0) {
     $leftIds = @($failed | Where-Object { $_.Change } | ForEach-Object { Get-RpaChangeId $_.Change })
@@ -2785,12 +2763,6 @@ function Invoke-RpaInstallPlan {
         }
         'turn on Remote Desktop' { Enable-RpaRemoteDesktop $run }
         "store the bot user's password for the supervisor" { Set-RpaSupervisorPassword $run }
-        'keep the automatic sign-in password for the supervisor' { Copy-RpaAutoSignInPassword $run }
-        'turn off automatic sign-in' { Disable-RpaAutoSignIn $run }
-        'sign the bot user out' {
-          $run.SignedOut = $true
-          Close-RpaBotSessions $run
-        }
         'register the supervisor service' {
           Register-RpaSupervisor $run
           Wait-RpaFirstSignIn $run
@@ -2808,7 +2780,6 @@ function Invoke-RpaInstallPlan {
       $failure.Data['UserKept'] = $undone.UserKept
       $failure.Data['Left'] = [string[]]@($undone.Left)
       $failure.Data['DataDirCreated'] = -not $run.DataDirBefore
-      $failure.Data['SignedOut'] = [bool]$run.SignedOut
       $failure.Data['Step'] = $step
       throw $failure
     }
