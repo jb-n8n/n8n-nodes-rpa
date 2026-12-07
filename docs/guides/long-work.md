@@ -243,10 +243,6 @@ place says what happened:
 
 Once a machine or browser session is free, resolve it to **new** to run it again.
 
-**An RPA Control still on 0.3.0** is older than this field and ignores it, as it ignores any field it does not know,
-and defers the item however often. The node notices from the answer, which lacks the deferral count, and fails with a
-message that says to update RPA Control or set the field to 0. The item was deferred all the same, so nothing is lost.
-
 The console's **Queues** page also counts the queue's ready and deferred items and shows how long the oldest ready
 item has waited; RPA Queue's metric `rpa_queue_items` counts items by status too. Counts of `new` and
 `deferred` items that do not go down while no item becomes `done` mean that nothing is free. To see which pool is
