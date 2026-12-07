@@ -31,8 +31,8 @@ latest screenshot is sent.
 | **Desktop repair** (Run Steps) | A step of signed desktop steps no longer finds its control, with **AI Repair** on and a model connected. None after a write step ran. |
 
 Nothing else calls a model: not the other operations (Screenshot, Get Page, Save as PDF, Extract Data, Fill and Submit
-Form, Download File, Sign Steps, List Machines), not the `n8n-nodes-rpa` command, not the browser service, RPA Control
-or the desktop runner. The UiPath importer calls no model itself; its browser step lists go through Import Steps' test
+Form, Download File, Sign Steps, List Machines, the work queue operations, List Review Items), not the RPA Queue
+Trigger, not the `n8n-nodes-rpa` command, not the browser service, RPA Control, RPA Queue or the desktop runner. The UiPath importer calls no model itself; its browser step lists go through Import Steps' test
 run above.
 
 **The coding agent.** A coding agent reaches n8n through n8n's MCP server ([Security](security.md#agents-and-the-n8n-mcp)).
@@ -132,8 +132,8 @@ run do not change ([Instance policy](instance-policy.md#what-signingrequired-sti
   execution (the main process, or a worker in queue mode). That model node sends it, with its own credential, to the
   endpoint of that credential. Desktop views and screenshots first come from the runner to n8n, directly or through
   RPA Control, and go to the model from n8n.
-- **No other recipient.** The node, the engine, the browser service, RPA Control and the desktop runner connect only
-  to the sites a bot opens and to services the operator sets up (the browser service, RPA Control, runners, Redis,
+- **No other recipient.** The node, the engine, the browser service, RPA Control, RPA Queue and the desktop runner connect only
+  to the sites a bot opens and to services the operator sets up (the browser service, RPA Control, RPA Queue, runners, Redis,
   audit receivers, the console's identity provider, n8n's own API and forms for the setup command, the container
   platform's agent when that option is on). There is no telemetry.
 - **What the product does not control.** Where the provider processes the data, how long it keeps it, whether it
