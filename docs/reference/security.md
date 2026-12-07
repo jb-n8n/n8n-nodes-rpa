@@ -1068,6 +1068,15 @@ These connections can cross a network in clear:
   ([Names a remote browser looks up](#names-a-remote-browser-looks-up)).
 - **Data Table write access** lets someone switch a bot back to an earlier approved version. They cannot create a new
   one. Limit who can edit Data Tables in the project.
+- **A page that takes over its browser.** In the browser service's container the browser runs without its own
+  sandbox, as Playwright starts it in a container. A page needs a flaw in the browser to take its process over. It
+  then runs as the container's user: not root, with no capabilities, on a read-only root filesystem and under the
+  runtime's default seccomp profile (the chart's settings). It could reach the other sessions open in that pod and the
+  files the pod holds: the browser service's token and, with TLS, its certificate's key. The chart's NetworkPolicy
+  decides what the pod reaches on the network (`egress.allowedCIDRs` and `egress.exceptCIDRs`). Run each release's
+  browser image, which carries the browser's own fixes. Give bots whose sign-ins must not share a pod with other bots
+  a browser service of their own: a second release with its own token and its own `n8n.podSelector`. On a Windows
+  machine the RPA browser runs with the browser's sandbox.
 - **Secrets drawn inside images or canvas** are not detected. Closed shadow roots, canvas and images cannot be checked
   before a capture. Only text the page shows is checked, and the Site Login's user name does not count.
 - **Evidence, change lists and step intents are as the run reported them.** Sign Steps recomputes the hosts, forms,
