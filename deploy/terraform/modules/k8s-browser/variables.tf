@@ -356,7 +356,7 @@ variable "resources" {
 }
 
 variable "extra_values" {
-  description = "More chart values as YAML maps, merged after the module's own (for example nodeSelector, tolerations or podDisruptionBudget). They may not set fullnameOverride, nameOverride, token, n8n, networkPolicy, egress, control or queue: those are module inputs, and the endpoint output depends on the names."
+  description = "More chart values as YAML maps, merged after the module's own (for example nodeSelector, tolerations or podDisruptionBudget). They may not set fullnameOverride, nameOverride, token, tls, n8n, networkPolicy, egress, control or queue: those are module inputs, and the endpoint output depends on the names."
   type        = list(string)
   default     = []
 

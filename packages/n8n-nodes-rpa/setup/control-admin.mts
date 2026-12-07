@@ -28,7 +28,7 @@ import { CONTROL_USAGE } from './options.mjs';
 
 const COMMAND = 'control';
 const DEFAULT_ADMIN_URL = 'http://127.0.0.1:8081';
-const SECRET_ON_ARGV = /rpa_(?:ak|ck|et|cs|ch)_/;
+const SECRET_ON_ARGV = /rpa_(?:ak|ck|et|cs|ch|mt|ht)_/;
 const ADMIN_KEY = /^rpa_ak_[A-Za-z0-9_-]{43}$/;
 const BOUND_CLIENT_KEY = /^rpa_ck_[A-Za-z0-9_-]{43}@[a-z0-9.-]+(?::[0-9]{1,5})?$/;
 const KEY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

@@ -58,7 +58,7 @@ const SIGNING = CREDENTIALS.signing;
 const VERIFY = STEP_VERIFY_CREDENTIAL;
 /** The two credential types that hold secrets and carry Require Instance Policy, with the names a finding gives them. */
 const SECRET_TYPES: Record<string, string> = { [CREDENTIALS.siteLogin]: 'RPA Site Login', [CREDENTIALS.secretVariables]: 'RPA Secret Variables' };
-const SECRET_ON_ARGV = /n8n_api_|rpa_(?:ak|ck|et|cs|ch)_|^eyJ[A-Za-z0-9_-]{10,}\./;
+const SECRET_ON_ARGV = /n8n_api_|rpa_(?:ak|ck|et|cs|ch|mt|ht)_|^eyJ[A-Za-z0-9_-]{10,}\./;
 const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, MAX_APPROVAL_DAYS, AI_POLICY_VALUES };
 /** The word the person types to let --fix write. */
 const CONFIRM_WORD = 'CHANGE';

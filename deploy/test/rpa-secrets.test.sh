@@ -128,6 +128,8 @@ printf '%s\n' "$OUT" | grep -qx '  metrics.token.existingSecret: rpa-browser-met
 for c in control queue; do
   printf '%s\n' "$OUT" | grep -qx "  $c.adminKey.existingSecret: rpa-$c" || fail "first run: no chart value for $c's admin key"
   printf '%s\n' "$OUT" | grep -qx "  $c.metricsToken.existingSecret: rpa-$c-metrics (.*)" || fail "first run: no chart value for $c's metrics token"
+  # The chart takes the audit key's Secret only with $c.audit.url, so the line says so.
+  printf '%s\n' "$OUT" | grep -qx "  $c.audit.hmacKeySecret.name: rpa-$c (only together with $c.audit.url, .*)" || fail "first run: the chart value for $c's audit key does not say it needs $c.audit.url"
 done
 [ "$FAILED" = 0 ] && pass "a first run makes the token, rpa-control, rpa-queue and the metrics Secrets of all three, and shows no value"
 

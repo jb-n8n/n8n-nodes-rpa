@@ -87,7 +87,7 @@ queue create, feeds, items, item resolve, item cancel and keys for queues.
 help, --help or -h prints this.`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SECRET_LIKE = /rpa_(?:ak|ck|et|cs|ch)_/;
+const SECRET_LIKE = /rpa_(?:ak|ck|et|cs|ch|mt|ht)_/;
 const FLAGS = new Set(['--pool', '--uses', '--hours', '--pools', '--queues', '--name', '--expires', '--value', '--to', '--feeds', '--limit', '--status', '--after']);
 const EXIT = Object.freeze({ ok: 0, usage: 1, refused: 2 });
 const TIMEOUT_MS = 30_000;
