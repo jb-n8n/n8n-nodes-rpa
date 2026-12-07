@@ -1,25 +1,21 @@
 # n8n-nodes-rpa
 
-**For:** everyone who installs the node from npm. **What:** what the package holds, how to install it, and its
-credentials and operations.
-
 RPA (robotic process automation) for self-hosted [n8n](https://n8n.io): a community node that drives a browser and
 Windows desktop apps the way a person would. It signs in, clicks, types, reads values and tables, and downloads files.
 A person approves a bot's steps, and by default the node refuses to run steps that carry no approval. A bot whose site
-or app changed can repair itself with an AI chat model, for a person to approve. Two services of this project work
-beside n8n. RPA Queue holds the work queues. RPA Control connects the Windows machines, so that n8n never connects to
-them.
+or app changed can repair itself with an AI chat model, for a person to approve.
+
+Three services of this project work beside n8n. The browser service runs the browser. RPA Queue holds the work queues.
+RPA Control connects the Windows machines, which dial out to it.
 
 Documentation, guides and the source: **https://github.com/jb-n8n/n8n-nodes-rpa**. An open-source project (MIT), not
 an official n8n product.
 
 ## Requirements
 
-- A **self-hosted n8n** 2.45 or later, in the 2.x line, that allows unverified community packages. The node depends
-  on `playwright-core`, so it cannot be a verified community node.
+- A **self-hosted n8n** 2.45 or later, in the 2.x line, that allows unverified community packages.
 - For browser bots, a **browser service**: the `rpa-browser` image or a hosted browser.
-- For work queues, **RPA Queue** (the image `ghcr.io/jb-n8n/rpa-queue`, released with `rpa-browser` under the same
-  version).
+- For work queues, **RPA Queue** (the image `ghcr.io/jb-n8n/rpa-queue:0.4.0`).
 - For desktop bots, Windows Server 2019 or later machines that dial out to **RPA Control** (the image
   `ghcr.io/jb-n8n/rpa-control:0.4.0`), or one machine that n8n reaches directly, with its runner on TCP 8765.
 
@@ -28,13 +24,14 @@ an official n8n product.
 1. **The node.** In n8n: **Settings → Community nodes → Install**, package `n8n-nodes-rpa`. To install from the GitHub
    Release tarball or in queue mode, see the
    [n8n operator reference](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.4.0/docs/reference/operator.md#install-the-node).
-2. **The setup command**, once at the node's version, and again after each upgrade. Where n8n runs, as n8n's user, it
-   needs no API key (with n8n in Docker:
-   `docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`). From
-   anywhere else, with an n8n API key: `npx n8n-nodes-rpa@0.4.0 setup --url <n8n address>`. It makes the key pair
+2. **The setup command.** Run it once at the node's version, and again after each upgrade. It makes the key pair
    (**RPA Step Signing** and **RPA Step Verification**) and the workflows the node needs, among them the import form
-   **RPA: Import and approve a bot**. `setup --help` lists its options (`--browser-url`, `--control`, `--queue`,
-   `--windows` and more).
+   **RPA: Import and approve a bot**.
+   - Where n8n runs, as n8n's user, it needs no API key. With n8n in Docker:
+     `docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`
+   - From anywhere else, with Node.js 22.12 or later and an n8n API key:
+     `npx n8n-nodes-rpa@0.4.0 setup --url <n8n address>`
+   - `setup --help` lists its options (`--browser-url`, `--control`, `--queue`, `--windows` and more).
 3. **A browser**, for browser bots: point the **RPA Browser** credential at the `rpa-browser` image
    (`ghcr.io/jb-n8n/rpa-browser:0.4.0`, from the `browser-v0.4.0` tag), or a hosted endpoint.
 4. **RPA Queue**, for work queues, with the compose stack, the Helm chart or on Amazon ECS. New work queues and their
@@ -121,7 +118,7 @@ package's `templates/` folder),
 [Many items and long work](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.4.0/docs/guides/long-work.md).
 
 Coding agents: the package ships `AGENTS.md` and the builder skill `skills/rpa-bot-builder/SKILL.md`.
-`npx n8n-nodes-rpa@0.4.0 guide` prints the guide, and `npx n8n-nodes-rpa@0.4.0 help` lists the offline commands.
+`npx n8n-nodes-rpa@0.4.0 guide` prints the guide, and `npx n8n-nodes-rpa@0.4.0 help` lists every command.
 
 Security: [Security](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.4.0/docs/reference/security.md). Limitations:
 [README](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.4.0/README.md#limitations). Support is best effort, through
