@@ -85,7 +85,7 @@ finish() {
   fi
   if [ "$made_metrics_token" = 1 ]; then rm -f "$metrics_token_file" 2>/dev/null || sudo -n rm -f "$metrics_token_file"; fi
   rm -f "$env_file" "$jar" "$work/state.json" "$work/api-key" "$work/machine/enroll_token" "$work/metrics/metrics-token" \
-    "$secrets/database_password" "$secrets/admin_key" "$secrets/tls_key.pem" "$work/ca/rpa-ca-key.pem"
+    "$secrets/database_password" "$secrets/postgres_password" "$secrets/admin_key" "$secrets/tls_key.pem" "$work/ca/rpa-ca-key.pem"
   exit "$status"
 }
 trap finish EXIT
@@ -112,9 +112,11 @@ printf '%s\n' "$metrics_token" >"$work/metrics/metrics-token"
 chmod 0644 "$work/metrics/metrics-token"
 unset metrics_token
 printf 'SCALE_GATE_METRICS_TOKEN_FILE=%s\n' "$work/metrics/metrics-token" >>"$env_file"
-# RPA Control's secrets folder, as docs/install/rpa-control.md steps 2 and 4 make it: read by two users in the containers
-# (RPA Control's and its database's).
+# RPA Control's secrets folder, with the files of docs/install/rpa-control.md steps 2 and 4, made for this run only and
+# readable by both containers' users (RPA Control's and its database's).
 openssl rand -hex 32 | tr -d '\n' >"$secrets/database_password"
+# The database's copy of the password (docker-compose.yml's control-db reads postgres_password).
+cp "$secrets/database_password" "$secrets/postgres_password"
 printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$secrets/admin_key"
 mask "$(cat "$secrets/database_password")"
 mask "$(cat "$secrets/admin_key")"
@@ -125,7 +127,7 @@ printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' "$control_host" >"
 openssl x509 -req -in "$ca/rpa.csr" -CA "$ca/rpa-ca.pem" -CAkey "$ca/rpa-ca-key.pem" -CAcreateserial -days 365 -extfile "$ca/rpa.ext" -out "$secrets/tls_cert.pem" 2>/dev/null
 rm -f "$ca/rpa-ca-key.pem"
 chmod 755 "$work" "$secrets"
-chmod 644 "$secrets/database_password" "$secrets/admin_key" "$secrets/tls_cert.pem" "$secrets/tls_key.pem"
+chmod 644 "$secrets/database_password" "$secrets/postgres_password" "$secrets/admin_key" "$secrets/tls_cert.pem" "$secrets/tls_key.pem"
 # RPA Queue's metrics token (scaling-load.compose.yml names it), readable by RPA Queue's user (1000) only: the
 # measurement reads RPA Queue's /metrics with it.
 made_metrics_token=1

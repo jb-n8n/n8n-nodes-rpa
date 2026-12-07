@@ -26,7 +26,8 @@
 #      run finishes with its normal result, every step ran exactly once on the machine, and the machine's and the
 #      worker's connections are back within 30 s (deploy/test/control-e2e-failover.mjs measures and checks).
 #
-# Usage: deploy/test/control-e2e.sh   (needs docker with compose v2, node 22, curl and openssl)
+# Usage: deploy/test/control-e2e.sh   (needs docker with compose v2, node 22, curl, openssl, and sudo without a password
+# to give the secret files to the containers' users)
 # Settings (environment): RPA_E2E_PROJECT, the compose project name (default rpa-control-e2e); RPA_E2E_N8N_PORT and
 # RPA_E2E_CONTROL_PORT, the ports published on 127.0.0.1 (default 41778, 41790); RPA_E2E_KEEP=1 leaves the stack
 # running. Secrets (the encryption key, the database password, the admin key, the token, the client key, the owner's
@@ -168,7 +169,7 @@ finish() {
     done
   fi
   if [ "${RPA_E2E_KEEP:-}" != 1 ] && [ "$started" = 1 ]; then compose down -v --remove-orphans >/dev/null 2>&1; fi
-  rm -f "$env_file" "$jar" "$work/secrets/database_password" "$work/secrets/admin_key" "$work/secrets/metrics_token" "$work/machine/enroll_token" \
+  rm -f "$env_file" "$jar" "$work/secrets/database_password" "$work/secrets/postgres_password" "$work/secrets/admin_key" "$work/secrets/metrics_token" "$work/machine/enroll_token" \
     "$work/secrets/tls_key.pem" "$work/ca/rpa-ca-key.pem" "$out/token.json" "$out/client-key.json"
   exit "$status"
 }
@@ -183,14 +184,16 @@ printf 'COMPOSE_PROJECT_NAME=%s\nN8N_ENCRYPTION_KEY=%s\nBROWSER_TOKEN=%s\nRPA_QU
   "$project" "$encryption_key" "$(openssl rand -hex 32)" "$n8n_port" "$control_port" "$work/exports" "$work/secrets" "$rpa_control_host" \
   "$admin_expires" "$(id -u)" "$(id -g)" "$root" "$work" >"$env_file"
 unset encryption_key
-# RPA Control's secrets folder, with .env.example's commands: read by the database's user and by RPA Control's (two users).
+# RPA Control's secrets folder, as docs/install/rpa-control.md (step 2) makes it: each secret file mode 600 and owned by
+# the user of the one container that reads it, postgres_password by the database's (70), the rest by RPA Control's (1000).
 secrets="$work/secrets"
 openssl rand -hex 32 | tr -d '\n' >"$secrets/database_password"
+cp "$secrets/database_password" "$secrets/postgres_password"
 printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$secrets/admin_key"
 # The token /metrics asks for (control-e2e-waiting.mjs reads it inside the container), made for this run only.
 printf 'rpa_mt_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$secrets/metrics_token"
 chmod 755 "$work" "$secrets"
-chmod 644 "$secrets/database_password" "$secrets/admin_key" "$secrets/metrics_token"
+chmod 600 "$secrets/database_password" "$secrets/postgres_password" "$secrets/admin_key" "$secrets/metrics_token"
 mask "$(cat "$secrets/database_password")"
 mask "$(cat "$secrets/admin_key")"
 mask "$(head -n 1 "$secrets/metrics_token")"
@@ -204,7 +207,13 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=RPA trial CA" -ad
 openssl req -newkey rsa:2048 -nodes -subj "/CN=$rpa_control_host" -keyout "$secrets/tls_key.pem" -out "$ca/rpa.csr" 2>/dev/null
 printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' "$rpa_control_host" >"$ca/rpa.ext"
 openssl x509 -req -in "$ca/rpa.csr" -CA "$ca/rpa-ca.pem" -CAkey "$ca/rpa-ca-key.pem" -CAcreateserial -days 365 -extfile "$ca/rpa.ext" -out "$secrets/tls_cert.pem" 2>/dev/null
-chmod 644 "$secrets/tls_cert.pem" "$secrets/tls_key.pem"
+chmod 644 "$secrets/tls_cert.pem"
+chmod 600 "$secrets/tls_key.pem"
+# The owners last: once given away, the files are no longer readable here. sudo -n: the runner's sudo needs no password.
+sudo -n chown 70 "$secrets/postgres_password"
+if [ "$(id -u)" != 1000 ]; then
+  sudo -n chown 1000 "$secrets/database_password" "$secrets/admin_key" "$secrets/metrics_token" "$secrets/tls_key.pem"
+fi
 cp "$ca/rpa-ca.pem" "$work/machine/ca.pem"
 chmod 755 "$work/machine"
 chmod 644 "$work/machine/ca.pem"
