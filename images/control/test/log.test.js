@@ -12,7 +12,7 @@ function capture() {
 test('redact: secrets by their prefix, bearer values, URL passwords', () => {
   const ck = 'rpa_ck_' + 'Q'.repeat(43);
   assert.equal(redact(`key ${ck} end`), 'key [redacted] end');
-  for (const p of ['et', 'ck', 'ak', 'cs', 'ch']) assert.equal(redact(`rpa_${p}_abcDEF012_-x`), '[redacted]');
+  for (const p of ['et', 'ck', 'ak', 'cs', 'ch', 'mt', 'ht']) assert.equal(redact(`rpa_${p}_abcDEF012_-x`), '[redacted]');
   assert.equal(redact('Authorization: Bearer abc.def'), 'Authorization: Bearer [redacted]');
   assert.equal(redact('postgres://u:hunter2@db/x failed'), 'postgres://u:[redacted]@db/x failed');
   assert.equal(redact('nothing here'), 'nothing here');
