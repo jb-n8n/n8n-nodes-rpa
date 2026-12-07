@@ -355,7 +355,10 @@ Auth credential:
   answers 202 with `{ id, reference, added }`. A reference the queue holds already answers with that item's id and
   `added: false`, so a request sent twice adds one job. The answer says nothing of where the item is: Status tells
   that. When the add fails, it answers 503 with a code and no detail, and the execution fails, so it shows in
-  Executions.
+  Executions. An answer that is not one of these (n8n answers 500 when the worker that ran the execution was lost)
+  does not say whether the job was added. Send the same request again with the same `reference`, which is why a
+  requester sends a reference of its own: the job is added if it was not, and the answer says `added: false` if it
+  was.
 - **Status** (GET, `?reference=`) reads the item with **Get Queue Item**, its payload left out, and answers 200 with
   `{ reference, status, final, failureKind, result }`, 404 when the queue holds no such item or no reference was
   given, or 503 when RPA Queue could not be asked. After a 503 the execution fails, so it shows in Executions.
