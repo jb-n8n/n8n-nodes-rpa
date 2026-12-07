@@ -256,8 +256,6 @@ The login breaker and the run lock are kept per account: the Site Login and the 
   the trigger's **Items at Once** (100 in the patterns) to the accounts
   ([How many items at once](long-work.md#how-many-items-at-once)): a `busy` item is deferred, not failed, by the
   `queue-work-items-browser` pattern, and goes to a person after 30 deferrals.
-- A breaker from version 0.1.0 stops every account until you type a new reset key
-  ([n8n operator reference](../reference/operator.md#login-breaker-and-run-lock)).
 
 ## Rotating passwords
 

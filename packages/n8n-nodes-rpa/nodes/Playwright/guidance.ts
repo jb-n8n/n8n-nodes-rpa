@@ -212,13 +212,6 @@ export const NO_FREE_SESSION_GUIDANCE =
   'No session of the browser service was free for the whole wait, so nothing ran: every session was in use, or the browser service was shutting down. Run it later; if it keeps happening, raise Options → Wait for a Free Browser Session (at most 600 seconds), add browser capacity (more replicas or more sessions per replica), or start fewer runs at once.';
 export const MACHINE_REVOKED_GUIDANCE =
   'An RPA Control administrator revoked this machine, so nothing ran on it. Choose another machine or a pool in Machine or Pool, or have the machine enrolled again.';
-/**
- * The engine's words when the machine RPA Control gave the run has a Windows package older than the steps need (a copy
- * of the engine's CONTROL_MACHINE_GAVE; error-catalogue.test.ts pins it). The message names the machine.
- */
-export const CONTROL_MACHINE_GAVE_WORDS = 'the machine RPA Control gave this run';
-export const CONTROL_MACHINE_TOO_OLD_GUIDANCE =
-  "The machine RPA Control gave this run has a Windows package older than these steps need, so nothing ran. Upgrade the Windows package on the machine the message names to this node's version, or choose a machine or a pool whose machines have it in Machine or Pool.";
 export const LOCK_LOST_GUIDANCE =
   'RPA Control answered the run with lock_lost, an answer about work queue items, so nothing ran: this node and RPA Control may be versions that do not match. Update them to the same version.';
 
@@ -267,10 +260,6 @@ export const CAUSES: readonly Cause[] = [
   { code: 'busy', when: 'no session of the browser service was free for the whole wait, every session in use or the service shutting down (no_free_session)', is: says('(no_free_session)'), guidance: fixed(NO_FREE_SESSION_GUIDANCE), decidedBy: 'agent' },
   { code: 'runner_unavailable', when: 'RPA Control says the machine was revoked (machine_revoked)', is: says('(machine_revoked)'), guidance: fixed(MACHINE_REVOKED_GUIDANCE), decidedBy: 'person' },
   { code: 'runner_unavailable', when: 'RPA Control answered a desktop run with lock_lost', is: says('(lock_lost'), guidance: fixed(LOCK_LOST_GUIDANCE), decidedBy: 'person' },
-  {
-    code: 'runner_unavailable', when: 'the machine RPA Control gave the run has a Windows package older than the steps need (a row target, a readTable step)',
-    is: says(CONTROL_MACHINE_GAVE_WORDS), guidance: fixed(CONTROL_MACHINE_TOO_OLD_GUIDANCE), decidedBy: 'person',
-  },
   // Fixes Import Steps gives of its own: chosen where it fails, not by the message.
   { code: 'policy_violation', when: 'Import Steps checked the steps against the rules and did not run them', guidance: fixed(CHECKED_NOT_RUN), decidedBy: 'agent' },
 ];

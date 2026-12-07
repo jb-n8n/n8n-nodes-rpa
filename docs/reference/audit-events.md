@@ -308,7 +308,7 @@ since the node sends the event before its output exists. To turn them on:
 | `bot.run` | Run Steps started a run (`phase: "start"`, just before the browser or the desktop runner is reached) and the run ended (`phase: "end"`). | `phase`, `surface` (`browser` or `desktop`), `bot`; at the end `outcome` (`refused` for `script_untrusted`, `policy_violation`, `locked_out` and `busy`), `code`, `submitted` (whether a write left), `durationMs`, through RPA Control `machine`, `channel` and, for a failed run, `controlError` (RPA Control's own code), and for a failed desktop run that returned [failure evidence](errors.md#failure-evidence-of-a-desktop-run) `evidence` (`picture` or `text`: which it returned, never the evidence itself); with One Session for All Items `session` on both phases |
 | `bot.refuse` | Run Steps refused an item before its run started (a configuration error, or `audit_not_accepted`). | `bot`, `code`; `about` (the id of the start event that was not accepted) |
 | `operation.run` | Screenshot, Get Page, PDF, Extract, Fill Form or Download started an item (`ok`, just before the browser is reached), or did not because its event was not accepted (`refused`, code `audit_not_accepted`). One per item; an item refused before it starts (a configuration error, an address the node does not open) has none. | `operation`, `service` (the browser service's host and port, or `local` for a browser inside n8n), `site` (the page's scheme and host: never its path, query, the values typed or the elements' names); on a refusal `code` and `about` |
-| `policy.refuse` | The instance policy refused a credential, in any operation, refused a first run (empty steps, all AI) under `ai: "off"`, refused a Run Steps item or a Fill and Submit Form item under `signing.required`, held back a desktop run's AI repair under `signing.required` (the item keeps its own failure), or refused an RPA Queue Trigger's RPA Control address when it starts or before a poll (`operation` `rpaQueueTrigger`). | `operation`, `code` (`policy_violation`), `rule` (such as `services.browser`, `signing.required`, or `ai`), `bot` when known |
+| `policy.refuse` | The instance policy refused a credential, in any operation, refused a first run (empty steps, all AI) under `ai: "off"`, refused a Run Steps item or a Fill and Submit Form item under `signing.required`, held back a desktop run's AI repair under `signing.required` (the item keeps its own failure), or refused an RPA Queue Trigger's RPA Queue address when it starts or before a poll (`operation` `rpaQueueTrigger`). | `operation`, `code` (`policy_violation`), `rule` (such as `services.browser`, `signing.required`, or `ai`), `bot` when known |
 
 An example, an approval and the run of the version it approved:
 
@@ -391,8 +391,8 @@ Queue for RPA Control. To turn it on:
 4. Add the `audit` key to the instance policy, with RPA Control's address (the one the key ends with), the key file's
    path and, if you want it, what is required:
    `"audit": { "url": "https://rpa.example.com", "clientKeyFile": "/run/secrets/rpa-audit-key", "required": "runs" }`.
-   With `services.control` in the policy, the address must be one it lists, and a certificate fingerprint listed there
-   must be in the chain RPA Control shows.
+   With `services.control` or `services.queue` in the policy, the address must be one they list, and a certificate
+   fingerprint listed there must be in the chain RPA Control shows.
 5. Run a bot, and check with `control audit` that the backlog goes down, then that the receiver got the events.
 
 **What RPA Control stores.** Each event as the node sent it, with `source` set to `rpa-node` (the key decides it,

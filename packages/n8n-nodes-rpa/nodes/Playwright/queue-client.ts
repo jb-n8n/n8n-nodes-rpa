@@ -256,9 +256,9 @@ export async function claimQueueItems(c: QueueClient, queue: string, claim: Queu
 export interface QueueComplete { lockToken: string; outcome: 'done' | 'business' | 'system'; result?: Record<string, unknown>; error?: string; submitted?: boolean }
 
 /**
- * Sends a request for an item that RPA Control lets be sent again (complete, extend). After a lost answer: again, up to
+ * Sends a request for an item that RPA Queue lets be sent again (complete, extend). After a lost answer: again, up to
  * QUEUE_RESEND_TRIES tries in all with the protocol's backoff between, then outcome_unknown (`unknown` says it). After a
- * transient answer (a 5xx, RPA Control's or a proxy's, and a not_leader that outlasted its own wait; not a 429): again
+ * transient answer (a 5xx, RPA Queue's or a proxy's, and a not_leader that outlasted its own wait; not a 429): again
  * with the protocol's backoff and the answer's Retry-After as its floor, while that wait ends within
  * RPA_CONTROL_LEADER_WAIT_MS of the first try, then that answer's error as it is. Any other refusal is thrown at once.
  * `repeatLockLost`, when given, is what a lock_lost answered to a repeat says instead (as outcome_unknown): the first
@@ -296,7 +296,7 @@ async function resent(
 }
 
 /**
- * Completes an item. Sent again after a lost answer or a server error: RPA Control answers a repeat with the same lock
+ * Completes an item. Sent again after a lost answer or a server error: RPA Queue answers a repeat with the same lock
  * token and outcome with the item as it is, so a 200 means the outcome was applied once. While the item keeps that
  * token, that is; an outcome that gave the item back for another attempt lets it be claimed again with a new token, and
  * a repeat after that is lock_lost though this complete was recorded: so a lock_lost to a repeat is outcome_unknown.
@@ -346,7 +346,7 @@ export async function extendQueueItem(c: QueueClient, id: string, lockToken: str
 }
 
 /**
- * Gives an item back, not to be claimed before `until`; with maxDeferrals, RPA Control puts it in review instead once it
+ * Gives an item back, not to be claimed before `until`; with maxDeferrals, RPA Queue puts it in review instead once it
  * was deferred that often (the answer's status says which). Sent once (a defer sent again after it was applied is
  * lock_lost), but asked again after a 503 not_leader, which applied nothing. `signal`, when given, ends the request and
  * its wait for a leader at once (a trigger that gives items back as it stops).

@@ -604,9 +604,10 @@ describe('the RPA Control page for Kubernetes and Amazon ECS', () => {
   });
 
   it('says how two replicas run: the one value, the balancer, the clients, the failover times of the lease, the upgrade order and what an operator sees', () => {
+    // No word on replicas of an earlier release: a release is installed new, so both replicas always run the same one.
     const two = section(page, '## 8. Two replicas');
     for (const text of ['`control.replicas: 2`', '`desired_count = 2`', '`networkPolicy.enabled`', 'round robin', 'never by least connections',
-      '`not_leader`', 'its own high availability', '`control key rotate`', 'second line to the admin key file', '`leading`', '`stopped leading`',
+      '`not_leader`', 'its own high availability', '**Upgrade order.**', 'one pod at a time', '`leading`', '`stopped leading`',
       '`rpa_control_leader`', '`"event": "control.failover"`']) expect(two, text).toContain(text);
     // The times are the lease's constants, not measurements: the page states the numbers images/control/src/leader.mjs has.
     const lease = /export const LEASE = Object\.freeze\(\{([\s\S]*?)\}\);/.exec(read('images/control/src/leader.mjs'))?.[1] ?? '';

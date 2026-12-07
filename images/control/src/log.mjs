@@ -6,8 +6,9 @@
 // their rpa_xx_ prefix), bearer values and the password of a URL, so a mistake in a caller does not reach the log.
 // An Error is logged as its code and message only: a Postgres error's detail holds the row's values.
 
-/** Secrets this service makes: 32 random bytes as base64url behind a type prefix. */
-const SECRET = /rpa_(?:et|ck|ak|cs|ch)_[A-Za-z0-9_-]+/g;
+/** Secrets this service makes or reads: 32 random bytes as base64url behind a type prefix (enrollment token, client key,
+ * admin key, session cookie, channel secret, metrics token, health token). */
+const SECRET = /rpa_(?:et|ck|ak|cs|ch|mt|ht)_[A-Za-z0-9_-]+/g;
 const BEARER = /\b(Bearer)\s+[^\s"',;]+/gi;
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s@/]*@/gi;
 const MAX_STRING = 2048;

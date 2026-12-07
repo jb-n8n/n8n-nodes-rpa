@@ -38,7 +38,7 @@ const COMMAND = 'machines migrate';
 const DEFAULT_URL = 'http://localhost:5678';
 const RPA_NODE = 'n8n-nodes-rpa.playwright';
 const RUNNER = 'rpaDesktopRunnerApi';
-const SECRET_ON_ARGV = /rpa_(?:ak|ck|et|cs|ch)_/;
+const SECRET_ON_ARGV = /rpa_(?:ak|ck|et|cs|ch|mt|ht)_/;
 const MACHINE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const fold = (name: string) => name.replace(/[A-Z]/g, (c) => c.toLowerCase());
 

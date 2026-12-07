@@ -69,7 +69,7 @@ listener's Service) and `rpa-browser-queue-migrate` (the migration Job).
 
    It makes the Secret `rpa-queue`, with RPA Queue's admin key under `admin-key` and its audit signing key under
    `hmac-key`, the Secret `rpa-queue-metrics` with the token that `/metrics` asks for under `metrics-token` and
-   nothing else (your monitoring stack reads that one only), and the browser service's token Secret `rpa-browser-token` when it is missing. Each value goes from
+   nothing else (your monitoring stack reads that one only), and the browser service's Secrets `rpa-browser-token` and `rpa-browser-metrics` when they are missing. Each value goes from
    `openssl rand` through a pipe into `kubectl create`, and none is written to a file or shown. A Secret that is there
    is kept as it is. The script ends with three lists: what it made, what it kept, and what is still needed from you,
    with the heading that says how. `--dry-run` prints the lists and makes nothing.
@@ -114,8 +114,9 @@ queue:
 ```
 
 - `queue.networkPolicy.database.to` is where the database is. Besides it, RPA Queue may connect only to DNS, to the
-  audit collector and the console's identity provider when you turn those on, and to RPA Control when it follows a
-  pool's machines ([below](#follow-the-machines-of-a-windows-pool)).
+  audit collector and the console's identity provider when you turn those on, to RPA Control when it follows a
+  pool's machines ([below](#follow-the-machines-of-a-windows-pool)), and with two replicas to the other replica's admin
+  listener (8081).
 - The service listener admits the pods of `n8n.podSelector`. The RPA Queue Trigger runs on n8n's main instance. When
   `n8n.podSelector` names the workers only, list the main instance in `queue.networkPolicy.service.from`, by its labels:
 
@@ -130,6 +131,9 @@ queue:
                 app.kubernetes.io/component: main
   ```
 
+  These peers are taken as they are. When n8n runs in another namespace, add a `namespaceSelector` beside the
+  `podSelector`, as in `n8n.namespaceSelector`.
+
 - `queue.publicHosts` is empty by default. n8n then reaches RPA Queue at its Service,
   `https://rpa-browser-queue.rpa.svc.cluster.local`. Set it when your cluster's domain is not `cluster.local`, or to
   give RPA Queue a name of your own.
@@ -137,7 +141,8 @@ queue:
   checked against the first public host. For a certificate from a private CA, name a ConfigMap with that CA's
   certificate in `queue.serviceMonitor.caConfigMap` (with the `k8s-browser` module,
   `service_monitor.ca_config_map = { name = "rpa-ca" }`), never the TLS Secret
-  ([Monitoring](../reference/monitoring.md)).
+  ([Monitoring](../reference/monitoring.md)). It needs `queue.metricsToken.existingSecret: rpa-queue-metrics` and your
+  Prometheus pods in `queue.networkPolicy.admin.from`.
 - `queue.replicas` is 1 by default. Set 2 to keep RPA Queue up while a pod is replaced: one pod leads and the other
   takes over. Both are endpoints of the Service, so about half of n8n's first tries reach the one that does not lead,
   which answers `503 not_leader`; the RPA node and the RPA Queue Trigger ask again on a new connection within a
@@ -147,8 +152,9 @@ queue:
   With `queue.enabled`, that tag must be this release or a later one: no `rpa-queue` image has an earlier tag. To keep
   an earlier browser tag, set `queue.image.tag` to this release.
 - `queue.audit`, `queue.console` and `queue.adminKey` work as the `control` keys of the same name. The audit key and
-  the admin key are in the Secret `rpa-queue` of section 2: `queue.audit.hmacKeySecret.name: rpa-queue` and
-  `queue.adminKey.existingSecret: rpa-queue` ([below](#5-make-a-queue-key)). For events sent to
+  the admin key are in the Secret `rpa-queue` of section 2: `queue.audit.hmacKeySecret.name: rpa-queue` with
+  `queue.audit.url`, and `queue.adminKey.existingSecret: rpa-queue` with `queue.adminKey.expires`
+  ([below](#5-make-a-queue-key)). For events sent to
   an n8n webhook from inside the same cluster, see
   [the note on RPA Control's page](rpa-control-kubernetes.md#audit-delivery): the load balancer's allow-list must hold
   the cluster's NAT address, and `queue.networkPolicy.audit.to` must hold the load balancer's addresses.
@@ -357,7 +363,7 @@ with `control key revoke <id>`.
 `url`, `key`, `ca` and `to` are the chart's `queue.control.url`, `queue.control.keySecret`,
 `queue.control.caConfigMap` and `queue.networkPolicy.control.to`. Leave `to` out when the module's `control` input is
 set with `tls_mode = "pod"` and `url` resolves to RPA Control's Service inside the cluster (the CoreDNS rewrite above).
-When `url` resolves to a load balancer instead, set `to` to its addresses and its port, and RPA Control must admit
+When `url` resolves to a load balancer instead, set `to` to its addresses (the port is the one in `url`), and RPA Control must admit
 RPA Queue's pods where they arrive from: their own addresses through an internal load balancer that keeps the client's
 address (add them to RPA Control's `service_from`), the cluster's outbound address through a public one. The same-node
 limit of [RPA Control's page](rpa-control-kubernetes.md#tls-in-the-pod) applies there too, so the Service route is the
