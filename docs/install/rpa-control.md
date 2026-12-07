@@ -87,7 +87,7 @@ sudo chown 1000 control-secrets/database_password control-secrets/tls_key.pem
 ```
 
 When your own user id (`id -u`) is 1000, the second line changes nothing. A container that cannot read its file does
-not start, and `docker compose logs control control-db` says why. Leave the folder at mode 755: both containers
+not start, and its log says why (step 3). Leave the folder at mode 755: both containers
 must be able to open it to reach their files. The files the later steps add (the admin key, the audit key, the metrics
 token) are RPA Control's, and get the same mode and owner as `database_password`. As for any server, run this stack on
 a host that only its administrators sign in to.
