@@ -437,7 +437,7 @@ test('the health command with --admin-listener and a control command reach an ad
   }, tlsConfig(DNS_ONLY, { RPA_CONTROL_ADMIN_LISTEN: '9444', ...adminKeyEnv() }), adminPool());
 });
 
-test('require: TLS_POST_QUANTUM stays the service listener\'s; the admin listener keeps the default options (TLS 1.2, classical groups), and the chart\'s probe passes there', { timeout: 15_000 }, async () => {
+test('require: TLS_POST_QUANTUM stays the service listener\'s; the admin listener keeps the default options (TLS 1.2, classical groups), and the health check with --admin-listener passes there', { timeout: 15_000 }, async () => {
   await withControl(async ({ control, service, admin }) => {
     assert.match(admin, /^https:/);
     const headers = tokenHeaders(control);
@@ -448,7 +448,7 @@ test('require: TLS_POST_QUANTUM stays the service listener\'s; the admin listene
     }
     const refused = await outcome(httpsGet(service, '/healthz', { ...DNS_ONLY_CLIENT, ecdhCurve: 'X25519', headers }));
     assert.match(`${refused.error?.code} ${refused.error?.message}`, /alert/i, 'the service listener refuses a classical group');
-    // The chart's probe under require: --admin-listener, the admin listener on every address, over HTTPS.
+    // The health check with --admin-listener under require: the admin listener on every address, over HTTPS.
     const env = { ...tokenEnv(control), RPA_CONTROL_TLS_CERT_FILE: DNS_ONLY.certFile, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_ADMIN_LISTEN: new URL(admin).port };
     assert.equal(await healthcheck(env, ['--admin-listener']), 0);
   }, tlsConfig(DNS_ONLY, { RPA_CONTROL_TLS_POST_QUANTUM: 'require', RPA_CONTROL_ADMIN_LISTEN: '9444' }));
