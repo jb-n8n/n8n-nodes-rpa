@@ -96,7 +96,7 @@ module "rpa_browser" {
   }]
   pod_monitor_enabled       = true
   pod_monitor_labels        = { release = "kube-prometheus-stack" }
-  pod_monitor_ca_config_map = { name = "rpa-browser-ca" } # your CA's certificate, key ca.crt
+  pod_monitor_ca_config_map = { name = "rpa-ca" } # your CA's certificate, key ca.crt
 
   metrics_token_secret_name = "rpa-browser-metrics"
 }

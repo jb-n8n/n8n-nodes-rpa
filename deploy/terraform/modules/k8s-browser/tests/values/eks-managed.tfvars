@@ -31,7 +31,7 @@ pod_monitor_labels  = { release = "kube-prometheus-stack" }
 metrics_token_secret_name = "rpa-browser-metrics"
 # TLS on the gate: wss:// for n8n's workers, and the PodMonitor scrapes over HTTPS with the operator's CA.
 tls_secret_name           = "rpa-browser-tls"
-pod_monitor_ca_config_map = { name = "rpa-browser-ca" }
+pod_monitor_ca_config_map = { name = "rpa-ca" }
 
 n8n_url = "https://n8n.example.com"
 control = {

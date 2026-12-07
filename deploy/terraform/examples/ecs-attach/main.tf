@@ -31,6 +31,10 @@ module "rpa_browser" {
   platform_egress_cidrs = var.platform_egress_cidrs
   max_tasks             = var.max_tasks
 
+  # wss:// with the gate's certificate (see the module README, "The certificate").
+  tls_certificate_secret_arn = var.tls_certificate_secret_arn
+  tls_key_secret_arn         = var.tls_key_secret_arn
+
   n8n_url = var.n8n_url
   tags    = var.tags
 }

@@ -37,8 +37,12 @@ run "plans_with_n8n_module_checks_passing" {
   command = plan
 
   assert {
-    condition     = output.browser_endpoint == "ws://rpa-browser.rpa-browser.svc.cluster.local:3000/"
-    error_message = "The browser endpoint is the Service in the example's own namespace."
+    condition     = output.browser_endpoint == "wss://rpa-browser.rpa-browser.svc.cluster.local:3000/"
+    error_message = "The browser endpoint is the Service in the example's own namespace, over TLS."
+  }
+  assert {
+    condition     = strcontains(output.configure_command, "--browser-url 'wss://rpa-browser.rpa-browser.svc.cluster.local:3000/'")
+    error_message = "configure_command passes the wss:// endpoint through."
   }
   assert {
     condition     = startswith(output.browser_token_command, "export RPA_BROWSER_TOKEN=")

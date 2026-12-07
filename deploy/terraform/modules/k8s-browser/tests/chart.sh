@@ -81,7 +81,7 @@ for vars in "$HERE"/values/*.tfvars; do
     eks-managed) expect "a ScaledObject" '^kind: ScaledObject$'; expect "the browser's PodMonitor" '^kind: PodMonitor$'
       expect "TLS on the browser's gate" 'BROWSER_GATE_TLS_CERT_FILE'
       expect_in "the browser's PodMonitor over HTTPS" PodMonitor rpa-browser '^      scheme: https$'
-      expect_in "the browser's PodMonitor with the CA's ConfigMap" PodMonitor rpa-browser '^            name: rpa-browser-ca$'
+      expect_in "the browser's PodMonitor with the CA's ConfigMap" PodMonitor rpa-browser '^            name: rpa-ca$'
       expect_in "RPA Control's ServiceMonitor for kube-prometheus-stack" ServiceMonitor rpa-browser-control '^    release: kube-prometheus-stack$'
       expect_in "RPA Queue's ServiceMonitor for kube-prometheus-stack" ServiceMonitor rpa-browser-queue '^    release: kube-prometheus-stack$'
       expect_in "RPA Control's ServiceMonitor with its metrics token" ServiceMonitor rpa-browser-control '^          name: rpa-control-metrics$'
