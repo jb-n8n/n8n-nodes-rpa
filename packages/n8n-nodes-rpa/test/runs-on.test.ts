@@ -171,7 +171,7 @@ describe('Runs On: the fields', () => {
       const all = names({ operation, runsOn: 'browserAndDesktop' });
       for (const runsOn of ['browser', 'desktop']) expect([...names({ operation, runsOn })].filter((n) => !all.has(n)), `${operation} ${runsOn}`).toEqual([]);
     }
-    expect(d.properties.filter((p) => p.displayOptions?.show?.runsOn).map((p) => p.name)).toEqual(['desktopConnection', 'stepsFrom', 'shareAcrossWorkers']);
+    expect(d.properties.filter((p) => p.displayOptions?.show?.runsOn).map((p) => p.name)).toEqual(['desktopConnection', 'stepsFrom', 'keepQueueItemLocked', 'shareAcrossWorkers']);
   });
 
   it('a desktop run never reads Start URL, so a node that loses its value runs as it did', async () => {

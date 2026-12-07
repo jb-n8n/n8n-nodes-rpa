@@ -19,8 +19,9 @@ import { DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL } from '../nodes/Playwright/opera
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { CONTROL_TARGET_EMPTY, WAIT_FOR_MACHINE_INVALID } from '../nodes/Playwright/operations/runStepsParams.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
-import { fakeEngine, scriptOk } from './fake-engine.js';
+import { fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { harness, type HarnessOptions } from './harness.js';
+import { at, fakeQueueControl, newClientKey, ok, refusedWith, type FakeQueueControl, type QueueHandler } from './queue-control-fake.js';
 import { STEP_SIGNING_DATA, STEP_VERIFY_DATA, stepSignature } from './step-keys.js';
 
 // Golden strings are written out here on purpose (tests assert them verbatim, not through the constants).
@@ -800,5 +801,165 @@ describe('One Session for All Items', () => {
     expect(data.map((d) => [d.json.error, d.json.machine, d.json.channel])).toEqual(Array(3).fill([undefined, 'win-01', control.channels[0].channel]));
     expect(control.requests).toHaveLength(1);
     expect(['run.begin', 'app.launch'].map((m) => count(machine, m))).toEqual([1, 1]);
+  });
+});
+
+// Keep Queue Item Locked on desktop steps: the same lease as a browser run (run-steps.test.ts), around the desktop run
+// and its wait for a free machine. The desktop run is the engine's, stood in for here; the RPA Queue is a stand-in on
+// 127.0.0.1. Only setInterval is fake.
+describe('desktop steps: Keep Queue Item Locked', () => {
+  const ITEM = 'qi-9';
+  const LOCK = 'tok-qi-9';
+  const KEEP = { keepQueueItemLocked: true, queueItemId: ITEM, lockToken: LOCK };
+  const RUNNER = { url: 'wss://runner.example.com:8765', token: 'runner-token-1', fingerprint: 'ab'.repeat(32) };
+  const NO_MACHINE_YET = 'No machine of pool erp was free in RPA Control within the wait of 300 s (no_free_machine).';
+  const LOCK_LOST_MESSAGE =
+    'RPA Queue no longer holds queue item qi-9 for this workflow (lock_lost), so Run Steps stopped its run: its lock ran out or a person decided it. A write may have gone out before the run stopped. Do not run its work again from this execution: check the item in RPA Queue, where a person decides an item in review.';
+  const extended = ok({ id: ITEM, status: 'in_progress', final: false, attempt: 1, lockedUntil: at('2026-12-03T10:02:00Z'), lockSeconds: 120 });
+  const lockLost = refusedWith(409, 'lock_lost');
+  const queues: FakeQueueControl[] = [];
+  afterEach(async () => {
+    vi.useRealTimers();
+    await Promise.all(queues.splice(0).map((q) => q.close()));
+  });
+  const queue = async (handler: QueueHandler) => {
+    const q = await fakeQueueControl(handler);
+    queues.push(q);
+    return q;
+  };
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 300 && !done(); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(done()).toBe(true);
+    await new Promise((r) => setTimeout(r, 30));
+  };
+  const aborted = (signal: AbortSignal | undefined) => new Promise<void>((resolve) => {
+    if (!signal || signal.aborted) return resolve();
+    signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+  /** An engine whose desktop run is `run`, given the run's cancel signal; `calls` counts the runs. */
+  const desktopEngine = (run: (signal: AbortSignal | undefined) => Promise<unknown>) => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const e = {
+      ...fakeEngine(() => { throw new Error('no browser run here'); }),
+      runDesktopTask: async (input: { signal?: AbortSignal }) => {
+        signals.push(input.signal);
+        return (await run(input.signal)) as never;
+      },
+      runDesktopSession: async () => {
+        throw new Error('no session here');
+      },
+    };
+    return { engine: e, signals };
+  };
+  const keepCtx = (q: FakeQueueControl | undefined, over: Record<string, unknown> = {}, continueOnFail = true) => harness({
+    params: params(DESKTOP_STEPS, { runsOn: 'desktop', ...KEEP, ...over }),
+    credentials: { rpaDesktopRunnerApi: RUNNER, rpaStepVerifyApi: VERIFY, ...(q ? { rpaQueueApi: q.credential(newClientKey()) } : {}) },
+    continueOnFail,
+  });
+
+  it('renews at once, every 40 s while the run waits and runs, and once more at the end, with lockSeconds 120 and the item\'s lock token', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const q = await queue(() => extended);
+    let finish: (() => void) | undefined;
+    const { engine, signals } = desktopEngine(() => new Promise((resolve) => { finish = () => resolve(scriptOk()); }));
+    const run = executeRunSteps(keepCtx(q), engine);
+    await until(() => q.seen.length === 1 && signals.length === 1);
+    vi.advanceTimersByTime(40_000);
+    await until(() => q.seen.length === 2);
+    vi.advanceTimersByTime(40_000);
+    await until(() => q.seen.length === 3);
+    finish!();
+    const [data] = await run;
+    expect(data[0].json.error).toBeUndefined();
+    const protocol = await loadControlProtocol();
+    expect(q.seen.map((s) => [s.path, protocol.queue.parseExtend(s.text)])).toEqual(Array.from({ length: 4 }, () => [`/v1/items/${ITEM}/extend`, { lockToken: LOCK, lockSeconds: 120 }]));
+    expect(signals[0]?.aborted).toBe(false);
+  });
+
+  it('a lock_lost while the run waits for a free machine cancels it: lock_lost, not busy, never nothingWritten', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const q = await queue((_, n) => (n === 1 ? extended : lockLost));
+    const { engine, signals } = desktopEngine(async (signal) => {
+      await aborted(signal);
+      return { ...taskFail('busy', NO_MACHINE_YET), controlError: 'no_free_machine', noWrite: true };
+    });
+    const run = executeRunSteps(keepCtx(q), engine);
+    await until(() => q.seen.length === 1 && signals.length === 1);
+    vi.advanceTimersByTime(40_000);
+    const [data] = await run;
+    expect(signals[0]?.aborted).toBe(true);
+    expect(data[0].json.error).toBe(`lock_lost: ${LOCK_LOST_MESSAGE}`);
+    expect(details(data[0].json)).toMatchObject({ code: 'lock_lost', itemId: ITEM, name: 'erp-orders' });
+    expect(details(data[0].json)).not.toHaveProperty('nothingWritten');
+    expect(details(data[0].json)).not.toHaveProperty('controlError');
+    expect(q.seen).toHaveLength(2);
+  });
+
+  it('a lock_lost is lock_lost though the desktop run returned ok, and no Data comes out', async () => {
+    const q = await queue(() => lockLost);
+    const { engine } = desktopEngine(async (signal) => {
+      await aborted(signal);
+      return scriptOk();
+    });
+    const [data] = await executeRunSteps(keepCtx(q), engine);
+    expect(data).toHaveLength(1);
+    expect(details(data[0].json)).toMatchObject({ code: 'lock_lost' });
+    expect(details(data[0].json)).not.toHaveProperty('nothingWritten');
+  });
+
+  it('a renewal refused otherwise does not stop the run', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const q = await queue((_, n) => (n === 2 ? refusedWith(429, 'rate_limited') : extended));
+    let finish: (() => void) | undefined;
+    const { engine, signals } = desktopEngine(() => new Promise((resolve) => { finish = () => resolve(scriptOk()); }));
+    const run = executeRunSteps(keepCtx(q), engine);
+    await until(() => q.seen.length === 1 && signals.length === 1);
+    vi.advanceTimersByTime(40_000);
+    await until(() => q.seen.length === 2);
+    expect(signals[0]?.aborted).toBe(false);
+    finish!();
+    const [data] = await run;
+    expect(data[0].json.error).toBeUndefined();
+    expect(q.seen).toHaveLength(3);
+  });
+
+  it('off: no request and no RPA Queue credential read; on without one: a configuration error before the run', async () => {
+    const q = await queue(() => extended);
+    const h = keepCtx(q, { keepQueueItemLocked: false });
+    const read: string[] = [];
+    const getCredentials = h.getCredentials.bind(h);
+    h.getCredentials = async (type: string, i?: number) => {
+      read.push(type);
+      return getCredentials(type, i);
+    };
+    const off = desktopEngine(async () => scriptOk());
+    const [ran] = await executeRunSteps(h, off.engine);
+    expect(ran[0].json.error).toBeUndefined();
+    expect(off.signals).toHaveLength(1);
+    expect(read).not.toContain('rpaQueueApi');
+    expect(q.seen).toEqual([]);
+    const none = desktopEngine(async () => scriptOk());
+    const [refused] = await executeRunSteps(keepCtx(undefined), none.engine);
+    expect(refused[0].json.error).toBe('Keep Queue Item Locked needs an RPA Queue credential: attach the one the RPA Queue Trigger uses, or turn Keep Queue Item Locked off.');
+    expect(details(refused[0].json)).toMatchObject({ configError: true, nothingWritten: true });
+    expect(none.signals).toEqual([]);
+  });
+
+  it('refused with One Session for All Items, before anything connects or runs', async () => {
+    const q = await queue(() => extended);
+    const { engine, signals } = desktopEngine(async () => scriptOk());
+    const items = [{ json: {} }, { json: {} }];
+    const h = harness({
+      params: params(DESKTOP_STEPS, { runsOn: 'desktop', oneSessionForAllItems: true, ...KEEP }), items,
+      credentials: { rpaDesktopRunnerApi: RUNNER, rpaStepVerifyApi: VERIFY, rpaQueueApi: q.credential(newClientKey()) }, continueOnFail: true,
+    });
+    const [data] = await executeRunSteps(h, engine);
+    const message = 'Keep Queue Item Locked does not work with One Session for All Items: each item needs its own lock while it runs. Turn one of them off.';
+    expect(data.map((d) => d.json.error)).toEqual([message, message]);
+    expect(data.map((d) => details(d.json))).toEqual(items.map(() => expect.objectContaining({ configError: true, nothingWritten: true })));
+    expect(signals).toEqual([]);
+    expect(q.seen).toEqual([]);
+    const thrown = harness({ params: params(DESKTOP_STEPS, { runsOn: 'desktop', oneSessionForAllItems: true, ...KEEP }), credentials: { rpaDesktopRunnerApi: RUNNER, rpaStepVerifyApi: VERIFY, rpaQueueApi: q.credential(newClientKey()) } });
+    await expect(executeRunSteps(thrown, engine)).rejects.toThrow(message);
   });
 });

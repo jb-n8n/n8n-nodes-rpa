@@ -269,9 +269,9 @@ Treat one queue item as one piece of work that ends in under an hour: claimed, w
   default, up to 3,600. Set it for the longest item you expect, the wait for a free machine included. RPA Queue
   grants at most its queue's lock, 3,600 seconds, and the item says what was granted in `lockSeconds`
   ([Claiming items](../reference/rpa-control-protocol.md#claiming-items)).
-- **Extend Queue Item Lock** sets the lock again from now, up to 3,600 seconds: for example between two runs of
-  Run Steps for one item. Extend before the lock runs out. A lock that ran out cannot be extended: the extend fails
-  `lock_lost`.
+- **Extend Queue Item Lock** sets the lock again from now, up to 3,600 seconds: for example before a slow node that
+  comes after Run Steps. Extend before the lock runs out. A lock that ran out cannot be extended: the extend fails
+  `lock_lost`. Run Steps with **Keep Queue Item Locked** on does this by itself while it runs (below).
 - **Defer Queue Item** gives the item back, not to be claimed before **Defer Until**, for example while a system it
   needs is closed. The attempt is given back too, and the item's `deferrals` count goes up by one. With **Send to Review
   After (Deferrals)**, an item deferred that often already goes to `review` instead
@@ -281,13 +281,30 @@ An item whose work outlasts its lock goes to `review`, whatever its attempts. No
 have gone out, and the item may still be at work on a slow machine. Work that takes longer than an hour belongs in
 several queue items.
 
-The patterns set the lock to fit their own run. In `queue-work-items`, **Extend lock** asks for 900 seconds and **Run
-steps** waits at most 30 seconds for a free machine: the wait and the run together last at most 600 seconds, and an
-execution that is lost holds its item, and so a machine's place, for 15 minutes at most. A run that finds no free
-machine in those 30 seconds defers the item ([A run refused for lack of capacity](#a-run-refused-for-lack-of-capacity)).
-A workflow with a second Run Steps extends the lock again before it. In `queue-work-items-browser`, **Extend lock**
-asks for an hour: the wait for a free browser session (300 seconds unless you change it) comes before the run's 600
-seconds, and Complete Queue Item needs time after them.
+**Run Steps keeps the item locked.** With **Keep Queue Item Locked** on, Run Steps sets the item's lock to 2 minutes
+from now as it starts, before it waits for a free machine or browser session. It renews the lock every 40 seconds
+while it waits and runs, and once more when it ends. It needs **Item ID**, **Lock Token** and the RPA Queue
+credential, and it does not work with **One Session for All Items**. When RPA Queue answers a renewal `lock_lost`, the
+run stops at once and the item fails `lock_lost`. That item never says nothing was written, so Complete Queue Item
+leaves it in `review` for a person. Any other failed renewal, such as no answer or a server error, does not stop the
+run: the next renewal tries again.
+
+The patterns set the lock this way. `queue-work-items` and `queue-work-items-browser` have no Extend step: their
+**Run steps** has Keep Queue Item Locked on, with the trigger's item, its lock token and the RPA Queue credential. What
+that means when something goes wrong:
+
+- **A worker lost while Run steps works.** Nothing renews the lock, so it runs out about 2 minutes after the last
+  renewal. RPA Queue puts the item in `review`, where a person decides, and its place in the queue's limit is free
+  again.
+- **A worker lost before Run steps starts.** Nothing has renewed the lock yet. It runs out at the trigger's **Lock
+  Time (Seconds)**, 900 seconds unless you change it, and the item goes to `review`.
+- **The nodes between Run steps and Complete.** The last renewal gives them 2 minutes to reach Complete Queue Item. A
+  node you add there that can take longer needs an **Extend Queue Item Lock** before it.
+- **RPA Queue unreachable for more than 2 minutes while runs are in progress.** Their locks run out. Once RPA Queue is
+  back, those items are in `review`, and a person decides each.
+
+A run that finds no free machine or browser session defers the item ([A run refused for lack of
+capacity](#a-run-refused-for-lack-of-capacity)). `queue-work-items` waits at most 30 seconds for a free machine first.
 
 **Waiting in n8n and the resume address.** When a workflow waits for a person or a system with n8n's own Wait or Send
 and Wait, n8n builds the resume address from its webhook address (`WEBHOOK_URL`). RPA Queue and RPA Control never

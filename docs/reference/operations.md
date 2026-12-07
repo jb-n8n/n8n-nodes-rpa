@@ -136,6 +136,7 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 | **Signature**, **Approved By** | From the signed row, mapped from the same item as the steps. In version 2 they are on the node's **Settings** tab. Hidden with **An Approved Bot**. |
 | **AI Repair** | Off by default. On adds **Goal**, a **Model** input and a second output, **Repaired Steps** ([AI Repair](steps.md#ai-repair)). |
 | **Expected File (First Version)** | With AI Repair, browser steps only: the checks for a download that AI builds for the first time. Hidden when Runs On is **A Windows desktop app**. |
+| **Keep Queue Item Locked**, **Item ID**, **Lock Token** | Off by default, typed in. On, Run Steps keeps the claimed work queue item locked while it waits and runs: it sets the lock to 2 minutes as it starts, renews it every 40 seconds and once more when it ends. **Item ID** and **Lock Token** are the item's, from the RPA Queue Trigger by default, as on Complete Queue Item. It shows the **RPA Queue** slot. When RPA Queue answers a renewal `lock_lost`, the run stops at once and the item fails `lock_lost`, which never says nothing was written. Any other failed renewal does not stop the run. It does not work with **One Session for All Items** ([Run Steps keeps the item locked](../guides/long-work.md#long-items-extend-and-defer)). |
 | **Share Login Breaker Across Workers (RPA Redis)** | Version 2, off by default. On shows the **RPA Redis** slot: the login breaker, the run lock and the record of a failed repair are kept in Redis, so every n8n worker shares them. Turn it on in queue mode with a Site Login or AI Repair ([n8n operator reference](operator.md#queue-mode)). Off, the node runs as without RPA Redis. Hidden with **A Windows desktop app**. |
 | **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **Show the Model Screenshots** (desktop steps, off by default: [AI data](ai-data.md)), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Wait for a Free Browser Session (browser steps only), Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. **An Approved Bot** hides Name, Expected Version and Allow Unsigned Writes. When Runs On is **A Windows desktop app**, the options shown are Name, Expected Version, Variables, Allow Unsigned Writes, Timeout, Max Seconds and Max Items, and with AI Repair also Max Agent Actions, Max LLM Tokens, Show the Model Screenshots and AI Repair Reset Key ([Runs On](#runs-on)). |
 
@@ -146,7 +147,8 @@ Signature is set: its public keys check approvals), **RPA Step Signing** (never 
 hidden with **An Approved Bot**: when one is attached, a run of signed steps shows a hint to take it off the node), **RPA Secret Variables** (optional: its Variables, and May Be Typed Into to limit the apps and
 sites its values go to, see [Security](security.md#secret-variables)), and
 **RPA Redis** (optional, needed in queue mode with a Site Login). In version 2 its slot shows once **Share Login
-Breaker Across Workers (RPA Redis)** is on.
+Breaker Across Workers (RPA Redis)** is on. **RPA Queue** only with **Keep Queue Item Locked** on, and then it is
+needed: without it every item fails as a configuration error before anything runs.
 
 The error output is output 1, or output 2 when AI Repair is on.
 
@@ -658,6 +660,10 @@ bot that runs longer than its lock. It comes out with `id`, `status`, `attempt`,
 extend whose answer was lost is sent again, up to 3 times in all, and one answered with a server error for up to 15
 seconds. An item whose lock ran out cannot be extended: it fails `lock_lost`.
 
+Run Steps with **Keep Queue Item Locked** on extends the lock by itself while it runs, 2 minutes at a time, so the work
+queue patterns have no Extend step. Use Extend Queue Item Lock before a node after Run Steps that can take longer than
+2 minutes.
+
 ### Defer Queue Item
 
 Gives a claimed item back, not to be claimed before **Defer Until** (30 seconds to 30 days ahead), for example when a
@@ -695,6 +701,25 @@ mail each item once when it goes to review ([RPA: Operations](templates.md#rpa-o
 
 A person decides each one: on the console's **Queues** page, or with `control item resolve <id> --to new|done|failed`.
 `new` runs the item again, `done` and `failed` end it. The errors are List Machines' ([Errors](errors.md#list-review-items)).
+
+### A feed that hands out nothing while items wait
+
+**What to look at.** `control feeds list` shows, for each thing the queues feed, its **RUNS AT ONCE** and **IN
+PROGRESS**. When **IN PROGRESS** equals **RUNS AT ONCE** and **READY** stays above 0, the feed hands out no item.
+`control items <queue> --status in_progress` lists the items in progress, with the time since each last changed in
+**SINCE**.
+
+**What it means.** When nothing runs although items are in progress, and their **SINCE** grows, those items are held
+by executions that no longer exist. Each still counts toward the limit until its lock runs out and RPA Queue puts it in
+`review`. With **Keep Queue Item Locked** on Run Steps that takes about 2 minutes. An item whose execution was lost
+before Run Steps started is held until the trigger's **Lock Time (Seconds)**, 900 by default.
+
+**The way out today.**
+
+1. Raise the limit, so that new items run while the held ones wait: `control feeds set <feed> --limit <n>`.
+2. Once the held items have reached `review`, set the limit back with the same command.
+3. Decide each item in review, on the console's **Queues** page or with `control item resolve <id> --to new|done|failed`
+   ([List Review Items](#list-review-items)).
 
 ## RPA Queue Trigger
 

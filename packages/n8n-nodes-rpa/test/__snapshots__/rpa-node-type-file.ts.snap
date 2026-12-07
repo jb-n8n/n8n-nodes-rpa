@@ -737,6 +737,13 @@ export interface PlaywrightV21Params {
  */
     maxDeferrals?: number | Expression<number>;
 /**
+ * Whether Run Steps keeps the claimed work queue item locked while it waits and runs, renewing a 2-minute lock every 40 seconds. If the n8n worker is lost, the item goes to review within about 2 minutes.
+ * @hint Needs Item ID, Lock Token and an RPA Queue credential. Does not work with One Session for All Items.
+ * @displayOptions.show { operation: ["runSteps"] }
+ * @default false
+ */
+    keepQueueItemLocked?: boolean;
+/**
  * Whether the login breaker, the run lock and the record of a failed AI repair are kept in Redis, so that every n8n worker shares them. Turn it on when n8n runs in queue mode and the node has a Site Login or AI Repair, then attach an RPA Redis credential.
  * @displayOptions.show { operation: ["runSteps", "importSteps"] }
  * @displayOptions.hide { runsOn: ["desktop"] }

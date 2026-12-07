@@ -223,7 +223,8 @@ try {
       if (runNode) fail('queue-work-items has two Run steps');
       runNode = n;
       n.parameters = { ...n.parameters, pool: POOL, approvedStepsWorkflow };
-      n.credentials = runCredentials;
+      // Keep Queue Item Locked is on in the pattern: Run steps reads the RPA Queue credential too.
+      n.credentials = { ...runCredentials, rpaQueueApi: queueCredential };
     }
   }
   if (triggers !== 1 || !runNode) fail(`queue-work-items has ${triggers} RPA Queue Triggers and ${runNode ? 1 : 0} Run steps, not one of each`);
@@ -233,11 +234,15 @@ try {
   }
   const workflowWork = { ...workflowOf, name: 'Scaling load (pool): work the queue' };
 
-  // 2a. Direct: a webhook answered at once, then the pattern's Run steps with the short wait the test gives it.
+  // 2a. Direct: a webhook answered at once, then the pattern's Run steps with the short wait the test gives it. It holds
+  // no queue item, so Keep Queue Item Locked is off there and it reads no RPA Queue credential.
   const directPath = `rpa-scale-pool-direct-${hex()}`;
+  const directParameters = { ...structuredClone(p), waitForMachine: DIRECT_WAIT_S, keepQueueItemLocked: false };
+  delete directParameters.queueItemId;
+  delete directParameters.lockToken;
   const direct = {
     name: 'Scaling load (pool): the bot, started directly',
-    nodes: [webhook('Burst', directPath, 'onReceived'), { ...structuredClone(runNode), id: randomUUID(), name: 'Run steps', position: [240, 0], parameters: { ...structuredClone(p), waitForMachine: DIRECT_WAIT_S } }],
+    nodes: [webhook('Burst', directPath, 'onReceived'), { ...structuredClone(runNode), id: randomUUID(), name: 'Run steps', position: [240, 0], parameters: directParameters, credentials: runCredentials }],
     connections: chain(['Burst', 'Run steps']),
   };
   // 2b. Through RPA Queue: a webhook answered at once, then one item per call.

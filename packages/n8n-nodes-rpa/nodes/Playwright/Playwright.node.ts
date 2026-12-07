@@ -84,9 +84,10 @@ export class Playwright implements INodeType {
       // Machines, which talks to it alone, joins `show` (Desktop Connection is a Run Steps field, so it hides nothing there).
       // Literal lists: the lint rules read only string literals.
       { name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['runSteps', 'listMachines'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } } },
-      // RPA Queue, the work queue service: the work queue operations and List Review Items only (description/queues.ts
-      // QUEUE_SERVICE_OPERATIONS), where RPA Control never shows.
-      { name: 'rpaQueueApi', displayName: 'RPA Queue', required: false, testedBy: 'rpaQueueTest', displayOptions: { show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] } } },
+      // RPA Queue, the work queue service: the work queue operations and List Review Items (description/queues.ts
+      // QUEUE_SERVICE_OPERATIONS), where RPA Control never shows, and Run Steps with Keep Queue Item Locked on
+      // (queue-lease.ts). Only `hide` narrows it, on the literal false: Keep Queue Item Locked shows on Run Steps alone.
+      { name: 'rpaQueueApi', displayName: 'RPA Queue', required: false, testedBy: 'rpaQueueTest', displayOptions: { show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems', 'runSteps'] }, hide: { keepQueueItemLocked: [false] } } },
       // Secret run variables, browser and desktop runs alike (operations/runSteps.ts withSecretVariables).
       { name: 'rpaSecretVariablesApi', displayName: 'RPA Secret Variables', required: false, testedBy: 'secretVariablesTest', displayOptions: { show: { operation: ['runSteps'] } } },
       // Public keys that check pw-steps/3 approvals (step-credentials.ts STEP_VERIFY_CREDENTIAL); it holds no private key.
