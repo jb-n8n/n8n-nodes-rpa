@@ -54,6 +54,7 @@ const busyError = () => new RpcError(RUNNER_BUSY, 'runner_busy', 'runner_busy: a
  * JSON-RPC 2.0 as the desktop runner speaks it (protocol 1): hello, run.begin, run.heartbeat and run.end, one run at a
  * time with a lease, and the runner's error codes. `busy: true` refuses every run.begin. `methods` adds methods:
  * `{ name: (params, runner) => result }` (throw `InProcessRunner.error(code, name, message)` to answer an error).
+ * `version` is what hello reports: by default the Windows package of this release, as the RPA node refuses an older one.
  */
 export class InProcessRunner {
   /** Every request, in order: { method, params }. */
@@ -62,7 +63,7 @@ export class InProcessRunner {
   run;
   #timer;
 
-  constructor({ busy = false, version = '0.3.0', methods = {} } = {}) {
+  constructor({ busy = false, version = '0.4.0', methods = {} } = {}) {
     this.busy = busy;
     this.version = version;
     this.methods = methods;

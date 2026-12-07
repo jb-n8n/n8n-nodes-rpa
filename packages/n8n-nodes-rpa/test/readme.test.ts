@@ -149,13 +149,13 @@ describe('the README', () => {
   it('names the release of each part, and the setup command at the node\'s version', () => {
     // The README's version note names the release of each part; the install page installs each.
     const note = doc.readme.slice(0, doc.readme.indexOf('\n## '));
-    for (const text of ['**Version 0.3.0**', '`n8n-nodes-rpa`', 'ghcr.io/jb-n8n/rpa-browser:0.3.0', 'ghcr.io/jb-n8n/rpa-control:0.3.0', '`desktop-v0.3.0`']) expect(note, text).toContain(text);
+    for (const text of ['**Version 0.4.0**', '`n8n-nodes-rpa`', 'ghcr.io/jb-n8n/rpa-browser:0.4.0', 'ghcr.io/jb-n8n/rpa-queue:0.4.0', 'ghcr.io/jb-n8n/rpa-control:0.4.0', '`desktop-v0.4.0`']) expect(note, text).toContain(text);
     expect(section(doc.readme, '## Requirements and install')).toContain('[Install](docs/install/README.md)');
     const install = section(doc.install, '## Install the parts');
-    for (const text of ['`n8n-nodes-rpa`', 'npx n8n-nodes-rpa@0.3.0 setup --url <n8n address>', '/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup',
-      'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`', 'Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile', 'gh attestation verify',
-      'ghcr.io/jb-n8n/rpa-control:0.3.0', 'docker compose --profile control up --build -d', '(windows.md#6-connect-n8n)']) expect(install, text).toContain(text);
-    for (const text of ['npx n8n-nodes-rpa@0.3.0', 'ghcr.io/jb-n8n/rpa-browser:0.3.0', '`browser-v0.3.0`', '`desktop-v0.3.0`']) expect(doc.npm, text).toContain(text);
+    for (const text of ['`n8n-nodes-rpa`', 'npx n8n-nodes-rpa@0.4.0 setup --url <n8n address>', '/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup',
+      'ghcr.io/jb-n8n/rpa-browser:0.4.0', '`browser-v0.4.0`', '`desktop-v0.4.0`', 'Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile', 'gh attestation verify',
+      'ghcr.io/jb-n8n/rpa-control:0.4.0', 'docker compose --profile control up --build -d', '(windows.md#6-connect-n8n)']) expect(install, text).toContain(text);
+    for (const text of ['npx n8n-nodes-rpa@0.4.0', 'ghcr.io/jb-n8n/rpa-browser:0.4.0', '`browser-v0.4.0`', '`desktop-v0.4.0`']) expect(doc.npm, text).toContain(text);
     expect(section(doc.readme, '## Quick start')).toContain(SETUP_IN_STACK);
     expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
   });
@@ -384,7 +384,7 @@ describe('the fleet guide (the MSI)', () => {
     expect(doc.fleet).toContain('msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\\Windows\\Temp\\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN_FILE=C:\\rpa-setup\\enrollment-token.txt');
     expect(doc.fleet).toContain('The MSI takes no secret on its command line');
     expect(doc.fleet).toContain('remove it after the install');
-    for (const text of ['**0**', '**3010**', '1603', 'A release `X.Y.Z`\nis MSI version `X.Y.Z`: `0.3.0` is `0.3.0`']) expect(doc.fleet, text).toContain(text);
+    for (const text of ['**0**', '**3010**', '1603', 'A release `X.Y.Z`\nis MSI version `X.Y.Z`: `0.4.0` is `0.4.0`']) expect(doc.fleet, text).toContain(text);
     expect(doc.fleet).not.toMatch(/beta/i);
     expect(build).toContain('0.3.0-beta.1 is 0.2.9001');
     expect(wxs).toContain('<MajorUpgrade AllowSameVersionUpgrades="yes"');
@@ -1044,7 +1044,7 @@ describe('the security reference', () => {
   it('the onboarding runbook is a contributor rehearsal of web pages, not SAP GUI for Windows, and names the tests that run it', () => {
     const runbook = read('docs/onboarding/sap-lookalike.md');
     expect(runbook.split('\n')[0]).toBe("# Contributor rehearsal: the sample site's SAP-style web pages");
-    expect(runbook).toContain('This is not SAP GUI for Windows, which 0.3.0 does not support.');
+    expect(runbook).toContain('This is not SAP GUI for Windows, which 0.4.0 does not support.');
     for (const test of ['e2e-sap-realistic', 'e2e-sap-sso', 'e2e-sap-sso2', 'e2e-sap-ui5']) {
       const path = `packages/engine/test/${test}.browser.test.ts`;
       expect(runbook, path).toContain(`\`${path}\``);
@@ -1093,6 +1093,8 @@ describe('the compatibility page', () => {
     const protocol = /export const PROTOCOL_VERSION = (\d+);/.exec(read('packages/engine/src/desktop/protocol.ts'))?.[1];
     expect(read('desktop/runner/src/Rpa.Runner.Core/RunnerService.cs')).toContain(`public const int Protocol = ${protocol};`);
     expect(doc.compatibility).toContain(`| ${version} | \`desktop-v${version}\` | ${protocol} |`);
+    expect(doc.compatibility).toContain(`this node needs the Windows package ${version} or later`);
+    expect(section(doc.compatibility, '## RPA Control')).toContain(`| ${version} | \`ghcr.io/jb-n8n/rpa-control:${version}\` | \`ghcr.io/jb-n8n/rpa-queue:${version}\` |`);
     expect(doc.compatibility).toContain('Node.js 22.12 or later');
     expect(node.engines.node).toBe('>=22.12');
   });

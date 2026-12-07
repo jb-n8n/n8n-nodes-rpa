@@ -3,7 +3,7 @@
 **For:** contributors who change the engine or the sample site. **What:** a rehearsal of a first day of browser bots
 against the sample site's SAP-style web pages, and what to check on a real system.
 
-This is not SAP GUI for Windows, which 0.3.0 does not support. Everything here runs in a browser.
+This is not SAP GUI for Windows, which 0.4.0 does not support. Everything here runs in a browser.
 
 > **Walked by hand once, on 2026-10-21,** against n8n 2.41.0 (`n8nio/n8n:2.41.0` with the node baked in, node package 0.1.0), the stack's browser server (Playwright 1.63) and OpenUI5 1.148.10. Steps 1 to 3 and 8 of the checklist were run end to end; steps 4 to 7 were not (see [Walkthrough record](#walkthrough-record)). It has not been walked by hand on a later version. In CI, the engine's tests `packages/engine/test/e2e-sap-realistic.browser.test.ts`, `packages/engine/test/e2e-sap-sso.browser.test.ts` and `packages/engine/test/e2e-sap-sso2.browser.test.ts` run the classic GUI export and the sign-ins of section 6 against these pages, and the nightly run adds `packages/engine/test/e2e-sap-ui5.browser.test.ts` for the Fiori app.
 

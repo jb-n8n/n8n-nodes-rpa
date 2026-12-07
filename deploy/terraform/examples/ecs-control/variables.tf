@@ -20,7 +20,7 @@ variable "cluster_arn" {
 }
 
 variable "image" {
-  description = "The rpa-control image, for example ghcr.io/jb-n8n/rpa-control:0.3.0."
+  description = "The rpa-control image, for example ghcr.io/jb-n8n/rpa-control:0.4.0."
   type        = string
 }
 

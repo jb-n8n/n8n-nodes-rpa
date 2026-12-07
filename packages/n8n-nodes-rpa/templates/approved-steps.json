@@ -143,7 +143,7 @@
     },
     {
       "parameters": {
-        "content": "### RPA workflow\nShipped with the RPA node: workflow `approved-steps`, version `0.3.0`. After an upgrade, `npx n8n-nodes-rpa setup` brings this workflow up to date. Leave this note as it is.",
+        "content": "### RPA workflow\nShipped with the RPA node: workflow `approved-steps`, version `0.4.0`. After an upgrade, `npx n8n-nodes-rpa setup` brings this workflow up to date. Leave this note as it is.",
         "height": 160,
         "width": 380,
         "color": 7

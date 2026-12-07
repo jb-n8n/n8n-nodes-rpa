@@ -131,19 +131,19 @@ describe('RPA Desktop Runner credential', () => {
       runner = undefined;
       return r;
     };
-    expect(await answer({ version: '0.2.9' })).toEqual({
+    expect(await answer({ version: '0.3.0' })).toEqual({
       status: 'Error',
-      message: "the desktop runner on that machine reports version 0.2.9; this node needs the Windows package 0.3.0 or later: upgrade the Windows package on that machine to this node's version",
+      message: "the desktop runner on that machine reports version 0.3.0; this node needs the Windows package 0.4.0 or later: upgrade the Windows package on that machine to this node's version",
     });
     expect(await answer({ version: null })).toEqual({
       status: 'Error',
-      message: "the desktop runner on that machine reports no version; this node needs the Windows package 0.3.0 or later: upgrade the Windows package on that machine to this node's version",
+      message: "the desktop runner on that machine reports no version; this node needs the Windows package 0.4.0 or later: upgrade the Windows package on that machine to this node's version",
     });
     expect(await answer({ protocol: 2 })).toEqual({
       status: 'Error',
       message: "the desktop runner speaks protocol 2, newer than this node's 1: upgrade the RPA node (n8n-nodes-rpa) in n8n to the version of the Windows package on that machine",
     });
-    expect((await answer({ version: '0.3.0' })).status).toBe('OK');
+    expect((await answer({ version: '0.4.0' })).status).toBe('OK');
   });
 });
 

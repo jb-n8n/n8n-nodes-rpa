@@ -162,6 +162,11 @@ browser service or the pool for more runs than the limit. The **Items at Once** 
 The dashboard's **RPA Queue** row shows the limit, the items in progress and the demand (in progress plus ready) of
 each thing the queues feed ([Monitoring](../reference/monitoring.md#rpa-queue)).
 
+How fast a requester gets its answer in a burst is decided in n8n. A request that adds an item is an n8n execution,
+which in queue mode runs on a webhook pod and a worker before it reaches RPA Queue. The add itself is a small part of
+that time. Give n8n's webhook and worker pods the CPU for the burst you expect, and keep two workers running: a worker
+at its CPU limit, or one that is still starting, answers slowly.
+
 ## The browser service
 
 The browser service runs at a fixed size or scales on demand.

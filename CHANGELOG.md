@@ -4,7 +4,58 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 [Semantic Versioning](https://semver.org/); until 1.0, a minor version may change behavior. The node is released with
 `v<version>` tags, the image with `browser-v<version>` tags, the Windows package with `desktop-v<version>` tags.
 
-## Unreleased
+## 0.4.0 (2026-12-07)
+
+The node `n8n-nodes-rpa` 0.4.0, the images `ghcr.io/jb-n8n/rpa-browser:0.4.0` (Playwright 1.63.0),
+`ghcr.io/jb-n8n/rpa-control:0.4.0` and, new, `ghcr.io/jb-n8n/rpa-queue:0.4.0`, and the Windows package: the GitHub
+Release `desktop-v0.4.0` with `rpa-windows-x64.zip`, `rpa-browser-windows-x64.zip`, `Get-Rpa.ps1` and
+`rpa-windows-x64.msi`. 0.4 moves the work queues into RPA Queue, a service of its own that feeds the browser service
+and the Windows pools alike, so browser work and desktop work wait, scale and are watched the same way. Every
+endpoint of RPA Control, RPA Queue and the browser service asks for a credential, health and metrics included. Run
+Steps can keep a work queue item locked for as long as its run lasts, so a lost n8n worker frees its place about two
+minutes later. The Windows MSI takes every secret from a file. And what earlier releases left behind is gone: each
+node has one version, an approval is signed with a key pair and nothing else, and one command sets n8n up.
+
+- **0.4.0 is installed new. There is no upgrade from 0.3.0 or earlier.** RPA Control and RPA Queue start on empty
+  databases, the node needs the Windows package 0.4.0, and in a workflow that holds a node of an earlier version you add
+  the node again. The entries under
+  [Removed](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/CHANGELOG.md#removed) say what is not carried over.
+- **The Windows package, its MSI and the programs and scripts in them are not code-signed.** Each zip and the
+  MSI come with a SHA-256 file on the GitHub release, and each zip, the MSI, `Get-Rpa.ps1` and the SBOMs have a build
+  attestation: check them as the
+  [Windows guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows.md#12-download-and-check-by-hand)
+  and the [fleet guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-fleet.md#1-the-install-command)
+  show. Started by hand, the MSI shows as from an unknown publisher. A group policy that sets PowerShell's execution
+  policy makes its install fail. AppLocker and App Control allow it by file hash or path, with new rules for each
+  release
+  ([Application control](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-fleet.md#8-application-control-and-checking-the-package)).
+- **Tested on n8n 2.45.3**, the oldest n8n it supports, **and n8n 2.49.9**, n8n's stable release on 2026-12-07: on
+  every pull request that changes what the check builds or runs, and every night, a job installs the package into that
+  n8n, checks that it loaded the node and every credential, runs the setup command, imports the shipped workflows,
+  runs the Hello world example and moves one item through RPA Queue. n8n's beta (2.50.5 that day) runs the same check
+  and may fail: it is not supported yet. Supported: self-hosted n8n 2.45 or later in the 2.x line. n8n 3 is not
+  supported ([Compatibility](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/compatibility.md)).
+- **Not in 0.4, or not yet.** The
+  [Limitations](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/limitations.md) page has the whole
+  list. The ones most installs meet:
+  - Citrix and other remote displays, Java apps, SAP GUI for Windows and on-screen text recognition have no
+    equivalent, and a bot runs on the desktop of a bot user of its own, not in a person's session. Desktop steps have
+    no loops, right-click, scroll, drag, hover or screenshot step, and drive one app per run.
+  - Windows 10 and 11 have no unattended sign-in, and so no RPA Control: bots run there with automatic sign-in or with a
+    person who signs the bot user in.
+  - A run of Run Steps lasts at most 10 minutes, the wait for a free machine included, and no setting raises it. A work
+    queue grants a lock of at most 3,600 s, tries an item 3 times and keeps it 30 days, and none of the three has a
+    setting.
+  - RPA Control and RPA Queue each run as one replica or two, and only one serves at a time: a second adds
+    availability, not capacity. Each needs a PostgreSQL database of its own, and the chart brings none.
+  - The compose stack does not offer the console. The Amazon ECS module has no console settings and cannot set
+    `RPA_CONTROL_TLS_POST_QUANTUM=require` (the chart can).
+  - In the browser service's container the browser runs without its own sandbox, as Playwright starts it in a
+    container. Bots whose sign-ins must not share a pod with other bots get a browser service of their own
+    ([Accepted risks](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/security.md#accepted-risks)).
+    TLS to the browser service is offered and is off until you give it a certificate.
+  - Signatures are not post-quantum: approvals are Ed25519, a machine's identity is ECDSA P-256
+    ([Post-quantum cryptography](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/security.md#post-quantum-cryptography)).
 
 ### Added
 
@@ -209,11 +260,13 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - Windows: `RpaPolicy.exe` takes `--yes` and `--policy` when it runs as the SYSTEM account, so a management tool can
   allow an application without anyone at a console. As SYSTEM with nobody to answer and without `--yes`, it changes
   nothing and ends with exit code 1.
-- Windows: the MSI takes the enrollment token from a file, `ENROLLMENT_TOKEN_FILE=<full path>`, so the token is on
-  no command line. The file holds the token and nothing else: one line, at most 4 KiB, on a local drive, in a folder
-  only administrators can change. The MSI reads it once as the account that started the install, never shows it in
-  a log, and does not delete it. Both properties given, or a file that cannot be used, stops the install with 1603
-  and a log line that names the property. An upgrade needs no token file. The fleet page leads with the file form.
+- Windows: the MSI takes every secret from a file, so none is on a command line, in a management tool's record of
+  the command or in Windows' process auditing. `ENROLLMENT_TOKEN_FILE` holds the enrollment token,
+  `BOTPASSWORD_FILE` the password of an existing bot user, and `PROXY_CREDENTIAL_FILE` the proxy's user name on its
+  first line and its password on its second. Each is the full path of a file on a local drive, at most 4 KiB, in a
+  folder only administrators can change. The MSI reads each file once as the account that started the install, never
+  shows a value in a log, and does not delete the file. A file that cannot be used stops the install with 1603 and a
+  log line that names the property. The fleet page has the command and the table of properties.
 - **Keep Queue Item Locked** on Run Steps. With it on, Run Steps keeps the claimed work queue item locked while it
   waits and runs: it sets a 2-minute lock as it starts and renews it every 40 seconds. When the n8n worker that runs
   the item is lost, the item goes to `review` about 2 minutes later and its place in the queue's limit is free again.
@@ -454,6 +507,9 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   `listenAddresses` in `install.json`. Unattended browser work runs in the browser service.
 - Windows installer: the move of an installed machine from automatic sign-in to unattended, with its question and
   `-Unattended:$false` as its way back. An unattended machine is installed as one, with `-ControlUrl`.
+- Windows: the MSI's properties `ENROLLMENT_TOKEN`, `BOTPASSWORD`, `PROXYUSER` and `PROXYPASSWORD`. A command line
+  that carries one stops the install with 1603 before any file is read, and the log names the file property to use
+  in its place.
 - The error guidance for a Windows package too old for row targets and `readTable`. The node refuses a Windows package
   older than its own release as a whole.
 - The `aws-ecs-browser` module's input `metrics_cidrs` and the browser task's metrics port. On ECS the browser
@@ -486,11 +542,11 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   RPA Control credential on the work queue operations, List Review Items and the trigger. A workflow that holds a node
   of an earlier version is not carried over: add the node again.
 - The login breaker no longer reads the state it kept under the key of 0.1.0.
-- **Running bots on a Windows package of release 0.2.** The node needs the Windows package of its own release or a
-  later one. It refuses an older runner before any step runs, on a direct connection and through RPA Control, with a
-  message that names the version to install. Upgrade the Windows package together with the node. Gone with it: the
-  separate refusals of a `readTable` step and of a row target on a 0.2 machine, and the list of what a 0.2 machine
-  cannot do on the Compatibility page.
+- **Running bots on a Windows package of an earlier release.** The node needs the Windows package of its own release or
+  a later one: 0.4.0 refuses every runner of 0.3.0 and older. It refuses an older runner before any step runs, on a
+  direct connection and through RPA Control, with a message that names the version to install. Upgrade the Windows
+  package together with the node. Gone with it: the separate refusals of a `readTable` step and of a row target on a 0.2
+  machine, and the list of what a 0.2 machine cannot do on the Compatibility page.
 - `deploy/scripts/configure-n8n.mjs`, the second script that set n8n up. The setup command makes the same RPA Browser
   credential. It does not import the example workflows: import the ones you want from the package's `templates/`
   folder.

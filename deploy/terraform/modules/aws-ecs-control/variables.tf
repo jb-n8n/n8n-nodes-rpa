@@ -55,7 +55,7 @@ variable "cluster_arn" {
 }
 
 variable "image" {
-  description = "The rpa-control image with a tag and/or a digest, for example ghcr.io/jb-n8n/rpa-control:0.3.0 (the same version as rpa-browser)."
+  description = "The rpa-control image with a tag and/or a digest, for example ghcr.io/jb-n8n/rpa-control:0.4.0 (the same version as rpa-browser)."
   type        = string
 
   validation {
@@ -63,7 +63,7 @@ variable "image" {
       can(regex("@sha256:[a-f0-9]{64}$", var.image)) ||
       can(regex(":[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", split("@", element(split("/", var.image), length(split("/", var.image)) - 1))[0]))
     )
-    error_message = "image needs a tag (:0.3.0) or a digest (@sha256:<64 hex characters>)."
+    error_message = "image needs a tag (:0.4.0) or a digest (@sha256:<64 hex characters>)."
   }
 }
 

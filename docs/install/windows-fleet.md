@@ -105,7 +105,7 @@ of PowerShell 7), the enrollment token, the bot user's password, the proxy's use
 URL with a key in it are in none of those logs: the project's tests install with them on.
 
 **The version.** Programs and Features shows the name `RPA Runner <version>` and the MSI's version. A release `X.Y.Z`
-is MSI version `X.Y.Z`: `0.3.0` is `0.3.0`. Use that number wherever a tool compares versions.
+is MSI version `X.Y.Z`: `0.4.0` is `0.4.0`. Use that number wherever a tool compares versions.
 
 ### Allowing your application
 
@@ -136,7 +136,7 @@ does.
 4. **Requirements**: 64-bit, Windows Server or the Windows versions your machines run.
 5. **Detection rule**: **Manually configure detection rules → MSI**, the product code Intune filled in, with
    **MSI product version check: Yes**, **Greater than or equal to**, and the MSI version of section 1 (for
-   `0.3.0`, `0.3.0`). Each build has its own product code, so each version is its own app (section 6).
+   `0.4.0`, `0.4.0`). Each build has its own product code, so each version is its own app (section 6).
 6. Assign it to a device group, as **Required**.
 
 ## 3. Configuration Manager: an application

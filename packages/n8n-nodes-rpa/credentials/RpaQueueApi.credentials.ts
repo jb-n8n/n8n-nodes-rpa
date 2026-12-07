@@ -12,7 +12,7 @@ export class RpaQueueApi implements ICredentialType {
 
   icon: Icon = { light: 'file:rpa.svg', dark: 'file:rpa.svg' };
 
-  documentationUrl = 'https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/operations.md#work-queues';
+  documentationUrl = 'https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.4.0/docs/reference/operations.md#work-queues';
 
   properties: INodeProperties[] = [
     {

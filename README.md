@@ -7,15 +7,17 @@ A bot is a short list of **steps**. A person reads and approves the steps, and b
 steps that have no approval. When a page or a window changes, a chat model can repair the steps, and a person approves
 the repair.
 
-> **Version 0.3.0** for self-hosted n8n 2.45 or later. Open source under the MIT license.
+> **Version 0.4.0** for self-hosted n8n 2.45 or later. Open source under the MIT license.
 > This project is not an official n8n product.
+> 0.4.0 is installed new. There is no upgrade from 0.3.0.
 
 | Component | Release |
 |---|---|
 | Node | `n8n-nodes-rpa` on npm |
-| Browser image | `ghcr.io/jb-n8n/rpa-browser:0.3.0` |
-| RPA Control image | `ghcr.io/jb-n8n/rpa-control:0.3.0` |
-| Windows package | GitHub Release `desktop-v0.3.0` |
+| Browser image | `ghcr.io/jb-n8n/rpa-browser:0.4.0` |
+| RPA Queue image | `ghcr.io/jb-n8n/rpa-queue:0.4.0` |
+| RPA Control image | `ghcr.io/jb-n8n/rpa-control:0.4.0` |
+| Windows package | GitHub Release `desktop-v0.4.0` |
 
 Steps are a JSON document. You can record them, import them from another tool, or write them by hand.
 
@@ -124,7 +126,8 @@ graph LR
   CTRL["RPA Control: Windows machines"]
   SITES["Websites"]
   WIN["Windows Server machines"]
-  PG[("PostgreSQL")]
+  QPG[("PostgreSQL: RPA Queue's database")]
+  PG[("PostgreSQL: RPA Control's database")]
   SIEM["Your SIEM"]
   PERSON -- "approves every version" --> NODE
   NODE -- "repairs" --> MODEL
@@ -133,10 +136,11 @@ graph LR
   NODE -- "client key" --> QUEUE
   TRIG -- "client key" --> QUEUE
   NODE -- "client key" --> CTRL
-  QUEUE --> PG
+  QUEUE --> QPG
   CTRL ~~~ WIN
   WIN -- "dial out on 443, machine key" --> CTRL
   CTRL --> PG
+  QUEUE -- "signed audit events" --> SIEM
   CTRL -- "signed audit events" --> SIEM
   SIEM ~~~ PAD[" "] ~~~ PAD2[" "]
   style PAD fill:none,stroke:none
@@ -238,8 +242,9 @@ browser, see [Where the browser runs](docs/install/README.md#where-the-browser-r
 - **Self-hosted n8n only.** Requires n8n 2.45 or later in the 2.x line. n8n 3 is not supported.
 
 - **Approval is a default, and a policy makes it a rule.** A workflow editor can turn **Require Signed Steps** off,
-  and the quick operations run without approved steps. Set `signing.required` in the instance policy to refuse both
-  ([Instance policy](docs/reference/instance-policy.md#the-keys)).
+  and the quick operations run without approved steps. Set `signing.required` in the instance policy and nothing
+  writes without an approval. It refuses Run Steps without one, and Fill and Submit Form. The quick operations that
+  only read still run ([Instance policy](docs/reference/instance-policy.md#the-keys)).
 
 - **Windows apps:** Citrix and other remote displays, Java Swing and AWT apps, on-screen text recognition and SAP GUI
   for Windows are not supported ([Desktop support](docs/reference/desktop-support.md#not-supported)).
@@ -252,7 +257,8 @@ and secrets.
 ## Security
 
 The [security reference](docs/reference/security.md) covers what a run may do, what signing and approval cover, and
-the agent guards.
+the agent guards. Every endpoint of the browser service, RPA Queue and RPA Control asks for a credential, health and
+metrics included.
 
 Approval uses two credentials. **RPA Step Signing** holds the private key that approves steps. **RPA Step
 Verification** holds the public keys that Run Steps checks. A workflow that holds only the verification credential

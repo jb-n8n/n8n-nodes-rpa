@@ -33,7 +33,8 @@
 //
 // Leadership (leader.mjs): of two replicas one leads; the other answers /healthz and /metrics (each with its token),
 // passes every other admin request on to the leader (admin-forward.mjs) once it has checked it itself (standbyGate:
-// the admin key, or the console's sign-in and session cookie), and answers everything else with 503 not_leader. start() keeps
+// the admin key, or for the console a sign-in route or a cookie of a session's form, which the leader then checks),
+// and answers everything else with 503 not_leader. start() keeps
 // the lease on a connection of its own, writes this replica's admin address with it, and hands the service the
 // leader's checked writes; a replica that stops leading closes every connection at once.
 //

@@ -21,7 +21,7 @@ import {
 } from '../src/desktop/control-protocol.js';
 import { controlErrorAnswer, controlReadyMessage } from './control-service.js';
 import { peerText } from '../src/desktop/peer-text.js';
-import { RunnerDisconnectedError, runnerError, RUNNER_ERROR_CODES } from '../src/desktop/protocol.js';
+import { OLDEST_RUNNER_VERSION, RunnerDisconnectedError, runnerError, RUNNER_ERROR_CODES } from '../src/desktop/protocol.js';
 import {
   DEFAULT_CONTROL_LEASE_MS, DESKTOP_ONE_CONNECTION, runDesktopTask, type DesktopControlFacts, type DesktopTaskInput, type DesktopTaskResult,
 } from '../src/desktop/task.js';
@@ -647,7 +647,7 @@ function framesOf(u: Upgrade): Frames {
   return got;
 }
 const closeSent = (got: Frames) => got.find((f) => f.opcode === OPCODE.close)?.payload;
-const SCRIPTED_HELLO = { protocol: 1, runner: { version: '0.3.0-scripted', os: 'Windows Server 2022 (scripted)', session: { interactive: true, locked: false } } };
+const SCRIPTED_HELLO = { protocol: 1, runner: { version: `${OLDEST_RUNNER_VERSION}-scripted`, os: 'Windows Server 2022 (scripted)', session: { interactive: true, locked: false } } };
 /**
  * The machine's runner after `ready`: answers hello, and at the first call of `at` (hello or run.begin) does `end`
  * instead of answering it.

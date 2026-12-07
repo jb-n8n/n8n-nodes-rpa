@@ -11,7 +11,7 @@ export const PROTOCOL_VERSION = 1;
  * desktop-runner-version.test.ts pins the two together). A runner that reports an older version, or no version of the
  * form major.minor.patch, is refused.
  */
-export const OLDEST_RUNNER_VERSION = '0.3.0';
+export const OLDEST_RUNNER_VERSION = '0.4.0';
 
 /**
  * Whether the version a runner reports in hello is older than OLDEST_RUNNER_VERSION or is not a version. A pre-release

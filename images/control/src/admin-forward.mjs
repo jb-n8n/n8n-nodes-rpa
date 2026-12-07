@@ -6,8 +6,9 @@
 // Before it passes a request on, the replica that does not lead checks it itself (the `gate` server.mjs gives): an
 // admin API request needs the admin key, checked against the same key file as the leader checks it, with the same 401;
 // a console request is passed on only when it is one of the three sign-in routes or carries a session cookie of the
-// console's form, and otherwise gets the same redirect to sign-in or 401 the leader would give. So a caller without a
-// credential never makes this replica read the database or reach the leader.
+// console's form, and otherwise gets the same redirect to sign-in or 401 the leader would give. So an admin API request
+// without the key never makes this replica read the database or reach the leader. A console request with a cookie of
+// that form is passed on, and the leader is the one that checks the session.
 //
 // Where the leader is: the leader writes its admin listener's address into the leader row with the lease (leader.mjs,
 // migration 0006), and a replica that does not lead reads it, with the holder and the epoch, for each request. No

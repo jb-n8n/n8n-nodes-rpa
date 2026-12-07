@@ -131,7 +131,7 @@
         "options": {},
         "shippedWorkflow": {
           "id": "pattern-one-bot-schedule",
-          "version": "0.3.0"
+          "version": "0.4.0"
         }
       },
       "credentials": {},
