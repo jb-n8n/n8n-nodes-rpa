@@ -122,16 +122,18 @@ describe('Steps From: the fields', () => {
   });
 
   it('Steps From comes first after the desktop fields; An Approved Bot shows Bot Name and the workflow instead of Steps, Require Signed Steps, Signature and Approved By', () => {
-    expect(shown({}, false)).toEqual(['runsOn', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'shareAcrossWorkers', 'options']);
+    // Keep Queue Item Locked comes after AI Repair whatever Steps From and Runs On say: it is defined after the work queue
+    // fields, whose Item ID and Lock Token it shows, and before Share Login Breaker Across Workers and Options.
+    expect(shown({}, false)).toEqual(['runsOn', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'keepQueueItemLocked', 'shareAcrossWorkers', 'options']);
     // Signature and Approved By are on the Settings tab.
     expect(shown({}, true)).toEqual(['signature', 'approvedBy']);
-    expect(shown({ stepsFrom: 'approved' }, false)).toEqual(['runsOn', 'stepsFrom', 'botName', 'approvedStepsWorkflow', 'startUrl', 'aiRepair', 'shareAcrossWorkers', 'options']);
+    expect(shown({ stepsFrom: 'approved' }, false)).toEqual(['runsOn', 'stepsFrom', 'botName', 'approvedStepsWorkflow', 'startUrl', 'aiRepair', 'keepQueueItemLocked', 'shareAcrossWorkers', 'options']);
     expect(shown({ stepsFrom: 'approved' }, true)).toEqual([]);
     // Each field defined twice shows once.
     const both = { runsOn: 'browserAndDesktop' };
-    expect(shown(both, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'shareAcrossWorkers', 'options']);
-    expect(shown({ ...both, stepsFrom: 'approved' }, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'botName', 'approvedStepsWorkflow', 'startUrl', 'aiRepair', 'shareAcrossWorkers', 'options']);
-    expect(shown({ runsOn: 'desktop' }, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'steps', 'requireSignedSteps', 'aiRepair', 'options']);
+    expect(shown(both, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'keepQueueItemLocked', 'shareAcrossWorkers', 'options']);
+    expect(shown({ ...both, stepsFrom: 'approved' }, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'botName', 'approvedStepsWorkflow', 'startUrl', 'aiRepair', 'keepQueueItemLocked', 'shareAcrossWorkers', 'options']);
+    expect(shown({ runsOn: 'desktop' }, false)).toEqual(['runsOn', 'desktopConnection', 'oneSessionForAllItems', 'stepsFrom', 'steps', 'requireSignedSteps', 'aiRepair', 'keepQueueItemLocked', 'options']);
     // The notice of unsigned steps goes with Require Signed Steps.
     expect(field('unsignedNotice').displayOptions).toEqual({ show: { operation: ['runSteps'], requireSignedSteps: [false] }, hide: { stepsFrom: ['approved'] } });
   });

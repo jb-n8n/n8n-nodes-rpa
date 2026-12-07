@@ -132,7 +132,7 @@ const QUEUE_CREDENTIAL = (node: string, what: string): Fill => ({ node, field: '
 /** What every queue pattern's Items at Once is: the trigger's most, so that the queue's limit on runs at once decides. */
 const ITEMS_AT_ONCE_WHY = 'How many items of the queue this workflow works at the same time at most: 100 as it comes, the most there is, so the queue\'s limit on runs at once decides (set when the queue was made, changed with control feeds set).';
 /** The nodes of a queue worker pattern that use the RPA Queue credential, besides the trigger. */
-const QUEUE_NODES = 'Extend lock, Defer a minute or two, Complete done, Complete business failure and Complete system failure';
+const QUEUE_NODES = 'Run steps (for Keep Queue Item Locked), Defer a minute or two, Complete done, Complete business failure and Complete system failure';
 /** What a queue worker pattern does with a run refused for lack of capacity, said once for both. */
 const QUEUE_DEFERS =
   'A run refused because no free machine or browser session took it defers the item for a minute or two with its attempt, so a short lack of capacity never fails it; '
@@ -344,13 +344,13 @@ export const PATTERNS: readonly Pattern[] = [
     summary:
       'one Windows desktop bot through RPA Control that works the items of an RPA Queue queue, one execution per item from the RPA Queue Trigger, and completes each: done, a business failure, or a system failure. '
       + 'The item runs again only when the run says nothing was written; a bot that writes before it can fail sends it to review instead. '
-      + 'Extend lock asks for 900 seconds and Run steps waits at most 30 seconds for a free machine, so a lost execution frees its item and its place on a machine within 15 minutes. '
+      + 'Run steps waits at most 30 seconds for a free machine and keeps the item locked while it waits and runs (Keep Queue Item Locked), so a lost n8n worker frees its item and its place on a machine within about 2 minutes. '
       + `${QUEUE_DEFERS} ${QUEUE_TELLS}`,
     code: queueWorkCode,
     json: queueWorkJson,
     fill: [
       QUEUE('queue-add-items', 'RPA Queue Trigger'),
-      QUEUE_CREDENTIAL('RPA Queue Trigger', `The RPA Queue credential whose client key names the queue. Bind the same one on ${QUEUE_NODES}. Run steps reads RPA Control instead.`),
+      QUEUE_CREDENTIAL('RPA Queue Trigger', `The RPA Queue credential whose client key names the queue. Bind the same one on ${QUEUE_NODES}. Run steps reads RPA Control for the machines as well.`),
       {
         node: 'RPA Queue Trigger',
         field: 'itemsAtOnce',
@@ -387,7 +387,7 @@ export const PATTERNS: readonly Pattern[] = [
     json: queueWorkBrowserJson,
     fill: [
       QUEUE('queue-add-items', 'RPA Queue Trigger'),
-      QUEUE_CREDENTIAL('RPA Queue Trigger', `The RPA Queue credential whose client key names the queue. Bind the same one on ${QUEUE_NODES}. Run steps runs on the browser service and does not use it.`),
+      QUEUE_CREDENTIAL('RPA Queue Trigger', `The RPA Queue credential whose client key names the queue. Bind the same one on ${QUEUE_NODES}.`),
       {
         node: 'RPA Queue Trigger',
         field: 'itemsAtOnce',

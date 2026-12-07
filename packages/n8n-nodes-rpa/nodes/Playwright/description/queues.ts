@@ -72,7 +72,7 @@ export const QUEUE_OPERATION_OPTIONS: INodePropertyOptions[] = [
     name: 'Extend Queue Item Lock',
     value: 'extendQueueItem',
     action: 'Extend the lock of a claimed queue item',
-    description: 'Keep a claimed item locked for longer while its bot still runs',
+    description: 'Keep a claimed item locked for longer while its bot still runs. Run Steps does this by itself while it runs when Keep Queue Item Locked is on',
   },
   {
     name: 'Defer Queue Item',

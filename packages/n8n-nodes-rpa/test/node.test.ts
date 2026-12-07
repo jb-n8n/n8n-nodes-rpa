@@ -108,14 +108,17 @@ describe('RPA node', () => {
       await new Promise<void>((resolve) => control.close(() => resolve()));
     }
   });
-  it('the RPA Control slot shows on Run Steps Through RPA Control unless Runs On is A browser, and on List Machines; the RPA Desktop Runner slot when Direct; RPA Queue on the work queue operations', () => {
+  it('the RPA Control slot shows on Run Steps Through RPA Control unless Runs On is A browser, and on List Machines; the RPA Desktop Runner slot when Direct; RPA Queue on the work queue operations and on Run Steps with Keep Queue Item Locked', () => {
     expect(d.credentials?.find((c) => c.name === RPA_CONTROL_CREDENTIAL)).toEqual({
       name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest',
       displayOptions: { show: { operation: ['runSteps', 'listMachines'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } },
     });
     expect(d.credentials?.find((c) => c.name === 'rpaQueueApi')).toEqual({
       name: 'rpaQueueApi', displayName: 'RPA Queue', required: false, testedBy: 'rpaQueueTest',
-      displayOptions: { show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] } },
+      displayOptions: {
+        show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems', 'runSteps'] },
+        hide: { keepQueueItemLocked: [false] },
+      },
     });
     expect(d.credentials?.find((c) => c.name === CREDENTIALS.desktopRunner)?.displayOptions).toEqual({ show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'], desktopConnection: ['control'] } });
   });
