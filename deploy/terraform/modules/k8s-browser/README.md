@@ -156,7 +156,7 @@ proxies TCP and the pod sees the load balancer's own addresses.
 Audit delivery to your SIEM is `control.audit`: the collector's `https://` address, the Secret with the HMAC key that
 signs every delivery, and where the collector is (the NetworkPolicy's egress, on the address's port). A collector that
 wants a token takes its whole `Authorization` value (`Bearer <token>`, with the scheme it names) from `authorization`,
-a Secret and key mounted as a file like the HMAC key. `deploy/scripts/rpa-secrets.sh` makes the HMAC key and the
+a Secret and key mounted as a file like the HMAC key. `deploy/scripts/rpa-secrets.sh --namespace <namespace> --control` makes the HMAC key and the
 admin key in the Secret `rpa-control` (the keys `hmac-key` and `admin-key`), and the metrics token in a Secret of its
 own, `rpa-control-metrics` (the key `metrics-token`):
 
@@ -249,7 +249,9 @@ named by an existing Secret, never given:
 ```
 
 `url` is RPA Control's address, the first of its public hosts, with no path. Leave `to` empty when `control` is set in
-the same release with `tls_mode = "pod"`. RPA Queue then reaches RPA Control's pods.
+the same release with `tls_mode = "pod"`. RPA Queue then reaches RPA Control's pods, and `url` must lead to RPA
+Control's Service inside the cluster, for example with a CoreDNS rewrite
+([TLS in the pod](../../../../docs/install/rpa-control-kubernetes.md#tls-in-the-pod)).
 
 The variable's description lists every field. What to create first, the queue key and how n8n connects:
 [RPA Queue on Kubernetes](../../../../docs/install/rpa-queue-kubernetes.md).

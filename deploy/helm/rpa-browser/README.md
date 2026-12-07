@@ -200,9 +200,9 @@ RPA Control's. Every secret comes from an existing Secret, mounted as a file. Th
 ## Checks
 
 `tests/render.sh` needs helm, kubeconform and node, plus the network on the first run to fetch schemas. It runs from any directory and checks:
-- `helm lint --strict` with eleven value sets: five with RPA Control on (one with `control.tls.postQuantum: require`),
-  three with RPA Queue on (two beside RPA Control, one of them following the pools' machines) and one with a scrape
-  interval of `1m30s` for the KEDA query's rate window
+- `helm lint --strict` with twelve value sets: five with RPA Control on (one with `control.tls.postQuantum: require`),
+  three with RPA Queue on (two beside RPA Control, one of them following the pools' machines), one with a scrape
+  interval of `1m30s` for the KEDA query's rate window and one with TLS on the gate
 - kubeconform with the Kubernetes and CRD schemas
 - the renders that must fail, each with its message
 - `tests/assert.mjs`: the policy facts (metadata ranges, ingress, drain, scalers and the KEDA demand query, token, ports)
