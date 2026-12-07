@@ -249,7 +249,9 @@ RPA Queue asks, and RPA Control answers. RPA Control never connects to RPA Queue
 1. Make a read-only client key on RPA Control for every pool the queues feed. Reach RPA Control's admin listener as
    [section 5](#5-make-a-queue-key) reaches RPA Queue's, with RPA Control's task, RPA Control's admin key, the CA of RPA
    Control's certificate and its first public host (`rpa.example.com` here). With TLS at an application load balancer
-   RPA Control's admin listener is plain HTTP: leave out the three flags before `--admin-key-file`. The key goes from
+   RPA Control's admin listener is plain HTTP: leave out the three flags before `--admin-key-file`. The admin key then
+   crosses the VPC in clear ([What crosses a network in clear](../reference/security.md#what-crosses-a-network-in-clear)).
+   The key goes from
    the command into a file that only you can read, and from there into a secret:
 
    ```sh

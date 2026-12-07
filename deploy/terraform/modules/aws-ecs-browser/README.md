@@ -291,7 +291,7 @@ These go on the runbook's first-apply checklist:
 ## Tests
 
 `make -C deploy check` runs `terraform fmt`, `init -backend=false`, `validate` and `terraform test` here. `terraform test` runs plan-only against a mocked AWS provider and the real random provider. Overrides make IDs, ARNs and the NLB DNS name known at plan. It asserts:
-- the security group rules: ingress, egress, DNS and metrics, plus a structural check that no other rule resources, inline rules or all-protocol rules exist
+- the security group rules: ingress, egress and DNS, and that the task opens no metrics port, plus a structural check that no other rule resources, inline rules or all-protocol rules exist
 - the drain settings: deregistration delay (default, capped and set), connection termination, unhealthy-target termination, the health check, the idle timeout, `stopTimeout` and the gate's drain time
 - the scaling policy: the expression, the three metrics, their dimension and statistic, the target, and the scale-in cooldown formula
 - the log driver's non-blocking mode and buffer size, and the Fargate CPU/memory pairs

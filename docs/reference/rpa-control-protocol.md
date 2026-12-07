@@ -241,14 +241,15 @@ reason. A close the client sent itself is never an input.
   does not lead has reserved nothing for the worker, so the same connect, sent again, is the same request.
 - **n8n's HTTP requests answered `not_leader`.** The requests the RPA node and the RPA Queue Trigger send on the
   service listener (the work queue routes, the review list, the machine list, the credential tests) and the node's
-  audit events through RPA Control follow a rule of the same kind, only on `503` `not_leader`: the first twelve of a
+  audit events through RPA Control or RPA Queue follow a rule of the same kind, only on `503` `not_leader`: the first twelve of a
   row are sent again on a new connection after the same 250 ms plus a random part of up to half of that, without
   waiting for `Retry-After`, and from the thirteenth by the leader backoff below, with the `Retry-After` as its floor.
   Twelve, not four: such a request has 15 seconds in all, and each new connection is an even chance, so twelve quick
   tries (under 5 seconds) and then the leader backoff leave under one request in 100,000 without a leader. Any other
   answer ends the row, and a `not_leader` does not raise the attempt count of any other back off. A request gives up
-  15 seconds after its first try; the trigger's claim loop does not, and the audit route, which reads no body, takes
-  any `503` from RPA Control as `not_leader`. With two replicas behind a load balancer that spreads new connections,
+  15 seconds after its first try. The trigger's claim loop and the audit route do not: after a minute of nothing but
+  `not_leader` they ask every 30 to 45 seconds until another answer comes. The audit route, which reads no body, takes
+  any `503` from the service as `not_leader`. With two replicas behind a load balancer that spreads new connections,
   about half of the first tries reach the replica that does not lead and are sent again within a fraction of a second.
   That replica answers before it reads anything, or after a rollback, so the same request, sent again, is the same
   request.
@@ -540,7 +541,8 @@ that authenticated.
 
 **Checks, in order.** A replica that does not lead answers `503` `not_leader` before it looks at the key. RPA Control
 then looks the client key up before it parses or decodes anything else of the request, so a caller without a valid
-key learns nothing about the rest (`401` `unauthorized`). Then: the per-key caps (`429` `rate_limited`), the query and
+key learns nothing about the rest (`401` `unauthorized`). Then: an audit key or a read-only key (`403` `forbidden`),
+the per-key caps (`429` `rate_limited`), the query and
 headers (`400` `invalid_message`, also for `resume`, which a service that does not support resuming refuses), the
 policy hash when required (`403` `policy_invalid`), the key's scope (`403` `forbidden`, also for a machine or pool
 that does not exist), a revoked machine asked for by name (`410` `machine_revoked`), and with `waitMs=0` a free
@@ -641,8 +643,8 @@ an empty list, and an audit key `403` `forbidden`. The replica that leads answer
 | `longestWaitMs` | How long the run that has waited longest has waited, in milliseconds; `null` when none waits. |
 
 **A read-only key** (`control key create --read-only --pools …`) is made for such a tool: it may call
-`GET /v1/pools` and `GET /v1/machines` for its pools, and every other request of this protocol refuses it with `403`
-`forbidden` (the worker leg, the work queues, the review list, the audit intake). It names pools and no queue, is never
+`GET /v1/pools` and `GET /v1/machines` for its pools, and every other request of RPA Control refuses it with `403`
+`forbidden` (the worker leg, the audit intake). It names pools and no queue, is never
 an audit key, and what it reads never changes after it is made. The tool sends the part of the key before the `@`.
 The pools a key reads come from the stored key, never from the request. The answer holds no machine id, key, token or
 address. The key is looked up before anything else of the request is read: a missing, malformed, unknown, expired or
@@ -697,7 +699,8 @@ The answer is `200`:
   /64. At most **64** machine-leg connections from one address and **4,096** from all addresses together
   (`maxUnauthenticatedTotal`, fixed) may be open without having authenticated; the next gets `429`
   `too_many_connections` with `Retry-After: 1`. Other requests have no per-address limit; the service listener as a
-  whole holds at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` connections (8,192 by default).
+  whole holds at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` (in RPA Queue `RPA_QUEUE_SERVICE_MAX_CONNECTIONS`)
+  connections (8,192 by default).
 - **Room for runs and short requests.** Machine legs hold at most three quarters of those connections (**6,144** by
   default), so that runs always have room: the next machine leg gets `429` `too_many_connections` with
   `Retry-After: 1`, and the machine waits and connects again as for any `429`. The last connections, **64** (an eighth
@@ -837,7 +840,7 @@ The answer is `200` with `items`, a list of at most 50 (checked before any item)
 | `reference` | The item's reference, when it has one. |
 | `payload` | The item's payload: the JSON value that was added, not its text byte for byte. An object's names can come back in another order, a number in another spelling of the same value (`1.0` as `1`, `1e2` as `100`), and a name written twice keeps its last value. Checked before `attempt`. |
 | `attempt` | Which attempt this is, a whole number from 1 to 2,147,483,647: 1 on its first claim (for a peek: the attempt its next claim would be). |
-| `deferrals` | How often the item was deferred, a whole number from 0 to 2,147,483,647. Optional for a client: an RPA Control older than the count does not send it. Checked after `attempt` and before `lockToken`. |
+| `deferrals` | How often the item was deferred, a whole number from 0 to 2,147,483,647. Optional for a client. Checked after `attempt` and before `lockToken`. |
 | `lockToken` | 1 to 128 of `A-Z a-z 0-9 _ -`. The claimer sends it back to complete, extend or defer the item. |
 | `lockedUntil` | A time. |
 | `lockSeconds` | The lock's length the service granted (30 to 3,600). Clients act on this duration, never on their own clock. |
@@ -887,8 +890,7 @@ the item: it puts it in `review` with the reason `deferred` (nothing ran on its 
 defer does, keeps the count as it is, and records the audit event `queue.item.review` with `reason: "deferred"` and
 `alert: true`, all in one transaction. The answer is the item with `status` `review`. A complete, extend or defer with
 the item's lock token is then `lock_lost`. Without `maxDeferrals` a defer always defers. The service has no limit or
-setting of its own: the caller names the number. An RPA Control older than this field ignores it, as it ignores any
-field it does not know, and defers; its answer has no `deferrals` either, which is how a client can tell.
+setting of its own: the caller names the number.
 
 Each answers `200` with the item as it now is:
 
@@ -1053,14 +1055,14 @@ RPA Control can run as two replicas, of which one leads. Both answer `GET /healt
 which sends the health token the replica wrote at start. Without that token `/healthz` answers `401`, the same in every
 state. The replica that does not lead
 answers every other request of the service listener (the machine leg, the worker leg, data channels, enrollment, the
-audit intake, and in RPA Queue the work queue API and the review list) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
+machine list, the pool capacity, the audit intake, and in RPA Queue the work queue API and the review list) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
 connections with close code `1012`. Clients back off as [Errors](#errors) says, which brings them to the leader: a
 worker's resume and a machine leg by the leader backoff of [Reconnecting](#errors), and a machine sends a data
 channel open or an enrollment again sooner, by the rule for one-shot requests there, as a worker does its connect and
 n8n its HTTP requests. A replica that loses the lease
 while it handles a request answers `not_leader` too, possibly after it read the request, and has then spent and kept
-nothing. On the admin listener (the admin API) the replica that does not lead passes the request on to the leader and returns its
-answer; it answers `503` `not_leader` only when no replica leads or the leader's admin listener cannot be reached.
+nothing. On the admin listener (the admin API) the replica that does not lead first checks the admin key itself (without
+a valid one, `401`), then passes the request on to the leader and returns its answer; it answers `503` `not_leader` only when no replica leads or the leader's admin listener cannot be reached.
 
 ## Without the machine side
 
@@ -1453,7 +1455,8 @@ The three implementations are `images/control/protocol/` (RPA Control, Node.js, 
 `packages/engine/src/desktop/control-protocol.ts` (the engine: a typed copy of the worker leg, the error answers and
 the names and limits) and `desktop/runner/src/Rpa.Supervisor.Core/Control/ControlMessages.cs` (the RPA Supervisor, C#).
 The RPA node loads RPA Control's own copy for the work queues. The machine side implements everything except the work
-queues and the audit intake (`constants.json` lists those keys under `machineSide.without`).
+queues, the review list, the machine list, the pool capacity and the audit intake (`constants.json` lists those keys
+under `machineSide.without`).
 
 The shared cases are in `images/control/protocol/fixtures/`: every message kind has a file of cases, each with an input
 and either the value a parser must return or the code and field it must refuse with; `constants.json` holds the names,

@@ -34,7 +34,7 @@ Get the repository and make the keys n8n needs, as in the [Quick start](../../RE
 
 ```sh
 git clone https://github.com/jb-n8n/n8n-nodes-rpa && cd n8n-nodes-rpa
-test -f .env || printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+test -f .env || (umask 077 && printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env)
 ```
 
 RPA Control reads its secrets from files in the folder `control-secrets` (`RPA_CONTROL_SECRETS_DIR` in `.env` names

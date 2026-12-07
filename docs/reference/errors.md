@@ -101,7 +101,7 @@ with them; Import Steps' error item has `details.guidance` and `details.decidedB
 
 **The login breaker.** With a Site Login, one failed login stops every further login with it and the same username, so
 a wrong password does not lock the account. Other accounts of the same Site Login keep running. A changed username, password or TOTP Secret gets one try. In other cases, change **Options →
-Login Breaker Reset Key**. A breaker that opened in version 0.1.0 needs a new reset key in every case. In
+Login Breaker Reset Key**. In
 queue mode with an RPA Redis credential the breaker is kept in Redis ([n8n operator reference](operator.md#login-breaker-and-run-lock)).
 
 ## Messages
@@ -156,7 +156,7 @@ The messages you meet most, word for word:
 | Breaker open | `locked_out`: `A previous login of this account on example.com failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.` The breaker is kept per account: the item's `account` (and the run log's) says which one. |
 | Breaker open after a refused code | `locked_out`: `A previous login of this account on example.com failed on a one-time code the site refused, so no login was tried.` Check the One-Time Code Workflow, then type a new **Login Breaker Reset Key**: correcting the login does not clear it. |
 | Runner's address gets no answer | `runner_unavailable`: `Could not connect to the desktop runner at wss://...:8765/rpa/v1 (no answer within 10 s). Check, in this order: 1. The address in the Connection Line is one n8n can reach. ...` Nothing answered the connection itself within 10 seconds. When the line's address is a private one (10.x, 172.16.x to 172.31.x, 192.168.x, fc00::/7, fe80::/10), the message says so and gives the whole command that prints the line again with the right address: `& "C:\Program Files\RPA Runner\rpa.cmd" connection -ShowTokens -Address`, followed by the name or address n8n can reach, in an administrator PowerShell. |
-| Runner not reachable | `runner_unavailable`: `Could not connect to the desktop runner at wss://...:8765/rpa/v1 (...). Is it running, and is the port open?` The connection was refused, or it was made and the runner did not answer within 60 seconds. In the mode where nobody is signed in, the sign-in takes part of that time. |
+| Runner not reachable | `runner_unavailable`: `Could not connect to the desktop runner at wss://...:8765/rpa/v1 (...). Is it running, and is the port open?` The connection was refused, or it was made and the runner did not answer within 60 seconds. |
 | Runner's desktop locked | `runner_unavailable`: `the desktop runner's Windows session is locked: unlock it or sign the runner user in again` |
 | Windows package too old | `runner_unavailable`: `the desktop runner on that machine reports version 0.2.9; this node needs the Windows package 0.3.0 or later: upgrade the Windows package on that machine to this node's version` ([Compatibility](compatibility.md#the-windows-package)) |
 | Runner protocol differs | `runner_unavailable`: `the desktop runner speaks protocol 2, newer than this node's 1: upgrade the RPA node (n8n-nodes-rpa) in n8n to the version of the Windows package on that machine`. An older protocol: `…; this node needs 1: upgrade the Windows package on that machine to this node's version` |

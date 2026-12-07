@@ -35,7 +35,7 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 | **RPA Control admin** | With the admin key or the console's `admin` role: make enrollment tokens and client keys, approve, release and revoke machines (approving and releasing need only the console's `operator` role). It has no work queues | Each such change is an audit event in the same transaction ([Events](audit-events.md#events)); the admin key always expires |
 | **A machine's local user** | Use the Windows machine | An ordinary user cannot read `connection.json` or the runner's token, or change the runner's policy. A local administrator can do all of it, and can use the machine key: not defended against |
 | **The bot user** | The Windows account the runner, and the apps it starts, run as | The runner starts only the apps its policy lists ([Desktop runs](security.md#desktop-runs)). Whatever Windows lets the bot user do, a run can |
-| **Someone on the network** | See and send traffic between the parts | TLS on every connection of a machine or of n8n to RPA Control, except to `localhost` (the admin listener is plain HTTP on the loopback, its default, and HTTPS on any other address when the service has its certificate: [What crosses a network in clear](security.md#what-crosses-a-network-in-clear)); the runner's and the browser's tokens and certificate fingerprints; `-AllowFrom` on a direct runner |
+| **Someone on the network** | See and send traffic between the parts | TLS on every connection of a machine or of n8n to RPA Control or RPA Queue, except to `localhost` (the admin listener is plain HTTP on the loopback, its default, and HTTPS on any other address when the service has its certificate: [What crosses a network in clear](security.md#what-crosses-a-network-in-clear)); the runner's and the browser's tokens and certificate fingerprints; `-AllowFrom` on a direct runner |
 | **Someone who can read a database** | Read n8n's, RPA Queue's or RPA Control's database, or a backup of one | n8n's credentials are encrypted; RPA Queue and RPA Control keep client keys, sessions and enrollment tokens only as SHA-256 hashes, but the key each one's replicas share is there as it is ([Accepted risks](#accepted-risks)). The Data Tables, the run log, the work queue items and the audit outbox are readable as they are ([Who may read a backup](backup-and-restore.md#the-stores)) |
 
 ## The boundaries
@@ -73,7 +73,9 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
   node's audit events (`POST /v1/audit`). Between n8n and RPA Queue, the work queue items (added, claimed, completed,
   extended, deferred), the review list and the audit events cross the same way, with the RPA Queue credential's client
   key, and are checked the same way. RPA Control has no work queues: it answers their paths as paths that do not
-  exist, before it reads the request or looks a key up.
+  exist, before it reads the request or looks a key up. When RPA Queue follows the machines of the pools its queues
+  feed, it reads their capacity from RPA Control (`GET /v1/pools`) over HTTPS only, with a read-only client key, and
+  refuses an answer for any other kind of key.
 - **Authenticated by:** a client key (`rpa_ck_…`), over HTTPS and WSS (plain HTTP only to `localhost`). The credential sends the key only to the
   address it is bound to ([TLS and the one address](../../images/control/README.md#tls-and-the-one-address)), and
   trusts RPA Control's certificate through public CAs or its **CA Certificate**.
@@ -109,7 +111,9 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 
 - **Crosses:** admin requests and console pages, on the admin listener only.
 - **Authenticated by:** the admin key (`rpa_ak_…`, off unless set, always with an expiry), or a console session after
-  single sign-on.
+  single sign-on. `/metrics` answers only to a metrics token (`rpa_mt_…`) from the file the operator gives, and refuses
+  every call without that file. `/healthz`, on both listeners, answers only to the health token the service makes at
+  each start and writes to a file only its own user can read.
 - **Checked:** the console's role (`viewer`, `operator`, `admin`), a CSRF token on every change; every use of the admin
   key is an audit event `key.use`, and refused requests are counted ([Admin API](../../images/control/README.md#admin-api)).
 - **Between two replicas:** the replica that does not lead passes admin requests to the leader, encrypted and

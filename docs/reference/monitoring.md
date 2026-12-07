@@ -94,7 +94,7 @@ add each pool's machines online and free and its longest wait.
 ### Browser service
 
 `GET /metrics` on port 9464 of each replica (`BROWSER_GATE_METRICS_PORT`), with
-`Authorization: Bearer <metrics token>`. Any other call gets `401`. The gate opens the port only when
+`Authorization: Bearer <metrics token>`. A call without it gets `401`, and any other path `404`. The gate opens the port only when
 `BROWSER_GATE_METRICS_TOKEN_FILE` names a file with the metrics token: one or two lines, each `rpa_mt_` and at least 43
 base64url characters. Two lines let you change the token without a gap. Without the file there is no metrics port.
 With TLS on the gate, the port serves HTTPS with the gate's certificate. Without it, plain HTTP. It listens on the
@@ -180,8 +180,8 @@ Sum the live numbers over the replicas and take the highest of the database numb
 `rpa_queue_audit_delivery_failures_total`, which are each replica's own, and take the lowest of `rpa_queue_database_up`.
 Take the highest of `rpa_queue_items`, `rpa_queue_oldest_ready_seconds`, the audit outbox gauges and the three
 `rpa_queue_feeds_limit`, `rpa_queue_feeds_in_progress` and `rpa_queue_feeds_demand`, which come from the database and
-read the same on every replica. `rpa_queue_feeds_may_run` and `rpa_queue_feeds_read_up` have a sample on the replica
-that leads only.
+read the same on every replica. While RPA Queue follows a Windows pool's machines, `rpa_queue_feeds_may_run` and
+`rpa_queue_feeds_read_up` have a sample on the replica that leads only.
 
 RPA Queue has no machine series: no `rpa_queue_machines_connected`, `rpa_queue_channels_open`,
 `rpa_queue_runs_waiting`, `rpa_queue_data_channel_open_timeouts_total` or `rpa_queue_machines`. They are absent, not
@@ -197,7 +197,7 @@ RPA Queue has no machine series: no `rpa_queue_machines_connected`, `rpa_queue_c
 | `rpa_queue_feeds_limit{feeds}` | The limit on runs at once of what the queues feed, by `feeds`: `browser` (the browser service) or `pool:<name>` (a Windows pool) |
 | `rpa_queue_feeds_in_progress{feeds}` | Items in progress across the queues that feed it |
 | `rpa_queue_feeds_demand{feeds}` | Items in progress plus items ready now, across the queues that feed it (deferred items and items in review are left out) |
-| `rpa_queue_feeds_may_run{feeds}` | The most runs at once now: the limit, or for a Windows pool whose machines RPA Queue follows, the smaller of the limit and what the machines can take now. On the replica that leads |
+| `rpa_queue_feeds_may_run{feeds}` | The most runs at once now: the limit, or for a Windows pool whose machines RPA Queue follows, the smaller of the limit and what the machines can take now. On the replica that leads while RPA Queue follows a pool |
 | `rpa_queue_feeds_read_up{feeds}` | For a Windows pool RPA Queue follows only: `1` when it has a good answer for the pool from RPA Control of the last 15 seconds, else `0`. On the replica that leads |
 | `rpa_queue_audit_outbox_pending` | Audit events waiting for delivery to the audit address (`0` when no audit address is set) |
 | `rpa_queue_audit_outbox_abandoned` | Audit events given up after 7 days of failed delivery, and kept |
@@ -212,7 +212,7 @@ limit for a while means work waits for runs at once. A person raises the limit w
 browser service or the pool can take more ([Scaling](../guides/scaling.md)). After a lower limit, in progress can stay
 above it for a while: the runs in progress end, and nothing more is handed out until fewer are in progress.
 
-Two more `feeds` series exist when RPA Queue follows a Windows pool's machines (`RPA_QUEUE_CONTROL_URL`,
+Two more `feeds` series tell about a Windows pool whose machines RPA Queue follows (`RPA_QUEUE_CONTROL_URL`,
 [RPA Queue and RPA Control](../../images/control/README.md)). `rpa_queue_feeds_may_run` at 0 while the pool's limit is
 above 0 means no machine of the pool can take a run now, and its items wait untouched. `rpa_queue_feeds_read_up` at 0
 means RPA Queue cannot follow the pool, and nothing is handed out to it until it can: `feeds list` says why. Only the

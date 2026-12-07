@@ -129,7 +129,7 @@ The client keys n8n uses are made through the admin listener with RPA Queue's ad
 
 - `queue_address`: `https://<first public host>`, the URL of the RPA Queue credential in n8n.
 - `load_balancer_dns_name`: point the first public host's DNS name at it, in a zone n8n's tasks resolve.
-- `cluster_name`, `service_name`, `log_group_name`, `metrics_port`: for monitoring and scaling. `/metrics` (the `rpa_queue_*` series) is on `metrics_port` of the task's address, reached from `admin_security_group_ids` only, over HTTPS with the task's certificate, with the token of `metrics_token_secret_arn` as `Authorization: Bearer`.
+- `cluster_name`, `service_name`, `log_group_name`, `metrics_port`: for monitoring and scaling. `/metrics` (the `rpa_queue_*` series) is on `metrics_port` of the task's address, reached from `admin_security_group_ids` and, with two tasks, from the other task, over HTTPS with the task's certificate, with the token of `metrics_token_secret_arn` as `Authorization: Bearer`.
 - `load_balancer_security_group_id`, `security_group_id`, `rds`, `migrate_command` and `notes`, as in `aws-ecs-control`.
 
 ## Requirements

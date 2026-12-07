@@ -106,7 +106,8 @@ on the leader at most (8,000 machines in 72 s).
   its execution, up to Wait for a Free Machine (300 s by default; the wait and the run together last at most 600 s). Size n8n's workers and their
   concurrency for the runs that wait as well as the runs that run.
 - **One replica serves at a time, so a second replica adds availability and no capacity.** The replica that does not
-  lead answers everything but `/healthz` and `/metrics` with `503 not_leader`. Size the leader for the whole fleet.
+  lead answers everything on its service listener but `/healthz` with `503 not_leader`, and passes admin requests on
+  to the leader. Size the leader for the whole fleet.
 - **One client key holds at most 100 data channels and 100 waiting connects at once**; the next is refused with
   `429 rate_limited`. For more runs at once, give the n8n instances more than one RPA Control credential, each with a
   key of its own (the measurement used two keys of 50 runs each).
@@ -210,10 +211,10 @@ that phase ([run 47567849718](https://github.com/jb-n8n/n8n-nodes-rpa/actions/ru
 - **Claiming and completing levelled off at about 650 to 700 items a second, from 50 claimers on.** More claimers
   did not add throughput; each waited longer (a claim took 88 ms at the median with 50 claimers, 736 ms with 400).
   On this host the processors were the limit: RPA Control used one (it works on one thread), PostgreSQL two, and the
-  pool's 10 connections were all in use only part of the time, so a larger `RPA_CONTROL_DATABASE_POOL_MAX` would not
+  pool's 10 connections were all in use only part of the time, so a larger `RPA_QUEUE_DATABASE_POOL_MAX` would not
   have helped here. A database on a host of its own leaves the processors to RPA Control. A run takes seconds to
   minutes and a claim milliseconds: this rate bounds the bookkeeping, far above what the bots themselves work off.
-- **Adds of one client key take turns.** RPA Control reads and works two adds at a time, at most one of each client
+- **Adds of one client key take turns.** RPA Queue reads and works two adds at a time, at most one of each client
   key, so that large adds cannot fill its memory. Eight clients on two keys added 3,026 items a second; clients that
   share one key add one after the other. Give producers that add many items at once keys of their own.
 - **A waiting claim costs memory, not a database connection; an add wakes every claim that waits on its queue.** 400
@@ -247,12 +248,12 @@ that phase ([run 47567849718](https://github.com/jb-n8n/n8n-nodes-rpa/actions/ru
 - **A drained backlog leaves dead row versions behind.** Marking a million items done (one statement in the test, many
   completes in real use) left about 1.1 million dead row versions in `items` until autovacuum came by, and a claim
   then took 40 ms at the median instead of 15, up to 307 ms. Autovacuum cleans them on its own schedule; there is
-  no RPA Control setting for it. After a large drain watch the dead tuples of `items`
+  no RPA Queue setting for it. After a large drain watch the dead tuples of `items`
   (`n_dead_tup` in `pg_stat_user_tables`) and when autovacuum last ran on that table (`last_autovacuum`); a plain
   `VACUUM items` (not `VACUUM FULL`) cleans them without stopping claims.
 - **Reading the queue counts for `/metrics` grows with the unfinished items.** With 1,008,000 items waiting the read
   took 541 ms. Each query of that read has a 3 s statement timeout, and the read is done at most once per 5 seconds.
-  A read past that timeout leaves the database numbers out of the answer and sets `rpa_control_database_up` to `0`,
+  A read past that timeout leaves the database numbers out of the answer and sets `rpa_queue_database_up` to `0`,
   though the database is up.
 - **A restarted database.** Requests made while PostgreSQL restarted were answered `500 internal_error` (18
   completes and 2 claims); RPA Control did not restart and led again 2.7 s after the database's return. The test's
