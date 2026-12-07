@@ -339,13 +339,14 @@ export const MAX_ANSWER_BYTES = 65_536;
  */
 export const RPA_CONTROL_LEADER_WAIT_MS = 15_000;
 /**
- * 503 not_leader answers in a row that are asked again after the protocol's notLeaderRetryMs; later ones of the row wait
- * by the leader backoff (docs/reference/rpa-control-protocol.md, Errors). With two replicas behind a Service, a new
- * connection reaches the one that does not lead about half of the time, at any time, not only during a takeover. A
- * call has 15 s in all (RPA_CONTROL_LEADER_WAIT_MS), and each new connection is an even chance, so 12 quick tries (under
- * 5 s) and then the leader backoff give about 17 tries, which leaves under 1 call in 100,000 without a leader when no
- * takeover is under way. The expected number of tries stays 2, so the load on the service does not change; during a
- * takeover a waiting call sends 12 requests in its first 5 s. A worker's connect in the engine keeps 4 quick tries: it
+ * 503 not_leader answers in a row that are asked again soon: the first NOT_LEADER_AT_ONCE_TRIES after 0 to 20 ms, the
+ * rest after the protocol's notLeaderRetryMs; later ones of the row wait by the leader backoff
+ * (docs/reference/rpa-control-protocol.md, Errors). With two replicas behind a Service, a new connection reaches the one
+ * that does not lead about half of the time, at any time, not only during a takeover. A call has 15 s in all
+ * (RPA_CONTROL_LEADER_WAIT_MS), and each new connection is an even chance, so 12 quick tries (under 4 s) and then the
+ * leader backoff give about 17 tries, which leaves under 1 call in 100,000 without a leader when no takeover is under
+ * way. The expected number of tries stays 2, so the load on the service does not change; during a takeover a waiting
+ * call sends 12 requests in its first 4 s. A worker's connect in the engine keeps 4 quick tries: it
  * waits for minutes (the run's time and the wait for a free machine), not 15 s, so its leader backoff has room for
  * many more tries.
  */
@@ -569,9 +570,19 @@ export const NOT_LEADER_SLOW_AFTER_MS = 60_000;
 export const NOT_LEADER_SLOW_WAIT_MS = 30_000;
 
 /**
+ * The first not_leader answers of a row that are asked again at once: with a leader in place, the next new connection is
+ * an even chance to reach it, so waiting first buys nothing. Only a change of leader needs waiting, and the later tries
+ * of the row do that.
+ */
+export const NOT_LEADER_AT_ONCE_TRIES = 3;
+/** The most a try that asks again at once waits (a random 0 to this), so that many callers do not move in step. */
+export const NOT_LEADER_AT_ONCE_MAX_MS = 20;
+
+/**
  * The wait before asking again after the `row`-th 503 not_leader in a row (counting from 0), on a new connection: the
- * first NOT_LEADER_QUICK_TRIES after the protocol's notLeaderRetryMs and its random part, without waiting for
- * Retry-After; later ones by the protocol's leader backoff, with the answer's Retry-After as its floor. A not_leader
+ * first NOT_LEADER_AT_ONCE_TRIES wait a random 0 to NOT_LEADER_AT_ONCE_MAX_MS; the rest of the first
+ * NOT_LEADER_QUICK_TRIES after the protocol's notLeaderRetryMs and its random part, without waiting for Retry-After;
+ * later ones by the protocol's leader backoff, with the answer's Retry-After as its floor. A not_leader
  * says nothing about load, so it never raises the attempt count of another backoff. `leaderlessMs`, given only by an
  * asker that runs for good: how long ago the first not_leader of the row came. From NOT_LEADER_SLOW_AFTER_MS on, the
  * wait is the longer of NOT_LEADER_SLOW_WAIT_MS and the answer's Retry-After (read as at most the protocol's
@@ -583,6 +594,7 @@ export function notLeaderDelayMs(protocol: ControlProtocol, row: number, o: { re
     const seconds = Math.max(NOT_LEADER_SLOW_WAIT_MS / 1000, o.retryAfterSeconds ?? 0);
     return protocol.reconnectDelayMs({ action: 'retry', attempt: 0, retryAfterSeconds: seconds, random: o.random });
   }
+  if (row < NOT_LEADER_AT_ONCE_TRIES) return Math.floor(o.random * (NOT_LEADER_AT_ONCE_MAX_MS + 1));
   if (row < NOT_LEADER_QUICK_TRIES) {
     // Never null: no limit is given here (the caller keeps its own).
     return protocol.notLeaderAgainMs({ status: 503, code: 'not_leader', elapsedMs: 0, limitMs: Number.MAX_SAFE_INTEGER, random: o.random }) ?? 0;
@@ -592,7 +604,7 @@ export function notLeaderDelayMs(protocol: ControlProtocol, row: number, o: { re
 
 /**
  * One request (`once`), asked again while RPA Control answers 503 with the code not_leader and only then (another 503, or a
- * 4xx, is final). Each wait is notLeaderDelayMs's: the first twelve after about 250 ms, later ones by the leader backoff
+ * 4xx, is final). Each wait is notLeaderDelayMs's: the first three after 0 to 20 ms, the next nine after about 250 ms, later ones by the leader backoff
  * with the answer's Retry-After as its floor. No try starts RPA_CONTROL_LEADER_WAIT_MS or later after the first, and the
  * last answer is then returned (`leaderless`). A request that fails ends the call, as it did. `signal` ends a wait at
  * once (the request after it then fails with ABORTED).
