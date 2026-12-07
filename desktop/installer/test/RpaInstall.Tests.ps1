@@ -64,7 +64,7 @@ BeforeAll {
       DataDirEntries = $null
       DataFiles = @{ 'policy.json' = New-PathState 'missing'; 'token' = New-PathState 'missing'; 'browser-token' = New-PathState 'missing' }
       TaskFolderOwner = $null; PublicNetwork = $false
-      AutoSignInPassword = $null; SupervisorPassword = $null; IsServer = $true; RemoteDesktopDenied = $false; RemoteDesktopServiceDisabled = $false; RemoteDesktopPort = 3389; InstalledIdleSeconds = $null; InstalledMode = $null; InstalledSupervisorSecret = $false; InstalledUnattendedChanges = $false
+      SupervisorPassword = $null; IsServer = $true; RemoteDesktopDenied = $false; RemoteDesktopServiceDisabled = $false; RemoteDesktopPort = 3389; InstalledIdleSeconds = $null; InstalledMode = $null; InstalledSupervisorSecret = $false; InstalledUnattendedChanges = $false
       SupervisorDir = "$($script:DataDir)\supervisor"; SupervisorDirState = New-PathState 'missing'
       PackageDir = 'C:\Program Files\RPA package\0.3.0\rpa-windows-x64'; PackageVersion = '0.3.0'; BrowserFiles = 'present'; BrowserVersion = '0.3.0'
     }
@@ -1658,97 +1658,39 @@ Describe 'Get-RpaInstallPlan' {
 
     Context 'over an install with automatic sign-in for the same bot user' {
       BeforeAll {
-        # A 0.2.0 install with -AutoSignIn: no mode recorded, the password only in the secret for automatic sign-in.
+        # An install with -AutoSignIn, which n8n connects to: the installer never records automatic sign-in on a machine
+        # that dials out to RPA Control.
         function New-AutoSignInFacts([hashtable]$Change = @{}) {
-          $facts = New-InstalledFacts @{ InstalledAutoSignInUser = 'rpa-runner'; InstalledAutoSignInForUser = $true; AutoSignInPassword = 'ok'; RemoteDesktopDenied = $true }
+          $facts = New-InstalledFacts @{ InstalledAutoSignInUser = 'rpa-runner'; InstalledAutoSignInForUser = $true; RemoteDesktopDenied = $true }
           foreach ($key in $Change.Keys) { $facts[$key] = $Change[$key] }
           $facts
         }
-        # The same install recorded as one that dials out to RPA Control, without the browser: -Unattended is taken only on
-        # such a machine.
-        function New-OutboundAutoSignInFacts([hashtable]$Change = @{}) {
-          $facts = New-AutoSignInFacts @{
-            InstalledConnection = 'outbound'; InstalledBrowser = $false; InstalledBrowserPort = $null; InstalledAllowFrom = @('none')
-            DataFiles = @{ 'policy.json' = New-PathState 'ours'; 'token' = New-PathState 'ours'; 'browser-token' = New-PathState 'missing' }
-          }
-          foreach ($key in $Change.Keys) { $facts[$key] = $Change[$key] }
-          $facts
-        }
-      }
-
-      It 'keeps the password stored for automatic sign-in, turns automatic sign-in off and signs the bot user out, in this order' {
-        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true }) -Facts (New-OutboundAutoSignInFacts)
-        $plan.Refusals.Count | Should -Be 0
-        $plan.Steps | Should -BeExactly @(
-          'stop running services'
-          'copy program files'
-          'protect the data directory'
-          'register the runner task'
-          'write install.json'
-          'keep the automatic sign-in password for the supervisor'
-          'turn off automatic sign-in'
-          'allow the bot user to sign in through Remote Desktop'
-          'turn on Remote Desktop'
-          'sign the bot user out'
-          'register the supervisor service'
-          'add the Start menu shortcut'
-          'start tasks'
-        )
-        $plan.Steps | Should -Not -Contain "store the bot user's password for the supervisor"
-        $known = InModuleScope RpaInstall { $script:KnownSteps }
-        foreach ($step in $plan.Steps) { $known | Should -Contain $step }
+        $script:AutoSignInSetUp = 'Automatic sign-in is set up for rpa-runner, and with -Unattended nobody may be signed in by Windows itself. Run Uninstall-Rpa.ps1 first, which turns automatic sign-in off, then install with -Unattended.'
       }
 
       It 'is refused on an install that does not dial out to RPA Control' {
         $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true }) -Facts (New-AutoSignInFacts)
-        $plan.Refusals | Should -BeExactly @($script:NeedsControl)
+        $plan.Refusals | Should -BeExactly @($script:AutoSignInSetUp, $script:NeedsControl)
         $plan.Steps.Count | Should -Be 0
       }
 
-      It 'with -UserPassword stores the given password, and still turns automatic sign-in off' {
-        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-OutboundAutoSignInFacts @{ AutoSignInPassword = $null })
-        $plan.Refusals.Count | Should -Be 0
-        $plan.Steps[5..6] | Should -BeExactly @("store the bot user's password for the supervisor", 'turn off automatic sign-in')
-        $plan.Steps | Should -Not -Contain 'keep the automatic sign-in password for the supervisor'
-        $plan.Steps | Should -Contain 'sign the bot user out'
-        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true; UserPassword = New-TestPassword }) -Facts (New-OutboundAutoSignInFacts @{ UserPasswordWrong = $true })
-        $plan.Refusals | Should -BeExactly @('The password given for rpa-runner is not correct.')
-      }
-
-      It 'refuses before anything changes when the stored password is <Why>' -ForEach @(
-        @{ Why = 'missing or empty'; State = 'missing'; Text = 'Automatic sign-in of rpa-runner has no stored password that the installer can read, so -Unattended cannot keep it. Give the password of rpa-runner with -UserPassword, or install for a new bot user with -User.' }
-        @{ Why = 'not accepted'; State = 'wrong'; Text = 'Windows does not accept the password stored for automatic sign-in of rpa-runner any more, so -Unattended cannot keep it. Give the password of rpa-runner with -UserPassword, or install for a new bot user with -User.' }
-      ) {
-        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true }) -Facts (New-OutboundAutoSignInFacts @{ AutoSignInPassword = $State })
-        $plan.Refusals | Should -BeExactly @($Text)
-        $plan.Steps.Count | Should -Be 0
-      }
-
-      It 'says that automatic sign-in goes off, that the password stays the same and that the bot user is signed out, and never the password' {
-        $password = New-MadeUpPassword
-        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true }) -Facts (New-OutboundAutoSignInFacts)
-        $plan.Notice | Should -Contain '  - Automatic sign-in of rpa-runner is turned off, and the settings -AutoSignIn changed go back to what they were.'
-        $plan.Notice | Should -Contain '  - The password of rpa-runner stays the same: the one stored for automatic sign-in is stored for the RPA Supervisor'
-        $plan.Notice | Should -Contain '    instead, so no program of rpa-runner loses data it protects with that password.'
-        $plan.Notice | Should -Contain '  - rpa-runner is signed out now (every session of rpa-runner), so that the RPA Supervisor can sign it in for each run.'
-        ($plan.Notice -join "`n") | Should -Not -Match 'An administrator of this machine'
-        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true; UserPassword = $password.Secure }) -Facts (New-OutboundAutoSignInFacts)
-        (($plan.Notice + $plan.Steps + $plan.Refusals + $plan.Warnings) -join "`n").Contains($password.Text) | Should -BeFalse
-      }
-
-      It 'a move from automatic sign-in without -Force shows its notice and question while the runner runs' {
-        $plan = Get-RpaInstallPlan -Parameters (New-OutboundUpgradeParameters @{ Unattended = $true }) -Facts (New-OutboundAutoSignInFacts @{ RunnerRunning = $true })
-        $plan.Refusals.Count | Should -Be 0
-        $plan.Warnings | Should -Contain 'The runner is running; a run in progress will fail.'
-        @($plan.Notice).Count | Should -BeGreaterThan 0
-        # Not on other upgrades.
-        (Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-InstalledFacts @{ RunnerRunning = $true })).Refusals | Should -BeExactly @('The runner is running; a run in progress will fail. Use -Force to continue.')
+      # A record that dials out and has automatic sign-in on is none the installer writes: -Unattended does not move it.
+      It 'is refused on a record that dials out to RPA Control and has automatic sign-in on, also with -UserPassword' {
+        $facts = New-AutoSignInFacts @{
+          InstalledConnection = 'outbound'; InstalledBrowser = $false; InstalledBrowserPort = $null; InstalledAllowFrom = @('none')
+          DataFiles = @{ 'policy.json' = New-PathState 'ours'; 'token' = New-PathState 'ours'; 'browser-token' = New-PathState 'missing' }
+        }
+        foreach ($parameters in @((New-OutboundUpgradeParameters @{ Unattended = $true }), (New-OutboundUpgradeParameters @{ Unattended = $true; UserPassword = New-TestPassword }))) {
+          $plan = Get-RpaInstallPlan -Parameters $parameters -Facts $facts
+          $plan.Refusals | Should -BeExactly @($script:AutoSignInSetUp)
+          $plan.Steps.Count | Should -Be 0
+        }
       }
 
       It 'leaves an upgrade without -Unattended as it is: automatic sign-in stays' {
         $plan = Get-RpaInstallPlan -Parameters (New-TestParameters) -Facts (New-AutoSignInFacts)
         $plan.Refusals.Count | Should -Be 0
-        foreach ($step in 'turn off automatic sign-in', 'keep the automatic sign-in password for the supervisor', 'sign the bot user out') { $plan.Steps | Should -Not -Contain $step }
+        foreach ($step in $script:UnattendedSteps) { $plan.Steps | Should -Not -Contain $step }
         $plan.Unattended | Should -BeFalse
       }
     }
@@ -4073,33 +4015,7 @@ Describe 'A failed switch to -Unattended' {
   }
 }
 
-Describe 'Moving an install with automatic sign-in to -Unattended' {
-  BeforeAll {
-    # What install.json records of -AutoSignIn: the stored password and one registry value.
-    function New-AutoSignInChanges {
-      @(
-        [ordered]@{ kind = 'secret'; key = 'DefaultPassword'; name = '' }
-        [ordered]@{ kind = 'registry'; key = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; name = 'AutoAdminLogon'; existed = $false }
-      ) | ForEach-Object { New-Object psobject -Property $_ }
-    }
-  }
-
-  It 'keeps the password stored for automatic sign-in for the supervisor, in memory only' {
-    $password = New-MadeUpPassword
-    $env:RPA_TEST_SECRET = $password.Text
-    Mock -ModuleName RpaInstall Read-RpaAutoSignInPassword { $s = New-Object Security.SecureString; foreach ($c in $env:RPA_TEST_SECRET.ToCharArray()) { $s.AppendChar($c) }; $s }
-    Mock -ModuleName RpaInstall Set-RpaSupervisorPassword { }
-    $run = @{ Password = $null }
-    try { InModuleScope RpaInstall -Parameters @{ Run = $run } { Copy-RpaAutoSignInPassword $Run } } finally { $env:RPA_TEST_SECRET = $null }
-    Should -Invoke -ModuleName RpaInstall Set-RpaSupervisorPassword -Times 1 -Exactly
-    $run.Password | Should -BeOfType [Security.SecureString]
-    $run.Password.Length | Should -Be $password.Text.Length
-
-    Mock -ModuleName RpaInstall Read-RpaAutoSignInPassword { }
-    { InModuleScope RpaInstall -Parameters @{ Run = @{ Password = $null } } { Copy-RpaAutoSignInPassword $Run } } |
-      Should -Throw -ExpectedMessage 'The password stored for automatic sign-in is missing or empty; nothing of it was kept.'
-  }
-
+Describe 'The way back from -Unattended to automatic sign-in' {
   It 'the way back keeps the password the supervisor has, in memory only' {
     $password = New-MadeUpPassword
     $env:RPA_TEST_SECRET = $password.Text
@@ -4155,7 +4071,7 @@ Describe 'Moving an install with automatic sign-in to -Unattended' {
   It 'Install-Rpa.ps1 ends with the short commands and no connection line, also after an unattended install; the log says when its own sign-in ends' {
     $source = (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir 'Install-Rpa.ps1')) -replace "`r`n", "`n"
     $closing = $source.Substring($source.IndexOf("Write-Host 'RPA is installed.'"))
-    $closing | Should -Not -Match 'Show-RpaConnection|Read-RpaYes'
+    $closing | Should -Not -Match 'Show-RpaConnection'
     $layout = @{ InstallDir = 'C:\Program Files\RPA Runner'; DataDir = $script:DataDir; SupervisorDir = "$($script:DataDir)\supervisor" }
     $parameters = New-UnattendedParameters @{ UnattendedGiven = $true }
     $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (New-TestFacts)
@@ -4179,65 +4095,6 @@ Describe 'Moving an install with automatic sign-in to -Unattended' {
     }
   }
 
-  It 'Install-Rpa.ps1 says after a failed move that the bot user stays signed out until the next start' {
-    $source = Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir 'Install-Rpa.ps1')
-    $source | Should -Match ([regex]::Escape("if (`$_.Exception.Data['SignedOut'])"))
-    $source | Should -Match ([regex]::Escape("stays signed out until this machine starts again, when Windows signs it in, or until someone signs in as {0}."))
-  }
-
-  It 'turns automatic sign-in off from its records and keeps those of -Unattended' {
-    $env:RPA_TEST_ORDER = ''
-    Mock -ModuleName RpaInstall Restore-RpaSignInChange { $env:RPA_TEST_ORDER += '{0}:{1};' -f $Change.kind, $Change.key }
-    $file = Join-Path $TestDrive 'turn-off.json'
-    $group = New-Object psobject -Property ([ordered]@{ kind = 'group'; key = 'S-1-5-32-555'; name = 'S-1-5-21-1-2-3-1001'; value = 'rpa-runner' })
-    $run = @{ Layout = @{ InstallFile = $file }; Install = [ordered]@{ version = '0.0.0'; autoSignIn = $true; mode = 'unattended'; signInChanges = @(New-AutoSignInChanges) + @($group) } }
-    try { InModuleScope RpaInstall -Parameters @{ Run = $run } { Disable-RpaAutoSignIn $Run 6>$null } }
-    finally { $order = $env:RPA_TEST_ORDER; $env:RPA_TEST_ORDER = $null }
-    $order | Should -BeExactly 'registry:HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon;secret:DefaultPassword;'
-    $run.AutoSignInTurnedOff | Should -BeTrue
-    $kept = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
-    $kept.autoSignIn | Should -BeFalse
-    @($kept.signInChanges | ForEach-Object { $_.kind }) | Should -BeExactly @('group')
-  }
-
-  It 'a failed conversion turns automatic sign-in on again, with its stored password, and goes back to the signed-in mode' {
-    Mock -ModuleName RpaInstall Restore-RpaSignInChanges { @() }
-    Mock -ModuleName RpaInstall Set-RpaSignInPassword { }
-    Mock -ModuleName RpaInstall Enable-RpaAutoSignIn { }
-    Mock -ModuleName RpaInstall Set-RpaDesktopUnlocked { }
-    $file = Join-Path $TestDrive 'failed-conversion.json'
-    $before = '{ "version": "0.2.0", "user": "rpa-runner", "runnerPort": 8765, "browserPort": 3000, "browser": true, "autoSignIn": true, "signInChanges": [ { "kind": "secret", "key": "DefaultPassword", "name": "" } ] }' | ConvertFrom-Json
-    $supervisor = New-Object psobject -Property ([ordered]@{ kind = 'secret'; key = 'L$RpaRunnerBotPassword'; name = '' })
-    $run = @{
-      Layout = @{ InstallFile = $file }; Account = @{ Display = 'rpa-runner'; Name = 'rpa-runner' }; Sid = 'S-1-5-21-1-2-3-1001'; Password = (New-TestPassword)
-      Upgrade = $true; AutoSignInBefore = $true; Before = $before; NewChanges = @($supervisor); CreatedUser = $false; WroteInstallFile = $true; AutoSignInTurnedOff = $true
-      Install = [ordered]@{ version = '0.3.0'; user = 'rpa-runner'; runnerPort = 8765; browserPort = 3000; browser = $true; autoSignIn = $false; mode = 'unattended'
-        idleSeconds = 15; signInChanges = @($supervisor) }
-    }
-    $result = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
-    @($result.NotPutBack).Count | Should -Be 0
-    Should -Invoke -ModuleName RpaInstall Set-RpaSignInPassword -Times 1 -Exactly
-    Should -Invoke -ModuleName RpaInstall Enable-RpaAutoSignIn -Times 1 -Exactly
-    Should -Invoke -ModuleName RpaInstall Set-RpaDesktopUnlocked -Times 1 -Exactly
-    $kept = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
-    $kept.autoSignIn | Should -BeTrue
-    $kept.mode | Should -BeExactly 'signedIn'
-    @($kept.signInChanges | Where-Object { $_.key -eq 'L$RpaRunnerBotPassword' }).Count | Should -Be 0
-  }
-
-  It 'says what it could not turn on again, and keeps going' {
-    Mock -ModuleName RpaInstall Restore-RpaSignInChanges { @() }
-    Mock -ModuleName RpaInstall Set-RpaSignInPassword { throw 'Access is denied.' }
-    Mock -ModuleName RpaInstall Enable-RpaAutoSignIn { }
-    Mock -ModuleName RpaInstall Set-RpaDesktopUnlocked { }
-    $run = @{
-      Layout = @{ InstallFile = (Join-Path $TestDrive 'failed-again.json') }; Account = @{ Display = 'rpa-runner'; Name = 'rpa-runner' }; Password = (New-TestPassword)
-      Upgrade = $true; AutoSignInBefore = $true; Before = $null; NewChanges = @(); CreatedUser = $false; WroteInstallFile = $true; AutoSignInTurnedOff = $true
-      Install = [ordered]@{ version = '0.3.0'; user = 'rpa-runner'; autoSignIn = $false; mode = 'signedIn'; signInChanges = @() }
-    }
-    $result = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
-    $result.NotPutBack | Should -BeExactly @('automatic sign-in of rpa-runner, which this run had turned off: Access is denied.')
-  }
 }
 
 Describe 'What -Unattended changed, put back' {
@@ -4404,14 +4261,14 @@ Describe 'What -Unattended changed, put back' {
     "$($warnings[0])" | Should -BeLike $expected
   }
 
-  # Add-RpaMoveTypes is reached only on the move from automatic sign-in to -Unattended: it is compiled here, and on
-  # Windows the move's helpers are called once.
-  It 'the helpers for the move to -Unattended compile' {
+  # Add-RpaMoveTypes is reached only on the way back to automatic sign-in and in the undo of a failed run: it is
+  # compiled here, and on Windows its helpers are called once.
+  It 'the helpers for the way back and the undo compile' {
     InModuleScope RpaInstall { Add-RpaMoveTypes }
     foreach ($name in 'RpaSessions', 'RpaLsaRead') { $name -as [type] | Should -Not -BeNullOrEmpty -Because $name }
   }
 
-  It 'the helpers for the move to -Unattended find no session of an unknown user and no LSA secret of an unknown name' -Skip:($env:OS -ne 'Windows_NT') {
+  It 'the helpers for the way back and the undo find no session of an unknown user and no LSA secret of an unknown name' -Skip:($env:OS -ne 'Windows_NT') {
     InModuleScope RpaInstall { Add-RpaMoveTypes }
     @([RpaSessions]::OfUser('NO-SUCH-DOMAIN', 'no-such-user')).Count | Should -Be 0
     $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -4896,30 +4753,6 @@ Describe "The installer's ending" {
     $all | Should -Not -Match '(?i)browser|3000'
   }
 
-  # Read-RpaYes, which the module still exports: the installer's ending no longer asks it.
-  Context 'the answer to the question' {
-    BeforeAll {
-      $script:Question = 'Show the Connection Line now? (y/N)'
-    }
-
-    It 'shows the token for <Answer>' -ForEach @(@{ Answer = 'y' }, @{ Answer = 'Y' }, @{ Answer = 'yes' }, @{ Answer = ' YES ' }, @{ Answer = "y`r" }, @{ Answer = "yes`r`n" }) {
-      $script:Asked = $null
-      Read-RpaYes $script:Question { param($Prompt) $script:Asked = $Prompt; $Answer } | Should -BeTrue
-      $script:Asked | Should -BeExactly $script:Question
-    }
-
-    It 'keeps the token hidden for <Why>' -ForEach @(
-      @{ Why = 'Enter'; Answer = '' }, @{ Why = 'n'; Answer = 'n' }, @{ Why = 'no'; Answer = 'no' }, @{ Why = 'yes and more'; Answer = 'yes please' }
-      @{ Why = 'YES on two lines'; Answer = "y`r`nes" }
-    ) {
-      Read-RpaYes $script:Question { $Answer } | Should -BeFalse
-    }
-
-    It 'keeps the token hidden when the host cannot ask' {
-      Read-RpaYes $script:Question { throw 'The host does not support reading from the console.' } | Should -BeFalse
-    }
-  }
-
   Context 'the install log' {
     It 'holds the time, the version, the notice, the steps and what the window said before, with Windows line ends' {
       $parameters = New-UnattendedParameters
@@ -4983,7 +4816,6 @@ Describe "The installer's ending" {
 
     It 'shows no Connection Line and asks nothing after the install' {
       $script:Closing | Should -Not -Match 'ShowTokens|Read-Host|Show-RpaConnection'
-      @([regex]::Matches($script:Whole, 'Read-RpaYes')).Count | Should -Be 0
     }
 
     It 'makes the ending from the plan, the parameters and the layout only' {
@@ -8689,15 +8521,6 @@ Describe 'The Start menu shortcut' {
     $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
     $script:Lnk | Should -Not -Exist
     $run.Layout.InstallFile | Should -Not -Exist
-  }
-
-  It 'turning automatic sign-in off leaves the shortcut and its record alone' {
-    Mock -ModuleName RpaInstall Restore-RpaSignInChanges { @() }
-    $secret = New-Object psobject -Property ([ordered]@{ kind = 'secret'; key = 'DefaultPassword'; name = '' })
-    $run = New-ShortcutRun 'present' @($secret, (New-ShortcutRecord))
-    $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Disable-RpaAutoSignIn $Run }
-    Should -Invoke -ModuleName RpaInstall Restore-RpaSignInChanges -Times 1 -Exactly -ParameterFilter { @($Changes).Count -eq 1 -and $Changes[0].kind -eq 'secret' }
-    @($run.Install.signInChanges | ForEach-Object { $_.kind }) | Should -BeExactly @('shortcut')
   }
 
   It 'the uninstaller removes it, and says nothing of sign-in settings when that is all it recorded' {
