@@ -93,7 +93,7 @@ new machine, it adds `Its status is pending`: run `control approve <name>` on RP
 ([section 5](#5-the-rpa-command)) shows RPA Control's address and the machine id. In n8n: [section 6](#6-connect-n8n).
 
 The install is unattended (section 4) and has no browser. For a new bot user with no sign-in mode, the list starts with
-`No sign-in mode was given, so this install is unattended (-Unattended): the default on Windows Server for a new bot user.`
+`No sign-in mode was given, so this install is unattended (-Unattended): the default on Windows Server for a new bot user with -ControlUrl.`
 On a direct install it is refused: remove that with `Uninstall-Rpa.ps1` first. Many machines: [the MSI](windows-fleet.md).
 
 ### Directly
@@ -436,8 +436,8 @@ Then run the installer of the installed version again, with the same parameters 
 powershell.exe -ExecutionPolicy Bypass -File "C:\Program Files\RPA package\<version>\rpa-windows-x64\Install-Rpa.ps1" -Force
 ```
 
-Then run `rpa connection -ShowTokens` and paste the new lines into the n8n credentials. Until n8n has them, runs fail
-with a refused token or a fingerprint mismatch.
+On a direct install, then run `rpa connection -ShowTokens` and paste the new lines into the n8n credentials. Until n8n
+has them, runs fail with a refused token or a fingerprint mismatch. Through RPA Control nothing changes in n8n.
 
 The installer writes tokens of 48 characters. A token you write into either file yourself must be at least 32
 characters long, with no spaces: the runner and the browser refuse to start with a shorter one.

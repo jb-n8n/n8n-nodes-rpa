@@ -83,8 +83,9 @@ program, while through `cmd /c` it sees only the command. The project's tests ru
   Control, its machine key and enrollment. It writes one line to `install.log`, without the password.
 
 **The runner's certificate.** The runner protects its certificate with the bot user's Windows profile. After an
-administrator set a local user's password, the runner cannot read it any more: remove it and put the new fingerprint
-into n8n ([section 10 of the Windows guide](windows.md#10-changing-the-tokens-and-the-certificates)). What the bot
+administrator set a local user's password, the runner cannot read it any more: remove it, and on a direct install put
+the new fingerprint into n8n ([section 10 of the Windows guide](windows.md#10-changing-the-tokens-and-the-certificates)).
+Through RPA Control the RPA Supervisor reads the new certificate itself. What the bot
 user's programs protected with the old password (an authenticator app's codes) is lost the same way. A password the
 user changed itself, and for a domain user a password reset in the directory, keep that data readable.
 

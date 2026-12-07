@@ -36,7 +36,7 @@ Where the PAC file's URL holds a key in its query, keep it off command lines, wh
 - `Get-Rpa.ps1` and `Install-Rpa.ps1`, typed in PowerShell, hand `-Proxy` on in that PowerShell, without a new
   process. Give the URL from a variable or a file (`-Proxy (Get-Content .\pac-url.txt)`) rather than typing it where
   the shell's history keeps it. `powershell -File Get-Rpa.ps1 -Proxy ...` puts the URL on that command line, and so
-  does the MSI's `PROXY` property on `msiexec`'s ([fleet guide, section 4](windows-fleet.md#4-enrollment-tokens)).
+  does the MSI's `PROXY` property on `msiexec`'s ([fleet guide, section 1](windows-fleet.md#1-the-install-command)).
 - `rpa enroll` and `rpa set-route` are started through `rpa.cmd`, so what follows `-Proxy` is on the command lines of
   `cmd.exe` and `powershell.exe`. Put the URL in a file, on one line, and give it with `-ProxyFile <file>`. `-Proxy`
   refuses a URL with a query. The file must be in a folder only administrators can change, as for `-ControlCa`.
@@ -169,4 +169,4 @@ name the machine is enrolled under (`name_taken`), uses none of the token, and n
 that enrollment made is removed again). To enroll the machine anew, release its name first (`control release <name>`,
 [RPA Control](rpa-control.md#11-afterwards)) and enroll it with a token of the same pool: it gets a new machine id,
 and waits for an admin again when RPA Control approves new machines. An upgrade, by the MSI or the installer, keeps the
-route; the MSI does not use `PROXY`, `PROXYUSER`, `PROXYPASSWORD` or `CONTROL_CA` on an enrolled machine.
+route. The MSI does not use `PROXY`, `PROXY_CREDENTIAL_FILE` or `CONTROL_CA` on an enrolled machine.
