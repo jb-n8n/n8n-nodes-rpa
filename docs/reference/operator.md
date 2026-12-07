@@ -325,7 +325,7 @@ host (**Options → Also Allow These Sites**, the Allowed Hosts of the run) to r
 
 - Set `EXECUTIONS_MODE=queue` on every n8n process (main and workers): the node reads it to know that a Site Login
   needs Redis. A process started as `n8n worker` counts as queue mode too.
-- Attach an **RPA Redis** credential to Run Steps. On a version 2 node, first turn on **Share Login Breaker Across
+- Attach an **RPA Redis** credential to Run Steps. First turn on **Share Login Breaker Across
   Workers (RPA Redis)**: the credential's slot shows then. The breaker and the run lock are then shared by every worker, under
   keys that start with `playwrightGuard:`. Without Redis in queue mode, Run Steps with a Site Login is a configuration
   error. A lock left by a worker that died frees itself after the run budget plus one minute.
@@ -491,7 +491,7 @@ One failed login stops every further login with that Site Login and username, so
 account. A Site Login whose username is an expression keeps one breaker per account
 ([One bot, many accounts](../guides/many-accounts.md)). After `login_failed`, a corrected username, password or TOTP
 Secret gets one try. Adding, replacing or removing the Site Login's TOTP Secret also counts as a changed login and gets one try.
-In the other cases (the login was right, the account was locked, or the breaker opened in 0.1.0), type a
+In the other cases (the login was right, or the account was locked), type a
 new **Login Breaker Reset Key**. To tell a corrected login from the rejected one, the breaker keeps a fingerprint of
 the rejected login: a salted scrypt hash, keyed with the TOTP Secret when there is one. It holds no username or
 password, but someone who can read the workflow's static data or Redis can test guesses against it. Breaker and lock
@@ -505,14 +505,14 @@ Login that n8n reports without an id is a configuration error (`The RPA Site Log
 ## Other settings
 
 - **Instance policy**: `RPA_POLICY_FILE` (or `RPA_POLICY`) on every n8n process sets which approval keys the
-  instance trusts, which browsers and RPA Control services its bots may use, and whether direct desktop runners are
+  instance trusts, which browsers, RPA Control and RPA Queue services its workflows may use, and whether direct desktop runners are
   allowed. Workflows cannot loosen it ([Instance policy](instance-policy.md)).
 - **Hosts are exact.** Case and default ports do not matter, and wildcards are not allowed. With a Site Login, add
   every site the login redirects to under **Sites the Browser May Open**. If an allowed site loads a script, style or
   image from another CDN, add it under **Sites It May Load Files From**. List the sites an embedded widget loads from
   under **Sites Allowed in Embedded Frames**.
 - **Long work**: a run of Run Steps lasts at most 10 minutes, the wait for a free machine through RPA Control
-  included, and no setting raises it. Work that does not fit goes in queue items, each execution taking a share, or,
+  included, and no setting raises it. A browser run's wait for a free session comes before those 10 minutes. Work that does not fit goes in queue items, each execution taking a share, or,
   for desktop steps, through **One Session for All Items**, which runs every input item in one session with one
   sign-in and one start of the app, still within those 10 minutes; items it does not reach fail `not_started`
   ([One Session for All Items](../guides/desktop-bot.md#one-session-for-all-items)). Which to use, and what each does
@@ -527,7 +527,8 @@ Login that n8n reports without an id is a configuration error (`The RPA Site Log
   Operations** mails when a bot runs below its highest approved version.
 - **Alerts and clean-up**: `npx n8n-nodes-rpa setup --alerts <address>` sets up **RPA: Operations**, which deletes
   run rows and rejected or superseded step rows after 90 days, and mails about offline or outdated machines,
-  enrollments that wait for approval, runner policies that differ in a pool, rolled-back bots and failed runs. Without it the Data Tables grow
+  enrollments that wait for approval, runner policies that differ in a pool, work queue items in review in RPA Queue,
+  rolled-back bots and failed runs. Without it the Data Tables grow
   for good ([RPA: Operations](templates.md#rpa-operations)).
 - **A second site with its own Site Login** in the data feed needs a copy of **RPA: Approve by email** too, with the new
   Site Login on its **Sign steps**: steps signed by the original are bound to the original Site Login.
