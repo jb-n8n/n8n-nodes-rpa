@@ -16,6 +16,8 @@ const secret = (prefix: string) => `${prefix}${randomBytes(32).toString('base64u
 const ADMIN_KEY = secret('rpa_ak_');
 const TOKEN = secret('rpa_et_');
 const CLIENT_KEY = secret('rpa_ck_');
+const METRICS_TOKEN = secret('rpa_mt_');
+const HEALTH_TOKEN = secret('rpa_ht_');
 const CLIENT_HASH = randomBytes(32).toString('hex');
 
 const dir = mkdtempSync(join(tmpdir(), 'rpa-control-cli-'));
@@ -103,11 +105,13 @@ describe('npx n8n-nodes-rpa control', () => {
       ['machines', `--admin-url=${url}`, ADMIN_KEY],
       ['key', 'create', '--pools', CLIENT_KEY, ...auth()],
       ['approve', TOKEN, ...auth()],
+      ['machines', METRICS_TOKEN, ...auth()],
+      ['audit', '--after', HEALTH_TOKEN, ...auth()],
     ]) {
       const r = await control(...args);
       expect(r.code, args.join(' ')).toBe(EXIT.usage);
       expect(r.out + r.err).toMatch(/on the command line is refused/);
-      for (const s of [ADMIN_KEY, CLIENT_KEY, TOKEN]) expect(r.out + r.err).not.toContain(s);
+      for (const s of [ADMIN_KEY, CLIENT_KEY, TOKEN, METRICS_TOKEN, HEALTH_TOKEN]) expect(r.out + r.err).not.toContain(s);
     }
     expect(seen).toEqual([]);
   });

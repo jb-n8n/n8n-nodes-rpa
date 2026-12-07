@@ -3,7 +3,9 @@
 // synthetic-secrets.json fails this test. node:test, no dependencies.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
+import { redact } from '../src/log.mjs';
 
 const FIXTURES = new URL('../protocol/fixtures/', import.meta.url);
 const { values } = JSON.parse(readFileSync(new URL('./synthetic-secrets.json', import.meta.url), 'utf8'));
@@ -60,6 +62,24 @@ test('the scan finds a secret-shaped value that is not on the list', () => {
   assert.deepEqual(secretsIn({ a: [`Bearer ${real}`] }).map((f) => f.value), [real]);
   assert.deepEqual(secretsIn({ secret: 'xyz' }).map((f) => f.value), ['xyz']);
   assert.equal(allowed.has(real), false);
+});
+
+// The repository's secret scan and the log know the same secrets: every prefix the services make or read.
+test("gitleaks' rpa-control-secret rule and the log's redaction name every secret prefix", () => {
+  const PREFIXES = ['et', 'ck', 'ak', 'cs', 'ch', 'mt', 'ht'];
+  const toml = readFileSync(new URL('../../../.gitleaks.toml', import.meta.url), 'utf8');
+  const rule = toml.slice(toml.indexOf('id = "rpa-control-secret"'));
+  const regex = /^regex = '''(.+)'''$/m.exec(rule)?.[1];
+  assert.ok(regex, 'the rule has a regex');
+  assert.deepEqual(/rpa_\(\?:([a-z|]+)\)_/.exec(regex)?.[1].split('|').sort(), [...PREFIXES].sort());
+  const keywords = /^keywords = \[(.+)\]$/m.exec(rule)?.[1].split(',').map((k) => k.trim().replace(/"/g, ''));
+  assert.deepEqual(keywords?.sort(), PREFIXES.map((p) => `rpa_${p}_`).sort());
+  const scan = new RegExp(regex);
+  for (const p of PREFIXES) {
+    const made = `rpa_${p}_${randomBytes(32).toString('base64url')}`;
+    assert.ok(scan.test(made), `the rule matches rpa_${p}_`);
+    assert.equal(redact(`x ${made} y`), 'x [redacted] y', `the log redacts rpa_${p}_`);
+  }
 });
 
 // gitleaks' generic-api-key rule reads a field named like a token with a value of high entropy as a key: a work queue

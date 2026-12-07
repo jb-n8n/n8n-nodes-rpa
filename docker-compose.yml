@@ -245,7 +245,7 @@ services:
         secrets=/run/secrets/rpa-control
         if [ -n "$${RPA_CONTROL_AUDIT_URL:-}" ]; then
           if [ -z "$${RPA_CONTROL_AUDIT_HMAC_KEY_FILE:-}" ]; then
-            [ -f "$$secrets/audit_hmac_key" ] || { echo "cannot start: RPA_CONTROL_AUDIT_URL is set, and RPA Control signs every delivery with the key in $$2/audit_hmac_key, which does not exist. Make it with openssl rand -hex 32 > $$2/audit_hmac_key && chmod 600 $$2/audit_hmac_key, owned by user id 1000 (docs/install/rpa-control.md), then run docker compose --profile control up -d again" >&2; exit 1; }
+            [ -f "$$secrets/audit_hmac_key" ] || { echo "cannot start: RPA_CONTROL_AUDIT_URL is set, and RPA Control signs every delivery with the key in $$2/audit_hmac_key, which does not exist. Make it with (umask 077 && openssl rand -hex 32 > $$2/audit_hmac_key), owned by user id 1000 (docs/install/rpa-control.md), then run docker compose --profile control up -d again" >&2; exit 1; }
             export RPA_CONTROL_AUDIT_HMAC_KEY_FILE="$$secrets/audit_hmac_key"
           fi
           if [ -z "$${RPA_CONTROL_AUDIT_CA_FILE:-}" ] && [ -f "$$secrets/audit_ca.pem" ]; then export RPA_CONTROL_AUDIT_CA_FILE="$$secrets/audit_ca.pem"; fi
