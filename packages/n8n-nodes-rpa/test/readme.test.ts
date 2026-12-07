@@ -364,18 +364,25 @@ describe('the fleet guide (the MSI)', () => {
   const wxs = read('desktop/installer/msi/Rpa.wxs');
   const build = read('desktop/installer/msi/RpaMsi.Version.ps1');
 
-  it('lists exactly the public properties the MSI declares, the hidden ones as hidden', () => {
+  it('lists exactly the public properties the MSI takes, the hidden ones as hidden', () => {
     const declared = [...wxs.matchAll(/<Property Id="([A-Z_]+)" Secure="yes"( Hidden="yes")? \/>/g)];
-    expect(declared.map((m) => m[1])).toEqual(['CONTROL_URL', 'MACHINENAME', 'BOTUSER', 'SIGNINMODE', 'WITHBROWSER', 'CONTROL_CA', 'ENROLLMENT_TOKEN_FILE', 'ENROLLMENT_TOKEN', 'PROXY', 'PROXYUSER', 'PROXYPASSWORD', 'BOTPASSWORD']);
+    // Declared hidden only so that no log shows a value given to one: the MSI refuses them and takes each secret from a file.
+    const refused = ['ENROLLMENT_TOKEN', 'PROXYUSER', 'PROXYPASSWORD', 'BOTPASSWORD'];
+    expect(declared.map((m) => m[1])).toEqual(['CONTROL_URL', 'MACHINENAME', 'BOTUSER', 'SIGNINMODE', 'WITHBROWSER', 'CONTROL_CA', 'ENROLLMENT_TOKEN_FILE', 'PROXY_CREDENTIAL_FILE', 'BOTPASSWORD_FILE', 'PROXY', ...refused]);
+    const taken = declared.filter((m) => !refused.includes(m[1]));
     const rows = [...doc.fleet.matchAll(/^\| `([A-Z_]+)` \| (.+) \|$/gm)];
-    expect(rows.map((m) => m[1]).sort()).toEqual(declared.map((m) => m[1]).sort());
-    for (const m of declared) expect(rows.find((r) => r[1] === m[1])![2].includes('Hidden'), m[1]).toBe(Boolean(m[2]));
+    expect(rows.map((m) => m[1]).sort()).toEqual(taken.map((m) => m[1]).sort());
+    for (const m of taken) expect(rows.find((r) => r[1] === m[1])![2].includes('Hidden'), m[1]).toBe(Boolean(m[2]));
+    for (const name of refused) {
+      expect(declared.find((m) => m[1] === name)![2], name).toBeTruthy();
+      expect(doc.fleet, name).not.toMatch(new RegExp(`\\b${name}\\b`));
+    }
   });
 
   it('gives the push command, the exit codes and the version rule the build uses', () => {
-    // The token from a file first, so that it is on no command line. The token itself on the command line is the other way.
+    // Every secret from a file, so that none is on a command line.
     expect(doc.fleet).toContain('msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\\Windows\\Temp\\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN_FILE=C:\\rpa-setup\\enrollment-token.txt');
-    expect(doc.fleet.indexOf('ENROLLMENT_TOKEN_FILE=')).toBeLessThan(doc.fleet.indexOf('ENROLLMENT_TOKEN=<token>'));
+    expect(doc.fleet).toContain('The MSI takes no secret on its command line');
     expect(doc.fleet).toContain('remove it after the install');
     for (const text of ['**0**', '**3010**', '1603', 'A release `X.Y.Z`\nis MSI version `X.Y.Z`: `0.3.0` is `0.3.0`']) expect(doc.fleet, text).toContain(text);
     expect(doc.fleet).not.toMatch(/beta/i);
