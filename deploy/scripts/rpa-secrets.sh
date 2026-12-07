@@ -222,10 +222,11 @@ if [ "$queue" = 1 ]; then
   make_secret rpa-queue admin-key:admin hmac-key:hex
   make_secret rpa-queue-metrics metrics-token:metrics
 fi
-# The chart values that name them. The monitoring stack reads the metrics Secrets only.
+# The chart values that name them. The monitoring stack reads the metrics Secrets only. The audit key's value goes
+# with <key>.audit.url, which only the reader knows: the chart refuses either one without the other.
 chart_values() {
   values="$values  $1.adminKey.existingSecret: rpa-$1
-  $1.audit.hmacKeySecret.name: rpa-$1
+  $1.audit.hmacKeySecret.name: rpa-$1 (only together with $1.audit.url, your audit collector's https:// address: the chart refuses one without the other)
   $1.metricsToken.existingSecret: rpa-$1-metrics (give the monitoring stack read access to this Secret only)
 "
 }
