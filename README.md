@@ -114,7 +114,7 @@ rest. The RPA node drives a browser service for browser bots. For work queues it
 service. For desktop bots it talks to RPA Control, the control service that connects the Windows machines.
 
 ```mermaid
-graph LR
+graph TD
   PERSON["A person"]
   subgraph N8N["n8n"]
     STEPS[("Data Tables: approved steps, run log")]
@@ -141,9 +141,6 @@ graph LR
   QUEUE --> QPG[("PostgreSQL: RPA Queue's database")]
   CTRL --> PG[("PostgreSQL: RPA Control's database")]
   QUEUE & CTRL -- "signed audit events" --> SIEM["Your SIEM"]
-  SIEM ~~~ PAD[" "] ~~~ PAD2[" "]
-  style PAD fill:none,stroke:none
-  style PAD2 fill:none,stroke:none
 ```
 
 [Architecture](docs/architecture.md) describes every component, the keys each one holds, and the path of a run, an
