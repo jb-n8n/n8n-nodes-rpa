@@ -1075,9 +1075,12 @@ describe('the compatibility page', () => {
       expect(text, runbook).toContain(`**n8n ${minimum} or later ([Compatibility](../reference/compatibility.md))`);
       expect(text, runbook).toContain(`Keep n8n at ${minimum} or later`);
     }
-    expect(read('deploy/terraform/examples/eks-managed-terraform-aws-n8n/variables.tf')).toMatch(new RegExp(`default {5}= "${minimum.replace('.', '\\.')}\\.\\d+"`));
+    for (const example of ['eks-managed-terraform-aws-n8n', 'aks-managed-terraform-azurerm-n8n']) {
+      expect(read(`deploy/terraform/examples/${example}/variables.tf`), example).toMatch(new RegExp(`default {5}= "${minimum.replace('.', '\\.')}\\.\\d+"`));
+    }
     // No page, runbook or message states another minimum.
     const files = ['README.md', 'AGENTS.md', 'packages/n8n-nodes-rpa/README.md', 'deploy/terraform/examples/eks-managed-terraform-aws-n8n/README.md',
+      'deploy/terraform/examples/aks-managed-terraform-azurerm-n8n/README.md',
       'packages/n8n-nodes-rpa/setup/setup.mts',
       ...['docs', 'docs/guides', 'docs/reference', 'docs/install', 'docs/deploy']
         .flatMap((d) => readdirSync(new URL(`${d}/`, root)).filter((f) => f.endsWith('.md')).map((f) => `${d}/${f}`))];

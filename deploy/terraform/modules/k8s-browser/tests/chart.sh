@@ -93,6 +93,21 @@ for vars in "$HERE"/values/*.tfvars; do
       expect_in "RPA Queue's Deployment with 2 replicas" Deployment rpa-browser-queue '^  replicas: 2$'
       expect "the internal network load balancer" 'aws-load-balancer-scheme: "?internal"?$'
       expect "audit delivery from RPA Queue" 'RPA_QUEUE_AUDIT_URL'; expect "audit delivery from RPA Control" 'RPA_CONTROL_AUDIT_URL' ;;
+    aks-managed) expect "a ScaledObject" '^kind: ScaledObject$'; expect "the browser's PodMonitor" '^kind: PodMonitor$'
+      expect "TLS on the browser's gate" 'BROWSER_GATE_TLS_CERT_FILE'
+      expect_in "the browser's PodMonitor over HTTPS" PodMonitor rpa-browser '^      scheme: https$'
+      expect_in "RPA Control's ServiceMonitor with its metrics token" ServiceMonitor rpa-browser-control '^          name: rpa-control-metrics$'
+      expect_in "RPA Queue's ServiceMonitor with its metrics token" ServiceMonitor rpa-browser-queue '^          name: rpa-queue-metrics$'
+      expect_in "RPA Control's Deployment with 2 replicas" Deployment rpa-browser-control '^  replicas: 2$'
+      expect_in "RPA Queue's Deployment with 2 replicas" Deployment rpa-browser-queue '^  replicas: 2$'
+      expect_in "the internal Azure load balancer" Service rpa-browser-control 'azure-load-balancer-internal: "?true"?$'
+      expect_in "the load balancer in the machines' subnet" Service rpa-browser-control 'azure-load-balancer-internal-subnet: "?machines"?$'
+      expect_in "only the source ranges at the load balancer" Service rpa-browser-control 'azure-deny-all-except-load-balancer-source-ranges: "?true"?$'
+      expect_in "the machines' range as the source range" Service rpa-browser-control '^    - 10\.0\.64\.0/24$'
+      expect_in "the machine's own address kept" Service rpa-browser-control '^  externalTrafficPolicy: Local$'
+      expect_in "the service range cut out of the browser's egress" NetworkPolicy rpa-browser '^ +- 172\.16\.0\.0/16$'
+      refuse "an AWS load balancer annotation" 'aws-load-balancer'
+      expect "audit delivery from RPA Queue" 'RPA_QUEUE_AUDIT_URL'; expect "audit delivery from RPA Control" 'RPA_CONTROL_AUDIT_URL' ;;
     *) refuse "RPA Control without control" 'rpa-control'; refuse "RPA Queue without queue" 'rpa-queue' ;;
   esac
 done

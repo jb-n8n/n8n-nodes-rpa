@@ -179,10 +179,11 @@ jobs:
   # make -C deploy check: terraform fmt/init/validate/test for every module and example, tflint, the Helm chart's render
   # checks, promtool on deploy/monitoring's alert rules and the secrets script's test, against a stand-in kubectl with the
   # runner's sh, awk and openssl (all three in the 1.16.7 leg only); tflint is required here (REQUIRE_TFLINT=1), unlike locally. Two Terraform versions:
-  # - 1.11.4, the floor every root declares (>= 1.11), over every root but the managed example (the default set minus
-  #   tf_skip, so a new root can't skip the floor). The managed example composes n8n-io/terraform-aws-n8n at its pinned
-  #   release 0.6.0, which requires >= 1.13, so that example declares 1.13 and only the 1.16.7 leg runs it.
-  # - 1.16.7, a current release, over every root (the managed example fetches n8n's module at its pinned version).
+  # - 1.11.4, the floor every root declares (>= 1.11), over every root but the two managed examples (the default set
+  #   minus tf_skip, so a new root can't skip the floor). They compose n8n-io/terraform-aws-n8n at its pinned release
+  #   0.6.0 and n8n-io/terraform-azurerm-n8n at 0.2.0, which both require >= 1.13, so both examples declare 1.13 and
+  #   only the 1.16.7 leg runs them.
+  # - 1.16.7, a current release, over every root (the managed examples fetch n8n's modules at their pinned versions).
   # Checksums are the linux_amd64 entries of each release's published SHA256SUMS / checksums.txt / .sha256sum / CHECKSUMS.
   # A required matrix job: skipped at job level it would report one check with the unexpanded name, and the two required
   # names never, so when the change filter does not need it, each step is skipped instead and the legs pass.
@@ -201,7 +202,7 @@ jobs:
           - terraform: 1.11.4
             terraform_sha256: 1ce994251c00281d6845f0f268637ba50c0005657eb3cf096b92f753b42ef4dc
             make_targets: fmt terraform tflint
-            tf_skip: terraform/examples/eks-managed-terraform-aws-n8n
+            tf_skip: terraform/examples/eks-managed-terraform-aws-n8n terraform/examples/aks-managed-terraform-azurerm-n8n
           - terraform: 1.16.7
             terraform_sha256: 5454efcf7fc87f0c2113111b9a5c7182f0ca1c6f0f23a1e110a50770a8fe473b
             make_targets: check
