@@ -46,7 +46,7 @@ The image is `ghcr.io/jb-n8n/rpa-browser:<version>`, built from `images/browser/
 
 1. Create the GitHub environment `ghcr` (**Settings → Environments**). Add required reviewers, and a deployment branch and tag policy that allows only `main` and `browser-v*`. Without it, GitHub creates the environment on the first run with no approval gate.
 2. Push a tag, for example `git tag browser-v0.4.0 && git push origin browser-v0.4.0`, and approve the run.
-3. Make the package public (**Packages → rpa-browser → Package settings → Change visibility**), or give your cluster a pull secret (`imagePullSecrets`). The same tag publishes `rpa-queue` and `rpa-control`, and GitHub makes each package private the first time it is pushed: change those two the same way.
+3. Make the package public (**Packages → rpa-browser → Package settings → Change visibility**), or give your cluster a pull secret (`imagePullSecrets`). The same tag publishes `rpa-queue` and `rpa-control`, and GitHub may make a package private the first time it is pushed: check those two and change them the same way.
 4. Check the provenance: `gh attestation verify oci://ghcr.io/jb-n8n/rpa-browser:<version> --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/browser-image.yml --source-ref refs/tags/browser-v<version>`. With `--signer-workflow` and `--source-ref`, `gh` accepts only an attestation that this repository's image workflow made for that version's tag.
 
 To keep image pulls inside your network, copy the image into your own registry, for example with `docker buildx imagetools create --tag <registry>/rpa-browser:<version> ghcr.io/jb-n8n/rpa-browser:<version>`, and pin it by digest (`image.digest`).
