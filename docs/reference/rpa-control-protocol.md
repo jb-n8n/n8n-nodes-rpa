@@ -896,7 +896,7 @@ Each answers `200` with the item as it now is:
 |---|---|
 | `id` | The item's id. |
 | `status` | Its status (below). |
-| `final` | `true` when the service does nothing more with the item by itself: `done`, `failed` and `review` ([Statuses](#statuses)). For `review` a person decides next, and may send the item back to run ([Final](#statuses)). `false` otherwise. A client decides by `final`, also for a status it does not know. Checked after `status`. |
+| `final` | `true` when the service does nothing more with the item by itself: `done`, `failed` and `review` ([Statuses](#statuses)). For `review` a person decides next, and may send the item back to run. `false` otherwise. A client decides by `final`, also for a status it does not know. Checked after `status`. |
 | `attempt` | The attempts it has had, 0 to 2,147,483,647. |
 | `deferrals` | How often it was deferred, 0 to 2,147,483,647. Optional for a client, as in a claim. |
 | `failureKind` | Optional: `business` or `system`, once it failed, or went to `review` by a failure; `cancelled` once an admin cancelled it while it waited. |

@@ -181,8 +181,11 @@ Sum the live numbers over the replicas and take the highest of the database numb
 Take the highest of `rpa_queue_items`, `rpa_queue_oldest_ready_seconds`, the audit outbox gauges and the three
 `rpa_queue_feeds_limit`, `rpa_queue_feeds_in_progress` and `rpa_queue_feeds_demand`, which come from the database and
 read the same on every replica. `rpa_queue_feeds_may_run` and `rpa_queue_feeds_read_up` have a sample on the replica
-that leads only. It has no machine series: no `rpa_queue_machines_connected`, `rpa_queue_channels_open`, `rpa_queue_runs_waiting`,
-`rpa_queue_data_channel_open_timeouts_total` or `rpa_queue_machines`. They are absent, not `0`.
+that leads only.
+
+RPA Queue has no machine series: no `rpa_queue_machines_connected`, `rpa_queue_channels_open`,
+`rpa_queue_runs_waiting`, `rpa_queue_data_channel_open_timeouts_total` or `rpa_queue_machines`. They are absent, not
+`0`.
 
 | Metric | What it counts |
 |---|---|
@@ -263,7 +266,7 @@ kubectl -n rpa-browser apply -f rpa-alerts-rule.yaml
 The PrometheusRule exists at once. Prometheus lists its groups only a few minutes later, because the operator writes
 them into Prometheus's configuration and Prometheus then reloads it. A check right after the apply shows no
 `rpa-browser`, `rpa-control` or `rpa-queue` group, and that is not a failed install. Check with
-`kubectl -n rpa-browser get prometheusrule rpa-alerts`, then look under **Status → Rules** in Prometheus (or
+`kubectl -n rpa-browser get prometheusrule rpa-alerts`, then look at the rules page in Prometheus (or
 `GET /api/v1/rules`) a few minutes on.
 
 Each alert has the label `severity`: `page` (runs fail now) or `ticket` (runs wait or something needs a look). Route
