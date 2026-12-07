@@ -11,8 +11,10 @@ import { AGENT_OUT_OF_BUDGET, CODE_WORKFLOW_REJECTED_TWICE, GROUP_VAR_INVALID_WO
 import { INPUTS_EXPRESSION, nodeInputs, nodeOutputs, OUTPUTS_EXPRESSION } from '../nodes/Playwright/description/io.js';
 import { OPERATIONS, properties, RPA_CONTROL_OPERATIONS, SUBTITLE, URL_HINT } from '../nodes/Playwright/description/index.js';
 import { ALL_OPERATIONS, ID_PATTERN_OPTION, QUICK_OPERATIONS } from '../nodes/Playwright/description/options.js';
-import { queueProperties, QUEUE_SERVICE_OPERATIONS } from '../nodes/Playwright/description/queues.js';
-import { definedTwice, SHARE_ACROSS_WORKERS_PROPERTY, STEPS_PLACEHOLDER, UNSIGNED_NOTICE } from '../nodes/Playwright/description/runSteps.js';
+import { ITEM_ID_DEFAULT, LOCK_TOKEN_DEFAULT, queueProperties, QUEUE_SERVICE_OPERATIONS } from '../nodes/Playwright/description/queues.js';
+import {
+  definedTwice, KEEP_QUEUE_ITEM_LOCKED_DESCRIPTION, KEEP_QUEUE_ITEM_LOCKED_HINT, SHARE_ACROSS_WORKERS_PROPERTY, STEPS_PLACEHOLDER, UNSIGNED_NOTICE,
+} from '../nodes/Playwright/description/runSteps.js';
 import { CODE_REFUSED_GUIDANCE, CODE_REFUSED_WORDS, CODE_WORKFLOW_GUIDANCE, GUIDANCE, guidanceFor, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_AFTER_CODE_WORDS, SEVERAL_MAILS_GUIDANCE, LOGIN_PAGE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE, PASSWORD_CHANGED_GUIDANCE, REPAIR_HELD_GUIDANCE, REPAIR_HELD_WORDS, REPAIR_STOPPED_GUIDANCE, REPAIR_STOPPED_WORDS, SAYS_WHAT_TO_DO, SITE_ADDRESS_GUIDANCE, VALUE_NOT_TAKEN_GUIDANCE, writeMarkGuidance, GROUP_VAR_WORDS, configGuidanceFor, GROUP_VAR_GUIDANCE, CONFIG_GUIDANCE, TOTP_REFUSED_WORDS, TOTP_REFUSED_GUIDANCE } from '../nodes/Playwright/errors.js';
 import { runnerAppNotAllowed, secretAppNotListed, secretHostNotListed } from '../../engine/src/messages.js';
 import { SITE_LOGIN_PASSWORD_CHANGED, siteLoginLockedOut, siteLoginLockedOutAfterCode } from '../nodes/Playwright/execute.js';
@@ -153,7 +155,7 @@ describe('Run Steps and Sign Steps fields', () => {
         .filter((p) => !p.displayOptions?.show?.aiRepair)
         .map((p) => p.name);
     };
-    expect(shown(false)).toEqual(['runsOn', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'shareAcrossWorkers', 'options']);
+    expect(shown(false)).toEqual(['runsOn', 'stepsFrom', 'steps', 'startUrl', 'requireSignedSteps', 'aiRepair', 'keepQueueItemLocked', 'shareAcrossWorkers', 'options']);
     // Signature and Approved By, which the import sets, are on the node's Settings tab: one definition each.
     expect(shown(true)).toEqual(['signature', 'approvedBy']);
     for (const name of ['signature', 'approvedBy']) {
@@ -551,12 +553,43 @@ describe('Desktop Connection: how desktop steps reach a Windows machine', () => 
     // Without Runs On: A browser, so neither desktop slot.
     expect(view({}).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Secret Variables', 'RPA Step Verification']);
   });
+
+  it('Keep Queue Item Locked, off unless set, shows Item ID, Lock Token and the RPA Queue slot on a browser and on a desktop run', () => {
+    const keeps = d.properties.filter((p) => p.name === 'keepQueueItemLocked');
+    expect(keeps).toHaveLength(2);
+    for (const k of keeps) {
+      expect(k).toMatchObject({ displayName: 'Keep Queue Item Locked', type: 'boolean', default: false, noDataExpression: true, description: KEEP_QUEUE_ITEM_LOCKED_DESCRIPTION, hint: KEEP_QUEUE_ITEM_LOCKED_HINT });
+    }
+    expect(KEEP_QUEUE_ITEM_LOCKED_DESCRIPTION).toBe(
+      'Whether Run Steps keeps the claimed work queue item locked while it waits and runs, renewing a 2-minute lock every 40 seconds. If the n8n worker is lost, the item goes to review within about 2 minutes.',
+    );
+    for (const runsOn of [{}, { runsOn: 'desktop', desktopConnection: 'control' }, { runsOn: 'browserAndDesktop' }]) {
+      const off = view(runsOn);
+      expect(off.fields, JSON.stringify(runsOn)).toContain('keepQueueItemLocked');
+      expect(off.fields.filter((f) => f === 'queueItemId' || f === 'lockToken')).toEqual([]);
+      expect(off.slots).not.toContain('RPA Queue');
+      const on = view({ ...runsOn, keepQueueItemLocked: true });
+      expect(on.fields.filter((f) => f === 'queueItemId' || f === 'lockToken'), JSON.stringify(runsOn)).toEqual(['queueItemId', 'lockToken']);
+      expect(on.slots, JSON.stringify(runsOn)).toContain('RPA Queue');
+    }
+    // Extend Queue Item Lock stays, and says that Run Steps does it by itself with the switch on.
+    expect((OPERATIONS.options as INodePropertyOptions[]).find((o) => o.value === 'extendQueueItem')!.description).toBe(
+      'Keep a claimed item locked for longer while its bot still runs. Run Steps does this by itself while it runs when Keep Queue Item Locked is on',
+    );
+    // The same Item ID and Lock Token as the queue operations: names and defaults.
+    const second = (name: string) => d.properties.filter((p) => p.name === name).map((p) => [p.default, p.displayOptions]);
+    expect(second('queueItemId').at(-1)).toEqual([ITEM_ID_DEFAULT, { show: { operation: ['runSteps'], keepQueueItemLocked: [true] } }]);
+    expect(second('lockToken').at(-1)).toEqual([LOCK_TOKEN_DEFAULT, { show: { operation: ['runSteps'], keepQueueItemLocked: [true] } }]);
+  });
 });
 
 describe('credentials', () => {
   const shown = (operation: string) => (d.credentials ?? []).filter((c) => NodeHelpers.displayParameter({ operation }, c, null, d)).map((c) => c.name);
   it('Browser on every operation except Sign Steps; Site Login on Run, Sign and Import Steps; Step Signing on Run and Sign Steps only; Step Verification on Run Steps, and on Import Steps only to pass on; Redis on Run and Import Steps; Desktop Runner and RPA Control on Run Steps, and on Import Steps only to pass on; Secret Variables only on Run Steps', () => {
-    expect(shown('runSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightScriptSigningApi', 'playwrightRedisApi', 'rpaDesktopRunnerApi', 'rpaControlApi', 'rpaSecretVariablesApi', 'rpaStepVerifyApi']);
+    // RPA Queue on Run Steps only with Keep Queue Item Locked on: here no value at all, which n8n does not hide.
+    expect(shown('runSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightScriptSigningApi', 'playwrightRedisApi', 'rpaDesktopRunnerApi', 'rpaControlApi', 'rpaQueueApi', 'rpaSecretVariablesApi', 'rpaStepVerifyApi']);
+    const queueOnRun = (keep: boolean) => NodeHelpers.displayParameter({ operation: 'runSteps', keepQueueItemLocked: keep }, (d.credentials ?? []).find((c) => c.name === 'rpaQueueApi')!, null, d);
+    expect([queueOnRun(false), queueOnRun(true)]).toEqual([false, true]);
     // Sign Steps: Check Only checks a stored approval with RPA Step Verification, as a run does.
     expect(shown('signSteps')).toEqual(['playwrightSiteLoginApi', 'playwrightScriptSigningApi', 'rpaStepVerifyApi']);
     // Step Verification, Desktop Runner and RPA Control only to pass on to the workflow file; Step Signing never: the
@@ -581,7 +614,8 @@ describe('credentials', () => {
     const entry = (type: string) => (d.credentials ?? []).find((c) => c.name === type)!;
     expect(entry('rpaControlApi').displayOptions).toEqual({ show: { operation: ['runSteps', 'listMachines'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } });
     expect(entry('rpaQueueApi').displayOptions).toEqual({
-      show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] },
+      show: { operation: ['addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'getQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems', 'runSteps'] },
+      hide: { keepQueueItemLocked: [false] },
     });
     expect(shown('screenshot')).toEqual(['playwrightBrowserApi']); // quick operations take no Site Login
   });
