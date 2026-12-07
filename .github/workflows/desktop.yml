@@ -1420,7 +1420,8 @@ jobs:
       # the machine's trusted roots for this step only), tokens and a client key from its admin API. A first install
       # for a new bot user is made with -ControlUrl -EnrollmentTokenFile -Name, unattended, as the guide shows it (first
       # with a made-up token that RPA Control refuses, whose undo leaves nothing that stops the same command): the
-      # installer's first sign-in goes through the RPA Supervisor's local signal, nothing listens on the runner's or the
+      # installer's first sign-in goes through the RPA Supervisor's local signal and ends once the runner has started and
+      # answered (runner.log has its first start from before the install ended), nothing listens on the runner's or the
       # browser's port but on the loopback, and the RPA Supervisor listens on nothing. Then the protocol scenario runs as
       # an n8n worker on the worker leg against it: each step goes worker -> RPA Control -> RPA Supervisor -> runner and
       # back, the bot user signed in for the data channel. Invoke-CiControlScenario.ps1 says each check; every process it

@@ -4371,14 +4371,14 @@ Describe 'What -Unattended changed, put back' {
   }
 
   # The installer's first sign-in goes through no connection: RpaSupervisor.exe sign-in raises the service's local
-  # signal, and the service signs the bot user in once.
-  It 'the first sign-in runs RpaSupervisor.exe sign-in of the install, and says how long it took' {
+  # signal, and the service signs the bot user in once and answers when the runner in that session has answered.
+  It 'the first sign-in runs RpaSupervisor.exe sign-in of the install, and says the runner answered and how long it took' {
     Mock -ModuleName RpaInstall Invoke-RpaSupervisorProgram { @{ Code = 0; Output = ''; Error = '' } }
-    $run = @{ Account = @{ Display = 'rpa-runner' }; Layout = @{ InstallDir = (Join-Path $TestDrive 'RPA Runner'); SupervisorDir = (Join-Path $TestDrive 'no-supervisor') } }
+    $run = @{ Account = @{ Display = 'rpa-runner' }; Layout = @{ InstallDir = (Join-Path $TestDrive 'RPA Runner'); SupervisorDir = (Join-Path $TestDrive 'no-supervisor'); LogDir = (Join-Path $TestDrive 'no-logs') } }
     $said = @(InModuleScope RpaInstall -Parameters @{ Run = $run } { Wait-RpaFirstSignIn $Run 6>&1 3>&1 } | ForEach-Object { "$_" })
     $said.Count | Should -Be 2
     $said[0] | Should -BeExactly '    waiting for the first sign-in of rpa-runner through the RPA Supervisor (up to 120 s)'
-    $said[1] | Should -BeLike '    rpa-runner was signed in after * s'
+    $said[1] | Should -BeLike '    rpa-runner was signed in, and the runner answered after * s'
     Should -Invoke -ModuleName RpaInstall Invoke-RpaSupervisorProgram -Times 1 -Exactly -ParameterFilter { $Exe -like '*RPA Runner?runner?RpaSupervisor.exe' -and $Arguments -eq 'sign-in' -and $Seconds -eq 150 }
   }
 
@@ -4394,13 +4394,13 @@ Describe 'What -Unattended changed, put back' {
     $supervisor = Join-Path $TestDrive ('supervisor-' + $Code)
     New-Item -ItemType Directory -Force -Path $supervisor | Out-Null
     if ($Failure) { Set-Content -LiteralPath (Join-Path $supervisor 'supervisor-state.json') -Value (@{ sessionId = $null; lastFailure = $Failure } | ConvertTo-Json) }
-    $run = @{ Account = @{ Display = 'rpa-runner' }; Layout = @{ InstallDir = (Join-Path $TestDrive 'RPA Runner'); SupervisorDir = $supervisor } }
+    $run = @{ Account = @{ Display = 'rpa-runner' }; Layout = @{ InstallDir = (Join-Path $TestDrive 'RPA Runner'); SupervisorDir = $supervisor; LogDir = (Join-Path $TestDrive 'logs') } }
     try { $warnings = @(InModuleScope RpaInstall -Parameters @{ Run = $run } { Wait-RpaFirstSignIn $Run 6>$null 3>&1 }) }
     finally { $env:RPA_TEST_CODE = $null; $env:RPA_TEST_ERROR = $null }
     $warnings.Count | Should -Be 1
     $expected = 'The first sign-in of rpa-runner through the RPA Supervisor did not finish within * s ({0}).' -f $Problem
     if ($Failure) { $expected += " The supervisor's last failure: $Failure" }
-    $expected += ' The first run can still sign it in; see rpa status and *supervisor.log.'
+    $expected += ' The first run can still sign it in and start the runner, and takes longer. Check rpa status, *supervisor.log and *logs?runner.log.'
     "$($warnings[0])" | Should -BeLike $expected
   }
 

@@ -13,7 +13,7 @@ $script:RemoteDesktopUsers = 'S-1-5-32-555'
 # Where Windows keeps whether Remote Desktop is on: fDenyTSConnections 0 is on.
 $script:TerminalServer = 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server'
 # How long the installer waits for the first sign-in through the RPA Supervisor, which creates the bot user's profile
-# (RpaSupervisor.exe sign-in waits as long for the service's answer).
+# and starts the runner in it a first time (RpaSupervisor.exe sign-in waits as long for the service's answer).
 $script:FirstSignInSeconds = 120
 # The one Start menu entry of the install, in the Start menu of all users.
 $script:ShortcutName = 'RPA Recorder.lnk'
@@ -2136,12 +2136,14 @@ function Remove-RpaSupervisor {
   if ([Diagnostics.EventLog]::SourceExists($script:SupervisorService)) { Remove-EventLog -Source $script:SupervisorService }
 }
 
-# The first sign-in of the bot user, which creates its profile and takes tens of seconds that n8n's first run would
-# otherwise wait for. It goes through no connection: RpaSupervisor.exe sign-in raises the service's local signal, which
-# only SYSTEM and administrators may open, and the service answers it with one sign-in. The wait ends at that answer or
-# after 120 s, and says how long it took. A sign-in that did not finish is a warning with the supervisor's last
-# failure, not a failed install: the first run can still sign the bot user in. The supervisor signs the bot user out
-# again after the idle time.
+# The first sign-in of the bot user, which creates its profile and starts the runner in it a first time (its
+# certificate, its key protection, the policy). That takes tens of seconds that n8n's first run would otherwise wait
+# for. It goes through no connection: RpaSupervisor.exe sign-in raises the service's local signal, which only SYSTEM
+# and administrators may open. The service signs the bot user in and answers once the runner in that session has
+# answered it on the loopback, with its pinned certificate and its token, as for a run (within 90 s). The wait ends at
+# that answer or after 120 s, and says how long it took. A first sign-in that did not finish is a warning with the
+# supervisor's last failure, not a failed install: the first run can still sign the bot user in and start the runner.
+# The supervisor signs the bot user out again after the idle time, which starts at its answer.
 function Wait-RpaFirstSignIn([hashtable]$Run) {
   # Whatever fails here is said in a warning; it does not fail the install.
   try {
@@ -2159,7 +2161,7 @@ function Wait-RpaFirstSignIn([hashtable]$Run) {
     } catch { $problem = $_.Exception.GetBaseException().Message }
     $seconds = [int]$watch.Elapsed.TotalSeconds
     if (-not $problem) {
-      Write-Host ('    {0} was signed in after {1} s' -f $Run.Account.Display, $seconds)
+      Write-Host ('    {0} was signed in, and the runner answered after {1} s' -f $Run.Account.Display, $seconds)
       return
     }
     $text = 'The first sign-in of {0} through the RPA Supervisor did not finish within {1} s ({2}).' -f $Run.Account.Display, $seconds, $problem.TrimEnd('.')
@@ -2167,9 +2169,9 @@ function Wait-RpaFirstSignIn([hashtable]$Run) {
       $failure = (Get-Content -Raw -LiteralPath (Join-Path $Run.Layout.SupervisorDir 'supervisor-state.json') -ErrorAction Stop | ConvertFrom-Json).lastFailure
       if ($failure) { $text += " The supervisor's last failure: $failure" }
     } catch { }
-    Write-Warning ('{0} The first run can still sign it in; see rpa status and {1}.' -f $text, (Join-Path $Run.Layout.SupervisorDir 'supervisor.log'))
+    Write-Warning ('{0} The first run can still sign it in and start the runner, and takes longer. Check rpa status, {1} and {2}.' -f $text, (Join-Path $Run.Layout.SupervisorDir 'supervisor.log'), (Join-Path $Run.Layout.LogDir 'runner.log'))
   } catch {
-    Write-Warning ('The first sign-in through the RPA Supervisor could not be checked: {0} The first run can still sign the bot user in; see rpa status.' -f $_.Exception.GetBaseException().Message)
+    Write-Warning ('The first sign-in through the RPA Supervisor could not be checked: {0} The first run can still sign the bot user in and start the runner. Check rpa status.' -f $_.Exception.GetBaseException().Message)
   }
 }
 
