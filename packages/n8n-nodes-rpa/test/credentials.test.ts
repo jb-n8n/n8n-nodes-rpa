@@ -1204,7 +1204,7 @@ describe('RPA Queue credential', () => {
     expect({ name: c.name, displayName: c.displayName }).toEqual({ name: RPA_QUEUE_CREDENTIAL, displayName: 'RPA Queue' });
     expect(RPA_QUEUE_CREDENTIAL).toBe('rpaQueueApi');
     expect(c).not.toHaveProperty('authenticate');
-    expect(c.documentationUrl).toBe('https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/operations.md#work-queues');
+    expect(c.documentationUrl).toBe('https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.4.0/docs/reference/operations.md#work-queues');
     const [about, ...fields] = c.properties;
     expect(about).toMatchObject({ name: 'about', type: 'notice', default: '' });
     expect(about.displayName).toBe(

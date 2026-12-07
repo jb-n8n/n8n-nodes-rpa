@@ -7,15 +7,16 @@ A bot is a short list of **steps**. A person reads and approves the steps, and b
 steps that have no approval. When a page or a window changes, a chat model can repair the steps, and a person approves
 the repair.
 
-> **Version 0.3.0** for self-hosted n8n 2.45 or later. Open source under the MIT license.
+> **Version 0.4.0** for self-hosted n8n 2.45 or later. Open source under the MIT license.
 > This project is not an official n8n product.
 
 | Component | Release |
 |---|---|
 | Node | `n8n-nodes-rpa` on npm |
-| Browser image | `ghcr.io/jb-n8n/rpa-browser:0.3.0` |
-| RPA Control image | `ghcr.io/jb-n8n/rpa-control:0.3.0` |
-| Windows package | GitHub Release `desktop-v0.3.0` |
+| Browser image | `ghcr.io/jb-n8n/rpa-browser:0.4.0` |
+| RPA Queue image | `ghcr.io/jb-n8n/rpa-queue:0.4.0` |
+| RPA Control image | `ghcr.io/jb-n8n/rpa-control:0.4.0` |
+| Windows package | GitHub Release `desktop-v0.4.0` |
 
 Steps are a JSON document. You can record them, import them from another tool, or write them by hand.
 

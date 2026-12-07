@@ -51,6 +51,7 @@ The node's `playwright-core` and the browser service's Playwright must be the sa
 
 | Node | `rpa-browser` image | Playwright |
 | --- | --- | --- |
+| 0.4.0 | `ghcr.io/jb-n8n/rpa-browser:0.4.0` (tag `browser-v0.4.0`) | 1.63.0 |
 | 0.3.0 | `ghcr.io/jb-n8n/rpa-browser:0.3.0` (tag `browser-v0.3.0`) | 1.63.0 |
 | 0.2.0 | `ghcr.io/jb-n8n/rpa-browser:0.2.0` (tag `browser-v0.2.0`) | 1.63.0 |
 | 0.1.0 | `ghcr.io/jb-n8n/rpa-browser:0.1.0` (tag `browser-v0.1.0`) | 1.63.0 |
@@ -67,10 +68,13 @@ with `runner_unavailable`, and the RPA Desktop Runner credential's test fails wi
 - a runner with another protocol: "the desktop runner speaks protocol …". When the runner's protocol is newer, the
   message says to upgrade the node in n8n; otherwise it says to upgrade the Windows package on that machine.
 - a runner older than the node's Windows package, or one that reports no version: "the desktop runner on that machine
-  reports version …; this node needs the Windows package 0.3.0 or later: upgrade the Windows package on that machine …".
+  reports version …; this node needs the Windows package 0.4.0 or later: upgrade the Windows package on that machine …".
+
+The 0.4.0 node needs the Windows package 0.4.0. It refuses every runner of 0.3.0 and older.
 
 | Node | Windows package | Runner protocol | Windows |
 | --- | --- | --- | --- |
+| 0.4.0 | `desktop-v0.4.0` | 1 | Windows Server 2019 or later; Windows 10 1809 or later and Windows 11 on the direct connection only |
 | 0.3.0 | `desktop-v0.3.0` | 1 | Windows Server 2019 or later; Windows 10 1809 or later and Windows 11 on the direct connection only |
 | 0.2.0 | `desktop-v0.2.0` | 1 | Windows Server 2019 or later, Windows 10 1809 or later and Windows 11; tested on Windows Server 2022 and 2025 |
 | 0.1.0 | none (no desktop bots) | | |
@@ -88,6 +92,16 @@ A test pins the oldest runner version the node accepts to the version of the Win
 ## RPA Control
 
 RPA Control is new in 0.3.0: the 0.3 node and Windows package connect to it, and no older version does.
+
+| Node | RPA Control image | RPA Queue image |
+| --- | --- | --- |
+| 0.4.0 | `ghcr.io/jb-n8n/rpa-control:0.4.0` | `ghcr.io/jb-n8n/rpa-queue:0.4.0` |
+| 0.3.0 | `ghcr.io/jb-n8n/rpa-control:0.3.0`, which also held the work queues | none |
+
+A release publishes its three images, `rpa-browser`, `rpa-queue` and `rpa-control`, under one version from the tag
+`browser-v<version>`. Run RPA Control and RPA Queue of the node's release. The node does not check their version, and
+only the images of one release are tested together. RPA Queue is new in 0.4.0. In 0.3.0 the work queues were part of
+RPA Control, and RPA Control 0.4.0 serves none.
 
 A database of an earlier release is not upgraded: RPA Control and RPA Queue refuse it at start and in the migration
 step, and start on an empty database.

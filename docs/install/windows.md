@@ -40,7 +40,7 @@ provided as is: try it on a machine you can rebuild first.
   reach this machine. Directly, n8n must reach TCP port **8765** (the runner) on this machine, and **3000** with the
   browser: note n8n's IP address as this machine sees it (for `-AllowFrom`), and open the port in any firewall between
   them (a cloud security group).
-- **n8n** self-hosted, with the RPA node 0.3.0 or later.
+- **n8n** self-hosted, with the RPA node 0.4.0, the release of this Windows package.
 - **Licences**: read [the licensing note](licensing.md) and settle with your licensing contact what Windows needs.
 
 Run every command on this page in **Windows PowerShell 5.1 opened with "Run as administrator"** in your own
@@ -61,7 +61,7 @@ Run the script only when `gh` says the verification succeeded: it runs as admini
 zip. Without the GitHub CLI (signed in) here, check it on another machine ([section 12](#12-download-and-check-by-hand)) and copy it.
 
 The first line keeps the script out of `C:\Windows\system32`, where an administrator PowerShell starts. `<version>` is
-the latest Windows release's not marked Pre-release, such as `0.3.0`, from the [Releases
+the latest Windows release's not marked Pre-release, such as `0.4.0`, from the [Releases
 page](https://github.com/jb-n8n/n8n-nodes-rpa/releases). `Get-Rpa.ps1` prints its own SHA-256 first. That value comes
 from the script itself, so it says nothing about a copy you did not check first with `gh attestation verify`. It then
 downloads `rpa-windows-x64.zip` and its `.sha256` from the release, compares the zip's SHA-256 with that file and with

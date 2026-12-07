@@ -10,7 +10,7 @@ export class RpaControlApi implements ICredentialType {
 
   icon: Icon = { light: 'file:rpa.svg', dark: 'file:rpa.svg' };
 
-  documentationUrl = 'https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/rpa-control-protocol.md#worker-leg';
+  documentationUrl = 'https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.4.0/docs/reference/rpa-control-protocol.md#worker-leg';
 
   properties: INodeProperties[] = [
     {
