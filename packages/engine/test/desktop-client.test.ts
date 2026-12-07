@@ -1,5 +1,5 @@
-import { createServer as createNetServer, connect as netConnect, type Server, type Socket } from 'node:net';
-import { createServer as createTlsServer } from 'node:tls';
+import { createServer as createNetServer, connect as netConnect, Socket as NetSocket, type Server, type Socket } from 'node:net';
+import { createServer as createTlsServer, TLSSocket } from 'node:tls';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bound } from './timing.js';
 import { connectRunner, fingerprintOf, normalizeFingerprint, probeRunner, RUNNER_CONNECT_TIMEOUT_MS, runnerAddress } from '../src/desktop/client.js';
@@ -104,6 +104,19 @@ describe('pinning', () => {
     expect(sent).toContain(`Authorization: Bearer ${runner.token}\r\n`);
     await client.close();
     expect(client.closed).toBe(true);
+  });
+  it('sends small messages at once: Nagle is off on the client\'s TLS socket', async () => {
+    runner = await FakeRunner.start();
+    const spy = vi.spyOn(NetSocket.prototype, 'setNoDelay');
+    try {
+      const client = await connectRunner(runner.endpoint);
+      // The client's own socket: a TLS socket that no server created.
+      const own = spy.mock.calls.filter((args, i) => args[0] === true && spy.mock.contexts[i] instanceof TLSSocket && (spy.mock.contexts[i] as { server?: unknown }).server === undefined);
+      expect(own).toHaveLength(1);
+      await client.close();
+    } finally {
+      spy.mockRestore();
+    }
   });
   it('a wrong token is refused with 401 and named as the token', async () => {
     runner = await FakeRunner.start();

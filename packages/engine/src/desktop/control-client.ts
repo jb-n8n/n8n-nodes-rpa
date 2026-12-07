@@ -566,6 +566,8 @@ export class ControlTransport implements RunnerTransport {
         host: a.host, port: a.port, ...(a.servername ? { servername: a.servername } : {}), ...(this.#ca !== undefined ? { ca: this.#ca } : {}),
         rejectUnauthorized: true, minVersion: 'TLSv1.2', ALPNProtocols: ['http/1.1'],
       });
+      // The run's messages are small: each one goes out at once.
+      socket.setNoDelay(true);
       // An error after this promise settled (a reset while the socket is torn down) must not end the process.
       socket.on('error', () => undefined);
       const cancels: (() => void)[] = [];

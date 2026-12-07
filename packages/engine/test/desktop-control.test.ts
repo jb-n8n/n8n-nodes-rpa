@@ -6,7 +6,7 @@
 // for a call's own limit (about 6 s), because that limit is the rule it checks.
 import { createServer as createHttpsServer, type Server } from 'node:https';
 import type { IncomingMessage } from 'node:http';
-import { createServer as createNetServer, type Socket } from 'node:net';
+import { createServer as createNetServer, Socket as NetSocket, type Socket } from 'node:net';
 import { Duplex, Writable } from 'node:stream';
 import { createServer as createTlsServer, TLSSocket } from 'node:tls';
 import { inspect } from 'node:util';
@@ -282,6 +282,20 @@ describe('a desktop run through RPA Control', () => {
     expect(req.policyHash).toBe(POLICY);
     expect(req.waitMs).toBeLessThanOrEqual(30_000);
     expect(req.run).toEqual({ workflowId: 'wf-7', executionId: '1234', mode: 'run', bot: 'erp-orders', version: 3, hash: scriptHash(SIGN_IN), keyFingerprint: FINGERPRINT });
+  });
+
+  it('sends small messages at once: Nagle is off on the transport\'s TLS socket to RPA Control', async () => {
+    const { control } = await service(['win-01']);
+    const spy = vi.spyOn(NetSocket.prototype, 'setNoDelay');
+    try {
+      const r = await run({ control: endpoint(control) });
+      if (!r.ok) throw new Error(`${r.code}: ${r.message}`);
+      // The transport's own socket: a TLS socket that no server created.
+      const own = spy.mock.calls.filter((args, i) => args[0] === true && spy.mock.contexts[i] instanceof TLSSocket && (spy.mock.contexts[i] as { server?: unknown }).server === undefined);
+      expect(own.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('runs over the direct connection when the run names the runner, and names no machine', async () => {
