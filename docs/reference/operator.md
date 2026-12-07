@@ -73,6 +73,9 @@ tests the new ones first). Without `RPA_BROWSER_TOKEN`, the project's RPA Browse
 with none stops with what is missing. `--sample-site` makes the compose stack's sample Site Login. For your own site,
 make its **RPA Site Login** in n8n first and add `--site-login "<its name>"`, with `--new-workflow` for a form of its
 own beside the first. `--allow-private-network` turns on **Allow Private Network** on **Import steps**.
+`--browser-fingerprint <sha256>` writes the browser certificate's SHA-256 fingerprint into **Certificate Fingerprint
+(SHA-256)**, for a `wss://` address whose certificate n8n does not trust by its CA. It takes 64 hexadecimal
+characters, with or without colons, and needs `RPA_BROWSER_TOKEN` too.
 
 **RPA Control, for Windows machines: `--control`.** `setup --control <url> --control-key-file <file>`
 makes the **RPA Control** credential from RPA Control's address and the client key in the file (`control key create`
@@ -172,7 +175,7 @@ node's (1.63).
 | Compose stack (`docker-compose.yml`) | Trying it out, and the reference setup | `ws://browser:3000/` (Private Network Endpoint on, token required) |
 | The `rpa-browser` image with `docker run` | One machine without compose | `ws://127.0.0.1:3000/` and the token |
 | A Windows machine n8n connects to directly, with the [Windows package](../install/windows.md) installed with `-WithBrowser` | Bots that run on that machine. Not on a machine that dials out to RPA Control: the installer refuses `-WithBrowser` there, as n8n reaches only the runner through RPA Control | the browser's **Connection Line** |
-| Kubernetes or Amazon ECS (`deploy/`: [Kubernetes](../deploy/kubernetes.md), [Amazon ECS](../deploy/aws-ecs.md)) | Production at scale, next to n8n in queue mode | `ws://rpa-browser.<namespace>.svc.cluster.local:3000/` or `ws://<internal load balancer>:3000/` |
+| Kubernetes or Amazon ECS (`deploy/`: [Kubernetes](../deploy/kubernetes.md), [Amazon ECS](../deploy/aws-ecs.md)) | Production at scale, next to n8n in queue mode | `wss://rpa-browser.<namespace>.svc.cluster.local:3000/` or `wss://<internal load balancer>:3000/` with the gate's certificate, `ws://` and the same address without |
 | A hosted Playwright endpoint such as Browserless | Production without running a browser | `wss://...`, token in the Token field |
 | A browser server with its own certificate | A server on another machine over TLS | `wss://<host>:<port>/`, token, and **Certificate Fingerprint (SHA-256)** |
 | Local Browser | Development only | none. Run `npx playwright install chromium` |
@@ -244,7 +247,7 @@ when the gate serves. Docker runs it as the image's health check, so `docker ps`
 To check the browser by hand, run it in the container: `docker compose exec browser node /opt/rpa-browser/gate/healthcheck.mjs`.
 
 Prometheus metrics, counts only, are on port 9464 (`BROWSER_GATE_METRICS_PORT`) when `BROWSER_GATE_METRICS_TOKEN_FILE`
-names a file with a metrics token. The file holds one or two lines, each `rpa_mt_` and at least 43 base64url
+names a file with a metrics token. With TLS on, the metrics port serves HTTPS with the gate's certificate. The file holds one or two lines, each `rpa_mt_` and at least 43 base64url
 characters. Two lines let you change the token without a gap. Every read sends `Authorization: Bearer <metrics token>`.
 Without the file the gate opens no metrics port.
 
@@ -261,10 +264,11 @@ is not a secret and authenticates nobody: the token does. See
 **TLS, a token file and the listen address** (image 0.2.0 or later), for a gate with nothing in front of it:
 - `BROWSER_GATE_TOKEN_FILE`: a file that holds the token, at least 32 printable ASCII characters. Save it as ASCII or UTF-8.
 - `BROWSER_GATE_TLS_KEY_FILE` and `BROWSER_GATE_TLS_CERT_FILE`: a PEM key and certificate, both or neither. The gate
-  then serves TLS on port 3000 (n8n connects with `wss://`), and a plain-text request to that port gets no HTTP answer.
-  The certificate may be self-signed.
+  then serves TLS on port 3000 (n8n connects with `wss://`) and on the metrics port, with the same certificate. A
+  plain-text request to either port gets no HTTP answer. The certificate may be self-signed. The gate reads both files
+  when it starts, so restart it after you renew the certificate.
 - `BROWSER_GATE_HOST`: the one address the session port listens on. `BROWSER_GATE_METRICS_HOST`: the metrics port's
-  address (`127.0.0.1` when TLS is on).
+  address (the session port's address when unset).
 
 A connection that is not a session is closed 10 s after it opened, or with TLS on 10 s after its handshake. That
 includes `/healthz`, so a health checker opens a new connection for each check. The port holds at most 256

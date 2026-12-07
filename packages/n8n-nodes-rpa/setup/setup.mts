@@ -54,7 +54,7 @@ import { parseConnectionLine } from '../nodes/Playwright/config.js';
 import { runCli } from './cli.mjs';
 import { ask, askHidden, detail, interactive, redact, redactor, replayDetails, say, Stop, verbose, warn } from './io.mjs';
 import {
-  clean, type Client, createClient, isLoopback, MIN_BROWSER_TOKEN_LENGTH, parseBrowserUrl, parseN8nUrl,
+  clean, type Client, createClient, isLoopback, MIN_BROWSER_TOKEN_LENGTH, parseBrowserFingerprint, parseBrowserUrl, parseN8nUrl,
 } from './n8n-api.mjs';
 import {
   checkSameN8n, CliError, cliClient, type Clock, createCli, fileClock, findN8n, N8N_STILL_STARTING, n8nFolderOf, removeSecretDirs, type StartWait, systemClock, type Ownership,
@@ -125,11 +125,21 @@ async function readInputs(options: Options, env: NodeJS.ProcessEnv): Promise<Inp
   if (options.browserUrl !== undefined) {
     const url = parseBrowserUrl(options.browserUrl, '--browser-url');
     if (url.problem !== undefined) throw new Stop(url.problem, 2);
+    // --browser-fingerprint: checked as the credential's Certificate Fingerprint is, and only for a wss:// address, where
+    // the engine checks it on the TLS handshake.
+    let fingerprint: string | undefined;
+    if (options.browserFingerprint !== undefined) {
+      if (new URL(url.href).protocol !== 'wss:') throw new Stop('--browser-fingerprint needs a wss:// --browser-url: the fingerprint is checked on the TLS handshake, and a ws:// address has none.', 2);
+      const pin = parseBrowserFingerprint(options.browserFingerprint, '--browser-fingerprint');
+      if (pin.problem !== undefined) throw new Stop(pin.problem, 2);
+      fingerprint = pin.fingerprint;
+    }
     const token = env.RPA_BROWSER_TOKEN ?? '';
     // No token: the project's RPA Browser is used as it is, when it has one (findAll stops when it has none).
+    if (!token && fingerprint) throw new Stop('--browser-fingerprint goes into the RPA Browser credential with the address and the token, so it needs the token in RPA_BROWSER_TOKEN too (read -rs RPA_BROWSER_TOKEN && export RPA_BROWSER_TOKEN). Nothing was changed.', 2);
     if (!token) browserWithoutToken = url.href;
     else if (token.length < MIN_BROWSER_TOKEN_LENGTH) throw new Stop(`RPA_BROWSER_TOKEN is shorter than ${MIN_BROWSER_TOKEN_LENGTH} characters: the browser service refuses such a token.`, 2);
-    else browser = { href: url.href, token };
+    else browser = { href: url.href, token, ...(fingerprint ? { fingerprint } : {}) };
   }
   // --control: RPA Control's address and the client key from its file, checked as the node checks them.
   const control = await readControl(options);

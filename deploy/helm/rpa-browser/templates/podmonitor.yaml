@@ -28,6 +28,21 @@ spec:
         credentials:
           name: {{ .Values.metrics.token.existingSecret }}
           key: {{ .Values.metrics.token.key }}
+      {{- if .Values.tls.existingSecret }}
+      # Over HTTPS: the gate's certificate is checked for the Service's name, against metrics.podMonitor.caConfigMap or
+      # Prometheus's own roots. Never the Secret with the private key.
+      scheme: https
+      tlsConfig:
+        serverName: {{ include "rpa-browser.serviceHost" . }}
+        {{- with .Values.metrics.podMonitor.caConfigMap }}
+        {{- if .name }}
+        ca:
+          configMap:
+            name: {{ .name }}
+            key: {{ .key }}
+        {{- end }}
+        {{- end }}
+      {{- end }}
       relabelings:
         - action: replace
           sourceLabels:

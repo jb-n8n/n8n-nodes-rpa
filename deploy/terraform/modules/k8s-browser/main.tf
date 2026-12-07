@@ -292,10 +292,15 @@ locals {
             peer.namespace_selector == null ? {} : { namespaceSelector = { matchLabels = peer.namespace_selector } },
           )
         ]
-        podMonitor = {
-          enabled = var.pod_monitor_enabled
-          labels  = var.pod_monitor_labels
-        }
+        podMonitor = merge(
+          {
+            enabled = var.pod_monitor_enabled
+            labels  = var.pod_monitor_labels
+          },
+          var.pod_monitor_ca_config_map == null ? {} : {
+            caConfigMap = { name = var.pod_monitor_ca_config_map.name, key = var.pod_monitor_ca_config_map.key }
+          },
+        )
       }
       networkPolicy = {
         enabled = var.network_policy_enabled
@@ -311,6 +316,8 @@ locals {
       }
     },
     var.resources == null ? {} : { resources = var.resources },
+    # The gate's certificate: wss:// on the session port and HTTPS on the metrics port.
+    var.tls_secret_name == "" ? {} : { tls = { existingSecret = var.tls_secret_name } },
     local.control_values,
     local.queue_values,
     var.chart_repository != null ? {} : { global = { rpaChartDigest = local.local_chart_digest } },

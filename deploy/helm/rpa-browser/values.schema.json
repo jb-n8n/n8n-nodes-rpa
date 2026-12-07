@@ -56,6 +56,16 @@
         "key": { "type": "string", "minLength": 1 }
       }
     },
+    "tls": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "TLS on the gate's session and metrics ports. existingSecret: an existing Secret with the certificate and its key; never the Secret of token or metrics.token. Empty: no TLS.",
+      "properties": {
+        "existingSecret": { "type": "string" },
+        "certKey": { "type": "string", "minLength": 1 },
+        "keyKey": { "type": "string", "minLength": 1 }
+      }
+    },
     "n8n": {
       "type": "object",
       "additionalProperties": false,
@@ -84,7 +94,8 @@
           "properties": {
             "enabled": { "type": "boolean" },
             "interval": { "type": "string" },
-            "labels": { "type": "object", "additionalProperties": { "type": "string" } }
+            "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+            "caConfigMap": { "type": "object", "additionalProperties": false, "properties": { "name": { "type": "string" }, "key": { "type": "string", "minLength": 1 } } }
           }
         }
       }

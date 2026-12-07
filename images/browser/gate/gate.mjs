@@ -30,8 +30,8 @@
 // Where no container network or load balancer stands in front of it, the gate can serve TLS itself from a key and a
 // certificate file, read its token from a file instead of the environment, and listen on one address only
 // (BROWSER_GATE_TLS_KEY_FILE and BROWSER_GATE_TLS_CERT_FILE, BROWSER_GATE_TOKEN_FILE, BROWSER_GATE_HOST; all unset by
-// default). The metrics port stays plain HTTP: with TLS on it listens on 127.0.0.1, with TLS off on the address
-// BROWSER_GATE_HOST names, unless BROWSER_GATE_METRICS_HOST names another.
+// default). With TLS on, the metrics port serves TLS too, with the same key and certificate. It listens on the address
+// BROWSER_GATE_HOST names, with or without TLS, unless BROWSER_GATE_METRICS_HOST names another.
 //
 // With BROWSER_GATE_REQUIRE_POLICY=1 the gate also refuses (403) an authorised upgrade that carries no policy hash
 // (X-RPA-Policy-Hash, 64 lowercase hex digits): the RPA node sends the SHA-256 of the instance policy it runs under, so
@@ -265,8 +265,8 @@ function metricsText(s) {
 /**
  * The gate. Returns its http.Server (listen on it as before) with these added:
  * - server: the same server, so `const { server, metricsServer, stats, drain } = createGate(...)` reads naturally;
- * - metricsServer: an http.Server for GET /metrics when metricsTokens is given and metricsPort is set and not 0 (the
- *   caller listens on it); undefined otherwise;
+ * - metricsServer: a server for GET /metrics when metricsTokens is given and metricsPort is set and not 0 (the caller
+ *   listens on it): an https.Server with tls, an http.Server without; undefined otherwise;
  * - stats(): { active, capacity, draining, sessionsTotal, refused: { capacity, draining, unauthorized, forbidden, bad_request } };
  * - drain(timeoutMs): refuse new sessions and fail /healthz from now on; resolves 'idle' when no session is open, or
  *   'timeout' when timeoutMs passes first (the open sessions are left alone; the caller exits);
@@ -280,8 +280,8 @@ function metricsText(s) {
  * sessions are left alone), and the session port holds at most MAX_CONNECTIONS connections, with or without TLS.
  * With tls ({ key, cert }, both PEM) the session server is an https.Server: clients connect with wss, and a plain-text
  * request to its port gets no HTTP answer. It closes a connection that has not finished the TLS handshake after
- * TLS_HANDSHAKE_TIMEOUT_MS, and the request deadline counts from the end of the handshake. The metrics server stays
- * plain HTTP. upstreamConnectTimeoutMs, tlsHandshakeTimeoutMs and tlsRequestDeadlineMs (the request deadline, with or without TLS) are for tests.
+ * TLS_HANDSHAKE_TIMEOUT_MS, and the request deadline counts from the end of the handshake. The metrics server serves
+ * TLS with the same key and certificate and the same handshake timeout. upstreamConnectTimeoutMs, tlsHandshakeTimeoutMs and tlsRequestDeadlineMs (the request deadline, with or without TLS) are for tests.
  * requirePolicy (default false): refuse an authorised upgrade that carries no policy hash (X-RPA-Policy-Hash) with 403
  * and the body `rpa-browser policy_invalid`, counted as forbidden. Checked after the token and the request checks, so a
  * caller without the token learns nothing about it. Off, the header is not looked at.
@@ -453,7 +453,7 @@ export function createGate({
 
   let metricsServer;
   if (metricsHashes.length > 0 && metricsPort !== undefined && metricsPort !== null && metricsPort !== 0) {
-    metricsServer = createServer((req, res) => {
+    const onMetrics = (req, res) => {
       if ((req.url ?? '').split('?')[0] === '/metrics' && (req.method === 'GET' || req.method === 'HEAD')) {
         if (!metricsAuthorized(req.headers.authorization)) return unauthorizedAnswer(res);
         res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8', 'cache-control': 'no-store' });
@@ -462,7 +462,11 @@ export function createGate({
       }
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not found\n');
-    });
+    };
+    // With TLS the metrics token, like the session token, never crosses a network in clear.
+    metricsServer = tls
+      ? createTlsServer({ key: tls.key, cert: tls.cert, handshakeTimeout: tlsHandshakeTimeoutMs }, onMetrics)
+      : createServer(onMetrics);
   }
 
   const drain = (timeoutMs) => {
@@ -651,10 +655,9 @@ if (isMain) {
   // No host: Node listens on :: dual-stack (IPv4 and IPv6), or on 0.0.0.0 where IPv6 is off. BROWSER_GATE_HOST names the
   // one address the session port listens on instead.
   const host = (process.env.BROWSER_GATE_HOST ?? '').trim();
-  // The metrics port is plain HTTP, so it has an address of its own: BROWSER_GATE_METRICS_HOST.
-  // Unset with TLS on (no container network in front of the gate), it is 127.0.0.1 whatever BROWSER_GATE_HOST says;
-  // unset with TLS off, it follows BROWSER_GATE_HOST, and with that unset too it listens without a host as it always has.
-  const metricsHost = (process.env.BROWSER_GATE_METRICS_HOST ?? '').trim() || (tls ? '127.0.0.1' : host);
+  // The metrics port serves TLS when the session port does. BROWSER_GATE_METRICS_HOST names its address; unset, it
+  // follows BROWSER_GATE_HOST, and with that unset too it listens without a host, with or without TLS.
+  const metricsHost = (process.env.BROWSER_GATE_METRICS_HOST ?? '').trim() || host;
   const listen = (server, onPort, onHost, listening) => (onHost === '' ? server.listen(onPort, listening) : server.listen(onPort, onHost, listening));
   /** Where a server listens, for the log: ":3000", "127.0.0.1:3000" or "[::1]:3000". */
   const at = (server, onHost) => `${onHost.includes(':') ? `[${onHost}]` : onHost}:${server.address().port}`;
@@ -664,7 +667,7 @@ if (isMain) {
   if (gate.metricsServer) {
     gate.metricsServer.on('error', listenFailed('metrics'));
     listen(gate.metricsServer, metricsPort, metricsHost, () => {
-      console.log(`browser-gate: metrics on ${at(gate.metricsServer, metricsHost)}/metrics`);
+      console.log(`browser-gate: metrics on ${at(gate.metricsServer, metricsHost)}/metrics${tls ? ' with TLS' : ''}`);
     });
   }
   // ECS_AGENT_URI is set by the ECS agent itself, so without it the gate is not on ECS: say so once and carry on.

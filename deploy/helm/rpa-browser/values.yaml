@@ -2,7 +2,7 @@
 # gate, which serves at most sessionsPerReplica browser sessions, reports metrics, and drains on scale-in.
 # Required: image.repository with image.tag and/or image.digest, token.existingSecret, and (with networkPolicy.enabled)
 # n8n.podSelector. The Service and every object are named after the release, so the endpoint for n8n is
-# ws://<release>.<namespace>.svc.cluster.local:3000/
+# wss://<release>.<namespace>.svc.cluster.local:3000/ with tls.existingSecret, ws://<release>.<namespace>.svc.cluster.local:3000/ without
 
 image:
   # Required, for example ghcr.io/jb-n8n/rpa-browser.
@@ -71,6 +71,20 @@ token:
   existingSecret: ""
   key: token
 
+# TLS on the gate: the session port (wss://) and the metrics port serve TLS with this certificate, so the gate token and
+# the metrics token never cross the cluster network in clear. Without it both ports are plain, and the token crosses the
+# pod network in clear between n8n's pods and the browser pods.
+tls:
+  # A Secret of type kubernetes.io/tls with the certificate chain (the server's certificate first) and its unencrypted
+  # key: kubectl create secret tls rpa-browser-tls --cert=chain.pem --key=key.pem. The certificate should name the
+  # Service in the cluster, <release>.<namespace>.svc.cluster.local: n8n connects by that name, and the PodMonitor checks
+  # it. Never the Secret of token or metrics.token (the chart refuses both). n8n trusts it by the CA (a public CA, or
+  # NODE_EXTRA_CA_CERTS on every n8n process) or by the certificate's fingerprint in the RPA Browser credential. The gate
+  # reads it at start: restart the Deployment after renewing it. Empty (the default): no TLS.
+  existingSecret: ""
+  certKey: tls.crt
+  keyKey: tls.key
+
 # The n8n pods that may open sessions (port 3000). podSelector is required while networkPolicy.enabled: matchLabels of
 # the n8n pods that run RPA steps (the workers in queue mode). namespaceSelector: matchLabels of n8n's namespace when it
 # is not this one; empty means this namespace only.
@@ -101,6 +115,12 @@ metrics:
     interval: 15s
     # Labels your Prometheus selects PodMonitors by, for example {release: kube-prometheus-stack}.
     labels: {}
+    # With tls.existingSecret the PodMonitor scrapes over HTTPS and checks the certificate for the Service's name. A
+    # ConfigMap in the release namespace holding the PEM certificate of the CA that issued it, when that is not a
+    # public one. Empty: Prometheus uses its own roots. The PodMonitor never names the Secret with the private key.
+    caConfigMap:
+      name: ""
+      key: ca.crt
 
 networkPolicy:
   # A NetworkPolicy for the browser pods: ingress on 3000 only from n8n, on 9464 only from metrics.from; egress only to

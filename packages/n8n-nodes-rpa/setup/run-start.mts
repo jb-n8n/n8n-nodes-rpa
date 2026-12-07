@@ -35,7 +35,7 @@ export async function startRun(inputs: Inputs, check: Check) {
     { type: VERIFY.type, fields: ['keys'] },
     ...(inputs.line ? [{ type: RUNNER.type, fields: ['connectionLine'] }] : []),
     ...(options.sampleSite ? [{ type: SAMPLE_SITE.type, fields: Object.keys(SAMPLE_SITE.data) }] : []),
-    ...(inputs.browser ? [{ type: BROWSER.type, fields: ['mode', 'wsUrl', 'token', 'privateNetwork'] }] : []),
+    ...(inputs.browser ? [{ type: BROWSER.type, fields: ['mode', 'wsUrl', 'token', 'privateNetwork', ...(inputs.browser.fingerprint ? ['fingerprint'] : [])] }] : []),
     ...(inputs.control ? [{ type: CONTROL.type, fields: ['url', 'clientKey', 'ca'] }] : []),
     ...(inputs.queue ? [{ type: QUEUE.type, fields: ['url', 'clientKey', 'ca'] }] : []),
   ]);

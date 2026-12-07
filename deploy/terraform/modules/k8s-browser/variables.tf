@@ -12,7 +12,7 @@ variable "namespace" {
 }
 
 variable "release_name" {
-  description = "Helm release name. Every object, including the Service, is named after it, so the endpoint is ws://<release_name>.<namespace>.svc.cluster.local:3000/."
+  description = "Helm release name. Every object, including the Service, is named after it, so the endpoint is wss://<release_name>.<namespace>.svc.cluster.local:3000/ with tls_secret_name, ws://<release_name>.<namespace>.svc.cluster.local:3000/ without."
   type        = string
   default     = "rpa-browser"
 
@@ -275,6 +275,35 @@ variable "pod_monitor_labels" {
   default     = {}
 }
 
+variable "pod_monitor_ca_config_map" {
+  description = "With tls_secret_name the PodMonitor scrapes over HTTPS and checks the certificate for the Service's name. A ConfigMap in namespace holding the PEM certificate of the CA that issued it, when that is not a public one. Null: Prometheus uses its own roots."
+  type = object({
+    name = string
+    key  = optional(string, "ca.crt")
+  })
+  default = null
+
+  validation {
+    condition     = var.pod_monitor_ca_config_map == null || can(regex("^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$", var.pod_monitor_ca_config_map.name))
+    error_message = "pod_monitor_ca_config_map.name must be the name of an existing ConfigMap (DNS subdomain)."
+  }
+}
+
+variable "tls_secret_name" {
+  description = "Name of an existing Secret of type kubernetes.io/tls in namespace (keys tls.crt and tls.key) with the gate's certificate chain and its key. With it the session port serves wss:// and the metrics port HTTPS, so the token crosses the cluster network encrypted. The certificate should name the Service, <release_name>.<namespace>.svc.cluster.local. Never token_secret_name or metrics_token_secret_name. Empty: plain ws://, and the token crosses the cluster network in clear."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.tls_secret_name == "" || can(regex("^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$", var.tls_secret_name))
+    error_message = "tls_secret_name must be the name of an existing Secret (DNS subdomain)."
+  }
+  validation {
+    condition     = var.tls_secret_name == "" || (var.tls_secret_name != var.token_secret_name && var.tls_secret_name != var.metrics_token_secret_name)
+    error_message = "tls_secret_name names the gate token's or the metrics token's Secret: the certificate and its key go in a Secret of their own. The chart refuses it too."
+  }
+}
+
 variable "allowed_egress_cidrs" {
   description = "CIDRs the browser may reach on 80 and 443 (the customer's portals, or 0.0.0.0/0). The metadata address is always cut out. Empty: no site."
   type        = list(string)
@@ -339,10 +368,10 @@ variable "extra_values" {
     condition = alltrue([
       for v in var.extra_values : length(setintersection(
         toset(try(keys(yamldecode(v)), [])),
-        toset(["fullnameOverride", "nameOverride", "token", "n8n", "networkPolicy", "egress", "control", "queue"]),
+        toset(["fullnameOverride", "nameOverride", "token", "tls", "n8n", "networkPolicy", "egress", "control", "queue"]),
       )) == 0
     ])
-    error_message = "extra_values may not set fullnameOverride, nameOverride, token, n8n, networkPolicy, egress, control or queue: use the module's inputs (the endpoint output and the NetworkPolicy follow them)."
+    error_message = "extra_values may not set fullnameOverride, nameOverride, token, tls, n8n, networkPolicy, egress, control or queue: use the module's inputs (the endpoint output and the NetworkPolicy follow them)."
   }
 }
 

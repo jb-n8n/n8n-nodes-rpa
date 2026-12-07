@@ -11,6 +11,7 @@ n8n's workers connect to the service through the RPA Browser credential in Brows
 - Terraform 1.11 or later.
 - The Helm provider 3.x (`hashicorp/helm ~> 3.0`). The module was written against the [v3.3.0 `helm_release` docs](https://registry.terraform.io/providers/hashicorp/helm/3.3.0/docs/resources/release). You configure the provider; in v3, `kubernetes` is an attribute, `kubernetes = { ... }`.
 - An existing namespace with the token Secret in it (see below).
+- For `wss://`: a certificate for the Service's name in a TLS Secret (see [The certificate](#the-certificate)).
 - A CNI that enforces NetworkPolicy, unless you set `network_policy_enabled = false`. On EKS that means the VPC CNI network policy agent; Calico and Cilium also work.
 - For `autoscaling.mode = "keda"` (the default once `prometheus_server` is set):
   - KEDA installed in the cluster
@@ -37,6 +38,26 @@ printf 'rpa_mt_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" \
   | kubectl -n <namespace> create secret generic rpa-browser-metrics --from-file=metrics-token=/dev/stdin
 ```
 
+`deploy/scripts/rpa-secrets.sh --namespace <namespace>` makes both Secrets, `rpa-browser-token` and `rpa-browser-metrics`, the same way, each only where it is missing.
+
+## The certificate
+
+With `tls_secret_name`, the gate serves `wss://` on port 3000 and HTTPS on the metrics port, with one certificate. The token and the metrics token then cross the cluster network encrypted. Without it, the endpoint is plain `ws://` and the token crosses the cluster network in clear. Use plain `ws://` only when that network is one you trust with the token.
+
+The certificate should name the Service, `<release_name>.<namespace>.svc.cluster.local`. Put it in a TLS Secret of its own, never in the token's or the metrics token's Secret (the module and the chart refuse both). The pods read it as files that only the gate's user can read:
+
+```sh
+kubectl -n <namespace> create secret tls rpa-browser-tls --cert=rpa-browser.crt --key=rpa-browser.key
+```
+
+n8n trusts the certificate in one of two ways:
+- by its CA: a public CA, or your own CA in `NODE_EXTRA_CA_CERTS` on every n8n process (main and workers)
+- by its SHA-256 fingerprint in the RPA Browser credential's Certificate Fingerprint field: add `--browser-fingerprint <sha256>` to the setup command
+
+With `pod_monitor_enabled`, the PodMonitor scrapes over HTTPS and checks the certificate for the Service's name. When your own CA issued it, put the CA's certificate in a ConfigMap and pass it as `pod_monitor_ca_config_map`. The PodMonitor never names the TLS Secret, so the monitoring stack never reads the private key.
+
+The gate reads the files when it starts. After you renew the certificate, restart the Deployment (`kubectl -n <namespace> rollout restart deployment/<release_name>`). With a fingerprint, update the credential too.
+
 ## Example
 
 ```hcl
@@ -51,6 +72,7 @@ module "rpa_browser" {
 
   namespace         = "n8n"
   token_secret_name = "rpa-browser-token"
+  tls_secret_name   = "rpa-browser-tls" # wss://; leave it out for plain ws://
   image = {
     repository = "ghcr.io/jb-n8n/rpa-browser"
     tag        = "0.3.0"
@@ -72,8 +94,9 @@ module "rpa_browser" {
     namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" }
     pod_selector       = { "app.kubernetes.io/name" = "prometheus" }
   }]
-  pod_monitor_enabled = true
-  pod_monitor_labels  = { release = "kube-prometheus-stack" }
+  pod_monitor_enabled       = true
+  pod_monitor_labels        = { release = "kube-prometheus-stack" }
+  pod_monitor_ca_config_map = { name = "rpa-browser-ca" } # your CA's certificate, key ca.crt
 
   metrics_token_secret_name = "rpa-browser-metrics"
 }
@@ -92,8 +115,14 @@ Read the token straight from the Secret rather than pasting it, so it never land
 ```sh
 read -rs N8N_API_KEY && export N8N_API_KEY   # paste the key, then Enter; nothing is echoed
 export RPA_BROWSER_TOKEN="$(kubectl -n n8n get secret rpa-browser-token -o jsonpath='{.data.token}' | base64 -d)"
-npx 'n8n-nodes-rpa@<version>' setup --url 'https://n8n.example.com' --browser-url 'ws://rpa-browser.n8n.svc.cluster.local:3000/'   # = configure_command
+npx 'n8n-nodes-rpa@<version>' setup --url 'https://n8n.example.com' --browser-url 'wss://rpa-browser.n8n.svc.cluster.local:3000/'   # = configure_command
 unset N8N_API_KEY RPA_BROWSER_TOKEN
+```
+
+When n8n trusts the certificate by its fingerprint, add it to the command. The fingerprint is not a secret:
+
+```sh
+--browser-fingerprint "$(openssl x509 -in rpa-browser.crt -noout -fingerprint -sha256 | cut -d= -f2)"
 ```
 
 Add `--project-id <id>` to work in that n8n project instead of your personal one.
@@ -244,12 +273,14 @@ The variable's description lists every field. What to create first, the queue ke
 | `metrics_token_secret_key` | `string` | `"metrics-token"` | Key in the metrics token Secret. |
 | `pod_monitor_enabled` | `bool` | `false` | Create a PodMonitor that writes the labels the KEDA query selects. |
 | `pod_monitor_labels` | `map(string)` | `{}` | Labels your Prometheus selects PodMonitors by. |
+| `tls_secret_name` | `string` | `""` | An existing TLS Secret in `namespace` (keys `tls.crt` and `tls.key`) with the gate's certificate and key. With it the endpoint is `wss://` and the metrics port serves HTTPS. Never `token_secret_name` or `metrics_token_secret_name`. Empty: plain `ws://`. See [The certificate](#the-certificate). |
+| `pod_monitor_ca_config_map` | `object({name, key})` | `null` | With `tls_secret_name`: a ConfigMap in `namespace` with the PEM certificate of the CA that issued the gate's certificate, for the PodMonitor's HTTPS scrape. `key` defaults to `ca.crt`. `null`: Prometheus uses its own roots. |
 | `allowed_egress_cidrs` | `list(string)` | `[]` | CIDRs the browser may reach on 80/443. If it is empty, the browser reaches no site. |
 | `egress_except_cidrs` | `list(string)` | `[]` | Ranges cut out of every allowed CIDR that contains them. |
 | `egress_fqdns` | `list(string)` | `[]` | Domain names the browser may reach (Cilium only). Lower case, one leading `*.` at most; never `*`, `*.*` or `*.<tld>`. |
 | `dns_ip_blocks` | `list(string)` | `[]` | More DNS servers by CIDR, allowed on port 53 next to kube-dns. With NodeLocal DNSCache, list `169.254.20.10/32`; it is the only address inside a metadata range the chart accepts, and only here. |
 | `resources` | `any` | `null` | Container resources. `null` keeps the chart's defaults (2 CPU / 4Gi). |
-| `extra_values` | `list(string)` | `[]` | More chart values as YAML maps, merged after the module's own (for example `nodeSelector`, `tolerations` or `podDisruptionBudget`). They may not set `fullnameOverride`, `nameOverride`, `token`, `n8n`, `networkPolicy`, `egress`, `control` or `queue`. Those are module inputs, and the endpoint output depends on the names. |
+| `extra_values` | `list(string)` | `[]` | More chart values as YAML maps, merged after the module's own (for example `nodeSelector`, `tolerations` or `podDisruptionBudget`). They may not set `fullnameOverride`, `nameOverride`, `token`, `tls`, `n8n`, `networkPolicy`, `egress`, `control` or `queue`. Those are module inputs, and the endpoint output depends on the names. |
 | `control` | `object` | `null` | RPA Control in the same release; see [RPA Control](#rpa-control). |
 | `queue` | `object` | `null` | RPA Queue in the same release; see [RPA Queue](#rpa-queue). `queue.control` (`url`, `key`, `ca`, `to`) makes it follow the machines of a Windows pool. `null` by default: off. |
 | `timeout_seconds` | `number` | `600` | How long Helm waits for the rollout. |
@@ -260,7 +291,7 @@ The variable's description lists every field. What to create first, the queue ke
 
 | Name | Description |
 |---|---|
-| `browser_endpoint` | `ws://<release_name>.<namespace>.svc.cluster.local:3000/` |
+| `browser_endpoint` | `wss://<release_name>.<namespace>.svc.cluster.local:3000/` with `tls_secret_name`, `ws://` and the same address without. |
 | `n8n_settings` | An object with four fields; see the list below this table. |
 | `configure_command` | The setup command, `npx '<node_package_name>@<version>' setup` with `--url` and `--browser-url`: put the version of the RPA node in your n8n in place of `<version>`. It reads `N8N_API_KEY` and `RPA_BROWSER_TOKEN` from the environment, so export them first; it never carries them, not even as placeholders. |
 | `autoscaling_mode` | The scaling mode the chart uses: `keda`, `hpa-cpu` or `none`. |
@@ -283,6 +314,7 @@ The `n8n_settings` fields:
 - **Ingress is only from n8n.** Port 3000 admits only pods matching `n8n_pod_selector` (and `n8n_namespace_selector`). The metrics port 9464 is never on the Service, and the NetworkPolicy admits only `metrics_from` to it. The gate opens it only with a metrics token, and every scrape must send that token.
 - **Domain allowlists** (`egress_fqdns`) need Cilium. On other CNIs, use CIDRs or route egress through a transparent filtering gateway; the gate passes no proxy settings to the browser.
 - **The token stays out of Terraform.** See [The token](#the-token).
+- **Without `tls_secret_name`, the token crosses the cluster network in clear.** Anyone who can watch that network can read it. With it, every port of the pod that leaves the loopback serves TLS. See [The certificate](#the-certificate).
 
 ## Drain and evictions
 

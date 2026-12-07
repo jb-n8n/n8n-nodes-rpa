@@ -78,11 +78,24 @@ export function parseBrowserUrl(value, flag, what = "the browser service's ws://
 }
 
 /**
- * The RPA Browser credential's data (Browser Server mode). A ws:// address is on a private network (a cluster, a VPC,
- * the compose network): the engine accepts it only with Private Network Endpoint on, and the token.
+ * A certificate's SHA-256 fingerprint as the RPA Browser credential's Certificate Fingerprint takes it (the engine's own
+ * check): 64 hexadecimal characters, with or without colons → { fingerprint } as uppercase pairs joined by colons, or
+ * { problem } in words that name the flag.
  */
-export function browserCredentialData(href, token) {
-  return { mode: 'playwright', wsUrl: href, token, privateNetwork: new URL(href).protocol === 'ws:' };
+export function parseBrowserFingerprint(value, flag) {
+  const hex = String(value ?? '').replace(/[\s:]/g, '').toUpperCase();
+  if (!/^[0-9A-F]{64}$/.test(hex)) return { problem: `${flag} must be the SHA-256 fingerprint of the browser service's certificate: 64 hexadecimal characters, with or without colons.` };
+  return { fingerprint: hex.match(/../g).join(':') };
+}
+
+/**
+ * The RPA Browser credential's data (Browser Server mode). A ws:// address is on a private network (a cluster, a VPC,
+ * the compose network): the engine accepts it only with Private Network Endpoint on, and the token. A fingerprint
+ * (wss:// only) goes into Certificate Fingerprint: the certificate is then trusted by it, and its name and chain are
+ * not checked.
+ */
+export function browserCredentialData(href, token, fingerprint) {
+  return { mode: 'playwright', wsUrl: href, token, privateNetwork: new URL(href).protocol === 'ws:', ...(fingerprint ? { fingerprint } : {}) };
 }
 
 /**

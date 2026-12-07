@@ -3,7 +3,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
-import { request as httpsRequest } from 'node:https';
+import { Server as HttpsServer, request as httpsRequest } from 'node:https';
 import { connect, createServer as createTcpServer } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 import { spawn, spawnSync } from 'node:child_process';
@@ -1259,36 +1259,42 @@ test('healthz answers over TLS', async (t) => {
   assert.deepEqual(await getTls(serving.port, cert, '/healthz', '127.0.0.1', {}), { status: 401, body: 'unauthorized\n' });
 });
 
-// ---- Metrics are plain HTTP: where the gate serves TLS itself, they stay on 127.0.0.1 unless told otherwise. ----
+// ---- With TLS the metrics port serves TLS too, with the same certificate, and listens where it listens without TLS. ----
 
-test('with TLS and BROWSER_GATE_HOST set to another address, metrics still listen on 127.0.0.1', async (t) => {
-  const [other] = (await otherLocalAddresses()).reverse();
-  if (other === undefined) return t.skip('this machine has no address but 127.0.0.1');
+test('with TLS and BROWSER_GATE_HOST set to another address, metrics listen there too, over TLS', async (t) => {
+  const [other] = (await otherLocalAddresses()).filter((a) => a !== '::1').reverse();
+  if (other === undefined) return t.skip('this machine has no IPv4 address but 127.0.0.1');
   const up = await fakeUpstream();
   t.after(() => close(up.server));
   const { env, cert } = tlsFiles(t);
-  const g = await spawnGateWithMetrics(t, { ...env, BROWSER_GATE_HOST: other, BROWSER_UPSTREAM_PORT: String(up.port) }, '127.0.0.1');
+  const g = await spawnGateWithMetrics(t, { ...env, BROWSER_GATE_HOST: other, BROWSER_UPSTREAM_PORT: String(up.port) }, other);
   const { metricsPort } = g;
-  assert.equal((await requestTo({ port: metricsPort, path: '/metrics', headers: METRICS })).status, 200);
-  assert.equal(await reachable(other, metricsPort), false, `metrics on ${other}`);
+  assert.ok(g.log().includes(`browser-gate: metrics on ${other}:${metricsPort}/metrics with TLS`), g.log());
+  assert.equal((await getTls(metricsPort, cert, '/metrics', other, METRICS)).status, 200);
+  assert.equal(await reachable('127.0.0.1', metricsPort), false, 'metrics on 127.0.0.1');
   // The session port is on the named address, with TLS, and not on 127.0.0.1.
   assert.equal((await getTls(g.port, cert, '/healthz', other, { Authorization: `Bearer ${g.healthToken()}` })).status, 200);
   assert.equal(await reachable('127.0.0.1', g.port), false, 'sessions on 127.0.0.1');
 });
 
-test('with TLS and no BROWSER_GATE_METRICS_HOST, metrics answer on 127.0.0.1 only', async (t) => {
+test('with TLS and no BROWSER_GATE_METRICS_HOST, metrics listen without a host like the session port, over TLS only', async (t) => {
   const up = await fakeUpstream();
   t.after(() => close(up.server));
-  const { env } = tlsFiles(t);
+  const { env, cert } = tlsFiles(t);
   // An empty BROWSER_GATE_METRICS_HOST counts as unset.
-  const g = await spawnGateWithMetrics(t, { ...env, BROWSER_GATE_METRICS_HOST: '', BROWSER_UPSTREAM_PORT: String(up.port) }, '127.0.0.1');
+  const g = await spawnGateWithMetrics(t, { ...env, BROWSER_GATE_METRICS_HOST: '', BROWSER_UPSTREAM_PORT: String(up.port) });
   const { metricsPort } = g;
-  const m = await requestTo({ port: metricsPort, path: '/metrics', headers: METRICS });
-  assert.equal(m.status, 200);
-  assert.match(m.body, /^rpa_browser_sessions_capacity 4$/m);
-  const others = await otherLocalAddresses();
-  if (others.length === 0) return t.skip('this machine has no address but 127.0.0.1');
-  for (const host of others) assert.equal(await reachable(host, metricsPort), false, `metrics on ${host}`);
+  assert.ok(g.log().includes(`browser-gate: metrics on :${metricsPort}/metrics with TLS`), g.log());
+  const hosts = (await hasIpv6Loopback()) ? ['127.0.0.1', '::1'] : ['127.0.0.1'];
+  for (const host of hosts) {
+    const m = await getTls(metricsPort, cert, '/metrics', host, METRICS);
+    assert.equal(m.status, 200, `metrics on ${host}`);
+    assert.match(m.body, /^rpa_browser_sessions_capacity 4$/m);
+    assert.deepEqual(await getTls(metricsPort, cert, '/metrics', host, {}), { status: 401, body: 'unauthorized\n' }, `no token on ${host}`);
+  }
+  // A plain-text request to the metrics port, even with the token, gets no metrics.
+  assert.doesNotMatch(await rawUntilClosed(metricsPort, `GET /metrics HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${METRICS_TOKEN}\r\n\r\n`), /HTTP\/1\.1 200|rpa_browser_/);
+  assert.doesNotMatch(g.log(), /PRIVATE KEY|test-metrics-token/);
 });
 
 test('BROWSER_GATE_METRICS_HOST names the address of the metrics port, with or without TLS', async (t) => {
@@ -1305,12 +1311,12 @@ test('BROWSER_GATE_METRICS_HOST names the address of the metrics port, with or w
     assert.equal((await requestTo({ host: '::1', port: plain.port, path: '/healthz', headers: { Authorization: `Bearer ${plain.healthToken()}` } })).status, 200, 'sessions still on ::1');
   }
 
-  // With TLS: the named address instead of 127.0.0.1.
+  // With TLS: the named address, over TLS.
   if (!others.includes('::1')) return t.skip('no IPv6 loopback on this machine for the TLS half');
-  const { env } = tlsFiles(t);
+  const { env, cert } = tlsFiles(t);
   const withTls = await spawnGateWithMetrics(t, { ...env, BROWSER_GATE_METRICS_HOST: '::1', BROWSER_UPSTREAM_PORT: String(up.port) }, '[::1]');
   const tlsPort = withTls.metricsPort;
-  assert.equal((await requestTo({ host: '::1', port: tlsPort, path: '/metrics', headers: METRICS })).status, 200);
+  assert.equal((await getTls(tlsPort, cert, '/metrics', '::1', METRICS)).status, 200);
   assert.equal(await reachable('127.0.0.1', tlsPort), false, 'not on 127.0.0.1');
 });
 
@@ -1837,4 +1843,62 @@ test('the rule: on both listeners, in every state, a caller without the credenti
   // None of it reached the run-server or opened a session.
   assert.equal(serving.upstream.seen.connections, 0);
   for (const g of Object.values(states)) assert.equal(g.gate.stats().active, g === full ? 1 : 0);
+});
+
+/** ask() over TLS, trusting cert alone (it names no host, so the name is not checked); adds the served certificate's fingerprint. */
+function askTls(port, cert, { method = 'GET', path, headers = {}, upgrade: asUpgrade = false }) {
+  return new Promise((resolve) => {
+    const upgradeHeaders = asUpgrade ? { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==' } : { Connection: 'close' };
+    const req = httpsRequest({
+      host: '127.0.0.1', port, method, path, ca: cert, checkServerIdentity: () => undefined, agent: false, headers: { ...upgradeHeaders, ...headers },
+    }, (res) => {
+      const fingerprint = res.socket.getPeerCertificate().fingerprint256;
+      let body = '';
+      res.setEncoding('latin1');
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body, headers: res.headers, fingerprint }));
+      res.on('error', () => resolve({ status: 'closed', body: '', headers: {} }));
+    });
+    req.on('upgrade', (res, socket) => { socket.destroy(); resolve({ status: res.statusCode, body: '', headers: res.headers }); });
+    req.on('error', () => resolve({ status: 'closed', body: '', headers: {} }));
+    req.end();
+  });
+}
+
+test('with tls the metrics server serves TLS with the same certificate, and without the metrics token a caller gets a refusal and nothing more', async (t) => {
+  const { key, cert, fingerprint } = selfSignedCert();
+  const g = await ownGate(t, { tls: { key, cert }, metricsPort: 9464, metricsTokens: [METRICS_TOKEN], tlsHandshakeTimeoutMs: 200 });
+  assert.ok(g.gate.metricsServer instanceof HttpsServer, 'an https.Server');
+  const ok = await askTls(g.metricsPort, cert, { path: '/metrics', headers: METRICS });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.fingerprint, fingerprint, 'the certificate of the session port');
+  assert.match(ok.body, /^rpa_browser_sessions_capacity 4$/m);
+
+  const randomHex = (n) => randomBytes(n).toString('hex');
+  const nobody = [undefined, `Basic ${Buffer.from(`user:${METRICS_TOKEN}`).toString('base64')}`, `Bearer ${newHealthToken()}`, `Bearer rpa_mt_${randomHex(32)}`,
+    `Bearer ${randomHex(32)}`, `Bearer ${METRICS_TOKEN.slice(0, -1)}z`, 'Bearer', 'Bearer  ', `Bearer ${TOKEN}`, `Bearer ${HEALTH_TOKEN}`];
+  const refusal = /^(400|401|403|404|405|429|closed) ("unauthorized\\n"|"not found\\n"|"") (Bearer)?$/;
+  let asked = 0;
+  for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS']) {
+    for (const path of ['/', '/metrics', '/metrics?x=1', '/healthz', '/json']) {
+      const credentials = (method === 'GET' || method === 'HEAD') && path.startsWith('/metrics') ? nobody : [...nobody, `Bearer ${METRICS_TOKEN}`];
+      for (const value of credentials) {
+        const r = await askTls(g.metricsPort, cert, { method, path, headers: value === undefined ? {} : { Authorization: value } });
+        const seen = `${r.status} ${JSON.stringify(r.body)} ${r.headers['www-authenticate'] ?? ''}`;
+        assert.match(seen, refusal, `${method} ${path} ${value ?? '-'}: ${seen}`);
+        asked += 1;
+      }
+    }
+  }
+  assert.ok(asked > 300, `${asked} requests`);
+  assert.equal(g.upstream.seen.connections, 0);
+
+  // A plain-text request, even with the token, gets no metrics; a connection that never finishes the handshake is closed.
+  assert.doesNotMatch(await rawUntilClosed(g.metricsPort, `GET /metrics HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${METRICS_TOKEN}\r\n\r\n`), /HTTP\/1\.1 200|rpa_browser_/);
+  const started = Date.now();
+  const silent = connect({ host: '127.0.0.1', port: g.metricsPort });
+  silent.on('error', () => {});
+  silent.resume();
+  await once(silent, 'close');
+  assert.ok(Date.now() - started < 3000, 'closed after the handshake timeout');
 });

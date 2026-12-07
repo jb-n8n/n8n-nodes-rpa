@@ -62,7 +62,7 @@ kubectl create namespace rpa-browser
 deploy/scripts/rpa-secrets.sh --namespace rpa-browser
 ```
 
-It ends with three lists: what it made, what it kept, and what is still needed. With RPA Control and RPA Queue in the same release, `--control` and `--queue` make their Secrets too ([RPA Control on Kubernetes](../install/rpa-control-kubernetes.md#3-the-secrets)). `--dry-run` prints the lists and makes nothing.
+It makes `rpa-browser-metrics` too, the metrics token's Secret, which your monitoring stack reads (section 10). It ends with three lists: what it made, what it kept, and what is still needed. With RPA Control and RPA Queue in the same release, `--control` and `--queue` make their Secrets too ([RPA Control on Kubernetes](../install/rpa-control-kubernetes.md#3-the-secrets)). `--dry-run` prints the lists and makes nothing.
 
 **With External Secrets**, from a secret in AWS Secrets Manager whose value is the token:
 
@@ -91,6 +91,16 @@ Don't read the Secret back with a Terraform `kubernetes_secret` data source: tha
 
 The gate reads the token at start. After a rotation, restart the pods (`kubectl -n rpa-browser rollout restart deploy/rpa-browser`: each old pod drains first) and update n8n's credential.
 
+**The certificate.** Give the gate a certificate, so the token crosses the cluster network encrypted. The gate then serves `wss://` on port 3000 and HTTPS on the metrics port, with one certificate. The certificate names the Service, `rpa-browser.rpa-browser.svc.cluster.local`, and goes into a TLS Secret of its own, never into the token's Secret:
+
+```sh
+kubectl -n rpa-browser create secret tls rpa-browser-tls --cert=rpa-browser.crt --key=rpa-browser.key
+```
+
+Pass it as `tls_secret_name = "rpa-browser-tls"` in the module (`tls.existingSecret` in the chart). The pods read the certificate and its key as files that only the gate's user can read. Neither the chart nor the image makes a certificate: take it from your CA, cert-manager included. The gate reads it at start, so after a renewal restart the pods as for a token rotation.
+
+Plain `ws://`, without a certificate, is acceptable only where the network between n8n and the browser is one host's own container network, as in the compose stack of [Your first browser bot](../guides/browser-bot.md#1-start-n8n-and-the-browser). In a cluster, the token, the passwords a `signIn` step types and the pages cross the network in clear.
+
 ## 5. Deploy
 
 **Attach (`eks-attach`):**
@@ -105,6 +115,7 @@ n8n_namespace        = "n8n"
 image                = { repository = "ghcr.io/jb-n8n/rpa-browser", tag = "<version>" }
 allowed_egress_cidrs = ["0.0.0.0/0"]       # the sites the browser may open on 80/443
 vpc_cidrs            = ["10.0.0.0/16"]     # cut out of the allowed CIDRs, with the cluster's service range
+tls_secret_name      = "rpa-browser-tls"   # wss://; leave it out for plain ws://
 n8n_url              = "https://n8n.example.com"
 EOF
 terraform init
@@ -134,7 +145,7 @@ Each pod is Ready once the image's health command succeeds: it reads the health 
 
 ## 6. Configure n8n
 
-The setup command creates the **RPA Browser** credential (Browser Server mode, the endpoint, the token, Private Network Endpoint on for a `ws://` endpoint) and the import form **RPA: Import and approve a bot** with that credential on it. It runs the API key way, as queue mode needs ([The setup command](../reference/operator.md#the-setup-command)). Run it again at any time: it reuses what your project has and says so.
+The setup command creates the **RPA Browser** credential (Browser Server mode, the endpoint, the token, the certificate's fingerprint when you give one, Private Network Endpoint on for a `ws://` endpoint) and the import form **RPA: Import and approve a bot** with that credential on it. It runs the API key way, as queue mode needs ([The setup command](../reference/operator.md#the-setup-command)). Run it again at any time: it reuses what your project has and says so.
 
 1. In n8n, create an API key as the owner or an admin: **Settings → n8n API → Create API key**, with **Scopes** on **All** and the shortest expiry ([how](../reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)). Revoke it when the command is done.
 2. From the repository root, put both secrets into your shell's environment without typing them into a command line, then run the command with the version of the RPA node in your n8n (**Settings → Community nodes**) in place of `<version>`:
@@ -147,13 +158,15 @@ The setup command creates the **RPA Browser** credential (Browser Server mode, t
    unset N8N_API_KEY RPA_BROWSER_TOKEN
    ```
 
+   n8n must trust the gate's certificate. With a certificate from a public CA, or from your own CA in `NODE_EXTRA_CA_CERTS` on every n8n pod, it does. Otherwise add its SHA-256 fingerprint, which the credential then pins: `--browser-fingerprint "$(openssl x509 -in rpa-browser.crt -noout -fingerprint -sha256 | cut -d= -f2)"`. The fingerprint is not a secret. After a renewal, run the command again with the new one.
+
    `terraform output -raw configure_command` prints the same `npx` command with the URL and the endpoint filled in; it expects both variables exported as above and never carries them. The managed example also has `browser_token_command`, which prints the `export RPA_BROWSER_TOKEN=...` line. The command reads both secrets from the environment only and never prints them.
 
 Add `--project-id <id>` to work in the project that will run RPA workflows rather than in your personal project; the id is in the project's URL in n8n (`/projects/<id>/...`). If the **RPA Site Login** of the site you'll automate is in n8n already, add `--site-login "<its name>"` to put it on the import form. Use an `https://` n8n URL: the command refuses `http://` to another machine, because the key and the token would cross the network unencrypted.
 
 The command stops early, with the reason, when the node package isn't installed (n8n doesn't know the credential type). An RPA Browser your project has already keeps its address and token: at a terminal the command asks whether to replace those two, and tests the new ones first.
 
-To set the credential up by hand instead: **+ → New credential → RPA Browser**, Mode **Browser Server**, Endpoint URL `ws://rpa-browser.rpa-browser.svc.cluster.local:3000/`, the token, **Private Network Endpoint** on.
+To set the credential up by hand instead: **+ → New credential → RPA Browser**, Mode **Browser Server**, Endpoint URL `wss://rpa-browser.rpa-browser.svc.cluster.local:3000/`, the token, and the fingerprint in **Certificate Fingerprint (SHA-256)** when n8n does not trust the certificate's CA. Without a certificate, the Endpoint URL is `ws://rpa-browser.rpa-browser.svc.cluster.local:3000/` with **Private Network Endpoint** on.
 
 ## 7. First day
 
@@ -195,7 +208,7 @@ Every RPA run holds one browser session from its first step to its last, and eac
 - **The token.**
   - It stays out of Terraform state, Helm values, logs and metrics.
   - **Residual risk:** the gate and Chromium run as the same user (`pwuser`). The run-server and the browsers start without the token in their environment, but a page that escaped Chromium and ran code as that user could read it from the gate's `/proc/<pid>/environ`. With the token it could open sessions on this service, which only n8n's pods can reach. Rotate the token if you suspect a browser compromise.
-- **Plain `ws://` inside the cluster.** The chart serves the gate without TLS, so the connection between n8n and the browser service carries the token, the passwords a `signIn` step types and the content of the pages in the clear inside the cluster. Whoever can watch that traffic can read them; limit who can, for example with an encrypting network layer between nodes.
+- **TLS on the gate.** With `tls_secret_name` (`tls.existingSecret`), every port of the pod that leaves the loopback serves TLS: the sessions on 3000 and the metrics on 9464, with one certificate. Without it, the connection between n8n and the browser service carries the token, the passwords a `signIn` step types and the content of the pages in the clear inside the cluster. Whoever can watch that traffic can read them. The key is in a Secret of its own, which the PodMonitor never names, so the monitoring stack never reads it. The chart refuses the token's or the metrics token's Secret as the TLS Secret.
 - **Pod hardening:** non-root (uid 1001), no privilege escalation, all capabilities dropped, read-only root filesystem, RuntimeDefault seccomp, no service account token, no service links.
 - **Removing or renaming the release** removes the NetworkPolicy at once while old pods may still drain open sessions for up to `drainSeconds`, with unrestricted egress. Scale to 0 or wait until `rpa_browser_sessions_active` is 0 first, or keep a default-deny policy in the namespace.
 
@@ -237,7 +250,7 @@ restarts or drains leaves another serving.
 
 KEDA details that matter:
 - **`metrics_from` is required** while the NetworkPolicy is on: it must admit your Prometheus pods to port 9464, or the scrape is blocked and KEDA sees nothing. The module and the chart refuse an empty list in that case. Each entry names pods or namespaces by their labels: an empty selector would admit every pod, so both refuse it.
-- **A metrics token is required** for KEDA and for `pod_monitor_enabled`. Without one the gate opens no metrics port, and the module and the chart refuse to go on. Put it in a Secret of its own, because your monitoring stack reads that Secret. Never put it in the gate token's Secret. The managed example makes it for you, as `rpa-browser-metrics`. By hand:
+- **A metrics token is required** for KEDA and for `pod_monitor_enabled`. Without one the gate opens no metrics port, and the module and the chart refuse to go on. Put it in a Secret of its own, because your monitoring stack reads that Secret. Never put it in the gate token's Secret. `deploy/scripts/rpa-secrets.sh` makes it as `rpa-browser-metrics` (section 4), and so does the managed example. By hand:
 
   ```sh
   printf 'rpa_mt_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" \
@@ -245,6 +258,7 @@ KEDA details that matter:
   ```
 
   Then set `metrics_token_secret_name = "rpa-browser-metrics"` in the module (`metrics.token.existingSecret` in the chart). The pods read the token as a file, and the PodMonitor sends it on every scrape.
+- **With TLS on the gate, the PodMonitor scrapes over HTTPS** and checks the certificate for the Service's name, `rpa-browser.rpa-browser.svc.cluster.local`. When your own CA issued it, put the CA's certificate in a ConfigMap in the browser's namespace and pass it as `pod_monitor_ca_config_map = { name = "rpa-browser-ca" }` (`metrics.podMonitor.caConfigMap` in the chart, key `ca.crt` by default). A scrape config of your own does the same.
 - The query selects the labels `namespace` and `app_kubernetes_io_instance`. `pod_monitor_enabled` writes both; a scrape config of your own must write the same two.
 - The rate window for runs waiting is five scrape intervals: 75 s at the PodMonitor's 15 s (`metrics.podMonitor.interval` in the chart). If you scrape another way, set that value to your scrape interval.
 - `ignoreNullValues` is `false`: with no samples, or every pod draining (capacity 0), the result is empty, the scaler reports an error and KEDA keeps the current replica count. It never scales in on missing data, but it doesn't scale out either until samples come back. With no refusal samples alone the waiting term is 0, so an idle release still scales on its sessions in use.
@@ -295,8 +309,10 @@ Alert rules and a Grafana dashboard that read these metrics are in [Monitoring](
    EOF
    kubectl -n rpa-browser get secret rpa-browser-token -o jsonpath='{.data.token}' | base64 -d \
      | kubectl -n n8n exec -i <worker pod> -- env N=8 HOLD=900 \
-         ENDPOINT=ws://rpa-browser.rpa-browser.svc.cluster.local:3000/ node -e "$(cat /tmp/hold-sessions.js)"
+         ENDPOINT=wss://rpa-browser.rpa-browser.svc.cluster.local:3000/ node -e "$(cat /tmp/hold-sessions.js)"
    ```
+
+   The worker trusts the gate's certificate as n8n does: from a public CA, or from your own CA in its `NODE_EXTRA_CA_CERTS`. Without a certificate, the endpoint is `ws://` and the same address.
 
    With 1 pod of 4 sessions, N=8 holds 4 at once, then waits on `busy` until a second pod is Ready, then opens the other 4. Watch `kubectl -n rpa-browser get hpa -w`: the replica count rises within a few minutes (the ScaledObject polls every 15 s). When the script closes its sessions, the count falls back after the HPA's scale-down stabilisation (5 minutes by default). Removed pods leave at once because they hold no sessions.
 

@@ -10,12 +10,14 @@
 #    other docker containers are never touched. Everything it creates is removed on exit, pass or fail.
 # 2. Builds images/browser under a unique tag (or uses RPA_BROWSER_IMAGE, a local image, and leaves it in place) and
 #    loads it into the cluster.
-# 3. Creates the token Secret and the metrics token Secret (a Secret of its own) from random values, never printed.
-# 4. helm install of deploy/helm/rpa-browser: autoscaling none, 1 replica, 1 session per replica, a 60 s drain, no
-#    NetworkPolicy (kind's default CNI does not enforce one).
-# 5. Port-forwards the Service's 3000 and the pod's 9464; a playwright-core client opens and holds a session. Asserts
-#    /metrics, read with the metrics token, shows 1 active session (and refuses a read without it) and a second connect
-#    gets 503 busy.
+# 3. Creates the token Secret from a random value, never printed; deploy/scripts/rpa-secrets.sh makes the metrics token
+#    Secret (rpa-browser-metrics, a Secret of its own) as an install does and keeps the token Secret; a self-signed
+#    certificate for the Service's name and 127.0.0.1 becomes the Secret rpa-browser-tls.
+# 4. helm install of deploy/helm/rpa-browser: autoscaling none, 1 replica, 1 session per replica, a 60 s drain, TLS on
+#    the gate (tls.existingSecret), no NetworkPolicy (kind's default CNI does not enforce one).
+# 5. Port-forwards the Service's 3000 and the pod's 9464; a playwright-core client, trusting the certificate alone
+#    (NODE_EXTRA_CA_CERTS), opens and holds a session over wss://. Asserts /metrics, read over HTTPS with the metrics
+#    token, shows 1 active session (and refuses a read without it) and a second connect gets 503 busy.
 # 6. pod deletion waits for the session: kubectl delete pod --wait=false; 10 s later the pod is still Terminating, the
 #    gate refuses new sessions (503 draining) and the held session still works; its readiness probe (the image's health
 #    command) has failed, so the pod is not Ready and its endpoint in the Service's EndpointSlice is not serving; after
@@ -23,7 +25,7 @@
 # 7. RPA Control: builds images/control and loads it; makes a test CA with certificates for RPA Control's Service and an
 #    audit receiver, and the database password and the collector's token from random values, each a file (0600) that
 #    becomes a Secret, never printed; deploy/scripts/rpa-secrets.sh makes rpa-control and rpa-queue (the admin keys and
-#    the audit HMAC keys) and rpa-control-metrics and rpa-queue-metrics (the metrics tokens) as an install does, and keeps the test's own token Secret; starts a Postgres and the HTTPS
+#    the audit HMAC keys) and rpa-control-metrics and rpa-queue-metrics (the metrics tokens) as an install does, and keeps the browser's two Secrets; starts a Postgres and the HTTPS
 #    audit receiver (deploy/test/audit-receiver.mjs, which checks every delivery's X-RPA-Signature as
 #    docs/reference/audit-events.md says, and its Authorization header) in the cluster.
 # 8. helm upgrade of the same release with control.enabled (an existing release upgrades in place): the migration Job,
@@ -145,26 +147,26 @@ forwarded_port() {
   fail "port-forward to $remote did not start: $(cat "$log")"
 }
 
-# One prometheus sample from the pod's /metrics, for example metric rpa_browser_sessions_active. The metrics token is
-# read from its file inside node, so it is in no argument and no output.
+# One prometheus sample from the pod's /metrics, over HTTPS trusting the gate's certificate alone, for example metric
+# rpa_browser_sessions_active. The metrics token is read from its file inside node, so it is in no argument and no output.
 # shellcheck disable=SC2016 # JavaScript, not shell
-metric() { node -e '
+metric() { NODE_EXTRA_CA_CERTS="$WORK/browser-tls.pem" node -e '
   const token = require("fs").readFileSync(process.argv[3], "utf8").trim();
-  fetch(`http://127.0.0.1:${process.argv[1]}/metrics`, { headers: { authorization: `Bearer ${token}` } }).then((r) => r.text()).then((t) => {
+  fetch(`https://127.0.0.1:${process.argv[1]}/metrics`, { headers: { authorization: `Bearer ${token}` } }).then((r) => r.text()).then((t) => {
     const line = t.split("\n").find((l) => l.startsWith(`${process.argv[2]} `));
     process.stdout.write(line === undefined ? "missing" : line.slice(process.argv[2].length + 1));
   }).catch((e) => { process.stdout.write(`error ${e.message}`); });' "$METRICS_PORT" "$1" "$WORK/metrics-token"; }
 # The status of a /metrics read without the metrics token.
-metrics_without_token() { node -e '
-  fetch(`http://127.0.0.1:${process.argv[1]}/metrics`).then((r) => process.stdout.write(String(r.status))).catch((e) => process.stdout.write(`error ${e.message}`));' "$METRICS_PORT"; }
+metrics_without_token() { NODE_EXTRA_CA_CERTS="$WORK/browser-tls.pem" node -e '
+  fetch(`https://127.0.0.1:${process.argv[1]}/metrics`).then((r) => process.stdout.write(String(r.status))).catch((e) => process.stdout.write(`error ${e.message}`));' "$METRICS_PORT"; }
 
-# The client: holds one browser session and answers one command per line on stdin with "ok <command>" or
+# The client: holds one browser session over wss:// and answers one command per line on stdin with "ok <command>" or
 # "fail <command> <reason>". It reads the token from a file, so the token is in no argument, environment or output.
 # shellcheck disable=SC2016 # JavaScript, not shell
 CLIENT='
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { request } from "node:http";
+import { request } from "node:https";
 import { createInterface } from "node:readline";
 const { chromium } = createRequire(process.env.PW_PACKAGE)("playwright-core");
 const url = process.env.GATE_URL;
@@ -267,11 +269,23 @@ kubectl --kubeconfig "$KCFG" create namespace "$NAMESPACE" >/dev/null
 (umask 077 && openssl rand -hex 32 | tr -d '\n' >"$WORK/token")
 [ -s "$WORK/token" ] || fail "openssl produced no token"
 k create secret generic rpa-browser-token --from-file=token="$WORK/token" >/dev/null
-# The metrics token: rpa_mt_ and 43 base64url characters, in a Secret of its own (the monitoring stack reads that one).
-(umask 077 && printf 'rpa_mt_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$WORK/metrics-token")
-grep -Eq '^rpa_mt_[A-Za-z0-9_-]{43}$' "$WORK/metrics-token" || fail "openssl produced no metrics token"
-k create secret generic rpa-browser-metrics --from-file=metrics-token="$WORK/metrics-token" >/dev/null
-say "token secrets created"
+# The metrics token, made as an install makes it: rpa-secrets.sh pipes it from openssl into rpa-browser-metrics, a Secret
+# of its own (the monitoring stack reads that one), and keeps the token Secret, which is the test's own (its client must
+# present the token). Read back into a 0600 file for the metrics reads, never printed.
+sh "$ROOT/deploy/scripts/rpa-secrets.sh" --namespace "$NAMESPACE" >"$WORK/rpa-secrets-browser.out" 2>&1 \
+  || { cat "$WORK/rpa-secrets-browser.out" >&2; fail "deploy/scripts/rpa-secrets.sh failed"; }
+grep -qx 'made: rpa-browser-metrics' "$WORK/rpa-secrets-browser.out" && grep -qx 'kept: rpa-browser-token' "$WORK/rpa-secrets-browser.out" \
+  || { cat "$WORK/rpa-secrets-browser.out" >&2; fail "rpa-secrets.sh did not make rpa-browser-metrics and keep the token Secret"; }
+secret_value() { k get secret "$1" -o "go-template={{index .data \"$2\"}}" | base64 -d; }
+(umask 077 && secret_value rpa-browser-metrics metrics-token >"$WORK/metrics-token")
+grep -Eq '^rpa_mt_[A-Za-z0-9_-]{43}$' "$WORK/metrics-token" || fail "rpa-secrets.sh made no metrics token of its form"
+# The gate's certificate: self-signed, for the Service's name and for 127.0.0.1 (the port-forwards below). The client and
+# the metrics reads trust it alone (NODE_EXTRA_CA_CERTS), and the pod's health command trusts the mounted file alone.
+(umask 077 && openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$RELEASE.$NAMESPACE.svc.cluster.local" \
+  -addext "subjectAltName=DNS:$RELEASE.$NAMESPACE.svc.cluster.local,IP:127.0.0.1" \
+  -keyout "$WORK/browser-tls.key" -out "$WORK/browser-tls.pem" 2>/dev/null) || fail "openssl made no certificate for the gate"
+k create secret tls rpa-browser-tls --cert="$WORK/browser-tls.pem" --key="$WORK/browser-tls.key" >/dev/null
+say "token, metrics token and certificate secrets created"
 
 # ---- 4. helm install
 cat >"$WORK/values.yaml" <<EOF
@@ -286,6 +300,8 @@ sessionsPerReplica: 1
 drainSeconds: $DRAIN_SECONDS
 token:
   existingSecret: rpa-browser-token
+tls:
+  existingSecret: rpa-browser-tls
 metrics:
   token:
     existingSecret: rpa-browser-metrics
@@ -319,7 +335,7 @@ GATE_PORT="$(forwarded_port "$WORK/pf-gate.log" 3000)"
 METRICS_PORT="$(forwarded_port "$WORK/pf-metrics.log" 9464)"
 
 mkfifo "$WORK/to-client" "$WORK/from-client"
-GATE_URL="ws://127.0.0.1:$GATE_PORT/" TOKEN_FILE="$WORK/token" PW_PACKAGE="$PW_PACKAGE" \
+GATE_URL="wss://127.0.0.1:$GATE_PORT/" NODE_EXTRA_CA_CERTS="$WORK/browser-tls.pem" TOKEN_FILE="$WORK/token" PW_PACKAGE="$PW_PACKAGE" \
   node --input-type=module -e "$CLIENT" <"$WORK/to-client" >"$WORK/from-client" 2>"$WORK/client.err" &
 PIDS+=($!)
 exec 3>"$WORK/to-client"
@@ -413,14 +429,13 @@ k create secret generic rpa-control-database --from-file=url="$WORK/db-url" >/de
 k create secret generic rpa-control-audit-authorization --from-file=authorization="$WORK/audit-authorization" >/dev/null
 k create secret tls rpa-control-tls --cert="$CA/control.pem" --key="$CA/control.key" >/dev/null
 # The values RPA generates, made as an install makes them: rpa-secrets.sh pipes each from openssl into its Secret and
-# prints none. The token Secret is the test's own (step 3: its client must present the token), so the script keeps it.
+# prints none. The browser's two Secrets are there from step 3, so the script keeps them.
 sh "$ROOT/deploy/scripts/rpa-secrets.sh" --namespace "$NAMESPACE" --control --queue >"$WORK/rpa-secrets.out" 2>&1 \
   || { cat "$WORK/rpa-secrets.out" >&2; fail "deploy/scripts/rpa-secrets.sh failed"; }
-grep -qx 'made: rpa-control rpa-control-metrics rpa-queue rpa-queue-metrics' "$WORK/rpa-secrets.out" && grep -qx 'kept: rpa-browser-token' "$WORK/rpa-secrets.out" \
-  || { cat "$WORK/rpa-secrets.out" >&2; fail "rpa-secrets.sh did not make rpa-control, rpa-queue and their metrics Secrets and keep the token Secret"; }
-# The log check below needs the audit HMAC key, and the runner masks each value: read back from the Secrets into 0600
-# files, never printed.
-secret_value() { k get secret "$1" -o "go-template={{index .data \"$2\"}}" | base64 -d; }
+grep -qx 'made: rpa-control rpa-control-metrics rpa-queue rpa-queue-metrics' "$WORK/rpa-secrets.out" && grep -qx 'kept: rpa-browser-token rpa-browser-metrics' "$WORK/rpa-secrets.out" \
+  || { cat "$WORK/rpa-secrets.out" >&2; fail "rpa-secrets.sh did not make rpa-control, rpa-queue and their metrics Secrets and keep the browser's two Secrets"; }
+# The log check below needs the audit HMAC key, and the runner masks each value: read back from the Secrets (secret_value,
+# step 3) into 0600 files, never printed.
 (
   umask 077
   secret_value rpa-control hmac-key >"$WORK/audit-hmac-key"

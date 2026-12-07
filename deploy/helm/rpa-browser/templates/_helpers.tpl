@@ -11,6 +11,16 @@ Every object is named after the release (fullnameOverride aside), so the Service
 {{- default .Release.Name .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{/* The browser Service's name in the cluster: n8n's endpoint host, the name the gate's certificate should carry. */}}
+{{- define "rpa-browser.serviceHost" -}}
+{{- printf "%s.%s.svc.cluster.local" (include "rpa-browser.fullname" .) .Release.Namespace -}}
+{{- end -}}
+
+{{/* n8n's endpoint for the browser service: wss:// with tls.existingSecret, ws:// without. */}}
+{{- define "rpa-browser.endpoint" -}}
+{{- printf "%s://%s:3000/" (ternary "wss" "ws" (not (empty .Values.tls.existingSecret))) (include "rpa-browser.serviceHost" .) -}}
+{{- end -}}
+
 {{- define "rpa-browser.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "rpa-browser.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
@@ -254,6 +264,14 @@ secret, then the image, then the scaling settings, then the egress and NetworkPo
 {{- end -}}
 {{- if and $m.token.existingSecret (eq $m.token.existingSecret .Values.token.existingSecret) -}}
 {{- fail "metrics.token.existingSecret names the Secret of the gate token: the monitoring stack reads the metrics token's Secret, so put the metrics token in a Secret of its own that holds nothing else" -}}
+{{- end -}}
+{{- with .Values.tls.existingSecret -}}
+{{- if eq . $.Values.token.existingSecret -}}
+{{- fail "tls.existingSecret names the Secret of the gate token: put the certificate and its key in a Secret of their own" -}}
+{{- end -}}
+{{- if eq . $m.token.existingSecret -}}
+{{- fail "tls.existingSecret names the Secret of the metrics token: the monitoring stack reads the metrics token's Secret and must not reach the private key, so put the certificate and its key in a Secret of their own" -}}
+{{- end -}}
 {{- end -}}
 {{- if .Values.networkPolicy.enabled -}}
 {{- if empty .Values.n8n.podSelector -}}

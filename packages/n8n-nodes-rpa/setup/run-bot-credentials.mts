@@ -84,8 +84,8 @@ export async function botCredentials(ctx: RunContext, finds: Finds, creds: Creds
   }
   let browserRef: Ref | undefined;
   if (inputs.browser) {
-    const { href, token } = inputs.browser;
-    const browser = await credential(client, of(BROWSER), createIn(BROWSER), BROWSER, () => browserCredentialData(href, token), 'its address and token change only when you say so at a terminal');
+    const { href, token, fingerprint } = inputs.browser;
+    const browser = await credential(client, of(BROWSER), createIn(BROWSER), BROWSER, () => browserCredentialData(href, token, fingerprint), 'its address and token change only when you say so at a terminal');
     browserRef = browser.ref;
     // One the project had: kept as it is, said in the normal output, and replaced only when the person says so at a
     // terminal and the new values pass the node's own test (offerBrowser).

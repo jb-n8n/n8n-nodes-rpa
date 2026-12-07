@@ -3,8 +3,13 @@
 The RPA browser service is installed as {{ include "rpa-browser.fullname" . }} in {{ .Release.Namespace }}.
 
 RPA Browser credential in n8n (Browser Server mode):
-  Endpoint: ws://{{ include "rpa-browser.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:3000/
+  Endpoint: {{ include "rpa-browser.endpoint" . }}
   Token:    the "{{ .Values.token.key }}" key of the Secret {{ .Release.Namespace }}/{{ .Values.token.existingSecret }}
+{{- if .Values.tls.existingSecret }}
+  Trust:    the certificate in the Secret {{ .Release.Namespace }}/{{ .Values.tls.existingSecret }}, which should name {{ include "rpa-browser.serviceHost" . }}.
+            n8n trusts it by its CA (a public CA, or NODE_EXTRA_CA_CERTS on every n8n process), or put its SHA-256
+            fingerprint in the credential's Certificate Fingerprint field. Restart the Deployment after renewing it.
+{{- end }}
 
 Sessions per pod: {{ .Values.sessionsPerReplica }}. Drain on scale-in: {{ .Values.drainSeconds }} s; a pod may take {{ add (int .Values.drainSeconds) 30 }} s to stop.
 Allow that in cluster-autoscaler (--max-graceful-termination-sec, default 600) and anything else that evicts pods.

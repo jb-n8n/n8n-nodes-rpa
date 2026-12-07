@@ -1,7 +1,7 @@
 # Attaches the RPA browser service to an n8n that already runs on Amazon EKS in queue mode (for example one installed
 # with n8n's Helm chart). Before the apply, create the namespace and the token Secret (see the k8s-browser README, "The
-# token"); Terraform never sees the token. After the apply, run the configure_command output, the setup command, to
-# create the RPA Browser credential and the import form.
+# token"), and for wss:// the TLS Secret ("The certificate"). Terraform never sees the token or the key. After the
+# apply, run the configure_command output, the setup command, to create the RPA Browser credential and the import form.
 terraform {
   required_version = ">= 1.11"
 
@@ -43,6 +43,7 @@ module "rpa_browser" {
 
   namespace         = var.namespace
   token_secret_name = var.token_secret_name
+  tls_secret_name   = var.tls_secret_name
   image             = var.image
 
   # Only n8n's pods that match this open sessions (the NetworkPolicy needs the VPC CNI's network policy agent on).

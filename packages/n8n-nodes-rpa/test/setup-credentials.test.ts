@@ -112,6 +112,78 @@ describe('--browser-url on a project that has an RPA Browser: said, and only its
   });
 });
 
+describe('--browser-fingerprint: the certificate fingerprint of a wss:// browser service, written to the RPA Browser credential', () => {
+  const WSS = 'wss://rpa-browser.rpa.svc.cluster.local:3000/';
+  const HEX = 'ab'.repeat(32);
+  // As the engine prints a fingerprint: uppercase hex pairs joined by colons.
+  const PIN = Array(32).fill('AB').join(':');
+  const TOKEN_ENV = { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN };
+  const browsers = (fake: Fake) => credsOf(fake).filter((c) => c.type === 'playwrightBrowserApi');
+
+  it('a new RPA Browser gets it as its Certificate Fingerprint, with or without colons, in any case', async () => {
+    for (const given of [HEX, PIN, PIN.toLowerCase(), HEX.toUpperCase()]) {
+      const fake = await n8n();
+      const r = await run(setup(fake.url, '--browser-url', WSS, '--browser-fingerprint', given), TOKEN_ENV);
+      expect(r.code, r.out).toBe(0);
+      expect(browsers(fake)).toHaveLength(1);
+      expect(browsers(fake)[0].data).toEqual({ mode: 'playwright', wsUrl: WSS, token: BROWSER_TOKEN, privateNetwork: false, fingerprint: PIN });
+      expectNoSecrets(r.out);
+    }
+  });
+
+  it('without it the credential has no Certificate Fingerprint, as before', async () => {
+    const fake = await n8n();
+    const r = await run(setup(fake.url, '--browser-url', WSS), TOKEN_ENV);
+    expect(r.code, r.out).toBe(0);
+    expect(browsers(fake)[0].data).toEqual({ mode: 'playwright', wsUrl: WSS, token: BROWSER_TOKEN, privateNetwork: false });
+  });
+
+  it('refused before n8n is asked anything: without --browser-url, with a ws:// address, a fingerprint of another form, or no token', async () => {
+    const fake = await n8n();
+    const cases: [string[], Record<string, string>, string][] = [
+      [['--browser-fingerprint', HEX], TOKEN_ENV, "--browser-fingerprint applies only with --browser-url, the browser service's address."],
+      [['--browser-url', 'ws://browser:3000/', '--browser-fingerprint', HEX], TOKEN_ENV,
+        '--browser-fingerprint needs a wss:// --browser-url: the fingerprint is checked on the TLS handshake, and a ws:// address has none.'],
+      ...[HEX.slice(2), `${HEX}ab`, 'zz'.repeat(32), `sha256:${HEX}`, ''].map((given): [string[], Record<string, string>, string] => [
+        ['--browser-url', WSS, '--browser-fingerprint', given], TOKEN_ENV,
+        "--browser-fingerprint must be the SHA-256 fingerprint of the browser service's certificate: 64 hexadecimal characters, with or without colons.",
+      ]),
+      [['--browser-url', WSS, '--browser-fingerprint', HEX], ENV,
+        '--browser-fingerprint goes into the RPA Browser credential with the address and the token, so it needs the token in RPA_BROWSER_TOKEN too (read -rs RPA_BROWSER_TOKEN && export RPA_BROWSER_TOKEN). Nothing was changed.'],
+    ];
+    for (const [args, env, message] of cases) {
+      const r = await run(setup(fake.url, ...args), env);
+      expect(r.code, `${args.join(' ')}: ${r.out}`).toBe(2);
+      expect(r.out).toContain(message);
+    }
+    expect(fake.state.requests).toEqual([]);
+    expect(credsOf(fake)).toEqual([]);
+  });
+
+  it('the option parser keeps it as given, and the help names it', () => {
+    expect(readOptions(['setup', '--browser-url', WSS, '--browser-fingerprint', HEX])).toMatchObject({ browserUrl: WSS, browserFingerprint: HEX });
+    expect(readOptions(['setup', '--browser-url', WSS])).not.toHaveProperty('browserFingerprint');
+    expect(USAGE).toContain("  --browser-fingerprint <sha256>  with a wss:// --browser-url: the SHA-256 fingerprint of the browser service's");
+  });
+
+  it('a project with an RPA Browser: at a terminal, y tests the new values with the fingerprint, then replaces its address, token and Certificate Fingerprint only', async () => {
+    const OLD = { mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN, privateNetwork: true, slowMo: 250 };
+    const HAND: Cred = { id: 'c-hb', name: 'RPA Browser account', type: 'playwrightBrowserApi', projectId: HOME, data: OLD };
+    const NEW_TOKEN = 'new-browser-token-0123456789-abcdefghijklmnop';
+    const QUESTION = new RegExp(`Replace its address and token with wss://rpa-browser\\.rpa\\.svc\\.cluster\\.local:3000/ and the token in RPA_BROWSER_TOKEN, and its Certificate Fingerprint with ${PIN}\\? \\(y/N\\) `);
+    const fake = await n8n({ credentials: [HAND] });
+    const r = await runAtTerminal(plain(fake.url, '--browser-url', WSS, '--browser-fingerprint', HEX), { ...ENV, RPA_BROWSER_TOKEN: NEW_TOKEN }, [[QUESTION, 'y']]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Only its Endpoint URL, Token and Certificate Fingerprint would change: its Mode, Connection Line, Private Network Endpoint and its other settings stay as they are.');
+    const trial = fake.state.requests.find((q) => q.method === 'POST' && q.path === '/api/v1/credentials' && JSON.parse(q.body).name === 'RPA Browser (testing a new address)');
+    expect(JSON.parse(trial!.body).data).toEqual({ mode: 'playwright', wsUrl: WSS, token: NEW_TOKEN, privateNetwork: false, fingerprint: PIN });
+    const patches = fake.state.requests.filter((q) => q.method === 'PATCH' && q.path === '/api/v1/credentials/c-hb').map((q) => JSON.parse(q.body));
+    expect(patches).toEqual([{ name: 'RPA Browser account', type: 'playwrightBrowserApi', data: { wsUrl: WSS, token: NEW_TOKEN, fingerprint: PIN }, isPartialData: true }]);
+    expect(browsers(fake)[0].data).toEqual({ ...OLD, wsUrl: WSS, token: NEW_TOKEN, fingerprint: PIN });
+    expectNoSecrets(r.out, [NEW_TOKEN]);
+  });
+});
+
 describe('--control: the RPA Control credential from a key file, stored with its address, tested as the node tests it', () => {
   // The client key is made at test time and written to a file only this user can read (unless a test says otherwise); never committed.
   const keyFile = (text: string, mode = 0o600) => {
