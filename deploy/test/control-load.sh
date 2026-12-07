@@ -55,7 +55,7 @@ finish() {
     done
   fi
   if [ "${RPA_LOAD_KEEP:-}" != 1 ] && [ "$started" = 1 ]; then compose down -v --remove-orphans >/dev/null 2>&1; fi
-  rm -f "$env_file" "$work/secrets/database_password" "$work/secrets/admin_key" "$work/secrets/metrics_token" "$work/secrets/tls_key.pem" "$work/ca/rpa-ca-key.pem"
+  rm -f "$env_file" "$work/secrets/database_password" "$work/secrets/postgres_password" "$work/secrets/admin_key" "$work/secrets/metrics_token" "$work/secrets/tls_key.pem" "$work/ca/rpa-ca-key.pem"
   exit "$status"
 }
 trap finish EXIT
@@ -70,10 +70,12 @@ printf 'COMPOSE_PROJECT_NAME=%s\nN8N_ENCRYPTION_KEY=%s\nBROWSER_TOKEN=%s\nRPA_QU
 unset encryption_key
 secrets="$work/secrets"
 openssl rand -hex 32 | tr -d '\n' >"$secrets/database_password"
+# The database's copy of the password (docker-compose.yml's control-db reads postgres_password).
+cp "$secrets/database_password" "$secrets/postgres_password"
 printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$secrets/admin_key"
 printf 'rpa_mt_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$secrets/metrics_token"
 chmod 755 "$work" "$secrets"
-chmod 644 "$secrets/database_password" "$secrets/admin_key" "$secrets/metrics_token"
+chmod 644 "$secrets/database_password" "$secrets/postgres_password" "$secrets/admin_key" "$secrets/metrics_token"
 mask "$(cat "$secrets/database_password")"
 mask "$(cat "$secrets/admin_key")"
 mask "$(head -n 1 "$secrets/metrics_token")"

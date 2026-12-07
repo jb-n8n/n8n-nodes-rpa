@@ -38,11 +38,13 @@ test -f .env || printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl ra
 ```
 
 RPA Control reads its secrets from files in the folder `control-secrets` (`RPA_CONTROL_SECRETS_DIR` in `.env` names
-another). Make the folder and the database password:
+another). Make the folder and the database password. RPA Control and its database read the same password, each from a
+file of its own: `database_password` for RPA Control, `postgres_password` for the database.
 
 ```sh
 mkdir -m 755 control-secrets
-openssl rand -hex 32 | tr -d '\n' > control-secrets/database_password
+(umask 077 && openssl rand -hex 32 | tr -d '\n' > control-secrets/database_password)
+cp control-secrets/database_password control-secrets/postgres_password
 ```
 
 Copy your certificate (the certificate first, then the authorities' certificates between it and the root) and its key:
@@ -68,15 +70,27 @@ certificate that the same CA issues needs no change on the machines. A new CA ha
 pinned the old one ([Pinning RPA Control's CA](windows-proxy.md#3-pinning-rpa-controls-ca), which needs a CA that is
 valid now) and to the credential's **CA Certificate**.
 
-The files are read by two users in the containers (RPA Control's and the database's):
+Make each secret file readable by its owner only. The certificate is not secret, so it stays readable:
 
 ```sh
-chmod 644 control-secrets/database_password control-secrets/tls_cert.pem control-secrets/tls_key.pem
+chmod 600 control-secrets/database_password control-secrets/postgres_password control-secrets/tls_key.pem
+chmod 644 control-secrets/tls_cert.pem
 ```
 
-Every user of this host can then read these files, the certificate's private key among them, and the ones the later
-steps add to the folder (the admin key, the audit key). Run this stack on a host that only its administrators sign in
-to.
+Each secret file belongs to the user of the one container that reads it. RPA Control runs as the image's user `node`,
+user id 1000, and reads `database_password` and `tls_key.pem` as that user. Its database runs as the PostgreSQL image's
+user `postgres`, user id 70, and reads `postgres_password` as that user. On a Linux host, give each file to that id:
+
+```sh
+sudo chown 70 control-secrets/postgres_password
+sudo chown 1000 control-secrets/database_password control-secrets/tls_key.pem
+```
+
+When your own user id (`id -u`) is 1000, the second line changes nothing. A container that cannot read its file does
+not start, and its log says why (step 3). Leave the folder at mode 755: both containers
+must be able to open it to reach their files. The files the later steps add (the admin key, the audit key, the metrics
+token) are RPA Control's, and get the same mode and owner as `database_password`. As for any server, run this stack on
+a host that only its administrators sign in to.
 
 Add the name to `.env`. The two lines after it are optional:
 
@@ -99,8 +113,9 @@ After a minute both show `(healthy)`. When one is missing, restarting or `unheal
 docker compose logs control control-db
 ```
 
-RPA Control stops at start with one line that names the setting or the file that is wrong. A missing
-`database_password` shows in the log of `control-db`. Open http://localhost:5678 and create n8n's owner account, if
+RPA Control stops at start with one line that names the setting or the file that is wrong, such as
+`cannot read RPA_CONTROL_DATABASE_PASSWORD_FILE (EACCES)` for a file it may not read. A missing or unreadable
+`postgres_password` shows in the log of `control-db`. Open http://localhost:5678 and create n8n's owner account, if
 this n8n is new.
 
 ## 4. Turn the admin key on
@@ -109,9 +124,12 @@ The admin key lets the `control` commands below make tokens and keys. It always 
 work, so a key left behind stops working by itself. Make it:
 
 ```sh
-printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" > control-secrets/admin_key
-chmod 644 control-secrets/admin_key
+(umask 077 && printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" > control-secrets/admin_key)
+chmod 600 control-secrets/admin_key
 ```
+
+RPA Control reads it as user id 1000. On a Linux host where `id -u` is not 1000, give the file to that id:
+`sudo chown 1000 control-secrets/admin_key`.
 
 Add these two lines to `.env`, with a time a few hours from now, in UTC:
 
@@ -272,7 +290,7 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
 ## 11. Afterwards
 
 - **Turn the admin key off**: remove its two lines from `.env`, run `docker compose --profile control up -d`, and
-  `rm control-secrets/admin_key`. Step 4 turns it on again.
+  `rm -f control-secrets/admin_key`. Step 4 turns it on again.
 - **A machine you no longer trust**: `control revoke <name>` refuses it and its key from now on.
 - **A machine you reinstall**: `control release <name>` frees its name, so it can enroll again with a token of the
   same pool.
@@ -288,7 +306,8 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
   it opens no run and reaches no queue. Give it to that tool, not to n8n: the RPA Control credential's test fails with
   it and says which key the credential needs. The answer:
   [Pool capacity](../reference/rpa-control-protocol.md#pool-capacity).
-- **A new certificate**: replace `tls_cert.pem` and `tls_key.pem`, then `docker compose restart control`. RPA Control
+- **A new certificate**: remove the old files (`rm -f control-secrets/tls_cert.pem control-secrets/tls_key.pem`), copy
+  the new ones in their place, give them the modes and the owner of step 2, then `docker compose restart control`. RPA Control
   reads them at start only. Once the certificate has expired, `docker compose ps control` shows `unhealthy`: the
   health check validates it, as the machines and n8n do. A machine pinned in step 8 refuses a certificate from another
   authority until it is given that authority with `rpa set-route -ControlCa`
@@ -298,9 +317,11 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
   To deliver them, make the key that signs each delivery, and give your collector the same key:
 
   ```sh
-  openssl rand -hex 32 > control-secrets/audit_hmac_key
-  chmod 644 control-secrets/audit_hmac_key
+  (umask 077 && openssl rand -hex 32 > control-secrets/audit_hmac_key)
+  chmod 600 control-secrets/audit_hmac_key
   ```
+
+  On a Linux host where `id -u` is not 1000, give it to RPA Control's user: `sudo chown 1000 control-secrets/audit_hmac_key`.
 
   Then set one line in `.env`, your collector's `https://` address, and run `docker compose --profile control up -d`:
 
@@ -310,10 +331,11 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
 
   RPA Control reads the key from `control-secrets/audit_hmac_key`; without that file it does not start, and
   `docker compose logs control` names the file to make. A collector whose certificate a private CA issued: copy that
-  CA's certificate to `control-secrets/audit_ca.pem` (`chmod 644` it too); it is read when it is there. A collector on
-  the Docker host itself is `https://host.docker.internal:<port>/…` from RPA Control, and its certificate must name
-  `host.docker.internal`. A collector that wants a token of its own takes the `Authorization` value from a file in
-  `control-secrets/` named by `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE=/run/secrets/rpa-control/<file>`.
+  CA's certificate to `control-secrets/audit_ca.pem` and `chmod 644` it, as it is not secret. It is read when it is
+  there. A collector on the Docker host itself is `https://host.docker.internal:<port>/…` from RPA Control, and its
+  certificate must name `host.docker.internal`. A collector that wants a token of its own takes the `Authorization`
+  value from a file in `control-secrets/` named by `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE=/run/secrets/rpa-control/<file>`.
+  Give that file the mode and the owner of the key.
   `RPA_CONTROL_AUDIT_HMAC_KEY_FILE` and `RPA_CONTROL_AUDIT_CA_FILE`, set the same way, name other files for the key
   and the CA.
 
@@ -334,11 +356,12 @@ form, which the setup command of step 7 makes ([Set up n8n with one command](../
 - **A machine that does not answer**: RPA Control counts each time a machine did not open its data channel for a run,
   in `rpa_control_data_channel_open_timeouts_total`, and logs `machine did not open its data channel`. `/metrics`
   asks for a metrics token, and without one it refuses every request. Make the token once, name it in `.env` and
-  start again:
+  start again. On a Linux host where `id -u` is not 1000, run `sudo chown 1000 control-secrets/metrics_token` after
+  the `chmod`:
 
   ```sh
-  printf 'rpa_mt_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > control-secrets/metrics_token
-  chmod 644 control-secrets/metrics_token
+  (umask 077 && printf 'rpa_mt_%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > control-secrets/metrics_token)
+  chmod 600 control-secrets/metrics_token
   echo 'RPA_CONTROL_METRICS_TOKEN_FILE=/run/secrets/rpa-control/metrics_token' >> .env
   docker compose --profile control up -d
   ```

@@ -266,7 +266,7 @@ describe('the compose stacks', () => {
     expect(control).toMatch(/^ {4}networks:\n {6}control:\n(?: {8}.*\n)+ {6}control-db: \{\}$/m);
     expect(service(compose, 'control-db')).toMatch(/^ {4}networks: \[control-db\]$/m);
     expect(service(compose, 'control-db')).not.toMatch(/^ {4}ports:/m);
-    expect(service(compose, 'control-db')).toMatch(/^ {6}POSTGRES_PASSWORD_FILE: \/run\/secrets\/rpa-control\/database_password$/m);
+    expect(service(compose, 'control-db')).toMatch(/^ {6}POSTGRES_PASSWORD_FILE: \/run\/secrets\/rpa-control\/postgres_password$/m);
     expect(service(compose, 'control-db')).not.toMatch(/POSTGRES_PASSWORD:/);
     // The database is Postgres 16 in a named volume; the browser is on neither network.
     expect(service(compose, 'control-db')).toMatch(/^ {4}image: postgres:16-alpine@sha256:[0-9a-f]{64}$/m);

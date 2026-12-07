@@ -221,7 +221,7 @@ services:
     # The RPA Control image (images/control). Its settings are the RPA_CONTROL_* variables of images/control/README.md,
     # and only those. No secret is in this file or in the environment: the database password, the TLS key and the admin
     # key are files in RPA_CONTROL_SECRETS_DIR (see .env.example), mounted read-only; the service refuses a secret in the
-    # environment.
+    # environment. It runs as the image's user node, user id 1000, which owns each of its secret files (mode 600).
     # One address: https://RPA_CONTROL_HOST, with :RPA_CONTROL_PORT when it is not 443. The machines dial it (their
     # -ControlUrl), it is RPA_CONTROL_PUBLIC_HOSTS below, and the RPA Control credential in n8n names it. RPA Control
     # serves TLS itself on that port with tls_cert.pem and tls_key.pem; n8n reaches the same address on the `control`
@@ -245,7 +245,7 @@ services:
         secrets=/run/secrets/rpa-control
         if [ -n "$${RPA_CONTROL_AUDIT_URL:-}" ]; then
           if [ -z "$${RPA_CONTROL_AUDIT_HMAC_KEY_FILE:-}" ]; then
-            [ -f "$$secrets/audit_hmac_key" ] || { echo "cannot start: RPA_CONTROL_AUDIT_URL is set, and RPA Control signs every delivery with the key in $$2/audit_hmac_key, which does not exist. Make it with openssl rand -hex 32 > $$2/audit_hmac_key && chmod 644 $$2/audit_hmac_key, then run docker compose --profile control up -d again" >&2; exit 1; }
+            [ -f "$$secrets/audit_hmac_key" ] || { echo "cannot start: RPA_CONTROL_AUDIT_URL is set, and RPA Control signs every delivery with the key in $$2/audit_hmac_key, which does not exist. Make it with openssl rand -hex 32 > $$2/audit_hmac_key && chmod 600 $$2/audit_hmac_key, owned by user id 1000 (docs/install/rpa-control.md), then run docker compose --profile control up -d again" >&2; exit 1; }
             export RPA_CONTROL_AUDIT_HMAC_KEY_FILE="$$secrets/audit_hmac_key"
           fi
           if [ -z "$${RPA_CONTROL_AUDIT_CA_FILE:-}" ] && [ -f "$$secrets/audit_ca.pem" ]; then export RPA_CONTROL_AUDIT_CA_FILE="$$secrets/audit_ca.pem"; fi
@@ -331,6 +331,8 @@ services:
 
   control-db:
     # RPA Control's own Postgres 16, in a named volume: not n8n's database, on a network only RPA Control is on.
+    # Its password is the file postgres_password of RPA_CONTROL_SECRETS_DIR, the same password as database_password in a
+    # file of its own, mode 600 and owned by user id 70, the user that reads it (docs/install/rpa-control.md, step 2).
     profiles: [control]
     image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     restart: unless-stopped
@@ -338,7 +340,7 @@ services:
     environment:
       POSTGRES_USER: rpa_control
       POSTGRES_DB: rpa_control
-      POSTGRES_PASSWORD_FILE: /run/secrets/rpa-control/database_password
+      POSTGRES_PASSWORD_FILE: /run/secrets/rpa-control/postgres_password
     volumes:
       - control_db_data:/var/lib/postgresql/data
       - type: bind
