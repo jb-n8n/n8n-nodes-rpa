@@ -645,7 +645,8 @@ Each input item gives one output item, the record as RPA Queue answers it:
 | `payload` | Only with **Include Payload**. |
 
 `final` is `true` for `done`, `failed` and `review`: a workflow that tells someone how an item ended does so once
-`final` is `true`.
+`final` is `true`. For `review` a person decides next and may send the item back to run, so read the item again when
+the later outcome matters.
 
 An id no item has, an item of a queue the client key does not name, and a reference the queue does not hold all fail
 `not_found`. With On Error set to **Continue (using error output)**, that item comes out of the error output, so a

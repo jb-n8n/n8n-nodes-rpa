@@ -344,10 +344,12 @@ session or machine. These n8n settings matter for runs that last minutes.
   way may have done part of its work. Set the timeout on the workers above the longest run you allow: its wait for a
   free session or machine plus its **Max Seconds**. On Kubernetes, set the worker pods'
   `terminationGracePeriodSeconds` above that value too, or Kubernetes ends the pod first.
-  With n8n's Terraform module (`n8n-io/n8n/aws`), the shutdown time is its `n8n_graceful_shutdown_timeout` input
-  (from module 0.6.0), next to `n8n_termination_grace_period`, which must be larger (the shutdown time plus
-  `n8n_prestop_sleep` must stay below it). Change both there and apply. Never use `kubectl set env` on the
-  Deployment: a later upgrade of n8n's release is then refused.
+  With n8n's Terraform module (`n8n-io/n8n/aws`, 0.6.0 or later), the shutdown time is its
+  `n8n_graceful_shutdown_timeout` input, next to `n8n_termination_grace_period`, which must be larger (the shutdown
+  time plus `n8n_prestop_sleep` must stay below it). The EKS example sets both from its variable
+  `n8n_graceful_shutdown_timeout` (900 s, the grace period is that plus 60). Change them there and apply. Never add
+  `N8N_GRACEFUL_SHUTDOWN_TIMEOUT` as an extra environment value and never use `kubectl set env` on the Deployment:
+  n8n's chart already sets that name, and the Deployment then refuses the next apply.
 - **Concurrency.** A worker runs up to 10 executions at once by default (`n8n worker --concurrency`, or
   `N8N_CONCURRENCY_PRODUCTION_LIMIT` when it is set). Workers times concurrency is how many RPA runs can be in flight.
   When that is more than the browser sessions or machines you have, the runs above it wait inside their worker's slot

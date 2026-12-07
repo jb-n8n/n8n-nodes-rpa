@@ -896,7 +896,7 @@ Each answers `200` with the item as it now is:
 |---|---|
 | `id` | The item's id. |
 | `status` | Its status (below). |
-| `final` | `true` when the service does nothing more with the item by itself: `done`, `failed` and `review` ([Statuses](#statuses)). `false` otherwise. A client decides by `final`, also for a status it does not know. Checked after `status`. |
+| `final` | `true` when the service does nothing more with the item by itself: `done`, `failed` and `review` ([Statuses](#statuses)). For `review` a person decides next, and may send the item back to run. `false` otherwise. A client decides by `final`, also for a status it does not know. Checked after `status`. |
 | `attempt` | The attempts it has had, 0 to 2,147,483,647. |
 | `deferrals` | How often it was deferred, 0 to 2,147,483,647. Optional for a client, as in a claim. |
 | `failureKind` | Optional: `business` or `system`, once it failed, or went to `review` by a failure; `cancelled` once an admin cancelled it while it waited. |
@@ -938,6 +938,12 @@ is claimed, a `deferred` one becomes `new` when its time comes, and an item `in_
 `review` when its lock runs out. An admin may also cancel a `new` or `deferred` item, which makes it `failed`
 (`cancelled`): of a cancel and a claim of the same item, one wins. An item `in_progress` cannot be cancelled. The item answers say which with `final`, so a workflow that tells someone how an item
 ended does so when `final` is `true`.
+
+`final: true` for `review` means nothing more happens to the item by itself and a person decides next. The person may
+resolve it to `done` or `failed`, or send it back with `new` (`control item resolve <id> --to new`), and the item is
+then run and finished later. So `final: true` on a `review` item is not the item's last word. A requester that must
+hear of the outcome after that decision reads the item again by its reference later, or is told by the person's
+workflow, and does not take `review` as the end.
 
 The service records an audit event when an item fails and when it goes to `review`.
 
