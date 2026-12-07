@@ -384,7 +384,7 @@ describe('the fleet guide (the MSI)', () => {
     expect(doc.fleet).toContain('msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\\Windows\\Temp\\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN_FILE=C:\\rpa-setup\\enrollment-token.txt');
     expect(doc.fleet).toContain('The MSI takes no secret on its command line');
     expect(doc.fleet).toContain('remove it after the install');
-    for (const text of ['**0**', '**3010**', '1603', 'A release `X.Y.Z`\nis MSI version `X.Y.Z`: `0.3.0` is `0.3.0`']) expect(doc.fleet, text).toContain(text);
+    for (const text of ['**0**', '**3010**', '1603', 'A release `X.Y.Z`\nis MSI version `X.Y.Z`: `0.4.0` is `0.4.0`']) expect(doc.fleet, text).toContain(text);
     expect(doc.fleet).not.toMatch(/beta/i);
     expect(build).toContain('0.3.0-beta.1 is 0.2.9001');
     expect(wxs).toContain('<MajorUpgrade AllowSameVersionUpgrades="yes"');
