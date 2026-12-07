@@ -55,9 +55,9 @@ A run can do only what this table says. A POST you list in **Requests That Only 
   text, and a PDF shows the page as it is.
   Changed in 0.2.0: before, the user name was masked like the password, in any case and inside other words.
 - It saves traces on failure with these removed: cookies, stored browser state and binaries; the Authorization header
-  and every header or form field whose name holds token, apikey, api-key, api_key, secret, session, csrf, auth,
+  and every header or form field whose name holds token, apikey, api-key, api_key, secret, session, csrf, xsrf, auth,
   password, passwd, pwd or otp; the bodies of login pages and of every write, sent and received (an OAuth token answer
-  is a write's); values of any type under JSON keys that hold token, secret, session, csrf, apikey, api-key, api_key or
+  is a write's); values of any type under JSON keys that hold token, secret, session, csrf, xsrf, apikey, api-key, api_key or
   password; and the values of URL parameters such as `token`, `code`, `sid` and `;jsessionid=`, also when the URL is
   escaped in a script. What stays: the values you type into forms, the pages and the answers to reads apart from the
   values above, and any secret under another name. Set **Debug Trace** to Never for sensitive forms. A trace larger
