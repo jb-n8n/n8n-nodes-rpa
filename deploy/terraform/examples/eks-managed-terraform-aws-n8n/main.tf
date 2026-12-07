@@ -5,7 +5,7 @@
 # workers may open browser sessions. Chromium never runs in an n8n pod. See README.md for the requirements (Enterprise
 # feat:workerPools, the preview chart), the apply order and the blocks to delete for a browser-only install.
 terraform {
-  required_version = ">= 1.11"
+  required_version = ">= 1.13"
 
   required_providers {
     aws = {
@@ -90,7 +90,7 @@ locals {
 
 module "n8n" {
   source  = "n8n-io/n8n/aws"
-  version = "0.5.0"
+  version = "0.6.0"
 
   aws_region      = var.aws_region
   cluster_name    = var.cluster_name
@@ -133,6 +133,16 @@ module "n8n" {
   n8n_webhook_cpu_limit      = "1500m"
   n8n_webhook_memory_request = "1Gi"
   n8n_webhook_memory_limit   = "2Gi"
+  # The most webhook pods, which node_max and its capacity check count (the module's default is 4).
+  n8n_webhook_hpa_max_replicas = 8
+
+  # How long a stopped n8n pod waits for its running executions before n8n exits, and how long Kubernetes waits for
+  # the pod before it kills it. The module puts the first into the chart's own ConfigMap (the only place n8n's chart
+  # sets N8N_GRACEFUL_SHUTDOWN_TIMEOUT, so never add that name to n8n_extra_env), and it applies to every worker,
+  # the rpa pool's too. The grace period is the shutdown time, the pre-stop sleep (10 s, the module's default) and a
+  # margin of 50 s, so it is always the larger one.
+  n8n_graceful_shutdown_timeout = var.n8n_graceful_shutdown_timeout
+  n8n_termination_grace_period  = var.n8n_graceful_shutdown_timeout + 60
 
   # Plain settings only: n8n_extra_env is stored in the Helm release and in Terraform state (variables.tf refuses
   # names that look like secrets).

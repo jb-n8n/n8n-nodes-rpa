@@ -2,8 +2,8 @@
 # RPA Control) against mocked AWS, Kubernetes, Helm and time providers. The random provider is real: mocks don't support
 # the ephemeral password.
 # terraform test fails a run on a failed check block, so this also proves that n8n's module's plan-time checks pass:
-# webhook_resources_sized_for_reinstall_missing_packages (the webhook sizing) and
-# autoscaling_maxima_fit_node_group_capacity (node_max).
+# webhook_resources_sized_for_reinstall_missing_packages (the webhook sizing), autoscaling_maxima_fit_node_group_capacity
+# (node_max) and graceful_shutdown_fits_grace_period (the shutdown time against the termination grace period).
 mock_provider "aws" {
   # The machines' subnets: RPA Control's source ranges and NetworkPolicy peers need a real CIDR.
   mock_data "aws_subnet" {
@@ -67,6 +67,15 @@ run "plans_with_n8n_module_checks_passing" {
     )
     error_message = "Both ServiceMonitors trust the CA in the ConfigMap rpa-ca that the README has the operator make, and name no TLS Secret."
   }
+  assert {
+    condition = (
+      var.n8n_graceful_shutdown_timeout == 900 &&
+      length(regexall("n8n_graceful_shutdown_timeout = var.n8n_graceful_shutdown_timeout", file("${path.module}/main.tf"))) == 1 &&
+      length(regexall("n8n_termination_grace_period  = var.n8n_graceful_shutdown_timeout \\+ 60", file("${path.module}/main.tf"))) == 1 &&
+      length(regexall("N8N_GRACEFUL_SHUTDOWN_TIMEOUT\"", file("${path.module}/main.tf"))) == 0
+    )
+    error_message = "The shutdown time is set through n8n's module input (default 900), the grace period is derived from it, and the name is never passed as an extra environment value."
+  }
 }
 
 run "refuses_a_secret_in_n8n_extra_env" {
@@ -77,4 +86,14 @@ run "refuses_a_secret_in_n8n_extra_env" {
   }
 
   expect_failures = [var.n8n_extra_env]
+}
+
+run "refuses_a_fractional_shutdown_time" {
+  command = plan
+
+  variables {
+    n8n_graceful_shutdown_timeout = 90.5
+  }
+
+  expect_failures = [var.n8n_graceful_shutdown_timeout]
 }
