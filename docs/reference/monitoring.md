@@ -75,9 +75,9 @@ inputs. `network_policy_enabled` is on by default, and `queue` and `control` eac
 ```
 
 The example [`eks-managed-terraform-aws-n8n`](../../deploy/terraform/examples/eks-managed-terraform-aws-n8n/README.md)
-sets them for both services, with the browser's PodMonitor, and installs a Prometheus that scrapes all three. Its two
-ServiceMonitors trust the CA in the ConfigMap `rpa-ca`, which you make from the public certificate of the CA that
-issued `rpa-control-tls` and `rpa-queue-tls`.
+sets them for both services, with the browser's PodMonitor, and installs a Prometheus that scrapes all three. Its three
+monitors scrape over HTTPS and trust the CA in the ConfigMap `rpa-ca`, which you make from the public certificate of
+the CA that issued `rpa-control-tls`, `rpa-queue-tls` and `rpa-browser-tls`.
 
 ## The metrics
 
@@ -106,7 +106,8 @@ In the chart, `metrics.token.existingSecret` names the Secret with the metrics t
 `metrics.token.key`). The pods read it as a file, and the PodMonitor sends it on every scrape. Keep the browser's
 metrics token in a Secret of its own, `rpa-browser-metrics`, which `deploy/scripts/rpa-secrets.sh` makes, never in the
 gate token's Secret. Your monitoring stack reads the Secret a monitor names, so give it read access to that Secret
-only. The chart refuses the gate token's Secret here, and refuses `metrics.podMonitor.enabled` or KEDA without a
+only. That is a setting of your monitoring stack, not of RPA: the Prometheus Operator's own role, as its project
+publishes it, may read Secrets in every namespace of the cluster. RPA's part is that no monitor names any other Secret. The chart refuses the gate token's Secret here, and refuses `metrics.podMonitor.enabled` or KEDA without a
 metrics token Secret.
 
 With `tls.existingSecret`, the PodMonitor scrapes over HTTPS and checks the certificate for the Service's name in the
