@@ -688,12 +688,13 @@ Three patterns make the shape that RPA Queue's work queues are for, one workflow
 A row whose reference the queue holds already is skipped, never added twice (it comes out with `added: false` and the
 id of the item that holds it), so a second run adds nothing twice; a row without a reference is added every time.
 `queue-work-items` is the bot for desktop steps and `queue-work-items-browser` the same bot for browser steps; they
-differ only in **Extend lock** and **Run steps**. The **RPA Queue Trigger** starts one execution per item, **Extend
-lock** gives the item its lock again before the run (900 seconds for desktop steps, whose run waits at most 30 seconds
-for a free machine and lasts at most 600 with that wait; an hour for browser steps, whose wait for a free browser
-session comes before their 600 seconds; an item whose work outlasts its lock goes to review), **Run steps** runs the
+differ only in **Run steps**. The **RPA Queue Trigger** starts one execution per item, **Run steps** runs the
 approved steps with the item's payload in its variables (desktop steps through RPA Control on a pool; browser steps
-with the RPA Site Login they were approved with), and every item reaches
+with the RPA Site Login they were approved with) and keeps the item locked while it waits and runs (**Keep Queue Item
+Locked**, with the trigger's item, its lock token and the RPA Queue credential). It sets the lock to 2 minutes when it
+starts, renews it every 40 seconds and once more when it ends. When the n8n worker is lost, the item goes to review
+within about 2 minutes. A renewal that RPA Queue answers `lock_lost` stops the run, and the item fails `lock_lost`,
+which never says nothing was written, so it stays in review for a person. Every item reaches
 **Complete Queue Item**: Done, a Business Failure when the person's rule on **Refused by a business rule?** says so, or
 a System Failure for every failure after the claim. The one exception is a run refused for lack of capacity (`busy`:
 no free machine or browser session took it, nothing written): it goes to **Defer a minute or two**, which gives the

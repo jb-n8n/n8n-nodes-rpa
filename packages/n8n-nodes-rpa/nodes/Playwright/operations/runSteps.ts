@@ -5,21 +5,26 @@ import type { NodeContext } from '../context.js';
 import { nodeOutputs } from '../description/io.js';
 import { RunTrail, verifiedKeyFingerprint } from '../audit/event.js';
 import type { Engine } from '../engine.js';
-import { configNodeError, markNothingWritten, stepsRunError, type FailureDetails } from '../errors.js';
+import { RPA_QUEUE } from '../control.js';
+import { configNodeError, errorJson, markNothingWritten, stepsRunError, type FailureDetails } from '../errors.js';
 import { noteRepairRan, repairAlreadyRan, runOne, siteLoginGuard, type GuardSpec, type RunOneResult } from '../execute.js';
 import { openGuardStore, type GuardStore, type GuardStoreDeps } from '../guard-store.js';
 import { heldRepair, noteRepairFailed, REPAIR_NOT_AGAIN, repairFailed, repairHeld, repairStopKey, repairUnchecked } from '../repair-stop.js';
 import { lazyChatModel } from '../model.js';
+import { checkExtend, type QueueClient } from '../queue-client.js';
+import { LEASE_SECONDS, startQueueLease } from '../queue-lease.js';
 import { aiPolicyFor } from '../policy.js';
 import { executionPolicy } from '../policy-gate.js';
 import { configErrorItem, dataItem, failureItem, OUTPUT_NOT_BUILT, repairedStepsItem } from '../output.js';
 import { approvedBotFor, FROM_APPROVED_BOT, nameBeforeSteps, STEPS_FROM, type ApprovedBot } from './approvedBot.js';
 import { codeSettingsFor } from './codeWorkflow.js';
 import {
-  browserEndpoint, checkMaxItems, credentialId, errorMessage, hasDownloadStep, NO_MODEL, rawParameter, readSessionWaitMs, refuseCdpDownload, SITE_LOGIN_NO_ID, siteLoginData,
+  browserEndpoint, checkMaxItems, credentialId, errorMessage, hasDownloadStep, literalBoolean, NO_MODEL, rawParameter, readSessionWaitMs, refuseCdpDownload, SITE_LOGIN_NO_ID,
+  siteLoginData,
 } from './common.js';
+import { heldItem, queueClient } from './queues.js';
 import { BROWSER_STEPS_NEED_BROWSER_CREDENTIAL, runDesktopSession, runDesktopStepsItem } from './runDesktopSteps.js';
-import { ONE_SESSION } from '../description/runSteps.js';
+import { KEEP_QUEUE_ITEM_LOCKED, ONE_SESSION } from '../description/runSteps.js';
 import {
   approvalHints, approvalKeys, checkApprovalRequired, expectedDownload, readRunStepsParams, stepsIdentity, trustInput, withSecretVariables, withVariableHint, type ApprovalKeys, type RunStepsParams,
 } from './runStepsParams.js';
@@ -61,7 +66,71 @@ export function fingerprintOf(engine: Engine, raw: unknown, trust: TaskInput['tr
   return fp ? { keyFingerprint: fp } : {};
 }
 
-async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: RunStepsDeps, trail?: RunTrail, approved?: ApprovedBot): Promise<ItemOutcome> {
+export const KEEP_LOCKED_ONE_SESSION =
+  'Keep Queue Item Locked does not work with One Session for All Items: each item needs its own lock while it runs. Turn one of them off.';
+export const KEEP_LOCKED_NEEDS_QUEUE_CREDENTIAL =
+  'Keep Queue Item Locked needs an RPA Queue credential: attach the one the RPA Queue Trigger uses, or turn Keep Queue Item Locked off.';
+export const lockLostRunMessage = (id: string): string =>
+  `RPA Queue no longer holds queue item ${id} for this workflow (lock_lost), so Run Steps stopped its run: its lock ran out or a person decided it. A write may have gone out before the run stopped. Do not run its work again from this execution: check the item in RPA Queue, where a person decides an item in review.`;
+export const LOCK_LOST_RUN_GUIDANCE =
+  "Do not run this item's work again: RPA Queue may have handed it to a person (review) or to another claimer. Check it in RPA Queue. If it happens often, keep RPA Queue reachable from the n8n workers: Run Steps renews the lock every 40 seconds, and the lock runs out 2 minutes after the last renewal it got.";
+
+/**
+ * The error item of a run whose queue item RPA Queue no longer holds (lock_lost), whatever the run itself returned. It
+ * never says nothing was written: a write may have left before the run stopped, so a Complete Queue Item that follows
+ * must not give the item back for another attempt.
+ */
+function lockLostOutcome(ctx: NodeContext, i: number, itemId: string, name: string | null): ItemOutcome {
+  const message = lockLostRunMessage(itemId);
+  const full = `lock_lost: ${message}`;
+  const error = new NodeOperationError(ctx.getNode(), full, { itemIndex: i, description: LOCK_LOST_RUN_GUIDANCE });
+  error.message = full;
+  Object.assign(error.context, { code: 'lock_lost', itemId, name });
+  const details: IDataObject = { code: 'lock_lost', message, guidance: LOCK_LOST_RUN_GUIDANCE, name, itemId };
+  return { kind: 'error', item: { json: errorJson(full, message, details), pairedItem: [{ item: i }] }, error };
+}
+
+/**
+ * One Run Steps item. With `queue` (Keep Queue Item Locked on), the item's work queue item stays locked while it waits
+ * and runs (queue-lease.ts): a renewal answered lock_lost cancels the run, and the item then comes out lock_lost,
+ * whatever the run returned, a run cancelled while it waited for a browser session or a machine included.
+ */
+async function runStepsItem(
+  ctx: NodeContext, engine: Engine, i: number, deps: RunStepsDeps, trail?: RunTrail, approved?: ApprovedBot, queue?: QueueClient,
+): Promise<ItemOutcome> {
+  const cancel = ctx.getExecutionCancelSignal();
+  if (!queue) return await runStepsOnItem(ctx, engine, i, deps, cancel, trail, approved);
+  let held: { id: string; lockToken: string };
+  try {
+    held = heldItem(ctx, i);
+    checkExtend(queue, held.id, held.lockToken, LEASE_SECONDS);
+  } catch (error) {
+    const message = errorMessage(error);
+    const item = configErrorItem(message, nameBeforeSteps(ctx, i), [{ item: i }]);
+    const thrown = configNodeError(ctx.getNode(), message, i);
+    markNothingWritten(item, thrown);
+    return { kind: 'error', item, error: thrown };
+  }
+  // The lock is renewed at once, before any wait for a browser session or a machine, then every 40 seconds.
+  const lease = startQueueLease(queue, held.id, held.lockToken, cancel);
+  const signal = cancel ? AbortSignal.any([cancel, lease.signal]) : lease.signal;
+  let outcome: ItemOutcome | undefined;
+  let thrown: unknown;
+  try {
+    outcome = await runStepsOnItem(ctx, engine, i, deps, signal, trail, approved);
+  } catch (error) {
+    thrown = error;
+  }
+  // One last renewal, so the nodes after Run Steps have the lock's time to reach Complete Queue Item.
+  await lease.end();
+  if (lease.lost) return lockLostOutcome(ctx, i, held.id, stepsNameOf(ctx, i));
+  if (outcome === undefined) throw thrown instanceof Error ? thrown : new Error(errorMessage(thrown));
+  return outcome;
+}
+
+async function runStepsOnItem(
+  ctx: NodeContext, engine: Engine, i: number, deps: RunStepsDeps, signal: AbortSignal | undefined, trail?: RunTrail, approved?: ApprovedBot,
+): Promise<ItemOutcome> {
   const node = ctx.getNode();
   const paired: IPairedItemData[] = [{ item: i }];
   /**
@@ -96,7 +165,7 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
     return configError(errorMessage(error), nameBeforeSteps(ctx, i));
   }
   // Routed by the steps' own (signed) surface: desktop steps run on the desktop runner, never in a browser.
-  if (p.steps.kind === 'steps' && engine.isDesktopDocument(p.steps.raw)) return await runDesktopStepsItem(ctx, engine, i, p, deps, trail);
+  if (p.steps.kind === 'steps' && engine.isDesktopDocument(p.steps.raw)) return await runDesktopStepsItem(ctx, engine, i, p, deps, trail, signal);
   try {
     endpoint = { ...(await browserEndpoint(ctx, i, BROWSER_STEPS_NEED_BROWSER_CREDENTIAL)), sessionWaitMs: readSessionWaitMs(ctx, i) };
     // A CDP connection cannot read downloaded files: stored steps with a download, or a first run asked for an Expected File.
@@ -192,7 +261,6 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
     if (found) held = 'unreadable' in found ? repairUnchecked(found.unreadable) : repairHeld(id.version, p.steps.kind === 'empty');
   }
   const runRepair: TaskInput['repair'] = repair && held ? { ...repair, held } : repair;
-  const signal = ctx.getExecutionCancelSignal();
   const input = (): TaskInput => ({
     script: p.steps.kind === 'steps' ? p.steps.raw : null,
     trust,
@@ -267,6 +335,21 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
 }
 
 /**
+ * A configuration refusal of the whole execution before anything runs: thrown, or under Continue On Fail one error item
+ * per input item. Nothing was written.
+ */
+function refuseEveryItem(ctx: NodeContext, count: number, message: string): INodeExecutionData[] {
+  const refusal = (i: number) => {
+    const item = configErrorItem(message, null, [{ item: i }]);
+    const error = configNodeError(ctx.getNode(), message, i);
+    markNothingWritten(item, error);
+    return { item, error };
+  };
+  if (!ctx.continueOnFail()) throw refusal(0).error;
+  return Array.from({ length: count }, (_, i) => refusal(i).item);
+}
+
+/**
  * Run Steps: one run per input item, in order. Returns [Data] or [Data, Repaired Steps]. Error items
  * (`{ error, message, details }`) go into Data; n8n moves them to the error output. Under continue-on-fail nothing is
  * thrown per item: n8n would copy the input items to output 0.
@@ -277,11 +360,23 @@ export async function executeRunSteps(ctx: NodeContext, engine: Engine, deps: Ru
   const shape = (data: INodeExecutionData[], repaired: INodeExecutionData[]) => (withRepaired ? [data, repaired] : [data]);
   const refused = checkMaxItems(ctx, items);
   if (refused) return shape(refused, []);
-  // Steps From → An Approved Bot: one call of the Approved Steps Workflow for every item (undefined: the node's input).
-  const approved = await approvedBotFor(ctx);
   // One Session for All Items (any saved value but off; an expression is refused inside): one desktop session for every item.
   const oneSession = rawParameter(ctx, ONE_SESSION);
-  if (oneSession !== undefined && oneSession !== false) return shape(await executeOneSession(ctx, engine, items.length, approved), []);
+  const sessionForAll = oneSession !== undefined && oneSession !== false;
+  // Keep Queue Item Locked: checked before anything runs, and the RPA Queue credential read only when it is on.
+  let queue: QueueClient | undefined;
+  try {
+    if (literalBoolean(ctx, 0, KEEP_QUEUE_ITEM_LOCKED, 'Keep Queue Item Locked', false)) {
+      if (sessionForAll) throw new ConfigError(KEEP_LOCKED_ONE_SESSION);
+      if (credentialId(ctx, RPA_QUEUE.credential) === undefined) throw new ConfigError(KEEP_LOCKED_NEEDS_QUEUE_CREDENTIAL);
+      queue = await queueClient(ctx);
+    }
+  } catch (error) {
+    return shape(refuseEveryItem(ctx, items.length, errorMessage(error)), []);
+  }
+  // Steps From → An Approved Bot: one call of the Approved Steps Workflow for every item (undefined: the node's input).
+  const approved = await approvedBotFor(ctx);
+  if (sessionForAll) return shape(await executeOneSession(ctx, engine, items.length, approved), []);
   const data: INodeExecutionData[] = [];
   const repaired: INodeExecutionData[] = [];
   for (let i = 0; i < items.length; i++) {
@@ -289,7 +384,7 @@ export async function executeRunSteps(ctx: NodeContext, engine: Engine, deps: Ru
     // The item's audit events (audit/event.ts): its start inside, its end or refusal here, whatever the outcome.
     const trail = new RunTrail(ctx);
     try {
-      outcome = await runStepsItem(ctx, engine, i, deps, trail, approved);
+      outcome = await runStepsItem(ctx, engine, i, deps, trail, approved, queue);
     } catch (error) {
       // runStepsItem turns every expected problem into an outcome. Anything else (an output builder or n8n helper that
       // throws) becomes a configuration error item, as in executeQuickOp: never a throw under continue-on-fail, where n8n

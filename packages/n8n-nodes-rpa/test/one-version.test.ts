@@ -109,7 +109,7 @@ describe('the credential slots a person sees', () => {
     }
   });
 
-  it('Run Steps Through RPA Control and List Machines read RPA Control, Import Steps passes it on; no operation shows RPA Control and RPA Queue together', () => {
+  it('Run Steps Through RPA Control and List Machines read RPA Control, Import Steps passes it on; only Run Steps with Keep Queue Item Locked shows RPA Control and RPA Queue together', () => {
     const control = stored({ operation: 'runSteps', runsOn: 'desktop', desktopConnection: 'control' }, [RPA_CONTROL_CREDENTIAL]);
     expect(readable(control, RPA_CONTROL_CREDENTIAL)).toBe(true);
     expect(kept(control)).toEqual([RPA_CONTROL_CREDENTIAL]);
@@ -124,6 +124,21 @@ describe('the credential slots a person sees', () => {
         expect(shown.includes('RPA Queue'), operation).toBe(QUEUE_SERVICE_OPERATIONS.includes(operation));
       }
     }
+    // Keep Queue Item Locked on: Run Steps reads RPA Queue for the item's lock, beside RPA Control for the machines, and
+    // n8n keeps both. Off, n8n drops the RPA Queue credential left on it.
+    const keep = stored({ operation: 'runSteps', runsOn: 'desktop', desktopConnection: 'control', keepQueueItemLocked: true }, [RPA_CONTROL_CREDENTIAL, RPA_QUEUE_CREDENTIAL]);
+    expect(slotsOf(keep)).toEqual(expect.arrayContaining(['RPA Control', 'RPA Queue']));
+    expect(readable(keep, RPA_QUEUE_CREDENTIAL)).toBe(true);
+    expect(readable(keep, RPA_CONTROL_CREDENTIAL)).toBe(true);
+    expect(kept(keep).sort()).toEqual([RPA_CONTROL_CREDENTIAL, RPA_QUEUE_CREDENTIAL].sort());
+    const browserKeep = stored({ operation: 'runSteps', keepQueueItemLocked: true }, [RPA_QUEUE_CREDENTIAL]);
+    expect(slotsOf(browserKeep)).toContain('RPA Queue');
+    expect(readable(browserKeep, RPA_QUEUE_CREDENTIAL)).toBe(true);
+    expect(kept(browserKeep)).toEqual([RPA_QUEUE_CREDENTIAL]);
+    const off = stored({ operation: 'runSteps', runsOn: 'desktop', desktopConnection: 'control', keepQueueItemLocked: false }, [RPA_CONTROL_CREDENTIAL, RPA_QUEUE_CREDENTIAL]);
+    expect(slotsOf(off)).not.toContain('RPA Queue');
+    expect(readable(off, RPA_QUEUE_CREDENTIAL)).toBe(false);
+    expect(kept(off)).toEqual([RPA_CONTROL_CREDENTIAL]);
   });
 
   it('the trigger shows one slot, RPA Queue, which n8n reads and keeps; an RPA Control credential left on it is dropped', () => {
