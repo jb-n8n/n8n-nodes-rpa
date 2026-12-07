@@ -20,7 +20,7 @@ repair itself when the site changes.
 In the repository folder, write the two keys the stack needs, then start it (the first build takes a few minutes):
 
 ```bash
-test -f .env || printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+test -f .env || (umask 077 && printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env)
 docker compose up --build -d
 ```
 

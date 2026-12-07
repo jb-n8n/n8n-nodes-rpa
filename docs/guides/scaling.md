@@ -373,16 +373,18 @@ feeds `pool:<name>` with the limit 1. Then:
 - Two alerts tell you that capacity is short. `RPABrowserRunsWaiting` fires when runs waited 10 minutes for a browser
   session. `RPAControlRunsWaiting` fires when runs waited 10 minutes for a machine. Both are in
   [Monitoring](../reference/monitoring.md#alerts), with what to do first.
-- Three alerts watch the work queues. `RPAQueueAtLimit` fires when one thing the queues feed was at its limit on runs at
+- Four alerts watch the work queues. `RPAQueueAtLimit` fires when one thing the queues feed was at its limit on runs at
   once for 30 minutes with more items ready: the limit, or the capacity behind it, is too small.
   `RPAQueueNothingInProgress` fires when items were ready for 10 minutes, could run, and none was in progress: nothing
   claims them. `RPAQueueCannotFollowPool` fires when RPA Queue follows a pool's machines but could not read them for
-  10 minutes while items were ready: nothing is handed out to that pool.
+  10 minutes while items were ready: nothing is handed out to that pool. `RPAQueueItemWaitingLong` fires when the
+  oldest item of a queue that could be handed out has waited more than an hour.
 - The dashboard's **Browser service** row shows sessions in use against capacity, runs waiting and the demand the
   autoscaler holds. Its **RPA Control** row shows runs waiting for a machine. Its **RPA Queue** row shows the limit,
   the items in progress and the demand of each thing the queues feed, and what each may run now
   ([The dashboard](../reference/monitoring.md#the-dashboard)).
-- RPA Control's metrics name no pool. To find the pool that is short, read the **Pools** table or `control pools`.
+- RPA Control's `rpa_control_runs_waiting` and `rpa_control_machines` name the pool in their `pool` label, and so
+  does `RPAControlRunsWaiting`. The **Pools** table and `control pools` show the same per pool.
   RPA Queue's `feeds` label names each pool its queues feed.
 - RPA: Operations mails each work queue item that goes to review, also an item deferred too often
   ([RPA: Operations](../reference/templates.md#rpa-operations)).

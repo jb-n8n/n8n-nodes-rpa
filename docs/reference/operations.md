@@ -13,7 +13,7 @@ Control, and seven work with the [work queues](#work-queues) of RPA Queue, besid
 | **Extract Data** | Extract a table or list from a page | RPA Browser |
 | **Fill and Submit Form** | Fill in and submit a form | RPA Browser |
 | **Download File** | Download a file from a page | RPA Browser |
-| **Run Steps** | Run a list of browser or desktop steps | RPA Browser, RPA Desktop Runner or RPA Control, and optionally RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Secret Variables, RPA Redis |
+| **Run Steps** | Run a list of browser or desktop steps | RPA Browser, RPA Desktop Runner or RPA Control, and optionally RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Secret Variables, RPA Redis, RPA Queue |
 | **Sign Steps** | Sign a repaired step list | RPA Step Signing, and the RPA Site Login the steps use. With **Check Only**, RPA Step Verification when it has one: it then checks with the keys a run checks with |
 | **Import Steps** | Import steps from a recording, code or a UiPath bot | RPA Browser when browser steps are replayed, RPA Site Login when the bot signs in. RPA Step Verification, RPA Desktop Runner and RPA Control are never read: they are only passed on to the workflow file |
 | **List Machines** | List the Windows machines of RPA Control | RPA Control |
@@ -68,7 +68,7 @@ Items use the RPA Queue credential.
 ### Get Page
 
 **Return**: Text (default), HTML, or Title and URL Only. Output: `text` or `html`, and `truncated: true` when the page
-was larger than 5 MB.
+was larger than 5 MiB.
 
 ### Save as PDF
 
@@ -125,7 +125,7 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 
 | Field | What it is |
 |---|---|
-| **Runs On** | Which credentials the node asks for: **Browser and desktop apps** (every slot, the default in version 1), **A browser** (the default in version 2) or **A Windows desktop app**. It does not decide where the steps run. The steps do. See [Runs On](#runs-on). |
+| **Runs On** | Which credentials the node asks for: **Browser and desktop apps** (every slot), **A browser** (the default) or **A Windows desktop app**. It does not decide where the steps run. The steps do. See [Runs On](#runs-on). |
 | **Desktop Connection**, **Machine or Pool**, **Wait for a Free Machine (Seconds)** | How desktop steps reach a Windows machine: directly, or through RPA Control. See [Through RPA Control](#through-rpa-control). Hidden when Runs On is **A browser**. |
 | **One Session for All Items** | Desktop steps, off by default, typed in: every input item runs in one session on one machine, with one sign-in and one start of the app, and the steps once per item with that item's **Options → Variables**. Everything else must be the same for every item. The session stops at the first failed item; the items after it fail `not_started` ([One Session for All Items](../guides/desktop-bot.md#one-session-for-all-items)). Hidden when Runs On is **A browser**. |
 | **Steps From** | Typed in. **This Node's Input** (the default, and what a node saved before this field does): Steps, Signature and Approved By are set on the node, usually mapped from the node before it. **An Approved Bot**: the node gets the bot's newest approved version itself. See [Steps from an approved bot](#steps-from-an-approved-bot). |
@@ -133,11 +133,11 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 | **Steps (JSON)** | A step document or a bare array of steps. Usually mapped from a Data Table row: `{{ $json.steps }}`. Empty means a first run, which needs AI Repair. Hidden with **An Approved Bot**. |
 | **Start URL** | Browser steps only. Required without a Site Login, and it sets the allowed site. With a Site Login it must be on the credential's sites. Hidden when Runs On is **A Windows desktop app**. |
 | **Require Signed Steps** | On by default. **Signature** and **Approved By** must be present and verify, or the run fails `script_untrusted` before anything opens. Turn it off only for steps you typed here. Hidden with **An Approved Bot**, which always requires signed steps. |
-| **Signature**, **Approved By** | From the signed row, mapped from the same item as the steps. In version 2 they are on the node's **Settings** tab. Hidden with **An Approved Bot**. |
+| **Signature**, **Approved By** | From the signed row, mapped from the same item as the steps. They are on the node's **Settings** tab. Hidden with **An Approved Bot**. |
 | **AI Repair** | Off by default. On adds **Goal**, a **Model** input and a second output, **Repaired Steps** ([AI Repair](steps.md#ai-repair)). |
 | **Expected File (First Version)** | With AI Repair, browser steps only: the checks for a download that AI builds for the first time. Hidden when Runs On is **A Windows desktop app**. |
 | **Keep Queue Item Locked**, **Item ID**, **Lock Token** | Off by default, typed in. On, Run Steps keeps the claimed work queue item locked while it waits and runs: it sets the lock to 2 minutes as it starts, renews it every 40 seconds and once more when it ends. **Item ID** and **Lock Token** are the item's, from the RPA Queue Trigger by default, as on Complete Queue Item. It shows the **RPA Queue** slot. When RPA Queue answers a renewal `lock_lost`, the run stops at once and the item fails `lock_lost`, which never says nothing was written. Any other failed renewal does not stop the run. It does not work with **One Session for All Items** ([Run Steps keeps the item locked](../guides/long-work.md#long-items-extend-and-defer)). |
-| **Share Login Breaker Across Workers (RPA Redis)** | Version 2, off by default. On shows the **RPA Redis** slot: the login breaker, the run lock and the record of a failed repair are kept in Redis, so every n8n worker shares them. Turn it on in queue mode with a Site Login or AI Repair ([n8n operator reference](operator.md#queue-mode)). Off, the node runs as without RPA Redis. Hidden with **A Windows desktop app**. |
+| **Share Login Breaker Across Workers (RPA Redis)** | Off by default. On shows the **RPA Redis** slot: the login breaker, the run lock and the record of a failed repair are kept in Redis, so every n8n worker shares them. Turn it on in queue mode with a Site Login or AI Repair ([n8n operator reference](operator.md#queue-mode)). Off, the node runs as without RPA Redis. Hidden with **A Windows desktop app**. |
 | **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **Show the Model Screenshots** (desktop steps, off by default: [AI data](ai-data.md)), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Wait for a Free Browser Session (browser steps only), Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. **An Approved Bot** hides Name, Expected Version and Allow Unsigned Writes. When Runs On is **A Windows desktop app**, the options shown are Name, Expected Version, Variables, Allow Unsigned Writes, Timeout, Max Seconds and Max Items, and with AI Repair also Max Agent Actions, Max LLM Tokens, Show the Model Screenshots and AI Repair Reset Key ([Runs On](#runs-on)). |
 
 Credentials: **RPA Browser** for browser steps, **RPA Desktop Runner** for desktop steps (**RPA Control** instead when
@@ -146,7 +146,7 @@ with it every allowed site comes from the credential), **RPA Step Verification**
 Signature is set: its public keys check approvals), **RPA Step Signing** (never read by Run Steps, and its slot is
 hidden with **An Approved Bot**: when one is attached, a run of signed steps shows a hint to take it off the node), **RPA Secret Variables** (optional: its Variables, and May Be Typed Into to limit the apps and
 sites its values go to, see [Security](security.md#secret-variables)), and
-**RPA Redis** (optional, needed in queue mode with a Site Login). In version 2 its slot shows once **Share Login
+**RPA Redis** (optional, needed in queue mode with a Site Login). Its slot shows once **Share Login
 Breaker Across Workers (RPA Redis)** is on. **RPA Queue** only with **Keep Queue Item Locked** on, and then it is
 needed: without it every item fails as a configuration error before anything runs.
 
@@ -177,8 +177,8 @@ version and a valid approval. Signed steps are always required, and unsigned wri
 Desktop steps, **Through RPA Control** and **One Session for All Items** work the same way: every item runs the one
 approved version the workflow answered. What Run Steps outputs does not change.
 
-Every workflow this package ships runs its bots this way. A workflow built before, with an
-Execute Workflow node that gets the row and Steps, Signature and Approved By mapped from it, still runs as it is.
+Every workflow this package ships runs its bots this way. A workflow with an Execute Workflow node that gets the row,
+and Steps, Signature and Approved By mapped from it, runs too.
 
 ### Runs On
 
@@ -193,27 +193,27 @@ Sites, Allow Private Network, One-Time Code Workflow, Code Timeout, Login Breake
 Steps: Viewport, Login Breaker Reset Key and Debug Trace. Import Steps still shows Also Allow These Sites, Allow Private
 Network, One-Time Code Workflow and Code Timeout, because a desktop import writes them into the browser **Run steps** of
 its workflow file. n8n leaves out the value of a hidden option, also when the node
-runs: a desktop node saved with a row check or with Deliver Unconfirmed Rows was refused before, and now runs without
-it. With **Browser and desktop apps** every option shows, and desktop steps refuse the same options as before.
+runs: a desktop node saved with a row check or with Deliver Unconfirmed Rows runs without it. With **Browser and
+desktop apps** every option shows, and desktop steps refuse a row check and Deliver Unconfirmed Rows.
 
 The steps themselves decide where they run: desktop steps run on the desktop runner and browser steps in a browser,
 whatever Runs On says. Type it. An expression shows every slot.
 
 | Runs On | Run Steps shows | Import Steps shows |
 |---|---|---|
-| **Browser and desktop apps** (default in version 1) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Desktop Runner (Desktop Connection **Direct**) or RPA Control (**Through RPA Control**), RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, and the three slots only passed on: RPA Step Verification, RPA Desktop Runner, RPA Control |
-| **A browser** (default in version 2) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, RPA Step Verification (only passed on) |
+| **Browser and desktop apps** | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Desktop Runner (Desktop Connection **Direct**) or RPA Control (**Through RPA Control**), RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, and the three slots only passed on: RPA Step Verification, RPA Desktop Runner, RPA Control |
+| **A browser** (the default) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, RPA Step Verification (only passed on) |
 | **A Windows desktop app** | RPA Step Verification, RPA Step Signing, RPA Desktop Runner (Desktop Connection **Direct**) or RPA Control (**Through RPA Control**), RPA Secret Variables | RPA Step Verification, RPA Desktop Runner and RPA Control (only passed on) |
 
-In version 2, RPA Redis shows only with **Share Login Breaker Across Workers (RPA Redis)** on, so a new Run Steps
+RPA Redis shows only with **Share Login Breaker Across Workers (RPA Redis)** on, so a new Run Steps
 node shows five slots: RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing and RPA Secret Variables.
 
-A version 1 node saved before Runs On existed has its default and keeps every credential it has. n8n removes a credential whose
+n8n removes a credential whose
 slot is hidden, so choosing **A browser** or **A Windows desktop app** removes the other kind's credentials from the
 node. When steps need a credential whose slot Runs On hides, the run fails with the usual message and one more
 sentence, for example `Its slot shows when Runs On is A Windows desktop app or Browser and desktop apps.` The workflow
 an import makes sets Runs On on each **Run steps**: **A browser** for browser steps, **A Windows desktop app** for
-desktop steps. Its RPA nodes are version 2. Sign Steps and the quick operations have no Runs On.
+desktop steps. Its RPA nodes are version 2.1. Sign Steps and the quick operations have no Runs On.
 
 ### Through RPA Control
 
@@ -360,7 +360,7 @@ schedule until a person approves it. Template **RPA: Import and approve a bot** 
 - **Runs On**: as in Run Steps ([Runs On](#runs-on)). **A Windows desktop app** hides RPA Browser, RPA Site Login and
   RPA Redis, **A browser** hides RPA Desktop Runner and RPA Control. A hidden slot is not passed on to the workflow
   file. The import form's **Import steps** has **Browser and desktop apps**, so that it passes on both kinds.
-- **Share Login Breaker Across Workers (RPA Redis)**: as in Run Steps, version 2 only.
+- **Share Login Breaker Across Workers (RPA Redis)**: as in Run Steps.
 - **Source**: **Work It Out From the File** (by the file name: `.rpa-recording.json`, `.zip` or `.xaml`, `.js` or
   `.ts`, else by the JSON's shape; a `.py`, `.java` or `.cs` file gets the Playwright code refusal at once), **Chrome Recorder (JSON)**, **Playwright Code (JavaScript or TypeScript)**,
   **UiPath Project (ZIP or XAML)**, **Step Document (JSON)** or **RPA Recording**.

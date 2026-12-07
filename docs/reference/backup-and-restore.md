@@ -22,16 +22,17 @@ What this page says about loss and recovery follows from how the parts work; non
 | RPA Redis, when you use it | Login breakers, run locks, sign-in counts and repair stops, under keys that start with `playwrightGuard:` | With every run that signs in | The breakers: a login a site refused may be tried once more |
 | RPA Queue's database | The work queues and their items, the client keys for them as hashes, the audit outbox, the leader row | With every queue item and key | Every queue item, with its payload, and the audit events not yet delivered; every client key must be made again |
 | RPA Queue's files (compose: the volumes `rpa_queue_tls`, `rpa_queue_database`, `rpa_queue_ca`) | Its TLS certificate and key, the certificate of its private authority, the database password | Only when you make a new certificate | A new certificate, and its authority pasted into the RPA Queue credential ([below](#rpa-queues-database)) |
-| RPA Control's database | Machines and their public keys, enrollment tokens and client keys as hashes, the work queues and their items, the audit outbox (with the RPA node's events posted to it), the leader row, console sessions as hashes, the records of resumable channels | With every enrollment, admin change, run and queue item, and with heartbeats | Every machine must enroll again and every client key be made again; every queue item, with its payload, and the audit events not yet delivered are gone |
-| RPA Control's secret files | Admin key, audit key, TLS certificate and key, database password, the console's client secret | When you rotate them | Each can be made again ([below](#rpa-controls-secret-files)) |
+| RPA Control's database | Machines and their public keys, enrollment tokens and client keys as hashes, the audit outbox (with the RPA node's events posted to it), the leader row, console sessions as hashes, the records of resumable channels | With every enrollment, admin change and run, and with heartbeats | Every machine must enroll again and every client key be made again; the audit events not yet delivered are gone |
+| RPA Control's secret files | Admin key, audit key, metrics token, TLS certificate and key, database password, the console's client secret | When you rotate them | Each can be made again ([below](#rpa-controls-secret-files)) |
 | Each Windows machine | Its machine key, `connection.json`, `install.json`, the bot user's password, the runner's policy, token and certificate | The policy, when an administrator changes it | The machine enrolls again and its policy is set again |
 
 **Who may read a backup.** A backup holds what its store holds. A backup of n8n's database and the encryption key
 together give every credential, so keep the key apart from the database backups, as you keep it apart from the
 database. In the compose stack n8n also writes the key into the `n8n_data` volume (`docker-compose.yml` says so), so a
 backup of that volume holds the key: protect it like the key. RPA Control's database holds enrollment tokens, client
-keys and console sessions only as SHA-256 hashes, but a copy of it is still a copy of the database, with each work
-queue item's payload and result as the workflows sent them: protect it as you protect the database itself
+keys and console sessions only as SHA-256 hashes, but a copy of it is still a copy of the database. A copy of RPA
+Queue's database holds each work queue item's payload and result as the workflows sent them. Protect each copy as you
+protect the database itself
 ([Two replicas](../../images/control/README.md#two-replicas) says what whoever can read and write that database can do).
 
 ## n8n
@@ -39,7 +40,7 @@ queue item's payload and result as the workflows sent them: protect it as you pr
 ### What it holds for RPA
 
 - **Credentials**, encrypted with `N8N_ENCRYPTION_KEY`: RPA Step Signing (the private key that approves), RPA Step
-  Verification (public keys and **Revoked Versions**), RPA Control (the client key), RPA Site
+  Verification (public keys and **Revoked Versions**), RPA Control and RPA Queue (each a client key), RPA Site
   Login, RPA Secret Variables, RPA Browser, RPA Desktop Runner and RPA Redis.
 - **Data Tables**: `playwright_steps`, where a bot's `active` row is the version that runs and a `pending` row waits
   for its approver ([Data Tables](templates.md#data-tables)); `playwright_runs`, the run log; `rpa_typed_codes`, when you
@@ -156,7 +157,7 @@ revoke the old key (`control key revoke <id>`) ([Audit events](instance-policy.m
 
 ## RPA Queue's database
 
-RPA Queue holds the work queues made from 0.4 on. Its database has the same tables as RPA Control's
+RPA Queue holds the work queues. Its database has the same tables as RPA Control's
 ([What it holds](#what-it-holds)): the work queues, their items and the client keys for them are in it, and the
 machine side's tables stay empty. What a restore to an earlier point does to the items, and what to do
 after it, is the same as for RPA Control: [What a restore to an earlier point does](#what-a-restore-to-an-earlier-point-does),
@@ -198,7 +199,7 @@ in `rpa-queue-secrets` needs no backup either: it always has an end, and a new o
 | `leader`, `forward_key` | The lease that decides which replica leads, and the key the replicas share to pass admin requests on ([Two replicas](../../images/control/README.md#two-replicas)) |
 | `sessions` | Console sessions, as the SHA-256 of the cookie's value |
 | `channels` | RPA Control's records of the resumable data channels it opened (no secret) |
-| `settings` | The state of audit delivery that `control audit` shows |
+| `settings` | The state of audit delivery that `control audit` shows, and the service the database belongs to |
 
 Machines, tokens and client keys can be made again, at the cost of enrolling each machine again and changing each RPA
 Control credential in n8n. Audit events that were not delivered cannot: the outbox is the only copy until the SIEM has
@@ -217,8 +218,7 @@ role. In the compose stack:
 docker compose exec -T control-db pg_dump -U rpa_control -d rpa_control --format=custom > rpa_control.dump
 ```
 
-Back it up at least as often as you enroll machines and change keys. With work queues, back it up as often as you can
-afford to lose the items added since the last backup. The outbox changes with every run (two `bot.run` events each): a
+Back it up at least as often as you enroll machines and change keys. The outbox changes with every run (two `bot.run` events each): a
 backup does not replace delivery to a SIEM.
 
 ### Restore
@@ -227,8 +227,7 @@ backup does not replace delivery to a SIEM.
    Let them be delivered if you can.
 2. Stop every replica of RPA Control: in the compose stack `docker compose --profile control stop control`; on
    Kubernetes scale its Deployment to 0. Runs that go through it end with an unknown outcome, and n8n does not run them
-   again by itself. With work queues, also turn off in n8n the workflows that start with an **RPA Queue Trigger**, and
-   turn them on again once the queues are checked ([What to do after the restore](#what-to-do-after-the-restore)).
+   again by itself.
 3. Restore into an empty database, as the owner role (on a two-role setup the runtime role must exist, as at install:
    [Database roles](../../images/control/README.md#database-roles)). In the compose stack:
 
@@ -239,7 +238,7 @@ backup does not replace delivery to a SIEM.
    ```
 
 4. Start RPA Control with the release the backup was made with, or a later one: the migration step brings an older
-   schema up to date. A schema from a later release is refused unless you roll back one release with
+   schema up to date. A database from release 0.3.0 is refused, as there is no upgrade from it. A schema from a later release is refused unless you roll back one release with
    `RPA_CONTROL_ALLOW_NEWER_SCHEMA=1` ([Upgrade and roll back](../install/rpa-control-kubernetes.md#7-upgrade-and-roll-back)).
    In the compose stack: `docker compose --profile control up -d`.
 5. The replica that starts first takes the lease from the row the backup holds, and records `control.failover`.
@@ -299,7 +298,7 @@ events your SIEM received after the backup tell you what changed: `machine.revok
    once ([What the roles may do](../install/rpa-control-console.md#what-the-roles-may-do)).
 8. Check that the machines are back (`control machines`) and that the audit backlog goes down (`control audit`).
 9. With work queues, compare each queue with what your workflows did after the backup, before you turn the workflows
-   with an **RPA Queue Trigger** on again. RPA Control records no event when an item is added or done: the
+   with an **RPA Queue Trigger** on again. RPA Queue records no event when an item is added or done: the
    `queue.item.failed`, `queue.item.review` and `queue.item.resolve` events your SIEM received after the backup name
    those items by queue, id and reference, and n8n's executions show the rest. Add again, by reference, the items added
    after the backup. An item that is `new` again but was finished after the backup runs again once its workflow is on:
@@ -307,7 +306,8 @@ events your SIEM received after the backup tell you what changed: `machine.revok
    `control item resolve <id> --to new|done|failed`, or the console's Queues page with the admin role.
 
 Every command runs as `docker compose exec control /opt/rpa-control/entrypoint.sh control <command>` in the compose
-stack, and as on [Admin commands](../install/rpa-control-kubernetes.md#6-admin-commands) elsewhere.
+stack (the work queue commands of step 9 in RPA Queue, with its admin key on:
+`docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh control <command>`), and as on [Admin commands](../install/rpa-control-kubernetes.md#6-admin-commands) elsewhere.
 
 ## RPA Control's secret files
 
@@ -318,6 +318,7 @@ them as they are. Keep them in your secret store. Its other settings, which are 
 | File | If it is lost |
 |---|---|
 | The admin key (`RPA_CONTROL_ADMIN_KEY_FILE`) | Make a new one ([Changing the admin key](../../images/control/README.md#changing-the-admin-key)). Nothing else depends on it. |
+| The metrics token (`RPA_CONTROL_METRICS_TOKEN_FILE`) | Make a new one and give it to whatever scrapes `/metrics` ([Metrics](../../images/control/README.md#metrics)). |
 | The audit key (`RPA_CONTROL_AUDIT_HMAC_KEY_FILE`), and the `Authorization` value | Make a new key and give the receiver the same one. Events wait in the outbox while the receiver refuses them; after 7 days of failed delivery they are marked abandoned and kept ([Delivery](audit-events.md#delivery)). |
 | The TLS certificate and key | A new certificate for the same name. A machine that pinned a CA accepts only a certificate that chains to that CA; for another CA, pin that CA with `rpa set-route -ControlCa` ([Changing the route](../install/windows-proxy.md#6-changing-the-route)). |
 | The database URL or password | Set a new password for the role in Postgres and write it into the file. In the compose stack, write it into `database_password` and `postgres_password` alike. |

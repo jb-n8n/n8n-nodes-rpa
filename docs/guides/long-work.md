@@ -3,7 +3,8 @@
 **For:** someone building a bot, and the person who operates it. **What:** three ways to run work that is many items or longer than one run, and what each does when an item fails.
 
 A run of **Run Steps** lasts at most 10 minutes, the wait for a free machine through RPA Control included, and no
-setting raises it ([n8n operator reference](../reference/operator.md)).
+setting raises it ([n8n operator reference](../reference/operator.md)). A browser run waits for a free browser
+session first, up to 10 more minutes.
 
 ## Which to use
 
@@ -242,10 +243,6 @@ place says what happened:
 - the audit event `queue.item.review` has `reason: "deferred"` and `alert: true`.
 
 Once a machine or browser session is free, resolve it to **new** to run it again.
-
-**An RPA Control still on 0.3.0** is older than this field and ignores it, as it ignores any field it does not know,
-and defers the item however often. The node notices from the answer, which lacks the deferral count, and fails with a
-message that says to update RPA Control or set the field to 0. The item was deferred all the same, so nothing is lost.
 
 The console's **Queues** page also counts the queue's ready and deferred items and shows how long the oldest ready
 item has waited; RPA Queue's metric `rpa_queue_items` counts items by status too. Counts of `new` and
