@@ -4,42 +4,35 @@
 part holds which key.
 
 Every arrow in the diagrams is a connection that one part opens to another; the label says what travels over it.
+Inside the n8n box of the first diagram, an arrow is the order of a workflow's nodes, and the dotted line joins the
+chat model node to the RPA node that uses it.
 
 ## The whole system
 
 ```mermaid
-graph LR
+graph TD
   PERSON["A person"]
-  subgraph N8N["n8n"]
-    NODE["RPA node"]
-    TRIG["RPA Queue Trigger"]
+  subgraph N8N["n8n: your workflow"]
+    direction LR
+    START["A trigger: schedule, webhook, form"]
+    TRIG["RPA Queue Trigger: one run for each queue item"]
+    NODE["RPA node: runs a bot's approved steps"]
+    MODEL["Chat model node: repairs steps"]
+    REST["Your other nodes: record the result, notify people"]
+    START & TRIG --> NODE --> REST
+    NODE -.- MODEL
   end
-  MODEL["Chat model"]
-  BROWSER["Browser service"]
-  QUEUE["RPA Queue: work queues"]
-  CTRL["RPA Control: Windows machines"]
-  SITES["Websites"]
-  WIN["Windows Server machines"]
-  QPG[("PostgreSQL: RPA Queue's database")]
-  PG[("PostgreSQL: RPA Control's database")]
-  SIEM["Your SIEM"]
-  PERSON -- "approves every version" --> NODE
-  NODE -- "repairs" --> MODEL
-  NODE -- "token" --> BROWSER
-  BROWSER --> SITES
-  NODE -- "queue client key" --> QUEUE
-  TRIG -- "queue client key" --> QUEUE
-  NODE -- "client key" --> CTRL
+  PERSON -- "approves every version" --> N8N
+  N8N -- "repair requests" --> PROVIDER["The model's provider"]
+  N8N -- "token" --> BROWSER["Browser service"] --> SITES["Websites"]
+  N8N -- "queue client key" --> QUEUE["RPA Queue: work queues"]
+  N8N -- "client key" --> CTRL["RPA Control: Windows machines"]
   QUEUE -- "read-only client key: counts of a pool's machines, only with pool following" --> CTRL
-  CTRL ~~~ WIN
+  CTRL ~~~ WIN["Windows Server machines"]
   WIN -- "dial out on 443, machine key" --> CTRL
-  QUEUE --> QPG
-  CTRL --> PG
-  QUEUE -- "signed audit events" --> SIEM
-  CTRL -- "signed audit events" --> SIEM
-  SIEM ~~~ PAD[" "] ~~~ PAD2[" "]
-  style PAD fill:none,stroke:none
-  style PAD2 fill:none,stroke:none
+  QUEUE --> QPG[("PostgreSQL: RPA Queue's database")]
+  CTRL --> PG[("PostgreSQL: RPA Control's database")]
+  QUEUE & CTRL -- "signed audit events" --> SIEM["Your SIEM"]
 ```
 
 The direct connection to one Windows machine is left out of this picture; it has [its own section](#the-direct-connection).
@@ -49,7 +42,11 @@ The direct connection to one Windows machine is left out of this picture; it has
 default), Run Steps also runs unsigned steps, under the narrower limits in
 [Browser runs](reference/security.md#browser-runs).
 
-**n8n.** Everything a bot is lives in your n8n: the **RPA** node, the **RPA Queue Trigger**, the credentials, and two
+**n8n.** A bot is a workflow of yours. A trigger starts it: any n8n trigger, or the **RPA Queue Trigger**, which starts
+one run for each item of a work queue. The **RPA** node runs the bot's approved steps, and your other nodes do what
+follows, such as recording the result or telling a person.
+
+Everything a bot is lives in your n8n: the **RPA** node, the **RPA Queue Trigger**, the credentials, and two
 Data Tables (n8n's built-in tables), `playwright_steps` (each bot's approved, signed versions) and `playwright_runs`
 (the run log). Some parts can only be workflows: n8n lets only its own Data Table nodes write to Data Tables, passes a
 person's n8n sign-in only to its own form nodes, and shows agents only workflows through its MCP. So the setup command
@@ -60,7 +57,9 @@ updates them after an upgrade. The other workflows, **RPA: Approve by email** am
 these workflows by name, so keep the names ([Templates](reference/templates.md)).
 
 **The chat model** is the n8n model node you connect to Run Steps. Only AI repair and a browser first run with empty
-steps call it ([What the AI sees](#what-the-ai-sees)). The repaired steps go to a person as the next version.
+steps call it ([What the AI sees](#what-the-ai-sees)). The repaired steps go to a person as the next version. The
+model node sends each request to the model you chose in it, which is outside n8n unless you host the model yourself
+([Which model, and where the data goes](reference/ai-data.md#which-model-and-where-the-data-goes)).
 
 **The browser service** runs Chromium behind a gate that checks a token. n8n opens a WebSocket to it with the address
 and token of the **RPA Browser** credential ([Browser bots](#browser-bots)).

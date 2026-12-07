@@ -54,9 +54,8 @@ loops and decisions.
   port, and nobody needs to be signed in to the machine.
 
 - **Work queues.** Add items to a queue in **RPA Queue**, the work queue service, and the **RPA Queue Trigger** starts
-  a workflow for each one.
-  Work queues serve browser bots and desktop bots alike. An item that failed after it may have saved or sent something
-  waits for a person instead of running again.
+  a workflow for each one. Work queues serve browser bots and desktop bots alike. An item that failed after it may
+  have saved or sent something waits for a person instead of running again.
 
 - **Approval before a run.** A person approves each version of a bot's steps, and the node checks the approval first.
   That check is on by default, and an [instance policy](docs/reference/instance-policy.md) can require it for every
@@ -110,41 +109,33 @@ RPA_QUEUE_KEY="$(docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh q
 
 ## How it works
 
-The RPA node drives a browser service for browser bots. For work queues it talks to RPA Queue, the work queue
+A bot is an n8n workflow. A trigger starts it, the RPA node runs the bot's approved steps, and your other nodes do the
+rest. The RPA node drives a browser service for browser bots. For work queues it talks to RPA Queue, the work queue
 service. For desktop bots it talks to RPA Control, the control service that connects the Windows machines.
 
 ```mermaid
-graph LR
+graph TD
   PERSON["A person"]
-  subgraph N8N["n8n"]
-    NODE["RPA node"]
-    TRIG["RPA Queue Trigger"]
+  subgraph N8N["n8n: your workflow"]
+    direction LR
+    START["A trigger: schedule, webhook, form"]
+    TRIG["RPA Queue Trigger: one run for each queue item"]
+    NODE["RPA node: runs a bot's approved steps"]
+    MODEL["Chat model node: repairs steps"]
+    REST["Your other nodes: record the result, notify people"]
+    START & TRIG --> NODE --> REST
+    NODE -.- MODEL
   end
-  MODEL["Chat model"]
-  BROWSER["Browser service"]
-  QUEUE["RPA Queue: work queues"]
-  CTRL["RPA Control: Windows machines"]
-  SITES["Websites"]
-  WIN["Windows Server machines"]
-  QPG[("PostgreSQL: RPA Queue's database")]
-  PG[("PostgreSQL: RPA Control's database")]
-  SIEM["Your SIEM"]
-  PERSON -- "approves every version" --> NODE
-  NODE -- "repairs" --> MODEL
-  NODE -- "token" --> BROWSER
-  BROWSER --> SITES
-  NODE -- "client key" --> QUEUE
-  TRIG -- "client key" --> QUEUE
-  NODE -- "client key" --> CTRL
-  QUEUE --> QPG
-  CTRL ~~~ WIN
+  PERSON -- "approves every version" --> N8N
+  N8N -- "repair requests" --> PROVIDER["The model's provider"]
+  N8N -- "token" --> BROWSER["Browser service"] --> SITES["Websites"]
+  N8N -- "client key" --> QUEUE["RPA Queue: work queues"]
+  N8N -- "client key" --> CTRL["RPA Control: Windows machines"]
+  CTRL ~~~ WIN["Windows Server machines"]
   WIN -- "dial out on 443, machine key" --> CTRL
-  CTRL --> PG
-  QUEUE -- "signed audit events" --> SIEM
-  CTRL -- "signed audit events" --> SIEM
-  SIEM ~~~ PAD[" "] ~~~ PAD2[" "]
-  style PAD fill:none,stroke:none
-  style PAD2 fill:none,stroke:none
+  QUEUE --> QPG[("PostgreSQL: RPA Queue's database")]
+  CTRL --> PG[("PostgreSQL: RPA Control's database")]
+  QUEUE & CTRL -- "signed audit events" --> SIEM["Your SIEM"]
 ```
 
 [Architecture](docs/architecture.md) describes every component, the keys each one holds, and the path of a run, an
