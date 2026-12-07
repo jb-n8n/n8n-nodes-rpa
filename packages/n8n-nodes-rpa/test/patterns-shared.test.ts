@@ -46,7 +46,7 @@ describe('the patterns\' shared blocks', () => {
     for (const block of blocksOf(code)) expect(code).toContain(blocks.get(block)!);
   });
 
-  it('the queue workers share everything but Extend lock, Run steps and their Fill in: one number, MAX_DEFERRALS, 30 as it comes', () => {
+  it('the queue workers share everything but Run steps and their Fill in: one number, MAX_DEFERRALS, 30 as it comes', () => {
     const outcomes = blocks.get('queue outcomes')!;
     expect(outcomes.match(/^const MAX_DEFERRALS = (\d+);$/m)?.[1]).toBe('30');
     // The Defer node's Send to Review After, its note and the sticky read the constant; none writes the number itself.
@@ -55,9 +55,18 @@ describe('the patterns\' shared blocks', () => {
     expect(outcomes).toContain('After ${MAX_DEFERRALS} deferrals (**Send to Review After** on **Defer a minute or two**)');
     const [desktop, browser] = ['queue-work-items', 'queue-work-items-browser'].map((n) => patterns.find((p) => p.name === n)!.code);
     const own = (code: string) => code.replace(/^\/\/ \[shared: ([^\]\n]+)\][\s\S]*?^\/\/ \[end shared: \1\]$/gm, '');
-    // Each defines only the bot's name, Extend lock (its lock fits its own run), Run steps, its Fill in sticky and the
-    // workflow outside the shared blocks.
-    for (const code of [desktop, browser]) expect([...own(code).matchAll(/^const (\w+) =/gm)].map((m) => m[1])).toEqual(['BOT', 'extendLock', 'runSteps', 'fillIn']);
+    // Each defines only the bot's name, Run steps, its Fill in sticky and the workflow outside the shared blocks: no
+    // Extend lock, as Run steps keeps the item locked itself (Keep Queue Item Locked), with the trigger's item and the
+    // RPA Queue credential.
+    for (const code of [desktop, browser]) {
+      expect([...own(code).matchAll(/^const (\w+) =/gm)].map((m) => m[1])).toEqual(['BOT', 'runSteps', 'fillIn']);
+      expect(code).not.toContain('extendQueueItem');
+      expect(own(code)).toContain('      keepQueueItemLocked: true,\n      queueItemId: ITEM_ID,\n      lockToken: LOCK_TOKEN,\n');
+      expect(own(code)).toContain("      rpaQueueApi: newCredential('RPA Queue'),\n");
+    }
+    // The error wiring still ends in Complete system failure: Run steps' error output, past Refused for lack of capacity?.
+    expect(desktop).toContain('  .add(runSteps.output(1).to(refusedForCapacity))\n');
+    expect(desktop).toContain('  .add(refusedForCapacity.output(1).to(completeSystemFailure.to(isThisTheEnd)))\n');
     // The connections are the same.
     const wiring = (code: string) => code.slice(code.indexOf('  .add(fillIn)'));
     expect(wiring(browser)).toBe(wiring(desktop));

@@ -218,8 +218,9 @@ const completeBusinessFailure = node({
   },
 });
 
-// Every failure after the claim but a lack of capacity: Extend lock's and Run steps' error outputs. The default of A Write May Have Gone Out:
-// on, unless the item that comes in is a Run Steps error that says nothing was written.
+// Every failure after the claim but a lack of capacity: Run steps' error output. The default of A Write May Have Gone
+// Out: on, unless the item that comes in is a Run Steps error that says nothing was written. A lock_lost error never
+// says so, so its item stays in review for a person.
 const completeSystemFailure = node({
   type: 'n8n-nodes-rpa.playwright',
   version: 2.1,
@@ -237,12 +238,12 @@ const completeSystemFailure = node({
 });
 
 const howItWorks = sticky(`### Every item reaches Complete
-- **Extend lock** gives the item its whole lock again before the run (its note says how long); an item whose work outlasts its lock goes to review.
+- **Run steps** keeps the item locked while it runs (**Keep Queue Item Locked**): 2 minutes at a time, renewed every 40 seconds. If the n8n worker is lost, the item goes to review within about 2 minutes. If RPA Queue no longer holds the item, the run stops with code lock_lost and the item stays with a person.
 - **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.
 - **Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.
 - After ${MAX_DEFERRALS} deferrals (**Send to Review After** on **Defer a minute or two**), RPA Queue puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.
 - **Complete business failure** is final: the item is never tried again.
-- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.
+- **The nodes after Run steps** have 2 minutes to reach Complete. A node you add between them that can take longer needs an Extend Queue Item Lock before it.
 - **If this workflow fails before the item is completed** (Complete done cannot reach RPA Queue, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 600, position: [640, -640] });
 // [end shared: queue outcomes]
 
@@ -273,8 +274,8 @@ const isThisTheEnd = node({
 });
 
 // What the workflow that tells gets. The result: what the steps read, when the run gave data (done or a business
-// failure). The error: the business rule's text, or the error Complete system failure recorded, which came from Extend
-// lock's or Run steps' error output.
+// failure). The error: the business rule's text, or the error Complete system failure recorded, which came from Run
+// steps' error output through the false output of Refused for lack of capacity?.
 const whatToTell = node({
   type: 'n8n-nodes-base.set',
   version: 3.4,
@@ -295,7 +296,7 @@ const whatToTell = node({
           {
             id: 'tell-error',
             name: 'error',
-            value: expr(`{{ $('Complete business failure').isExecuted ? '${BUSINESS_FAILURE_TEXT}' : $('Complete system failure').isExecuted ? (($('Refused for lack of capacity?').isExecuted ? $('Refused for lack of capacity?').first(1) : $('Extend lock').first(1))?.json.error ?? null) : null }}`),
+            value: expr(`{{ $('Complete business failure').isExecuted ? '${BUSINESS_FAILURE_TEXT}' : $('Complete system failure').isExecuted ? ($('Refused for lack of capacity?').first(1)?.json.error ?? null) : null }}`),
             type: 'string',
           },
           { id: 'tell-payload', name: 'payload', value: expr(`{{ $('RPA Queue Trigger').first().json.payload }}`), type: 'object' },

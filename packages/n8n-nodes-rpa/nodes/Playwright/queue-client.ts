@@ -262,16 +262,21 @@ export interface QueueComplete { lockToken: string; outcome: 'done' | 'business'
  * with the protocol's backoff and the answer's Retry-After as its floor, while that wait ends within
  * RPA_CONTROL_LEADER_WAIT_MS of the first try, then that answer's error as it is. Any other refusal is thrown at once.
  * `repeatLockLost`, when given, is what a lock_lost answered to a repeat says instead (as outcome_unknown): the first
- * send may have been recorded and the item gone on since.
+ * send may have been recorded and the item gone on since. `signal`, when given, ends the request and every wait at once,
+ * and nothing is sent again after it.
  */
-async function resent(c: QueueClient, id: string, op: LockOperation, path: string, body: string, unknown: string, repeatLockLost?: string): Promise<string> {
-  const { sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), random = Math.random, now = Date.now } = c.options ?? {};
+async function resent(
+  c: QueueClient, id: string, op: LockOperation, path: string, body: string, unknown: string, o: { repeatLockLost?: string; signal?: AbortSignal } = {},
+): Promise<string> {
+  const { repeatLockLost, signal } = o;
+  const { sleep = (ms: number) => waitFor(ms, signal), random = Math.random, now = Date.now } = c.options ?? {};
   const started = now();
   let lost = 0;
   let answered = 0;
   for (let sends = 1; ; sends++) {
-    const sent = await settle(() => post(c, path, body, { timeoutMs: QUEUE_REQUEST_TIMEOUT_MS, maxBytes: MAX_ITEM_ANSWER_BYTES, what: { id, op } }));
+    const sent = await settle(() => post(c, path, body, { timeoutMs: QUEUE_REQUEST_TIMEOUT_MS, maxBytes: MAX_ITEM_ANSWER_BYTES, ...(signal ? { signal } : {}), what: { id, op } }));
     if (sent.ok) return sent.value;
+    if (signal?.aborted) throw sent.error;
     const e = sent.error instanceof QueueError ? sent.error : undefined;
     if (e?.code === QUEUE_NODE_CODES.unreachable) {
       lost++;
@@ -302,18 +307,42 @@ export async function completeQueueItem(c: QueueClient, id: string, complete: Qu
   const n = serviceOf(c.endpoint).name;
   const unknown = `${n} did not answer ${QUEUE_RESEND_TRIES} tries to complete queue item ${id}, so it may or may not have recorded the outcome. Do not run the item's work again: if nothing was recorded, the item goes to review when its lock runs out.`;
   const repeatLockLost = `${n} answered lock_lost when the complete of queue item ${id} was sent again after its first answer was lost or a server error: the first send may have recorded the outcome, and the item may since have gone on to another attempt or another claimer. Do not run the item's work again: the item's state in ${n} says which (the Queues page of ${n}'s console, or List Review Items when it is in review).`;
-  return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, 'Complete Queue Item', path, body, unknown, repeatLockLost));
+  return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, 'Complete Queue Item', path, body, unknown, { repeatLockLost }));
+}
+
+/** A wait that ends early, at once, when `signal` aborts. */
+function waitFor(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+/** The path and the body of an extend, checked before anything is sent: a ConfigError names the item or the lock token. */
+function extendRequest(c: QueueClient, id: string, lockToken: string, lockSeconds: number): { path: string; body: string } {
+  return { path: pathOf(() => c.protocol.queue.itemPath(id, 'extend')), body: checked(c.protocol.queue.parseExtend, { lockToken, lockSeconds }) };
+}
+
+/** Checks an extend as extendQueueItem would send it, sending nothing: a ConfigError names the item or the lock token. */
+export function checkExtend(c: QueueClient, id: string, lockToken: string, lockSeconds: number): void {
+  extendRequest(c, id, lockToken, lockSeconds);
 }
 
 /**
  * Lengthens an item's lock: it then runs lockSeconds from the service's clock (at most the queue's lock setting). Sent
  * again as a complete is: a repeat only sets the lock again. A lock_lost, to a repeat as well, means the lock is gone.
+ * `signal`, when given, ends the request and its waits at once (a run whose execution was stopped).
  */
-export async function extendQueueItem(c: QueueClient, id: string, lockToken: string, lockSeconds: number): Promise<QueueItemState> {
-  const path = pathOf(() => c.protocol.queue.itemPath(id, 'extend'));
-  const body = checked(c.protocol.queue.parseExtend, { lockToken, lockSeconds });
+export async function extendQueueItem(c: QueueClient, id: string, lockToken: string, lockSeconds: number, signal?: AbortSignal): Promise<QueueItemState> {
+  const { path, body } = extendRequest(c, id, lockToken, lockSeconds);
   const unknown = `${serviceOf(c.endpoint).name} did not answer ${QUEUE_RESEND_TRIES} tries to extend the lock of queue item ${id}: its lock may run out at the time the item says.`;
-  return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, 'Extend Queue Item Lock', path, body, unknown));
+  return parsed(c, c.protocol.queue.parseItemAnswer, await resent(c, id, 'Extend Queue Item Lock', path, body, unknown, signal ? { signal } : {}));
 }
 
 /**

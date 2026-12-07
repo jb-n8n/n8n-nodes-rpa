@@ -21,11 +21,13 @@
 //
 // Run steps runs the approved version of the browser steps on the browser service, signed in with the RPA Site Login the
 // steps were approved with: with Steps From set to An Approved Bot, it asks RPA: Approved steps for the active row of
-// playwright_steps, which only a person's approval writes, and runs it only once its approval checks out. RPA Queue keeps each item's outcome, error, attempts and deferrals, so this workflow keeps no run log of its own.
+// playwright_steps, which only a person's approval writes, and runs it only once its approval checks out. It keeps the
+// item locked while it runs (Keep Queue Item Locked), so an item whose n8n worker is lost goes to review within about 2
+// minutes. RPA Queue keeps each item's outcome, error, attempts and deferrals, so this workflow keeps no run log of its own.
 //
 // Fill in (workflow new lists these as data.fill): the queue and the RPA Queue credential on the RPA Queue Trigger
 // (the same credential on every queue node), RPA: Approved steps in Run steps' Approved Steps Workflow, the RPA Browser, the RPA Site
-// Login, RPA Step Verification and the variables on Run steps, the business rule on Refused by a business rule?,
+// Login, RPA Step Verification, the RPA Queue credential and the variables on Run steps, the business rule on Refused by a business rule?,
 // whether a write may have gone out on Complete system failure, and the workflow that tells the requester on Tell the
 // requester.
 
@@ -57,23 +59,10 @@ const rpaQueueTrigger = trigger({
 });
 // [end shared: queue item]
 
-// The lock runs from the claim; an execution can wait for a worker before it starts. This gives the item its whole
-// time again, from now, before the run: 3,600 seconds. A browser run waits up to 300 seconds for a free browser
-// session (Wait for a Free Browser Session) before its Max Seconds, at most 600, start: up to 900 seconds in all, which
-// a 900-second lock would leave no time after for Complete.
-const extendLock = node({
-  type: 'n8n-nodes-rpa.playwright',
-  version: 2.1,
-  config: {
-    name: 'Extend lock',
-    parameters: { operation: 'extendQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, lockSeconds: 3600 },
-    credentials: { rpaQueueApi: newCredential('RPA Queue') },
-    onError: 'continueErrorOutput',
-    notesInFlow: true,
-    notes: 'One item is one transaction of under an hour; an item whose work outlasts its lock goes to review.',
-  },
-});
-
+// Keep Queue Item Locked: Run steps sets the item's lock to 2 minutes as it starts, before it waits for a free browser
+// session, renews it every 40 seconds while it waits and runs, and once more when it ends. When the n8n worker is lost,
+// the item goes to review within about 2 minutes and its place in the queue's limit is free again. A renewal that RPA
+// Queue refuses (lock_lost) stops the run, and the item comes out on the error output with code lock_lost.
 const runSteps = node({
   type: 'n8n-nodes-rpa.playwright',
   version: 2.1,
@@ -86,6 +75,9 @@ const runSteps = node({
       botName: BOT,
       approvedStepsWorkflow: APPROVED_STEPS_WORKFLOW,
       aiRepair: false,
+      keepQueueItemLocked: true,
+      queueItemId: ITEM_ID,
+      lockToken: LOCK_TOKEN,
       options: {},
     },
     // Bind each by its id (list_credentials), never by type alone: the signature binds the Site Login's id.
@@ -93,9 +85,10 @@ const runSteps = node({
       playwrightBrowserApi: newCredential('RPA Browser'),
       playwrightSiteLoginApi: newCredential('RPA Site Login'),
       rpaStepVerifyApi: newCredential('RPA Step Verification'),
+      rpaQueueApi: newCredential('RPA Queue'),
     },
     onError: 'continueErrorOutput',
-    notes: "Runs the approved browser steps of the bot with its Site Login, with the item's payload in Options → Variables. Data: what the steps read. error: a failed run, with details.nothingWritten when nothing was written.",
+    notes: "Runs the approved browser steps of the bot with its Site Login, with the item's payload in Options → Variables, and keeps the item locked while it runs (Keep Queue Item Locked). Data: what the steps read. error: a failed run, with details.nothingWritten when nothing was written.",
   },
 });
 
@@ -198,8 +191,9 @@ const completeBusinessFailure = node({
   },
 });
 
-// Every failure after the claim but a lack of capacity: Extend lock's and Run steps' error outputs. The default of A Write May Have Gone Out:
-// on, unless the item that comes in is a Run Steps error that says nothing was written.
+// Every failure after the claim but a lack of capacity: Run steps' error output. The default of A Write May Have Gone
+// Out: on, unless the item that comes in is a Run Steps error that says nothing was written. A lock_lost error never
+// says so, so its item stays in review for a person.
 const completeSystemFailure = node({
   type: 'n8n-nodes-rpa.playwright',
   version: 2.1,
@@ -217,12 +211,12 @@ const completeSystemFailure = node({
 });
 
 const howItWorks = sticky(`### Every item reaches Complete
-- **Extend lock** gives the item its whole lock again before the run (its note says how long); an item whose work outlasts its lock goes to review.
+- **Run steps** keeps the item locked while it runs (**Keep Queue Item Locked**): 2 minutes at a time, renewed every 40 seconds. If the n8n worker is lost, the item goes to review within about 2 minutes. If RPA Queue no longer holds the item, the run stops with code lock_lost and the item stays with a person.
 - **Complete system failure** gets every other failure after the claim. A run that says nothing was written sends the item back to run again. For every other failure **A Write May Have Gone Out** is on by default: the item then goes to review, where a person decides, instead of a second run that could write twice. If your steps can write (save, send, submit) without Run Steps knowing it, set the field to true.
 - **Refused for lack of capacity?**: when no free machine or browser session took the run, nothing ran. **Defer a minute or two** gives the item back with its attempt, so a short wait for capacity never fails an item.
 - After ${MAX_DEFERRALS} deferrals (**Send to Review After** on **Defer a minute or two**), RPA Queue puts the item in review instead, with the reason that it was deferred too often and nothing ran, where a person runs it again once a machine or browser session is free.
 - **Complete business failure** is final: the item is never tried again.
-- **If Extend lock fails**, the item goes to review although nothing ran: rare, and the safe side.
+- **The nodes after Run steps** have 2 minutes to reach Complete. A node you add between them that can take longer needs an Extend Queue Item Lock before it.
 - **If this workflow fails before the item is completed** (Complete done cannot reach RPA Queue, say), the execution fails and the item goes to review when its lock runs out.`, [], { name: 'Every item reaches Complete', color: 7, width: 600, height: 600, position: [640, -640] });
 // [end shared: queue outcomes]
 
@@ -253,8 +247,8 @@ const isThisTheEnd = node({
 });
 
 // What the workflow that tells gets. The result: what the steps read, when the run gave data (done or a business
-// failure). The error: the business rule's text, or the error Complete system failure recorded, which came from Extend
-// lock's or Run steps' error output.
+// failure). The error: the business rule's text, or the error Complete system failure recorded, which came from Run
+// steps' error output through the false output of Refused for lack of capacity?.
 const whatToTell = node({
   type: 'n8n-nodes-base.set',
   version: 3.4,
@@ -275,7 +269,7 @@ const whatToTell = node({
           {
             id: 'tell-error',
             name: 'error',
-            value: expr(`{{ $('Complete business failure').isExecuted ? '${BUSINESS_FAILURE_TEXT}' : $('Complete system failure').isExecuted ? (($('Refused for lack of capacity?').isExecuted ? $('Refused for lack of capacity?').first(1) : $('Extend lock').first(1))?.json.error ?? null) : null }}`),
+            value: expr(`{{ $('Complete business failure').isExecuted ? '${BUSINESS_FAILURE_TEXT}' : $('Complete system failure').isExecuted ? ($('Refused for lack of capacity?').first(1)?.json.error ?? null) : null }}`),
             type: 'string',
           },
           { id: 'tell-payload', name: 'payload', value: expr(`{{ $('RPA Queue Trigger').first().json.payload }}`), type: 'object' },
@@ -346,7 +340,7 @@ const howTelling = sticky(`### Tell whoever asked
 const fillIn = sticky(`### Fill in
 - **RPA Queue Trigger**: the queue, the same as on the bot's queue-add-items workflow, and the RPA Queue credential (the same on every queue node here). How many items run at the same time is the queue's limit on runs at once, set when the queue was made and changed with control feeds set. Items at Once is 100, its most, so that limit decides. Lower it only to keep this workflow below the limit, such as to the Site Login accounts the items use when they are fewer: a second run of one account at the same time is deferred.
 - **Run steps → Approved Steps Workflow**: RPA: Approved steps, picked from the list.
-- **Run steps**: the RPA Browser, the RPA Site Login the steps were approved with, RPA Step Verification, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.
+- **Run steps**: the RPA Browser, the RPA Site Login the steps were approved with, RPA Step Verification, the RPA Queue credential, and in Options → Variables one per {{var.name}} the steps use, read from the item: {{ $('RPA Queue Trigger').first().json.payload.<name> }}. A secret goes in an RPA Secret Variables credential instead.
 - **Refused by a business rule?** (the person): the rule. False until then, so every run that worked is Done.
 - **Complete system failure** (the person): see below.
 - **Tell the requester** (the person): the workflow that tells whoever asked, then turn the node on. Until then nobody is told.
@@ -357,9 +351,7 @@ export default workflow('rpa-pattern-queue-work-items-browser', `RPA bot: ${BOT}
   .add(howItWorks)
   .add(howTelling)
   .add(rpaQueueTrigger)
-  .to(extendLock)
   .to(runSteps)
-  .add(extendLock.output(1).to(completeSystemFailure))
   .add(runSteps.output(0).to(refusedByARule))
   .add(refusedByARule.output(0).to(completeBusinessFailure.to(isThisTheEnd)))
   .add(refusedByARule.output(1).to(completeDone.to(isThisTheEnd)))
