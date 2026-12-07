@@ -175,16 +175,16 @@ Delete blocks rather than switch them off. Each block in `main.tf` says what it 
 
 - In `main.tf`, delete the `control` argument of `module "browser"`, and the block `RPA Control: the ranges of the machines' subnets`.
 - In `variables.tf`, delete the section `RPA Control`.
-- In the apply order, run the script with `--queue` only, and skip steps 7 and 10.
+- In the apply order, run the script with `--queue` only, skip the RPA Control items of step 5, skip steps 7 and 10, and skip the RPA Control check of step 11.
 
 **The browser service alone** (no work queues either):
 
 - Delete what the list above names.
 - In `main.tf`, also delete the `queue` argument and the block `RPA Queue and RPA Control: where their database and the audit collector are`.
 - In `variables.tf`, also delete the section `RPA Queue and RPA Control`.
-- The apply order is then one `terraform apply` after step 1, then step 8 and the browser check of step 11. The example makes both token Secrets itself, so only the browser's certificate `rpa-browser-tls` and the ConfigMap `rpa-ca` are made by hand, before that apply.
+- The apply order is then steps 1 to 3, the browser's certificate `rpa-browser-tls` and the ConfigMap `rpa-ca` by hand, then one full `terraform apply`, step 8 and the browser check of step 11. The example makes both token Secrets itself.
 
-**Without the Prometheus** (scaling on CPU through the metrics-server of n8n's module): delete the resource `helm_release.prometheus` and its locals, and in `module "browser"` delete `prometheus_server`, `metrics_from`, `pod_monitor_enabled`, `pod_monitor_labels`, `pod_monitor_ca_config_map`, `metrics_token_secret_name`, every `admin_from` and every `service_monitor`. Also delete `browser_metrics_token`, both the ephemeral resource and the Secret. The chart then scales the browser on CPU (`hpa-cpu`).
+**Without the Prometheus** (scaling on CPU through the metrics-server of n8n's module): delete the resource `helm_release.prometheus` and its locals, and in `module "browser"` delete `prometheus_server`, `metrics_from`, `pod_monitor_enabled`, `pod_monitor_labels`, `pod_monitor_ca_config_map`, `metrics_token_secret_name`, every `admin_from` and every `service_monitor`. Also delete `browser_metrics_token`, both the ephemeral resource and the Secret, take `helm_release.prometheus` out of the `depends_on` of `module "browser"`, and drop the third `-target` of step 2. The chart then scales the browser on CPU (`hpa-cpu`).
 
 ## What the example sets
 
@@ -200,7 +200,7 @@ Delete blocks rather than switch them off. Each block in `main.tf` says what it 
 - `n8n_extra_env`: `N8N_COMMUNITY_PACKAGES_ENABLED=true`, plus your additions.
 - `node_max = 13` (`node_max` variable). The RPA pods run on n8n's node group, and n8n's module's capacity check (`autoscaling_maxima_fit_node_group_capacity`) counts only n8n's pods. n8n's pods at their maxima request about 22.7 vCPU with the pool and the webhook sizing above. 10 browser pods add 20 vCPU (2 each), and RPA Queue's and RPA Control's four pods 1 vCPU. That is against about 3.6 vCPU per t3.xlarge.
 
-Keep the pool's capacity within the browser's: `rpa_pool_max_replicas * rpa_pool_concurrency` should not exceed `browser_max_replicas * 4` sessions. Each open run holds one session. A run that finds no free session waits up to 60 s, then fails `busy` (`details.cause` `no_free_session`).
+Keep the pool's capacity within the browser's: `rpa_pool_max_replicas * rpa_pool_concurrency` should not exceed `browser_max_replicas * 4` sessions. Each open run holds one session. A run that finds no free session waits up to 300 s unless set (**Wait for a Free Browser Session**, 600 at most), then fails `busy` (`details.cause` `no_free_session`).
 
 **Which pods may open sessions.** The NetworkPolicy admits these pod labels in n8n's namespace:
 
@@ -225,7 +225,7 @@ The browser does not admit the main pod, so the RPA Browser credential's **Test*
 
 **RPA Control** runs two replicas, of which one leads. It serves TLS itself (`tls_mode = "pod"`) behind an internal network load balancer of the AWS Load Balancer Controller, with `ip` targets and the client's address kept. The load balancer sits in the machines' subnets, so the machines and its health checks come from the same ranges, and only those ranges reach the service listener. The load balancer checks TCP on the service port. Kubernetes takes a pod that is not ready, or that stops, out of the Service, and the controller takes it out of the target group. A machine that enrolls waits until an admin approves it (`approve_new_machines = true`). Its admin key and audit signing key come from the Secret `rpa-control`, its metrics token from `rpa-control-metrics`. [RPA Control on Kubernetes](../../../../docs/install/rpa-control-kubernetes.md) explains every value.
 
-**Audit delivery.** RPA Queue and RPA Control deliver every audit event to `audit_url`, each signed with the `hmac-key` of its own Secret. Give your collector both keys: `kubectl -n rpa-browser get secret rpa-control -o jsonpath='{.data.hmac-key}' | base64 -d > hmac-key`, and the same for `rpa-queue`, in a folder only you can read. Both may connect only to `audit_cidrs` for it.
+**Audit delivery.** RPA Queue and RPA Control deliver every audit event to `audit_url`, each signed with the `hmac-key` of its own Secret. Give your collector both keys: `(umask 077 && kubectl -n rpa-browser get secret rpa-control -o jsonpath='{.data.hmac-key}' | base64 -d > hmac-key)`, and the same for `rpa-queue`, in a folder only you can read. Both may connect only to `audit_cidrs` for it.
 
 **The admin keys** work until `admin_key_expires`. After that time both services refuse them. Set a later time and apply again when you need them.
 
