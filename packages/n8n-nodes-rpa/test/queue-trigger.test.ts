@@ -128,32 +128,32 @@ describe('RPA Queue Trigger: claiming', () => {
     expect(JSON.stringify(f.logs)).not.toContain(PAYLOAD_SECRET);
   });
 
-  it('asks again after about 250 ms when a claim reaches the replica that does not lead (503 not_leader), without waiting for its Retry-After, then claims', async () => {
+  it('asks again after a few milliseconds when a claim reaches the replica that does not lead (503 not_leader), without waiting for its Retry-After, then claims', async () => {
     const c = await control((_, n) => (n === 1 ? refusedWith(503, 'not_leader', SERVER_TEXT, { 'retry-after': '7' }) : n === 2 ? ok({ items: [claimed('b1')] }) : 'hang'));
     const f = fakeTrigger({ credential: c.credential(newClientKey()) });
     const time = clock();
     await start(f, time.deps);
     await expect.poll(() => f.emitted.length).toBe(1);
-    // 250 ms plus half of its random part (random 0.5).
-    expect(time.waits).toEqual([312]);
+    // 0 to 20 ms for each of the first three tries: 10 ms at random 0.5.
+    expect(time.waits).toEqual([10]);
     expect(f.errors).toEqual([]);
     expect(JSON.stringify(f.logs)).not.toContain(SERVER_TEXT);
   });
 
-  it('a row of not_leader: twelve quick tries, then the leader backoff with Retry-After as its floor', async () => {
+  it('a row of not_leader: twelve quick tries (three at once, nine after 250 ms), then the leader backoff with Retry-After as its floor', async () => {
     const notLeader = refusedWith(503, 'not_leader', SERVER_TEXT, { 'retry-after': '7' });
     const c = await control((_, n) => (n <= 14 ? notLeader : n === 15 ? ok({ items: [claimed('b2')] }) : 'hang'));
     const f = fakeTrigger({ credential: c.credential(newClientKey()) });
     const time = clock();
     await start(f, time.deps);
     await expect.poll(() => f.emitted.length).toBe(1);
-    expect(time.waits).toEqual([312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 7000, 7000]);
+    expect(time.waits).toEqual([10, 10, 10, 312, 312, 312, 312, 312, 312, 312, 312, 312, 7000, 7000]);
     expect(f.errors).toEqual([]);
   });
 
-  // A minute without a leader: 12 quick tries (312 ms), the leader backoff's steps, then its 2.5 s (random 0.5) until the
-  // try at 62,494 ms, the first a minute or more after the row began.
-  const FIRST_MINUTE = [...Array<number>(12).fill(312), 250, 500, 1000, 2000, ...Array<number>(22).fill(2500)];
+  // A minute without a leader: 12 quick tries (three of 10 ms, nine of 312 ms), the leader backoff's steps, then its 2.5 s
+  // (random 0.5) until the try at 61,588 ms, the first a minute or more after the row began.
+  const FIRST_MINUTE = [10, 10, 10, ...Array<number>(9).fill(312), 250, 500, 1000, 2000, ...Array<number>(22).fill(2500)];
 
   it('waits 30 s between tries once a minute has passed without a leader; the first minute as before', async () => {
     const time = movingClock();
@@ -172,8 +172,8 @@ describe('RPA Queue Trigger: claiming', () => {
   });
 
   it.each<[string, QueueReply, number[], number]>([
-    ['an answer from the leader', ok({ items: [claimed('e1')] }), [37_500, 312], 2],
-    ['another error', refusedWith(500, 'internal_error'), [37_500, 500, 312], 1],
+    ['an answer from the leader', ok({ items: [claimed('e1')] }), [37_500, 10], 2],
+    ['another error', refusedWith(500, 'internal_error'), [37_500, 500, 10], 1],
   ])('after %s the quick tries come back', async (_, reply, tail, items) => {
     const time = movingClock();
     const notLeader = refusedWith(503, 'not_leader', SERVER_TEXT);
@@ -195,7 +195,8 @@ describe('RPA Queue Trigger: claiming', () => {
   it("after a minute without a leader: the longer of 30 s and the answer's Retry-After (at most the protocol's), plus up to half of it", async () => {
     const p = await loadControlProtocol();
     expect(NOT_LEADER_SLOW_AFTER_MS).toBe(60_000);
-    expect(notLeaderDelayMs(p, 0, { random: 0.5, leaderlessMs: 59_999 })).toBe(312);
+    expect(notLeaderDelayMs(p, 0, { random: 0.5, leaderlessMs: 59_999 })).toBe(10);
+    expect(notLeaderDelayMs(p, 3, { random: 0.5, leaderlessMs: 59_999 })).toBe(312);
     expect(notLeaderDelayMs(p, 0, { random: 0.5, leaderlessMs: 60_000 })).toBe(37_500);
     expect(notLeaderDelayMs(p, 40, { random: 0, leaderlessMs: 60_000, retryAfterSeconds: 7 })).toBe(30_000);
     expect(notLeaderDelayMs(p, 40, { random: 0, leaderlessMs: 60_000, retryAfterSeconds: 45 })).toBe(45_000);
@@ -216,12 +217,12 @@ describe('RPA Queue Trigger: claiming', () => {
     await expect.poll(() => f.emitted.length).toBe(1);
     // random 0.5: the backoff's attempt 0 is 500 ms and its attempt 1 is 1000 ms (two not_leader between did not make it
     // attempt 3, 4000 ms); each not_leader is a quick try, the one after the second 500 the first of a new row.
-    expect(time.waits).toEqual([500, 312, 312, 1000, 312]);
+    expect(time.waits).toEqual([500, 10, 10, 1000, 10]);
     expect(f.errors).toEqual([]);
   });
 
   it('a stop during a wait for the leader sends no further claim and reports nothing (the real clock)', async () => {
-    // Retry-After: 60. Twelve quick tries (about 4 s), then a wait of a minute that the stop ends.
+    // Retry-After: 60. Twelve quick tries (about 3 s), then a wait of a minute that the stop ends.
     const c = await control(() => refusedWith(503, 'not_leader', SERVER_TEXT, { 'retry-after': '60' }));
     const f = fakeTrigger({ credential: c.credential(newClientKey()) });
     const r = await start(f, { random: () => 0.5 });

@@ -980,7 +980,7 @@ k logs pod/e2e-n8n-standby >"$WORK/e2e-n8n-standby.log" 2>&1
 sed 's/^/  /' "$WORK/e2e-n8n-standby.log"
 [ "$(k get pod e2e-n8n-standby -o jsonpath='{.status.phase}')" = Succeeded ] \
   || fail "n8n's queue client against two replicas failed: $(grep -v '^ok ' "$WORK/e2e-n8n-standby.log" | head -n 3)"
-for step in spread rounds 'add time'; do
+for step in spread rounds 'add time' 'large add'; do
   grep -q "^ok $step" "$WORK/e2e-n8n-standby.log" || fail "n8n's queue client against two replicas did not report ok $step"
 done
 say "PASS n8n's own queue client against two RPA Queue replicas: no add, claim or complete failed while about half of the first tries reached the one that does not lead ($(since "$T") s)"

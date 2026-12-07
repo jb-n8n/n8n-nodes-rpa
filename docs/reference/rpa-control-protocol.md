@@ -241,11 +241,13 @@ reason. A close the client sent itself is never an input.
   does not lead has reserved nothing for the worker, so the same connect, sent again, is the same request.
 - **n8n's HTTP requests answered `not_leader`.** The requests the RPA node and the RPA Queue Trigger send on the
   service listener (the work queue routes, the review list, the machine list, the credential tests) and the node's
-  audit events through RPA Control follow a rule of the same kind, only on `503` `not_leader`: the first twelve of a
-  row are sent again on a new connection after the same 250 ms plus a random part of up to half of that, without
-  waiting for `Retry-After`, and from the thirteenth by the leader backoff below, with the `Retry-After` as its floor.
-  Twelve, not four: such a request has 15 seconds in all, and each new connection is an even chance, so twelve quick
-  tries (under 5 seconds) and then the leader backoff leave under one request in 100,000 without a leader. Any other
+  audit events through RPA Control follow a rule of the same kind, only on `503` `not_leader`: each of the first three
+  of a row is sent again on a new connection after a random 0 to 20 ms, the fourth to the twelfth after the same 250 ms
+  plus a random part of up to half of that, without waiting for `Retry-After`, and from the thirteenth by the leader
+  backoff below, with the `Retry-After` as its floor. The first tries do not wait because, with a leader in place, each
+  new connection is an even chance to reach it, and only a change of leader needs a wait. Twelve, not four: such a
+  request has 15 seconds in all, and each new connection is an even chance, so twelve quick
+  tries (under 4 seconds) and then the leader backoff leave under one request in 100,000 without a leader. Any other
   answer ends the row, and a `not_leader` does not raise the attempt count of any other back off. A request gives up
   15 seconds after its first try; the trigger's claim loop does not, and the audit route, which reads no body, takes
   any `503` from RPA Control as `not_leader`. With two replicas behind a load balancer that spreads new connections,
@@ -1367,7 +1369,7 @@ this section's tables with `constants.json`.
 | A machine gives up an upgrade that got no answer (a 101, or a refusal with its whole body) after, from the dial | 60 s | `connectTimeoutMs` |
 | After a close frame, an end waits for the peer to end the TCP connection at most | 1 s | `closeHandshakeTimeoutMs` |
 | Time to open a data channel after `open` | 10 s | `openTimeoutMs` |
-| A machine sends a one-shot request (a data channel open, an enrollment), a worker its connect, and n8n an HTTP request, again after 503 not_leader (plus the random part below) | 250 ms | `notLeaderRetryMs` |
+| A machine sends a one-shot request (a data channel open, an enrollment), a worker its connect, and n8n an HTTP request (after its first three tries, which wait 0 to 20 ms), again after 503 not_leader (plus the random part below) | 250 ms | `notLeaderRetryMs` |
 | Data channels a machine tries in any minute | 10 | `maxChannelAttemptsPerMinute` |
 | Channel ids a machine remembers having acted on, at least | 1,024 | `rememberedChannelIds` |
 | Unauthenticated machine-leg connections from one address; the IPv6 prefix that counts as one address | 64; 64 bits | `maxUnauthenticatedPerAddress`, `ipv6PrefixBits` |

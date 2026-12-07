@@ -176,7 +176,7 @@ describe('giving back', () => {
     const lines: unknown[] = [];
     const t = Date.now();
     await giveBackQueueItems(client, [{ ...claimed('n1'), payload: {} }] as never, (message, meta) => void lines.push({ message, meta }));
-    // Two quick tries of 250 to 375 ms each, not the Retry-After of 1 s.
+    // Two quick tries of 0 to 20 ms each, not the Retry-After of 1 s.
     expect(Date.now() - t).toBeLessThan(2_000);
     expect(c.seen.map((s) => s.path)).toEqual(['/v1/items/n1/defer', '/v1/items/n1/defer', '/v1/items/n1/defer']);
     expect(lines).toEqual([{ message: 'gave back the items of a claim answered while it stopped', meta: { given: ['n1'], kept: [] } }]);

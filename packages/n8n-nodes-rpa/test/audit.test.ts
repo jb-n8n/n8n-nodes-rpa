@@ -297,7 +297,7 @@ describe('audit: through RPA Control', () => {
     sender.close();
   });
 
-  it('a 503 (its replica that does not lead) is asked again after about 250 ms on a new connection, not after the backoff', async () => {
+  it('a 503 (its replica that does not lead) is asked again after a few milliseconds on a new connection, not after the backoff', async () => {
     const stub = await receiver((n) => (n < 3 ? 503 : 200));
     // A backoff of a minute: a 503 that went by it would not be delivered within the test.
     const sender = new DirectRoute({ ca: stub.ca, minBackoffMs: 60_000, maxBackoffMs: 60_000, random: () => 0.5 });
@@ -320,8 +320,10 @@ describe('audit: through RPA Control', () => {
     const target = control(stub);
     try {
       const first = sender.send(target, event(1));
-      // The first minute: asked again after 250 ms plus half of its random part (random 0.5).
-      await vi.waitFor(() => expect(stub.requests.length).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
+      // The first minute: the first three tries are asked again after 10 ms (random 0.5), the fourth after 250 ms plus
+      // half of its random part.
+      await vi.waitFor(() => expect(stub.requests.length).toBeGreaterThanOrEqual(5), { timeout: 5_000 });
+      expect(waits()).toContain(10);
       expect(waits()).toContain(312);
       expect(waits()).not.toContain(37_500);
       // A minute later on that clock, and still no leader: 30 s plus half of its random part.
@@ -331,11 +333,11 @@ describe('audit: through RPA Control', () => {
       answer = 200;
       await sender.deliverNow();
       expect(await first).toBe(true);
-      // The replica that does not lead once more: asked again after 312 ms, not 30 s.
+      // The replica that does not lead once more: asked again after 10 ms (the first try of a new row), not 30 s.
       answer = 503;
       timers.mockClear();
       const second = sender.send(target, event(2));
-      await vi.waitFor(() => expect(waits()).toContain(312), { timeout: 5_000 });
+      await vi.waitFor(() => expect(waits()).toContain(10), { timeout: 5_000 });
       expect(waits()).not.toContain(37_500);
       answer = 200;
       expect(await second).toBe(true);

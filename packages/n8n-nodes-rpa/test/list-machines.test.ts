@@ -9,7 +9,8 @@ import { NodeHelpers, type ICredentialDataDecryptedObject } from 'n8n-workflow';
 import { Playwright, DISPATCH } from '../nodes/Playwright/Playwright.node.js';
 import { OPERATION_OPTIONS } from '../nodes/Playwright/description/index.js';
 import {
-  CONTROL_MACHINE_FIELDS, getWhileNotLeader, listRpaControlMachines, loadControlProtocol, NOT_LEADER_QUICK_TRIES, RPA_CONTROL_LEADER_WAIT_MS, rpaControlConfig,
+  CONTROL_MACHINE_FIELDS, getWhileNotLeader, listRpaControlMachines, loadControlProtocol, NOT_LEADER_AT_ONCE_MAX_MS, NOT_LEADER_AT_ONCE_TRIES, NOT_LEADER_QUICK_TRIES,
+  RPA_CONTROL_LEADER_WAIT_MS, rpaControlConfig,
   rpaControlReplicasChanging, type Answer,
 } from '../nodes/Playwright/control.js';
 import { executeListMachines } from '../nodes/Playwright/operations/listMachines.js';
@@ -150,13 +151,14 @@ describe('List Machines', () => {
       return listRpaControlMachines(rpaControlConfig(control.credential(key), protocol), protocol, time);
     };
 
-    it('asks again after about 250 ms, and lists when a replica leads', async () => {
+    it('asks again after a few milliseconds, and lists when a replica leads', async () => {
       const key = newKey();
       const control = await fakeControl({ [key]: [machine('win-01', 'finance')] }, (n) => (n <= 2 ? notLeader : undefined));
       const time = clock();
       const r = await list(control, key, time);
       expect(r).toMatchObject({ ok: true, machines: [{ name: 'win-01' }] });
-      expect(time.waits).toEqual([312, 312]);
+      // random 0.5: 10 ms each of the first three tries.
+      expect(time.waits).toEqual([10, 10]);
       expect(control.seen).toHaveLength(3);
     });
 
@@ -201,25 +203,26 @@ describe('List Machines', () => {
       return { once, tries: () => n };
     };
 
-    it(`asks the first ${NOT_LEADER_QUICK_TRIES} not_leader of a row again after 250 ms and its random part, without waiting for Retry-After; from the next one by the leader backoff, Retry-After its floor`, async () => {
+    it(`asks the first ${NOT_LEADER_AT_ONCE_TRIES} not_leader of a row again after 0 to ${NOT_LEADER_AT_ONCE_MAX_MS} ms, the rest of the first ${NOT_LEADER_QUICK_TRIES} after 250 ms and its random part, without waiting for Retry-After; from the next one by the leader backoff, Retry-After its floor`, async () => {
       const protocol = await loadControlProtocol();
-      // Retry-After: 3. The quick tries: 250 ms + 0.5 × 125 = 312 ms. The leader backoff from the 13th: 0.5 × min(5 s, 0.5 s × 2^k), at least 3 s.
+      // Retry-After: 3. Tries 1 to 3: 10 ms at random 0.5. The quick tries from the 4th: 250 ms + 0.5 × 125 = 312 ms. The leader backoff from the 13th: 0.5 × min(5 s, 0.5 s × 2^k), at least 3 s.
+      const quick = [10, 10, 10, 312, 312, 312, 312, 312, 312, 312, 312, 312];
       const r1 = replicas((n) => n <= 14, '3');
       const t1 = clock();
       expect(await getWhileNotLeader(r1.once, protocol, t1)).toMatchObject({ answer: { status: 200 }, leaderless: false });
-      expect(t1.waits).toEqual([312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 3000, 3000]);
+      expect(t1.waits).toEqual([...quick, 3000, 3000]);
       expect(r1.tries()).toBe(15);
       // Without Retry-After: the leader backoff's own waits (250, 500, 1000, 2000 ms at random 0.5).
       const r2 = replicas((n) => n <= 16);
       const t2 = clock();
       expect((await getWhileNotLeader(r2.once, protocol, t2)).leaderless).toBe(false);
-      expect(t2.waits).toEqual([312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 250, 500, 1000, 2000]);
-      // The random part: 250 ms at random 0, just under 375 ms at random 0.999.
+      expect(t2.waits).toEqual([...quick, 250, 500, 1000, 2000]);
+      // The random part of tries 1 to 3: 0 ms at random 0, 20 ms at random 0.999. Try 4 as before: 250 ms at random 0, just under 375 ms at random 0.999.
       const low = clock(() => 0);
-      await getWhileNotLeader(replicas((n) => n === 1, '1').once, protocol, low);
+      await getWhileNotLeader(replicas((n) => n <= 4, '1').once, protocol, low);
       const high = clock(() => 0.999);
-      await getWhileNotLeader(replicas((n) => n === 1, '1').once, protocol, high);
-      expect([low.waits, high.waits]).toEqual([[250], [374]]);
+      await getWhileNotLeader(replicas((n) => n <= 4, '1').once, protocol, high);
+      expect([low.waits, high.waits]).toEqual([[0, 0, 0, 250], [20, 20, 20, 374]]);
     });
 
     it(`starts no try ${RPA_CONTROL_LEADER_WAIT_MS / 1000} s or more after the first, and then returns the last answer as leaderless`, async () => {
@@ -228,14 +231,14 @@ describe('List Machines', () => {
       const time = clock();
       const r = await getWhileNotLeader(always.once, protocol, time);
       expect(r).toMatchObject({ answer: { status: 503 }, code: 'not_leader', leaderless: true });
-      expect(time.waits).toEqual([312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 1000, 1000, 1000, 2000, 2500, 2500]);
+      expect(time.waits).toEqual([10, 10, 10, 312, 312, 312, 312, 312, 312, 312, 312, 312, 1000, 1000, 1000, 2000, 2500, 2500]);
       expect(time.waits.reduce((a, b) => a + b, 0)).toBeLessThan(RPA_CONTROL_LEADER_WAIT_MS);
       expect(always.tries()).toBe(time.waits.length + 1);
       // A Retry-After the wait cannot hold ends the row at the 13th.
       const far = replicas(() => true, '30');
       const t = clock();
       expect((await getWhileNotLeader(far.once, protocol, t)).leaderless).toBe(true);
-      expect([t.waits, far.tries()]).toEqual([[312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312], 13]);
+      expect([t.waits, far.tries()]).toEqual([[10, 10, 10, 312, 312, 312, 312, 312, 312, 312, 312, 312], 13]);
     });
 
     it('a standby that answers half of the tries: every call reaches the leader, quickly, and a long row is rare', async () => {
@@ -248,14 +251,17 @@ describe('List Machines', () => {
         const time = clock(() => (seed % 1000) / 1000);
         const r = await getWhileNotLeader(replicas(() => flip(), '1').once, protocol, time);
         expect(r.leaderless).toBe(false);
-        // A quick try waits 250 to 375 ms; only the 13th of a row and later wait 1 s (Retry-After) or more.
-        time.waits.forEach((w, i) => expect(i < NOT_LEADER_QUICK_TRIES ? w >= 250 && w < 375 : w >= 1000).toBe(true));
+        // Tries 1 to 3 wait 0 to 20 ms, tries 4 to 12 wait 250 to 375 ms; only the 13th of a row and later wait 1 s (Retry-After) or more.
+        time.waits.forEach((w, i) => {
+          const fits = i < NOT_LEADER_AT_ONCE_TRIES ? w >= 0 && w <= NOT_LEADER_AT_ONCE_MAX_MS : i < NOT_LEADER_QUICK_TRIES ? w >= 250 && w < 375 : w >= 1000;
+          expect(fits).toBe(true);
+        });
         spent.push(time.waits.reduce((a, b) => a + b, 0));
       }
       // About half of the calls wait not at all, and a call reaches the leader backoff only after 12 not_leader in a
-      // row (about one in 8,000); the quick tries of a row wait 4.5 s at most.
+      // row (about one in 8,000); the quick tries of a row wait 3.5 s at most (three of 20 ms, nine of under 375 ms).
       expect(spent.filter((ms) => ms === 0).length).toBeGreaterThan(200);
-      expect(spent.filter((ms) => ms > 4500).length).toBeLessThanOrEqual(1);
+      expect(spent.filter((ms) => ms > 3500).length).toBeLessThanOrEqual(1);
     });
 
     it('does not ask again for a 503 with another code or none, a 4xx, or a 200', async () => {
@@ -274,7 +280,7 @@ describe('List Machines', () => {
       let i = 0;
       const time = clock();
       expect((await getWhileNotLeader(async () => seq[i++], protocol, time)).answer.status).toBe(429);
-      expect(time.waits).toEqual([312, 312]);
+      expect(time.waits).toEqual([10, 10]);
     });
 
     it('a signal ends a wait at once (the real clock)', async () => {
@@ -282,7 +288,7 @@ describe('List Machines', () => {
       const stop = new AbortController();
       let tries = 0;
       // Retry-After: 10 at the 13th: a wait of 10 s, ended by the signal; the next try then fails as a stopped request does.
-      // random 0: each of the 12 quick tries waits 250 ms (3 s in all).
+      // random 0: the first three quick tries wait 0 ms, the other nine 250 ms (2.25 s in all).
       const once = async () => {
         tries++;
         if (stop.signal.aborted) throw Object.assign(new Error('stopped'), { code: 'ABORTED' });

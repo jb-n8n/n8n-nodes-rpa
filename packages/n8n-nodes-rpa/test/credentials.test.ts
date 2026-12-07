@@ -945,11 +945,11 @@ describe('RPA Control credential test', () => {
     }
   });
 
-  it('asks again while RPA Control answers 503 not_leader: twelve times after about 250 ms, then by the leader backoff with its Retry-After as the floor; after about 15 s it says the replicas are changing over', async () => {
+  it('asks again while RPA Control answers 503 not_leader: three times after 0 to 20 ms and nine times after about 250 ms, then by the leader backoff with its Retry-After as the floor; after about 15 s it says the replicas are changing over', async () => {
     const protocol = await loadControlProtocol();
     const notLeader = (): Reply => ({ status: 503, body: { error: 'not_leader', message: 'not leading' }, headers: { 'retry-after': '1' } });
-    // A clock of the test: sleeping moves it, so nothing waits. random 0.5: a quick try waits 250 ms plus half of its
-    // random part (312 ms) and does not wait for Retry-After; from the 13th, the leader backoff (half of 0.5 s × 2^k, at
+    // A clock of the test: sleeping moves it, so nothing waits. random 0.5: each of the first three tries waits 10 ms, a
+    // later quick try waits 250 ms plus half of its random part (312 ms), and none waits for Retry-After; from the 13th, the leader backoff (half of 0.5 s × 2^k, at
     // most 2.5 s) with the floor of 1 s.
     const clock = () => {
       let at = 0;
@@ -961,7 +961,7 @@ describe('RPA Control credential test', () => {
     try {
       const r = await rpaControlTestResult({ url: control.url, clientKey: boundTo(newKey(), control.url) }, protocol, { ...quick, ...twice });
       expect(r.status).toBe('OK');
-      expect(twice.waits).toEqual([312, 312]);
+      expect(twice.waits).toEqual([10, 10]);
       expect(control.seen.map((s) => s.path)).toEqual(['/v1/connect', '/v1/connect', '/v1/connect']);
     } finally {
       await control.close();
@@ -972,7 +972,7 @@ describe('RPA Control credential test', () => {
       const r = await rpaControlTestResult({ url: stuck.url, clientKey: boundTo(newKey(), stuck.url) }, protocol, { ...quick, ...always });
       expect(r).toEqual({ status: 'Error', message: `${rpaControlReplicasChanging(stuck.url)} The client key was not checked.` });
       expect(rpaControlReplicasChanging('X')).toBe('RPA Control at X: its replicas are changing over (not_leader). Try again in a minute.');
-      expect(always.waits).toEqual([312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 312, 1000, 1000, 1000, 2000, 2500, 2500]);
+      expect(always.waits).toEqual([10, 10, 10, 312, 312, 312, 312, 312, 312, 312, 312, 312, 1000, 1000, 1000, 2000, 2500, 2500]);
       expect(always.waits.reduce((a, b) => a + b, 0)).toBeLessThan(RPA_CONTROL_LEADER_WAIT_MS);
       expect(stuck.seen).toHaveLength(19);
     } finally {
@@ -1335,7 +1335,7 @@ describe('RPA Queue credential', () => {
       const clock = { now: () => now, random: () => 0.5, sleep: async (ms: number) => void (waits.push(ms), (now += ms)) };
       const r = await rpaQueueTestResult(q.credential(key), protocol, { timeoutMs: 2000, ...clock }, none);
       expect(r).toEqual({ status: 'OK', message: `Connected to RPA Queue at ${q.url}: it accepted the client key.` });
-      expect(waits).toEqual([312, 312]);
+      expect(waits).toEqual([10, 10]);
       expect(q.seen.map((s) => [s.path, s.authorization])).toEqual(Array(3).fill(['/v1/review', `Bearer ${key}`]));
     } finally {
       await q.close();
