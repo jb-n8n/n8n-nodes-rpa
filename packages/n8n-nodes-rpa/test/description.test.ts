@@ -127,8 +127,22 @@ describe('operations', () => {
       expect(Array.isArray(ops) && ops.length > 0, p.name).toBe(true);
       for (const op of ops ?? []) expect(operationValues).toContain(op);
     }
-    // The queue fields are one definition each.
-    for (const p of queueProperties) expect(d.properties.filter((x) => x.name === p.name), p.name).toHaveLength(1);
+    // The queue fields are one definition each. The one exception: Item ID and Lock Token have a second definition for
+    // Run Steps with Keep Queue Item Locked on, the same field but for where it shows, which never shows on a queue
+    // operation. The queue operations' own comes first, so the workflow builders read it.
+    const KEPT_FOR_RUN_STEPS = ['queueItemId', 'lockToken'];
+    for (const p of queueProperties) {
+      const defs = d.properties.filter((x) => x.name === p.name);
+      if (!KEPT_FOR_RUN_STEPS.includes(p.name)) {
+        expect(defs, p.name).toHaveLength(1);
+        continue;
+      }
+      expect(defs, p.name).toHaveLength(2);
+      expect(defs[0], p.name).toEqual(p);
+      expect({ ...defs[1], displayOptions: undefined }, p.name).toEqual({ ...p, displayOptions: undefined });
+      expect(defs[1].displayOptions, p.name).toEqual({ show: { operation: ['runSteps'], keepQueueItemLocked: [true] } });
+      for (const op of QUEUE_SERVICE_OPERATIONS) expect(NodeHelpers.displayParameter({ operation: op, keepQueueItemLocked: true }, defs[1], null, d), `${p.name} on ${op}`).toBe(false);
+    }
     for (const o of optionEntries) {
       const ops = o.displayOptions?.show?.['/operation'];
       expect(Array.isArray(ops) && ops.length > 0, o.name).toBe(true);
