@@ -479,6 +479,53 @@ describe('a complete or an extend whose answer is lost, or answered with a serve
   });
 });
 
+describe('an extend with a signal (Run Steps with Keep Queue Item Locked)', () => {
+  /** A client with the real waits, as Run Steps has it. */
+  const realClient = async (c: FakeQueueControl): Promise<QueueClient> => {
+    const protocol = await loadControlProtocol();
+    return { endpoint: rpaControlConfig(c.credential(newClientKey()), protocol, RPA_QUEUE), protocol };
+  };
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 200 && !done(); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(done()).toBe(true);
+  };
+
+  it('ends its request at once when the signal aborts, and sends nothing again', async () => {
+    const c = await control(() => 'hang');
+    const stop = new AbortController();
+    const p = extendQueueItem(await realClient(c), ITEM, TOKEN, 120, stop.signal);
+    const settled = p.then(() => 'answered', () => 'ended');
+    await until(() => c.seen.length === 1);
+    const started = Date.now();
+    stop.abort();
+    expect(await settled).toBe('ended');
+    // Long before the request's own time limit of 15 seconds.
+    expect(Date.now() - started).toBeLessThan(5_000);
+    await until(() => c.closedUnanswered === 1);
+    expect(c.seen).toHaveLength(1);
+    expect((await loadControlProtocol()).queue.parseExtend(c.seen[0].text)).toEqual({ lockToken: TOKEN, lockSeconds: 120 });
+  });
+
+  it('ends its wait before the next try at once when the signal aborts', async () => {
+    const c = await control(() => refusedWith(500, 'internal_error'));
+    const stop = new AbortController();
+    const p = extendQueueItem(await realClient(c), ITEM, TOKEN, 120, stop.signal);
+    const settled = p.then(() => 'answered', (e: unknown) => e);
+    await until(() => c.seen.length === 1);
+    stop.abort();
+    expect(await settled).toBeInstanceOf(Error);
+    await new Promise((r) => setTimeout(r, 1_200));
+    expect(c.seen).toHaveLength(1);
+  });
+
+  it('a signal that never aborts changes nothing', async () => {
+    const state = ok({ id: ITEM, status: 'in_progress', final: false, attempt: 1, lockedUntil: at('2026-12-03T10:02:00Z'), lockSeconds: 120 });
+    const c = await control(() => state);
+    expect(await extendQueueItem(await realClient(c), ITEM, TOKEN, 120, new AbortController().signal)).toMatchObject({ lockSeconds: 120 });
+    expect(c.seen).toHaveLength(1);
+  });
+});
+
 describe('Extend Queue Item Lock and Defer Queue Item', () => {
   it('Extend sends the lock token and the lock time, and gives the item as it is now', async () => {
     const c = await control(() => ok({ id: ITEM, status: 'in_progress', final: false, attempt: 1, lockedUntil: at('2026-12-03T10:25:00Z'), lockSeconds: 600 }));

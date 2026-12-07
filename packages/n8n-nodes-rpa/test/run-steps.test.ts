@@ -14,8 +14,10 @@ import { BREAKER_KEY, loginFingerprints, resetGuardsForTests, siteLoginKey } fro
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { parseStepsParam, readRunStepsParams, SIGNING_NOT_USED } from '../nodes/Playwright/operations/runStepsParams.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
+import { loadControlProtocol } from '../nodes/Playwright/control.js';
 import { agentOk, fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { harness, type HarnessOptions } from './harness.js';
+import { at, fakeQueueControl, newClientKey, ok, refusedWith, type FakeQueueControl, type QueueHandler } from './queue-control-fake.js';
 import { STEP_PUBLIC_KEY, STEP_SIGNING_DATA, STEP_VERIFY_DATA, stepSignature } from './step-keys.js';
 
 afterEach(() => resetGuardsForTests());
@@ -1846,5 +1848,209 @@ describe('Run Steps: desktop steps take the same approval keys', () => {
     expect(seen[0]).toMatchObject({ verify: { keys: [PAIR_A.pem], trusted: 'any-candidate', instance: 'instance-1' } });
     expect('key' in seen[0]).toBe(false);
     expect(await run(pw3Of(DESKTOP, { siteLogin: '', instance: 'instance-2' }))).toMatch(/^script_untrusted: The approval of these steps is not accepted \(bind_mismatch\)/);
+  });
+});
+
+// Keep Queue Item Locked: Run Steps renews the work queue item's lock (an extend of 120 seconds) as it starts, every 40
+// seconds while it waits and runs, and once more when it ends, against a stand-in RPA Queue. Only setInterval is fake:
+// the requests and their own time limits are real.
+describe('Run Steps: Keep Queue Item Locked', () => {
+  const ITEM = 'qi-7';
+  const LOCK = 'tok-qi-7';
+  const KEEP = { keepQueueItemLocked: true, queueItemId: ITEM, lockToken: LOCK };
+  const LOCK_LOST_MESSAGE =
+    'RPA Queue no longer holds queue item qi-7 for this workflow (lock_lost), so Run Steps stopped its run: its lock ran out or a person decided it. A write may have gone out before the run stopped. Do not run its work again from this execution: check the item in RPA Queue, where a person decides an item in review.';
+  const NO_SESSION_YET = 'No browser session of the browser service at wss://browser.example.net/pw was free within the wait of 300 s (no_free_session).';
+  const extended = ok({ id: ITEM, status: 'in_progress', final: false, attempt: 1, lockedUntil: at('2026-12-03T10:02:00Z'), lockSeconds: 120 });
+  const lockLost = refusedWith(409, 'lock_lost');
+  const servers: FakeQueueControl[] = [];
+  afterEach(async () => {
+    vi.useRealTimers();
+    await Promise.all(servers.splice(0).map((s) => s.close()));
+  });
+  const queue = async (handler: QueueHandler) => {
+    const c = await fakeQueueControl(handler);
+    servers.push(c);
+    return c;
+  };
+  /** Real time passing, for the requests: until `done` holds, then a little more so their answers are read. */
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 300 && !done(); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(done()).toBe(true);
+    await new Promise((r) => setTimeout(r, 30));
+  };
+  const aborted = (signal: AbortSignal | undefined) => new Promise<void>((resolve) => {
+    if (!signal || signal.aborted) return resolve();
+    signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+  const keepCtx = (c: FakeQueueControl | undefined, over: Partial<HarnessOptions> = {}) =>
+    harness({ params: unsigned(KEEP), credentials: { ...BROWSER_ONLY, ...(c ? { rpaQueueApi: c.credential(newClientKey()) } : {}) }, ...over });
+  const extendsOf = async (c: FakeQueueControl) => {
+    const protocol = await loadControlProtocol();
+    return c.seen.map((s) => ({ path: s.path, body: protocol.queue.parseExtend(s.text) }));
+  };
+
+  it('renews at once, every 40 s while it runs and once more at the end: lockSeconds 120 and the item\'s lock token', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const c = await queue(() => extended);
+    let finish: (() => void) | undefined;
+    const engine = fakeEngine(() => new Promise((resolve) => { finish = () => resolve(scriptOk()); }));
+    const run = executeRunSteps(keepCtx(c), engine);
+    // The first renewal goes while the run waits for its browser session: it does not wait for the run.
+    await until(() => c.seen.length === 1 && engine.calls.length === 1);
+    vi.advanceTimersByTime(39_999);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(c.seen).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    await until(() => c.seen.length === 2);
+    vi.advanceTimersByTime(40_000);
+    await until(() => c.seen.length === 3);
+    finish!();
+    const [data] = await run;
+    expect(data[0].json).not.toHaveProperty('error');
+    expect(await extendsOf(c)).toEqual(Array.from({ length: 4 }, () => ({ path: `/v1/items/${ITEM}/extend`, body: { lockToken: LOCK, lockSeconds: 120 } })));
+    // Once the item is out, nothing renews it any more.
+    vi.advanceTimersByTime(200_000);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(c.seen).toHaveLength(4);
+    // The lock token goes only in the request's body: never in the output.
+    expect(JSON.stringify(data)).not.toContain(LOCK);
+  });
+
+  it('a run that ends at once: the first renewal, then one last one, never two at a time', async () => {
+    const c = await queue(() => extended);
+    const engine = fakeEngine(() => scriptOk());
+    const [data] = await executeRunSteps(keepCtx(c, { items: many(2) }), engine);
+    expect(data.map((d) => d.json.error)).toEqual([undefined, undefined]);
+    // Two items, each its own lease of the same queue item: two renewals each.
+    expect(c.seen).toHaveLength(4);
+    expect(engine.calls).toHaveLength(2);
+  });
+
+  it('a renewal answered lock_lost cancels the run at once; the item is lock_lost, never Data, never nothingWritten, though the engine returned ok', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const c = await queue((_, n) => (n === 1 ? extended : lockLost));
+    let signal: AbortSignal | undefined;
+    const engine = fakeEngine(async (input) => {
+      signal = input.signal;
+      await aborted(input.signal);
+      return scriptOk({ submitted: false });
+    });
+    const run = executeRunSteps(keepCtx(c, { continueOnFail: true }), engine);
+    await until(() => c.seen.length === 1 && engine.calls.length === 1);
+    expect(signal?.aborted).toBe(false);
+    vi.advanceTimersByTime(40_000);
+    const [data] = await run;
+    expect(signal?.aborted).toBe(true);
+    expect(data).toHaveLength(1);
+    expect(data[0].json.error).toBe(`lock_lost: ${LOCK_LOST_MESSAGE}`);
+    expect(details(data[0])).toMatchObject({ code: 'lock_lost', message: LOCK_LOST_MESSAGE, itemId: ITEM, name: 'items' });
+    expect(details(data[0])).not.toHaveProperty('nothingWritten');
+    expect(details(data[0])).not.toHaveProperty('submitted');
+    expect(String(details(data[0]).guidance)).toContain('keep RPA Queue reachable from the n8n workers');
+    expect(data[0].pairedItem).toEqual([{ item: 0 }]);
+    // No renewal after lock_lost, not even the last one.
+    expect(c.seen).toHaveLength(2);
+  });
+
+  it('without Continue On Fail a lock_lost stops the execution with code lock_lost', async () => {
+    const c = await queue(() => lockLost);
+    const engine = fakeEngine(async (input) => {
+      await aborted(input.signal);
+      return scriptOk();
+    });
+    const thrown = await executeRunSteps(keepCtx(c), engine).then(() => undefined, (e: unknown) => e);
+    expect(thrown).toBeInstanceOf(NodeOperationError);
+    expect((thrown as NodeOperationError).message).toBe(`lock_lost: ${LOCK_LOST_MESSAGE}`);
+    expect((thrown as NodeOperationError).context).toMatchObject({ code: 'lock_lost', itemId: ITEM });
+    expect((thrown as NodeOperationError).context).not.toHaveProperty('nothingWritten');
+  });
+
+  it('a run cancelled while it waits for a free browser session is lock_lost, not busy: the pattern never defers it', async () => {
+    // The first renewal is refused: the engine's wait for a session ends as it would, busy with nothing written.
+    const c = await queue(() => lockLost);
+    const engine = fakeEngine(async (input) => {
+      await aborted(input.signal);
+      return taskFail('busy', NO_SESSION_YET, { cause: 'no_free_session' });
+    });
+    const [data] = await executeRunSteps(keepCtx(c, { continueOnFail: true }), engine);
+    expect(details(data[0]).code).toBe('lock_lost');
+    expect(errorOf(data[0])).toBe(`lock_lost: ${LOCK_LOST_MESSAGE}`);
+    expect(details(data[0])).not.toHaveProperty('nothingWritten');
+    expect(details(data[0])).not.toHaveProperty('cause');
+    expect(c.seen).toHaveLength(1);
+  });
+
+  it('a renewal that fails otherwise (rate limited, a server error) does not stop the run: the next turn tries again', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    // At once: answered; at 40 s: rate limited (not sent again); at 80 s: a server error, then answered on its retry.
+    const c = await queue((_, n) => (n === 2 ? refusedWith(429, 'rate_limited') : n === 3 ? refusedWith(500, 'internal_error') : extended));
+    let finish: (() => void) | undefined;
+    let signal: AbortSignal | undefined;
+    const engine = fakeEngine((input) => new Promise((resolve) => {
+      signal = input.signal;
+      finish = () => resolve(scriptOk());
+    }));
+    const run = executeRunSteps(keepCtx(c), engine);
+    await until(() => c.seen.length === 1 && engine.calls.length === 1);
+    vi.advanceTimersByTime(40_000);
+    await until(() => c.seen.length === 2);
+    vi.advanceTimersByTime(40_000);
+    await until(() => c.seen.length === 4);
+    expect(signal?.aborted).toBe(false);
+    finish!();
+    const [data] = await run;
+    expect(data[0].json).not.toHaveProperty('error');
+    expect(c.seen).toHaveLength(5);
+  }, 30_000);
+
+  it('off: no request and the RPA Queue credential is never read, even when one is attached', async () => {
+    const c = await queue(() => extended);
+    const h = keepCtx(c, { params: unsigned({ ...KEEP, keepQueueItemLocked: false }) });
+    const read: string[] = [];
+    const getCredentials = h.getCredentials.bind(h);
+    h.getCredentials = async (type: string, i?: number) => {
+      read.push(type);
+      return getCredentials(type, i);
+    };
+    const engine = fakeEngine(() => scriptOk());
+    const [data] = await executeRunSteps(h, engine);
+    expect(data[0].json).not.toHaveProperty('error');
+    expect(read).not.toContain('rpaQueueApi');
+    expect(c.seen).toEqual([]);
+    // Not set at all: the same.
+    const unset = Object.fromEntries(Object.entries(unsigned(KEEP)).filter(([k]) => k !== 'keepQueueItemLocked'));
+    await executeRunSteps(keepCtx(c, { params: unset }), engine);
+    expect(c.seen).toEqual([]);
+  });
+
+  it('on without an RPA Queue credential, or set by an expression: a configuration error for every item before any browser call', async () => {
+    const engine = fakeEngine(() => scriptOk());
+    const [data] = await executeRunSteps(keepCtx(undefined, { continueOnFail: true, items: many(2) }), engine);
+    expect(data.map(errorOf)).toEqual([
+      'Keep Queue Item Locked needs an RPA Queue credential: attach the one the RPA Queue Trigger uses, or turn Keep Queue Item Locked off.',
+      'Keep Queue Item Locked needs an RPA Queue credential: attach the one the RPA Queue Trigger uses, or turn Keep Queue Item Locked off.',
+    ]);
+    expect(data.map((d) => details(d))).toEqual(data.map(() => expect.objectContaining({ configError: true, nothingWritten: true })));
+    expect(engine.calls).toHaveLength(0);
+    await expect(executeRunSteps(keepCtx(undefined), engine)).rejects.toThrow('Keep Queue Item Locked needs an RPA Queue credential');
+    const c = await queue(() => extended);
+    const expression = keepCtx(c, { continueOnFail: true, rawParameters: { ...unsigned(KEEP), keepQueueItemLocked: '={{ true }}' } });
+    const [refused] = await executeRunSteps(expression, engine);
+    expect(errorOf(refused[0])).toBe('Keep Queue Item Locked must be set directly, not with an expression.');
+    expect(engine.calls).toHaveLength(0);
+    expect(c.seen).toEqual([]);
+  });
+
+  it('on with no lock token or no item id: a configuration error, nothing sent and nothing run', async () => {
+    const c = await queue(() => extended);
+    const engine = fakeEngine(() => scriptOk());
+    const [noToken] = await executeRunSteps(keepCtx(c, { continueOnFail: true, params: unsigned({ ...KEEP, lockToken: '' }) }), engine);
+    expect(errorOf(noToken[0])).toMatch(/^This item has no lock token/);
+    expect(details(noToken[0])).toMatchObject({ configError: true, nothingWritten: true });
+    const [noId] = await executeRunSteps(keepCtx(c, { continueOnFail: true, params: unsigned({ ...KEEP, queueItemId: '' }) }), engine);
+    expect(errorOf(noId[0])).toMatch(/^Item ID is empty/);
+    expect(c.seen).toEqual([]);
+    expect(engine.calls).toHaveLength(0);
   });
 });
