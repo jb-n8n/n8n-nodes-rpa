@@ -301,9 +301,12 @@ export async function publicRoute(req, res, url) {
     return json(res, 200, { count: 3 });
   }
   if (p === '/public/beacon') {
+    // #answered appears once the browser has answered the same-host POST (sent, or refused). The page's load event does
+    // not wait for a fetch, so a test that checks how that POST was handled waits for #answered, not for the load.
     const script = `navigator.sendBeacon('http://${other}/public/collect', 'x'); `
       + `fetch('http://${other}/public/collect', { method: 'POST', body: 'y', keepalive: true, mode: 'no-cors' }).catch(() => {}); `
-      + "fetch('/public/collect', { method: 'POST', body: 'z' }).catch(() => {});";
+      + "fetch('/public/collect', { method: 'POST', body: 'z' }).catch(() => {})"
+      + ".then(() => { const s = document.createElement('p'); s.id = 'answered'; s.textContent = 'answered'; document.body.append(s); });";
     return send(res, 200, publicPage('Beacon page', '<h1>Beacon page</h1>', script));
   }
   if (p === '/public/url-text') {

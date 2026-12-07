@@ -1139,9 +1139,14 @@ describe('Import Steps: a step document', () => {
   const docParams = (doc: unknown, over: Record<string, unknown> = {}, options: Record<string, unknown> = {}) =>
     params({ source: 'steps', inputFrom: 'text', sourceText: JSON.stringify(doc), expectedFile: {}, ...over }, options);
   const textItem = [{ json: {} }];
-  const sign = async (engine: Engine, json: IDataObject, writeSteps?: string) => {
+  /**
+   * Sign Steps on one item. The signed statement carries the signing time in seconds: two signings compared for the
+   * same signature pass one fixed `at`, so they cannot fall on either side of a second.
+   */
+  const sign = async (engine: Engine, json: IDataObject, writeSteps?: string, at?: Date) => {
     const p = { ...signStepsParams(), ...(writeSteps !== undefined ? { writeSteps } : {}) };
-    const [out] = await executeSignSteps(nodeContext({ params: p, rawParameters: p, items: [{ json }], credentials: credentialsV2(SITE), continueOnFail: true }), engine);
+    const ctx = nodeContext({ params: p, rawParameters: p, items: [{ json }], credentials: credentialsV2(SITE), continueOnFail: true });
+    const [out] = await (at ? executeSignSteps(ctx, engine, () => at) : executeSignSteps(ctx, engine));
     return out[0].json;
   };
   const uia = (automationId: string, controlType = 'Edit') => ({ uia: { path: [{ controlType, automationId }] } });
@@ -1253,7 +1258,8 @@ describe('Import Steps: a step document', () => {
     expect(item.hash).toBe(proposal.hash);
     expect(item.digest).toBe(real.proposalDigest(proposal));
     const { secretVariables: _s, reviewSteps: _r, writeCandidates: _w, ...bare } = item;
-    const [withShown, without] = [await sign(engine, item, '4'), await sign(engine, bare, '4')];
+    const at = new Date();
+    const [withShown, without] = [await sign(engine, item, '4', at), await sign(engine, bare, '4', at)];
     expect(withShown).toMatchObject({ status: 'active', writeSteps: [{ step: 4, intent: 'Click Save' }] });
     for (const key of ['steps', 'hash', 'signature', 'writeSteps']) expect(withShown[key], key).toEqual(without[key]);
   });
@@ -1502,7 +1508,8 @@ describe('Import Steps: a step document', () => {
       expect(item.hash).toBe(proposal.hash);
       const { reviewSteps: _r, ...bare } = item;
       expect(item.digest).toBe(real.proposalDigest({ ...(bare as unknown as real.Proposal) }));
-      const [withShown, without] = [await sign(engine, item), await sign(engine, bare)];
+      const at = new Date();
+      const [withShown, without] = [await sign(engine, item, undefined, at), await sign(engine, bare, undefined, at)];
       expect(withShown).toMatchObject({ status: 'active' });
       for (const key of ['steps', 'hash', 'signature']) expect(withShown[key], key).toEqual(without[key]);
     });
