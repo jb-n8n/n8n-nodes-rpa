@@ -105,6 +105,14 @@ module "n8n" {
   n8n_license_key = var.n8n_license_key
   n8n_image_tag   = var.n8n_image_tag
 
+  # Every n8n process holds up to db_postgresdb_pool_size database connections. At the pod maxima (main 6, worker 10,
+  # webhook 8, the rpa pool 3 with its default maximum) and the module's pool size of 9 that is 27 x 9 = 243. A
+  # db.t3.small allows 191 - 7 reserved = 184 (module check db_postgresdb_pool_size_fits_known_max_connections), a
+  # db.t3.medium 450 - 7 = 443, so the example uses the medium class and keeps the pool size and the pod maxima.
+  # Raise the class, not the maxima, when you raise either.
+  db_instance_class       = "db.t3.medium"
+  db_postgresdb_pool_size = 9
+
   # The browser pods share n8n's node group, and n8n's capacity check counts only n8n's own pods. See node_max.
   node_max = var.node_max
 
