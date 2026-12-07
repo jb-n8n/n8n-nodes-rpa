@@ -6,8 +6,8 @@ The runner speaks the desktop protocol and drives Windows apps through UI Automa
 steps ([Steps: Desktop steps](../docs/reference/steps.md#desktop-steps)). To install the runner, the policy tool and,
 with `-WithBrowser`, the RPA browser on a Windows machine, follow the [Windows install guide](../docs/install/windows.md),
 which uses the packages this folder builds (`installer/`, released as `rpa-windows-x64.zip` and, for the browser,
-`rpa-browser-windows-x64.zip`). The RPA browser serves one browser session at a time: a second browser run that starts while one is open waits up to 60 s for it, then fails
-`browser_unavailable` with `The browser service at wss://<host>:3000/ had no free browser session for 60 s. ...`.
+`rpa-browser-windows-x64.zip`). The RPA browser serves one browser session at a time: a second browser run that starts while one is open waits for it up to **Wait for a Free Browser Session (Seconds)** (300 by default), then fails
+`busy` with `No browser session of the browser service at wss://<host>:3000/ was free within the wait of 300 s (no_free_session).`.
 
 | Path | What it is |
 |---|---|
@@ -98,7 +98,7 @@ the ERP Demo. The keys:
   above it (`<policy>: the helper process pattern "<pathPattern>" is refused because <who> can ...`); a folder that does
   not exist yet is judged by the nearest one above it. A helper program whose own folder or file anyone else can
   change does not count as the run's, and the runner's log says why. The runner does not check the helper's Authenticode
-  signature (a Microsoft publisher check is a follow-up); the path pattern and the descent from an allowed app are the
+  signature: the path pattern and the descent from an allowed app are the
   control.
 - `clipboardRead` (default `false`): lets `clipboard.read` return the clipboard's text, for apps whose value is only
   available through a Copy button (a desktop authenticator app). The runner returns only text the run's own app copied
