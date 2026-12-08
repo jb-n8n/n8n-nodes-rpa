@@ -82,9 +82,30 @@ variable "private_endpoint_subnet_id" {
 }
 
 variable "n8n_license_key" {
-  description = "n8n license activation key: Enterprise, with feat:workerPools for the pool (and feat:multipleMainInstances for n8n's default multi-main topology). n8n's module writes it into a Kubernetes Secret, so it is in Terraform state; n8n's module also takes n8n_license_key_secret_ref instead."
+  description = "n8n license activation key: Enterprise, with feat:workerPools for the pool (and feat:multipleMainInstances for n8n's default multi-main topology). n8n's module writes it into a Kubernetes Secret, so it is in Terraform state. Null when n8n_license_key_secret_ref names a Secret with the key instead."
   type        = string
+  default     = null
   sensitive   = true
+}
+
+variable "n8n_license_key_secret_ref" {
+  description = "The Secret in n8n's namespace that holds the license key, by name and key, so the key stays out of Terraform state. Make it after the first, targeted apply (README, Apply order). Null when n8n_license_key is set."
+  type = object({
+    name = string
+    key  = string
+  })
+  default = null
+
+  validation {
+    condition     = (var.n8n_license_key == null) != (var.n8n_license_key_secret_ref == null)
+    error_message = "Set exactly one of n8n_license_key and n8n_license_key_secret_ref."
+  }
+}
+
+variable "pg_sku_name" {
+  description = "The size of n8n's PostgreSQL flexible server. The default is n8n's module's. When the apply stops with RegionalAllocationFailed for n8n's database, set another General Purpose size."
+  type        = string
+  default     = "GP_Standard_D2s_v3"
 }
 
 variable "n8n_image_tag" {
@@ -138,6 +159,18 @@ variable "aks_node_vm_size" {
 variable "aks_system_node_vm_size" {
   description = "VM size of the AKS system pool only. Null: aks_node_vm_size."
   type        = string
+  default     = null
+}
+
+variable "aks_system_node_count_min" {
+  description = "Fewest nodes in the AKS system pool only, and the number it starts with. Null: aks_node_count_min."
+  type        = number
+  default     = null
+}
+
+variable "aks_system_node_count_max" {
+  description = "Most nodes in the AKS system pool only. Null: aks_node_count_max."
+  type        = number
   default     = null
 }
 
@@ -220,7 +253,7 @@ variable "browser_max_replicas" {
 }
 
 variable "n8n_pod_selector" {
-  description = "matchLabels of the n8n pods that may open browser sessions. Null: the rpa pool's workers only. { \"app.kubernetes.io/instance\" = \"n8n\" } admits every n8n pod, which the credential's Test button (it runs on main) and manual runs outside the pool need."
+  description = "matchLabels of the n8n pods that may open browser sessions. Null: the rpa pool's workers only. { \"app.kubernetes.io/instance\" = \"n8n\" } admits every n8n pod, which the credential's Test button needs (it runs on main)."
   type        = map(string)
   default     = null
 }

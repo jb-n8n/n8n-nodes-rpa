@@ -85,7 +85,7 @@ GRANT CONNECT ON DATABASE rpa_control TO rpa_control_app;
 \connect rpa_control
 ALTER DEFAULT PRIVILEGES FOR ROLE rpa_control_owner GRANT USAGE ON SCHEMAS TO rpa_control_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE rpa_control_owner GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO rpa_control_app;
--- PostgreSQL 13 and 14 only:
+-- On some managed services the public schema belongs to the service's admin role, not to the database's owner:
 GRANT CREATE ON SCHEMA public TO rpa_control_owner;
 GRANT USAGE ON SCHEMA public TO rpa_control_app;
 ```
@@ -93,7 +93,9 @@ GRANT USAGE ON SCHEMA public TO rpa_control_app;
 These are the statements of `images/control/migrations/0001_init.sql`, in an order that works on a managed PostgreSQL
 (Amazon RDS, Cloud SQL, Azure), where the administrator is not a superuser: `GRANT rpa_control_owner TO CURRENT_USER`
 lets the administrator make the database for the owner and set the owner's default privileges, and is harmless for a
-superuser. Keep the server's `log_statement` at `none` (the usual default) while you run them: with `ddl`, `mod` or
+superuser. The two grants on the schema `public` let the owner create the tables and the runtime role use them, also where
+the service's admin role owns that schema (Azure Database for PostgreSQL), and change nothing where the owner has these
+rights already. Keep the server's `log_statement` at `none` (the usual default) while you run them: with `ddl`, `mod` or
 `all` the server would log the passwords.
 
 Each role connects with a `postgres://` URL, password included. Write the two URLs into files the same way, without

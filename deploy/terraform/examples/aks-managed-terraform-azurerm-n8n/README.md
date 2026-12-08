@@ -44,7 +44,7 @@ You can install less than the whole shape: see [Less than the whole shape](#less
 - **A PostgreSQL server for RPA Queue and RPA Control**, reachable from the AKS subnet, for example Azure Database for PostgreSQL flexible server 16 or later in a delegated subnet of the VNet. Each service gets a database and two roles of its own on it. It may be the server n8n uses, but never n8n's database. Its range is `rpa_database_cidrs`.
 - **Three certificates** from a certificate authority you run: one for RPA Control's address (`control_host`, for example `rpa.example.com`), which the machines and n8n trust, one for RPA Queue's name in the cluster, `rpa-browser-queue.rpa-browser.svc.cluster.local`, and one for the browser service's name in the cluster, `rpa-browser.rpa-browser.svc.cluster.local`. For a trial, [the compose page](../../../../docs/install/rpa-control.md#2-the-secret-files-and-env) makes a CA and a certificate with `openssl`.
 - **An audit collector** that takes HTTPS, for example your SIEM's intake (`audit_url`, and its addresses in `audit_cidrs`).
-- **An n8n Enterprise license** with `feat:workerPools`. n8n's default multi-main topology also needs `feat:multipleMainInstances`. n8n's module writes the key into a Kubernetes Secret, so it is in Terraform state. n8n's module also accepts `n8n_license_key_secret_ref` instead, to keep the key out of state, but this example does not pass it. To use it, edit `main.tf`: pass it in the `module "n8n"` block in place of `n8n_license_key`, and give the `n8n_license_key` variable a default or remove it. Then make the Secret in step 5 of the [Apply order](#apply-order).
+- **An n8n Enterprise license** with `feat:workerPools`. n8n's default multi-main topology also needs `feat:multipleMainInstances`. Give it one of two ways. With `n8n_license_key`, n8n's module writes the key into a Kubernetes Secret, so it is in Terraform state. With `n8n_license_key_secret_ref` (the name and key of a Secret you make in n8n's namespace), it stays out of the state. Leave `n8n_license_key` unset then.
 - **The licence's tenant.** A key that belongs to a tenant other than the default needs `N8N_LICENSE_TENANT_ID` in n8n's settings. n8n's Azure module refuses every `N8N_LICENSE_` name in `n8n_extra_env` and has no input for the tenant. So this example cannot activate a key of a tenant other than the default.
 - **n8n 2.45 or later** (`n8n_image_tag`, default `2.45.3`, [Compatibility](../../../../docs/reference/compatibility.md)). Pools themselves need 2.39 or later.
 - **Queue mode.** n8n's module always runs n8n in queue mode: `EXECUTIONS_MODE=queue` on every pod, and manual executions offloaded to workers.
@@ -56,7 +56,7 @@ You can install less than the whole shape: see [Less than the whole shape](#less
 
 ## The state file
 
-n8n's module keeps these in the Terraform state: the PostgreSQL administrator password and n8n's encryption key, which it generates, the task runner token, the access keys of its Redis and of its storage account, the license key passed as `n8n_license_key`, and the cluster user's client certificate and key. On a cluster without Entra ID that certificate has cluster-admin rights. The example reads the cluster once more, to give its identity the role on the two subnets, so its state holds that certificate a second time. So keep the state encrypted and closed to everyone who should not have them, for example in an Azure Storage backend with Entra ID sign-in and shared keys off. The example puts no RPA secret in the state: the browser token is written write-only, and every other RPA Secret is named, never read.
+n8n's module keeps these in the Terraform state: the PostgreSQL administrator password and n8n's encryption key, which it generates, the task runner token, the access keys of its Redis and of its storage account, the license key when you pass it as `n8n_license_key` (with `n8n_license_key_secret_ref` instead, the key stays out of the state), and the cluster user's client certificate and key. On a cluster without Entra ID that certificate has cluster-admin rights. The example reads the cluster once more, to give its identity the role on the two subnets, so its state holds that certificate a second time. So keep the state encrypted and closed to everyone who should not have them, for example in an Azure Storage backend with Entra ID sign-in and shared keys off. The example puts no RPA secret in the state: the browser token is written write-only, and every other RPA Secret is named, never read.
 
 ## Apply order
 
@@ -106,7 +106,7 @@ Run the commands from the repository root unless a step says otherwise. On this 
    # aks_node_vm_size             = "Standard_D4s_v5"
    # common_tags                  = { owner = "platform" }
    EOF
-   read -rs TF_VAR_n8n_license_key && export TF_VAR_n8n_license_key   # paste the key, then Enter
+   read -rs TF_VAR_n8n_license_key && export TF_VAR_n8n_license_key   # paste the key, then Enter (not with n8n_license_key_secret_ref)
    az login
    terraform init
    ```
@@ -150,7 +150,7 @@ Run the commands from the repository root unless a step says otherwise. On this 
      ```sh
      kubectl -n rpa-browser create configmap rpa-ca --from-file=ca.crt=./ca.pem
      ```
-   - **With `n8n_license_key_secret_ref`**: the licence Secret in n8n's namespace (`n8n`), with the key from a pipe so it is on no command line. Its name and key are the ones you gave in `n8n_license_key_secret_ref`:
+   - **With `n8n_license_key_secret_ref`**: the licence Secret in n8n's namespace (`n8n`), which step 2 made. n8n's release in step 6 needs it. Give the key from a pipe so it is on no command line. Its name and key are the ones you gave in `n8n_license_key_secret_ref`:
 
      ```sh
      printf '%s' "$(cat)" | kubectl -n n8n create secret generic n8n-license --from-file=license-key=/dev/stdin
@@ -165,7 +165,9 @@ Run the commands from the repository root unless a step says otherwise. On this 
    terraform -chdir=deploy/terraform/examples/aks-managed-terraform-azurerm-n8n apply
    ```
 
-   It installs n8n, Prometheus and the RPA release. Helm waits until every pod is ready and RPA Control's load balancer has an address. When it times out, the pod logs say why: `kubectl -n rpa-browser logs deploy/rpa-browser-queue` and `deploy/rpa-browser-control`. When the load balancer stays pending, `kubectl -n rpa-browser describe service rpa-browser-control` shows the events of AKS's cloud provider, for example a missing right on a subnet.
+   It installs n8n, Prometheus, the Cilium rule that denies the browser pods the API server, and the RPA release. Helm waits until every pod is ready and RPA Control's load balancer has an address. When it times out, the pod logs say why: `kubectl -n rpa-browser logs deploy/rpa-browser-queue` and `deploy/rpa-browser-control`. When the load balancer stays pending, `kubectl -n rpa-browser describe service rpa-browser-control` shows the events of AKS's cloud provider, for example a missing right on a subnet.
+
+   When the apply fails after Helm has started the RPA release, for example because a migration Job failed, the next apply stops with `cannot re-use a name that is still in use`. `helm -n rpa-browser list --failed` shows the release. Fix the cause, remove the release with `helm -n rpa-browser uninstall rpa-browser` (the Secrets you made stay) and apply again.
 7. Give RPA Control's address its two routes:
    - **For the machines**, point `control_host` at the load balancer's private address, with an A record in a zone the machines resolve, for example a private DNS zone linked to the VNet.
      - **With `control_private_ip`** the address is yours, so you can make the record before the apply.
@@ -207,7 +209,7 @@ Run the commands from the repository root unless a step says otherwise. On this 
     - **The browser service.** In the project, import [`example-connection-check.json`](../../../../packages/n8n-nodes-rpa/templates/example-connection-check.json) into a new workflow (**⋯ → Import → From File**). Pick the credential, replace the URL in **Site to check** with your login page, and run it. The screenshot proves the network path, the egress rules and TLS. `kubectl -n rpa-browser get scaledobject rpa-browser` shows `READY` as `True`.
     - **RPA Queue.** `kubectl -n rpa-browser exec deploy/rpa-browser-queue -- /opt/rpa-queue/entrypoint.sh control feeds list` shows `browser` with the limit 40.
     - **RPA Control.** `kubectl -n rpa-browser exec deploy/rpa-browser-control -- node /opt/rpa-control/healthcheck.mjs` exits 0, and the RPA Control credential's test in n8n passes. `kubectl -n rpa-browser exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control machines` lists the machines, which proves their path through the load balancer.
-    - **The NetworkPolicies.** From a pod that is not an n8n pool worker, a connection to `rpa-browser.rpa-browser.svc.cluster.local:3000` times out: `kubectl -n n8n run np-check --rm -it --restart=Never --image=busybox:1.37 -- nc -w 5 -z rpa-browser.rpa-browser.svc.cluster.local 3000` ends in a timeout, not `open`.
+    - **The NetworkPolicies.** From a pod that is not an n8n pool worker, a connection to `rpa-browser.rpa-browser.svc.cluster.local:3000` times out: `kubectl -n n8n run np-check --rm -it --restart=Never --image=busybox:1.37 -- nc -w 5 -z rpa-browser.rpa-browser.svc.cluster.local 3000` ends in a timeout, not `open`. From a browser pod, the API server times out too: `kubectl -n rpa-browser exec deploy/rpa-browser -- node -e "require('net').connect(443,'172.16.0.1').setTimeout(5000,()=>{console.log('timeout');process.exit()}).on('connect',()=>{console.log('open');process.exit()})"` prints `timeout`.
     - **Scraping.** Run `kubectl -n monitoring port-forward svc/kube-prometheus-stack-prometheus 9090`, then open `http://localhost:9090/targets`. The browser pods and both pods each of RPA Queue and RPA Control are up.
 
 ## Less than the whole shape
@@ -242,6 +244,8 @@ Delete blocks rather than switch them off. Each block in `main.tf` says what it 
 - `n8n_extra_env`: `N8N_COMMUNITY_PACKAGES_ENABLED=true`, plus your additions.
 - `aks_node_count_max = 7` (`aks_node_count_max` variable), for each of the two node pools. The RPA pods run on n8n's node pools, and n8n's module's capacity check (`autoscaling_maxima_fit_aks_capacity`) counts only n8n's pods. n8n's pods at their maxima request about 22.7 vCPU with the pool and the webhook sizing above. 10 browser pods add 20 vCPU (2 each), and RPA Queue's and RPA Control's four pods 1 vCPU. That is against about 3.6 vCPU per `Standard_D4s_v4` node, less about 0.8 vCPU once for the cluster's own add-ons.
 - `create_public_dns_record`, on when you set `public_dns_zone_id`, and `app_gateway_keyvault_role_assignment_enabled = true`.
+- `pg_sku_name` (`pg_sku_name` variable), n8n's module's default. If the apply stops with `RegionalAllocationFailed` for n8n's database, set another General Purpose size.
+- `aks_system_node_count_min` and `aks_system_node_count_max` (variables of the same names), null unless set, so `aks_node_count_min` and `aks_node_count_max` size the system pool too.
 - `appgw_allowed_inbound_cidrs` (`appgw_allowed_inbound_cidrs` variable). Empty by default, which lets the whole internet reach n8n's Application Gateway on 80 and 443. Narrow it when n8n's users and the senders of its webhooks come from known ranges, as a webhook from outside the list fails.
 - `aks_api_authorized_ip_ranges` (`aks_api_authorized_ip_ranges` variable). Empty by default, which lets any address reach the cluster's API server, still behind its sign-in. Narrow it to the networks you run Terraform and kubectl from.
 - `aks_node_vm_size`, `aks_system_node_vm_size` and `aks_node_count_min`, with n8n's module's defaults (Requirements).
@@ -262,7 +266,9 @@ Keep the pool's capacity within the browser's: `rpa_pool_max_replicas * rpa_pool
 
 RPA Queue and RPA Control admit the same pool workers, and n8n's main pod as well (`app.kubernetes.io/component = main`). The main pod runs the RPA Queue Trigger and the credentials' **Test** button.
 
-The browser does not admit the main pod, so the RPA Browser credential's **Test** button times out. Use the connection-check workflow instead. To admit every n8n pod, set `n8n_pod_selector = { "app.kubernetes.io/instance" = "n8n" }`. Two cases need that: you want the Test button, or manual runs of an RPA project land outside the pool. Whether n8n routes the manual executions of a pool-assigned project to the pool is not verified here.
+The browser does not admit the main pod, so the RPA Browser credential's **Test** button times out. Use the connection-check workflow instead. To admit every n8n pod for the Test button, set `n8n_pod_selector = { "app.kubernetes.io/instance" = "n8n" }`.
+
+Manual runs need no such change. n8n's module sets `OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS`, and n8n 2.45.3 runs a manual run (the editor's **Execute** button) of a workflow in a project assigned to the `rpa` pool on the pool's workers, as it does a webhook run. Both reach the browser.
 
 **The NetworkPolicies are enforced.** AKS accepts a NetworkPolicy and ignores it unless the cluster has a network policy engine, and n8n's module sets none unless asked. So the example sets `aks_network_policy = "cilium"` in `module "n8n"`, as a literal with no variable to turn it off. Of the three engines n8n's module offers, Cilium has the fewest moving parts: it is the data plane itself (Azure CNI powered by Cilium, which n8n's module turns on with it) and takes kube-proxy's place. `azure` and `calico` each run a policy agent of their own beside kube-proxy. The chart's policies use pod selectors, namespace selectors with pod selectors, `ipBlock` with `except`, TCP and UDP ports, and the `Ingress` and `Egress` policy types, with no `endPort` and no named port. Cilium enforces all of these. The example accepts no other engine. The browser's blocked ranges below name the nodes, the pods and the services by their address ranges, so they hold whatever an engine does with addresses inside the cluster. The engine is chosen when the cluster is made: n8n's module notes that moving from Cilium to another engine replaces the cluster. n8n's chart has its own NetworkPolicy, off by default. If you turn it on, it limits n8n's egress to DNS, PostgreSQL, Redis and 443, so the workers can no longer reach the browser on 3000.
 
@@ -270,7 +276,9 @@ The browser does not admit the main pod, so the RPA Browser credential's **Test*
 
 - `vnet_address_space`: the database, Redis and the private endpoints.
 - The AKS subnet's range, which the example reads from Azure: every node and every pod, n8n's and Prometheus's included. n8n's module runs Azure CNI on the node subnet, with no pod range of its own, so this range holds them all.
-- `172.16.0.0/16`, the service range n8n's module fixes (`aks.tf`, `network_profile`). The Kubernetes API's address inside the cluster is in it.
+- `172.16.0.0/16`, the service range n8n's module fixes (`aks.tf`, `network_profile`): the cluster's Services.
+
+On AKS the Kubernetes API server has a public address, so a range cannot name it. The example adds one Cilium rule, `rpa-browser-no-api-server`, that denies the browser pods the API server.
 
 Once n8n's module has made the cluster, the example reads it and stops the apply if its network differs from this: another network plugin, a pod range of its own (Azure CNI overlay) or another service range. The metadata addresses are always cut out, Azure's `169.254.169.254` and `168.63.129.16` among them. The browser pods mount no service account token.
 
@@ -305,4 +313,4 @@ Once n8n's module has made the cluster, the example reads it and stops the apply
 
 ## Checks
 
-`make -C deploy check` runs `terraform init -backend=false`, `validate` and `terraform test` here, which fetches n8n's module at 0.2.0, plus `tflint`. `tests/plan.tftest.hcl` plans the whole example against mocked Azure, Kubernetes, Helm, kubectl and time providers. A failed check block fails the run, so it proves n8n's module's plan-time checks pass, including the node capacity and the database connections. It pins the network policy engine, the browser's blocked ranges and the cluster network they assume, the inputs passed through to n8n's module, RPA Control's fixed address, RPA Control's load balancer annotations, the role and its two subnets, the two replicas of RPA Queue and RPA Control and the `rpa` pool, and it plans the browser module in the two smaller shapes of [Less than the whole shape](#less-than-the-whole-shape). The module's `tests/chart.sh` renders this example's `module "browser"` values (`tests/values/aks-managed.tfvars` there) through the real chart, and checks the Service's annotations and source range, both ServiceMonitors, the ScaledObject and the two Deployments of two replicas. CI runs it on Terraform 1.16.7. This example declares Terraform 1.13 or later, the floor of n8n's Azure module 0.2.0, so the 1.11.4 job skips it. The first real `terraform apply` is a manual step for the owner.
+`make -C deploy check` runs `terraform init -backend=false`, `validate` and `terraform test` here, which fetches n8n's module at 0.2.0, plus `tflint`. `tests/plan.tftest.hcl` plans the whole example against mocked Azure, Kubernetes, Helm, kubectl and time providers. A failed check block fails the run, so it proves n8n's module's plan-time checks pass, including the node capacity and the database connections. It pins the network policy engine, the browser's blocked ranges and the cluster network they assume, the Cilium rule that denies the browser pods the API server, the two ways to give the license key, the inputs passed through to n8n's module, RPA Control's fixed address, RPA Control's load balancer annotations, the role and its two subnets, the two replicas of RPA Queue and RPA Control and the `rpa` pool, and it plans the browser module in the two smaller shapes of [Less than the whole shape](#less-than-the-whole-shape). The module's `tests/chart.sh` renders this example's `module "browser"` values (`tests/values/aks-managed.tfvars` there) through the real chart, and checks the Service's annotations and source range, both ServiceMonitors, the ScaledObject and the two Deployments of two replicas. CI runs it on Terraform 1.16.7. This example declares Terraform 1.13 or later, the floor of n8n's Azure module 0.2.0, so the 1.11.4 job skips it. The first real `terraform apply` is a manual step for the owner.

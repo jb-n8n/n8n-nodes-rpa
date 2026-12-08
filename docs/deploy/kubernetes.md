@@ -142,10 +142,12 @@ kubectl -n rpa-browser logs deploy/rpa-browser | head
 
 Each pod is Ready once the image's health command succeeds: it reads the health token the gate wrote to `/tmp` at start and asks `/healthz` with it. `/healthz` answers nothing else without that token. The gate's log names its session limit. It never prints a token.
 
+**A failed first install.** When an apply fails after Helm has started the RPA release, for example because a migration Job failed, the next apply stops with `cannot re-use a name that is still in use`. `helm -n rpa-browser list --failed` shows the release. Fix the cause, remove the release with `helm -n rpa-browser uninstall rpa-browser` (the Secrets you made stay) and apply again.
+
 **Which pods may connect.** The NetworkPolicy admits port 3000 only from `n8n_pod_selector` (in `n8n_namespace_selector`). Two n8n features run on other pods:
 
 - **The credential's Test button runs on n8n's main pod.** If the selector admits only workers, the test times out. Either admit the main pod too, for example `n8n_pod_selector = { "app.kubernetes.io/instance" = "n8n" }`, or skip the button and use the connection-check workflow in section 7, which runs where your executions run.
-- **Manual executions** run on the main pod unless `OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS=true` (n8n's chart sets it). With worker pools, whether a pool-assigned project's manual runs go to the pool isn't verified (see the checklist).
+- **Manual executions** run on the main pod unless `OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS=true` (n8n's chart sets it). With worker pools, n8n 2.45.3 runs the manual runs of a project assigned to a pool on that pool's workers, as it does its webhook runs.
 
 ## 6. Configure n8n
 

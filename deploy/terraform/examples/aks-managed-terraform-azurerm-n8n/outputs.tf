@@ -15,7 +15,7 @@ output "appgw_public_ip_address" {
 
 output "control_address_command" {
   description = "Prints the private address of RPA Control's internal load balancer once it has one: control_host's A record for the machines points there. Null without RPA Control."
-  value       = module.browser.control_address == null ? null : "kubectl -n ${kubernetes_namespace_v1.rpa_browser.metadata[0].name} get service rpa-browser-control -o jsonpath='{.status.loadBalancer.ingress[0].ip}'"
+  value       = module.browser.control_address == null ? null : "kubectl -n ${kubernetes_namespace_v1.rpa_browser.metadata[0].name} get service ${local.browser_release_name}-control -o jsonpath='{.status.loadBalancer.ingress[0].ip}'"
 }
 
 output "browser_endpoint" {

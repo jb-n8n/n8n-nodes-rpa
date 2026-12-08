@@ -162,16 +162,24 @@ module "n8n" {
   # ports (README, "The NetworkPolicies are enforced"). There is no variable for it on purpose.
   aks_network_policy = "cilium"
 
-  n8n_license_key = var.n8n_license_key
-  n8n_image_tag   = var.n8n_image_tag
+  # Exactly one of the two: the key itself (then in Terraform state), or the name and key of a Secret you make in n8n's
+  # namespace (README, "The state file").
+  n8n_license_key            = var.n8n_license_key
+  n8n_license_key_secret_ref = var.n8n_license_key_secret_ref
+  n8n_image_tag              = var.n8n_image_tag
+
+  # n8n's database size. A region can refuse a size (RegionalAllocationFailed): then set another General Purpose size.
+  pg_sku_name = var.pg_sku_name
 
   # The browser pods share n8n's node pools, and n8n's capacity check counts only n8n's own pods. See
   # aks_node_count_max. A new subscription's vCPU quota per VM family can be below what the default size needs, so
   # the size and the starting count are variables (README, Requirements).
-  aks_node_count_max      = var.aks_node_count_max
-  aks_node_count_min      = var.aks_node_count_min
-  aks_node_vm_size        = var.aks_node_vm_size
-  aks_system_node_vm_size = var.aks_system_node_vm_size
+  aks_node_count_max        = var.aks_node_count_max
+  aks_node_count_min        = var.aks_node_count_min
+  aks_node_vm_size          = var.aks_node_vm_size
+  aks_system_node_vm_size   = var.aks_system_node_vm_size
+  aks_system_node_count_min = var.aks_system_node_count_min
+  aks_system_node_count_max = var.aks_system_node_count_max
 
   # Worker pools need a chart that renders queueMode.workerGroups: no numbered chart release does yet, so this is
   # the official preview build (n8n's module accepts a prerelease version as that promise).
@@ -286,6 +294,38 @@ resource "kubernetes_secret_v1" "browser_metrics_token" {
 
   data_wo          = { "metrics-token" = "rpa_mt_${ephemeral.random_password.browser_metrics_token.result}" }
   data_wo_revision = 1
+}
+
+# ── The browser pods and the Kubernetes API server ───────────────────────────
+# On AKS the API server has a public address, and Cilium translates the Service address (172.16.0.1) to it before the
+# NetworkPolicy is evaluated, so no ipBlock range can name it. This Cilium rule denies the browser pods the API server,
+# and a deny wins over every allow. The example fixes Cilium as the policy engine, so the CiliumNetworkPolicy CRD is
+# always there. It needs the cluster and the namespace only, and module "browser" waits for it, so no browser pod
+# starts without it.
+locals {
+  # The browser release, and the labels the chart puts on the browser pods (templates/_helpers.tpl,
+  # rpa-browser.selectorLabels: the chart's name and the release's). RPA Queue's and RPA Control's pods carry other
+  # names (rpa-queue, rpa-control), so the rule selects the browser pods alone.
+  browser_release_name = "rpa-browser"
+  browser_pod_labels = {
+    "app.kubernetes.io/name"     = yamldecode(file("${path.module}/../../../helm/rpa-browser/Chart.yaml")).name
+    "app.kubernetes.io/instance" = local.browser_release_name
+  }
+}
+
+resource "kubectl_manifest" "browser_no_api_server" {
+  yaml_body = yamlencode({
+    apiVersion = "cilium.io/v2"
+    kind       = "CiliumNetworkPolicy"
+    metadata = {
+      name      = "${local.browser_release_name}-no-api-server"
+      namespace = kubernetes_namespace_v1.rpa_browser.metadata[0].name
+    }
+    spec = {
+      endpointSelector = { matchLabels = local.browser_pod_labels }
+      egressDeny       = [{ toEntities = ["kube-apiserver"] }]
+    }
+  })
 }
 
 # ── Prometheus ───────────────────────────────────────────────────────────────
@@ -417,6 +457,7 @@ resource "azurerm_role_assignment" "control_load_balancer" {
 module "browser" {
   source = "../../modules/k8s-browser"
 
+  release_name      = local.browser_release_name
   namespace         = kubernetes_namespace_v1.rpa_browser.metadata[0].name
   token_secret_name = kubernetes_secret_v1.gate_token.metadata[0].name
   image             = var.browser_image
@@ -517,5 +558,5 @@ module "browser" {
 
   # The release needs KEDA from n8n's module, the Prometheus Operator's monitor types, and AKS's rights on the two
   # subnets before Helm waits for the load balancer's address. On destroy it goes first, so the load balancer goes too.
-  depends_on = [module.n8n, helm_release.prometheus, azurerm_role_assignment.control_load_balancer]
+  depends_on = [module.n8n, kubectl_manifest.browser_no_api_server, helm_release.prometheus, azurerm_role_assignment.control_load_balancer]
 }

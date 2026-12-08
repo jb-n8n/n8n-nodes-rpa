@@ -134,6 +134,39 @@ run "blocks_the_nodes_the_pods_and_the_services_for_the_browser" {
   }
 }
 
+run "denies_the_browser_pods_the_api_server" {
+  command = plan
+
+  # On AKS the API server has a public address that no ipBlock range can name. A Cilium rule denies it to the browser
+  # pods, selected by the labels the chart gives them, and module "browser" waits for the rule.
+  assert {
+    condition = (
+      yamldecode(kubectl_manifest.browser_no_api_server.yaml_body).apiVersion == "cilium.io/v2" &&
+      yamldecode(kubectl_manifest.browser_no_api_server.yaml_body).kind == "CiliumNetworkPolicy" &&
+      yamldecode(kubectl_manifest.browser_no_api_server.yaml_body).metadata.namespace == "rpa-browser"
+    )
+    error_message = "The rule is a CiliumNetworkPolicy in the browser's namespace."
+  }
+  assert {
+    condition     = jsonencode(yamldecode(kubectl_manifest.browser_no_api_server.yaml_body).spec.egressDeny) == jsonencode([{ toEntities = ["kube-apiserver"] }])
+    error_message = "The rule denies the kube-apiserver entity, and nothing else."
+  }
+  assert {
+    condition = jsonencode(yamldecode(kubectl_manifest.browser_no_api_server.yaml_body).spec.endpointSelector) == jsonencode({
+      matchLabels = { "app.kubernetes.io/instance" = "rpa-browser", "app.kubernetes.io/name" = "rpa-browser" }
+    })
+    error_message = "The rule selects the browser pods by the chart's selector labels: the chart's name and the release's."
+  }
+  assert {
+    condition     = length(regexall("\n  release_name      = local\\.browser_release_name\n", file("${path.module}/main.tf"))) == 1
+    error_message = "module \"browser\" takes its release name from the same local the rule's selector uses."
+  }
+  assert {
+    condition     = length(regexall("depends_on = \\[module\\.n8n, kubectl_manifest\\.browser_no_api_server,", file("${path.module}/main.tf"))) == 1
+    error_message = "module \"browser\" waits for the rule, so no browser pod starts without it."
+  }
+}
+
 # The cluster's network is read once n8n's module has made it. Here n8n's module is replaced by its outputs, so the
 # cluster is read at plan time and the postcondition runs.
 run "accepts_the_cluster_network_n8ns_module_makes" {
@@ -321,12 +354,15 @@ run "passes_node_sizes_tags_and_access_ranges_to_n8ns_module" {
     common_tags                  = { owner = "platform" }
     appgw_allowed_inbound_cidrs  = ["203.0.113.0/24"]
     aks_api_authorized_ip_ranges = ["198.51.100.0/24"]
+    aks_system_node_count_min    = 1
+    aks_system_node_count_max    = 3
+    pg_sku_name                  = "GP_Standard_D4ds_v5"
   }
 
   # The inputs reach n8n's module unchanged: each one is passed through by name.
   assert {
     condition = alltrue([
-      for name in ["common_tags", "appgw_allowed_inbound_cidrs", "aks_api_authorized_ip_ranges", "aks_node_count_min", "aks_node_vm_size", "aks_system_node_vm_size"] :
+      for name in ["common_tags", "appgw_allowed_inbound_cidrs", "aks_api_authorized_ip_ranges", "aks_node_count_min", "aks_node_vm_size", "aks_system_node_vm_size", "aks_system_node_count_min", "aks_system_node_count_max", "pg_sku_name", "n8n_license_key", "n8n_license_key_secret_ref"] :
       length(regexall("\n  ${name} += var\\.${name}\n", file("${path.module}/main.tf"))) == 1
     ])
     error_message = "module \"n8n\" gets the node sizes, the starting node count, the tags and both access ranges from the example's variables."
@@ -348,7 +384,11 @@ run "keeps_n8ns_module_defaults_for_sizes_and_access" {
       length(var.appgw_allowed_inbound_cidrs) == 0 &&
       length(var.aks_api_authorized_ip_ranges) == 0 &&
       length(var.common_tags) == 0 &&
-      var.control_private_ip == null
+      var.control_private_ip == null &&
+      var.aks_system_node_count_min == null &&
+      var.aks_system_node_count_max == null &&
+      var.pg_sku_name == "GP_Standard_D2s_v3" &&
+      var.n8n_license_key_secret_ref == null
     )
     error_message = "The defaults are n8n's module's own: Standard_D4s_v4 for both pools, 2 nodes each to start, no tags, any address at the gateway and the API server, and an address Azure picks for RPA Control."
   }
@@ -539,4 +579,38 @@ run "the_browser_service_alone" {
     condition     = yamldecode(helm_release.this.values[0]).networkPolicy == { enabled = true }
     error_message = "The browser's NetworkPolicy stays on."
   }
+}
+
+run "keeps_the_license_key_out_of_state_with_a_secret_ref" {
+  command = plan
+
+  variables {
+    n8n_license_key            = null
+    n8n_license_key_secret_ref = { name = "n8n-license", key = "license-key" }
+  }
+
+  assert {
+    condition     = var.n8n_license_key == null && var.n8n_license_key_secret_ref.name == "n8n-license"
+    error_message = "With the Secret's name and key, the example passes no key to n8n's module."
+  }
+}
+
+run "refuses_both_a_license_key_and_a_secret_ref" {
+  command = plan
+
+  variables {
+    n8n_license_key_secret_ref = { name = "n8n-license", key = "license-key" }
+  }
+
+  expect_failures = [var.n8n_license_key_secret_ref]
+}
+
+run "refuses_no_license_at_all" {
+  command = plan
+
+  variables {
+    n8n_license_key = null
+  }
+
+  expect_failures = [var.n8n_license_key_secret_ref]
 }
