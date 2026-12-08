@@ -16,6 +16,7 @@
 // these two lists and nothing else), taken from the stored key the request carried (readScope), never from the
 // request. A key with queues alone gets empty lists, an audit key 403 forbidden. The answers hold no machine id, key,
 // address or token, and nothing of another pool. No log line names a pool.
+import { isAddressLimited } from './address-limit.mjs';
 import { parseClientKey, requestHeaders } from '../protocol/messages.mjs';
 import { listPools } from './admin.mjs';
 import { foldName } from './names.mjs';
@@ -43,8 +44,10 @@ async function readerOf(req, ctx, lookupClientKey, log) {
   }
   let client;
   try {
-    client = await lookupClientKey(key);
+    client = await lookupClientKey(key, ctx.address);
   } catch (err) {
+    // An address over its limit of refused credentials: answered 429 by the listener (http.mjs).
+    if (isAddressLimited(err)) throw err;
     log.error('could not look up a client key', { error: err });
     ctx.error(500, 'internal_error', `${PRODUCT} could not answer this request.`);
     return undefined;

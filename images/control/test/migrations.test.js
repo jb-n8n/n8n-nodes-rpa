@@ -946,3 +946,21 @@ test('0019: the items of the previous release are kept; a failed item may now be
     assert.match(index[0].indexdef, /ON \S*items USING btree \(queue, ready_at\) WHERE \(status = 'new'::text\)$/);
   });
 });
+
+// ---- 0020: what the audit outbox's guard covers, on the function itself ---------------------------------------------
+
+test('0020: the guard of the audit outbox says what it refuses and what it does not check, and changes no rule', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema, dir: await releaseUpTo(19) });
+    const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
+    const body = async () => (await q("SELECT prosrc FROM pg_proc WHERE oid = 'audit_outbox_guard'::regproc")).rows[0].prosrc;
+    const before = await body();
+    const r = await migrate(pool, { schema });
+    assert.deepEqual(r.applied.map((m) => m.version), await versionsAfter(19));
+    assert.equal(await body(), before, 'the same rules');
+    const comment = (await q("SELECT obj_description('audit_outbox_guard'::regproc, 'pg_proc') AS c")).rows[0].c;
+    for (const s of ['Refuses, for a role that cannot alter its triggers', 'TRUNCATE', 'It does not check that an event marked delivered reached the receiver', 'a gap in seq', "the table's owner or a superuser"]) {
+      assert.ok(comment.includes(s), s);
+    }
+  });
+});

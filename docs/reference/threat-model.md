@@ -113,7 +113,10 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 - **Authenticated by:** the admin key (`rpa_ak_…`, off unless set, always with an expiry), or a console session after
   single sign-on. `/metrics` answers only to a metrics token (`rpa_mt_…`) from the file the operator gives, and refuses
   every call without that file. `/healthz`, on both listeners, answers only to the health token the service makes at
-  each start and writes to a file only its own user can read.
+  each start and writes to a file only its own user can read. The console's sign-in start (`/console/login`) and its
+  callback (`/console/callback`) are the only two routes without a credential: the state, nonce and PKCE verifier of
+  the sign-in, bound to the sign-in cookie, and a limit per address protect them
+  ([Console](../install/rpa-control-console.md)).
 - **Checked:** the console's role (`viewer`, `operator`, `admin`), a CSRF token on every change; every use of the admin
   key is an audit event `key.use`, and refused requests are counted ([Admin API](../../images/control/README.md#admin-api)).
 - **Between two replicas:** the replica that does not lead passes admin requests to the leader, encrypted and
@@ -145,10 +148,12 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
   node's audit key: RPA Control stores a key's events under a source of that key's own and names the key in each, so
   one key cannot take another's numbers.
 - **Checked:** no event holds a secret; RPA Control replaces anything of the shape of its own secrets with
-  `[redacted]`; the outbox's trigger refuses to change or drop an undelivered event. RPA Control takes no more events
-  from an audit key while 100,000 of them wait for delivery (`429`).
-- **Not defended:** the database's owner role or a superuser can remove that trigger
-  ([Delivery](audit-events.md#delivery)); the RPA node's events wait only in the memory of the n8n process until the
+  `[redacted]`; the outbox's trigger refuses to change an event, to delete one that is not marked delivered or is
+  less than a day old, and to set or clear a delivery mark at any time but the moment of the change. RPA Control
+  takes no more events from an audit key while 100,000 of them wait for delivery (`429`).
+- **Not defended:** the database's owner role or a superuser can remove that trigger; the trigger does not check that
+  an event marked delivered reached the receiver, so the runtime role can mark one that did not, and the receiver
+  sees a gap in `seq`, which it should alert on ([Delivery](audit-events.md#delivery)); the RPA node's events wait only in the memory of the n8n process until the
   receiver, or RPA Control, has taken them ([Events of the RPA node](audit-events.md#events-of-the-rpa-node)); an event
   posted with an audit key is stored as the node sent it, apart from the source and client key RPA Control sets and its
   redaction; RPA Control does not check what it says.
@@ -197,7 +202,7 @@ page links it rather than repeat it. Report a gap as [`SECURITY.md`](../../SECUR
 | Threat | The control that answers it | Where it is tested or documented |
 |---|---|---|
 | **A bot changed after approval** | The approval signs the steps, their name, version and start site, the Site Login and the n8n instance; Run Steps checks it before any step runs (`script_untrusted`, with a reason such as `bind_mismatch`), checks **Expected Version** when set, and refuses versions below **Revoked Versions** | [Signing and approval](security.md#signing-and-approval); `packages/engine/test/sign3.test.ts`, `packages/n8n-nodes-rpa/test/run-steps.test.ts` |
-| **A stolen client key** | Revoke the key or one of its values: refused at once, its connections ended; the key reaches only its pools and queues, and an audit key only `POST /v1/audit`; it is sent only to the address it is bound to; every run names the key and value in `bot.run` | [Admin API](../../images/control/README.md#admin-api); `images/control/test/admin.test.js`, `images/control/test/queues.test.js`, `images/control/test/audit-intake.test.js`, `packages/n8n-nodes-rpa/test/desktop.test.ts` |
+| **A stolen client key** | Revoke the key or one of its values: refused at once, its connections and its waiting work queue claims ended (`401`), also when a value expires; the key reaches only its pools and queues, and an audit key only `POST /v1/audit`; it is sent only to the address it is bound to; every run names the key and value in `bot.run` | [Admin API](../../images/control/README.md#admin-api); `images/control/test/admin.test.js`, `images/control/test/queues.test.js`, `images/control/test/audit-intake.test.js`, `packages/n8n-nodes-rpa/test/desktop.test.ts` |
 | **A work queue item run twice** | A lock that runs out puts the item in review, never back to `new`, and so does a **System Failure** sent with **A Write May Have Gone Out** on; an item in review leaves it only by a person's decision (`control item resolve`, or the console's **Queues** page with the `admin` role), recorded as `queue.item.resolve`, or by a late complete from the bot that held it. `queue.item.review` is an alert, and **RPA: Operations** mails each item in review. A **System Failure** without that switch runs the item again while it has attempts left: the workflow that completes the item decides it | [Work queues](operations.md#work-queues); `images/control/test/queues.test.js`, `packages/n8n-nodes-rpa/test/queues.test.ts` |
 | **A stolen enrollment token** | Stored as a hash, for one pool; one use and 24 hours unless it was made wider (500 uses and 168 hours at most); `control token revoke` ends it; every enrollment is an alert `machine.enroll`. With approval of new machines off (the default), the machine is `active` at once and is given its pool's runs, with the values those runs send it; `RPA_CONTROL_APPROVE_NEW_MACHINES=1` holds it as `pending` until an admin approves it, as the fleet guide sets up ([Enrollment tokens](../install/windows-fleet.md#4-enrollment-tokens)) | [Enrollment](../../images/control/README.md#enrollment); `images/control/test/enroll.test.js` |
 | **A hostile machine** | It reaches only its pool's runs; `control revoke` refuses it and its key for good; a clone of an enrolled machine is refused while the original answers (`machine.duplicate`); its claims about a run are its own, and an approval is decided in n8n, not on the machine | [Desktop runs](security.md#desktop-runs), [Errors](rpa-control-protocol.md#errors); `images/control/test/machine-leg.test.js` |

@@ -70,7 +70,8 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `queue.item.review` | A work queue item went to `review`, where a person decides: a system failure after a write may have gone out (`reason: "submitted"`), a defer that found the item deferred as often as its claimer allows (`maxDeferrals`), so nothing ran on its last try (`reason: "deferred"`), or its lock ran out with no result (`reason: "lock_expired"`, written by the replica that leads). An alert. | `queue`, `item`, `status: "review"`, `attempt`, `reason`, `failureKind: "system"` for `submitted`, `deferrals` for `deferred`, `alert: true` |
 | `queue.item.resolve` | A work queue item left `review`: an admin decided it with the admin key (`reason: "admin"`) or on the console's Queues page (`reason: "console"`, the actor the person, with `user` and `via: "console"`), or the claimer whose lock ran out completed it after all (`reason: "late_complete"`, the actor its client key). A late complete that is a system failure after a write keeps the item in `review` and adds no event. An admin's cancel of an item that waits is one too (`reason: "cancel"`, with the admin key, `from` `new` or `deferred`, `to: "failed"`): the item fails with the failure kind `cancelled` and is never handed out. | `queue`, `item`, `from` (`review`; `new` or `deferred` for a cancel), `to` (`new`, `done` or `failed`), `attempt`, `reason`; through the console also `user` (`subject`, `name`, `role`) and `via` |
 | `queue.peek` | A client key read the ready items of a work queue without claiming them (a manual test in the editor), or read one item with its payload (`GET /v1/items/<id>?payload=true`, or by its reference with `payload=true`). A read of one item without its payload writes none. | `queue`, `items` (the ids it returned); `watcher` for a read of the ready items (a read of one item has none) |
-| `queue.feeds.limit` | The limit on runs at once of what work queues feed in RPA Queue (the browser service or one Windows pool) was set or changed. Its first limit is set with the first queue that feeds it, in the same transaction: through the admin API (`control queue create`), the console's Queues page, or `entrypoint.sh queue-key` (actor `container-command`; the key's `client-key.create` follows it, with the next number). An admin changes it with the admin key (`control feeds set`) or on the console's Queues page. A second queue for the same thing, and setting the same limit again, write none. A lower limit stops no run in progress. | `feeds` (`browser` or `pool:<name>`), `to`, and `from` for a change (absent for the first limit); through the console also `user` (`subject`, `name`, `role`) and `via` |
+| `queue.feeds.limit` | The limit on runs at once of what work queues feed in RPA Queue (the browser service or one Windows pool) was set or changed. Its first limit is set with the first queue that feeds it, in the same transaction: through the admin API (`control queue create`), the console's Queues page, or `entrypoint.sh queue-key` (actor `container-command`), just before that queue's `queue.create`. An admin changes it with the admin key (`control feeds set`) or on the console's Queues page. A second queue for the same thing, and setting the same limit again, write none. A lower limit stops no run in progress. | `feeds` (`browser` or `pool:<name>`), `to`, and `from` for a change (absent for the first limit); through the console also `user` (`subject`, `name`, `role`) and `via` |
+| `queue.create` | A work queue was made in RPA Queue, in the same transaction: through the admin API (`control queue create`, actor `admin-key`), the console's Queues page (the actor the person, with `user` and `via: "console"`), or `entrypoint.sh queue-key` (actor `container-command`, one event for each queue it made, before the key's `client-key.create`). A request that made no queue (a name that is taken, a refusal) writes none. | `queue` (its name), `feeds` (`browser` or `pool:<name>`); through the console also `user` (`subject`, `name`, `role`) and `via` |
 
 `machine.approve`, `machine.release`, `machine.revoke`, `token.create`, `token.revoke`, `client-key.create`,
 `client-key.rotate`, `client-key.revoke-value` and `client-key.revoke` are the same event whether the change came through the admin API (or the `control` command line,
@@ -78,8 +79,8 @@ which calls it) or through the console: with the admin key, `actor` is `admin-ke
 `user:<subject>` and the event also has `user` (`subject`, `name`, `role`) and `via: "console"`. A key made with
 `entrypoint.sh queue-key` inside the RPA Queue container has `actor: "container-command"`, with no `user`, and
 `queuesMade` ([`queue-key`](../../images/control/README.md#a-key-for-work-queues-without-the-admin-key-queue-key)). The
-admin API's own `queue create` writes its `key.use`, and `queue.feeds.limit` when the queue is the first that feeds a
-thing. RPA Control has no work queues and makes no key that reaches one: it refuses them (`409` `queues_off`) and
+admin API's own `queue create` writes its `key.use`, then `queue.feeds.limit` when the queue is the first that feeds a
+thing, and `queue.create`. RPA Control has no work queues and makes no key that reaches one: it refuses them (`409` `queues_off`) and
 writes no `client-key.create` for them; with the admin key, the `key.use` of the refused request is written first, as for
 every use of the key.
 
@@ -189,12 +190,15 @@ sends the outbox to that address:
 deleting one that was not delivered, or was abandoned; deleting a delivered one less than a day old (the least
 `RPA_CONTROL_AUDIT_RETENTION_DAYS` allows); marking an event delivered or abandoned at any time but the moment of the
 change, or a second time, or both; clearing either mark; and emptying the table with `TRUNCATE`. With the Helm chart and the
-ECS module, RPA Control runs with a database role that cannot remove or turn off that trigger. This stops a mistake, or
-a compromised RPA Control process, from quietly dropping events or backdating them away. The compose stack runs the
-migration and the service as one role, which owns the table: there the guard stops mistakes, not a compromised RPA
-Control. It does not stop the database's owner role or a superuser, who
-can remove the trigger, and a compromised process can still mark an event delivered that was not (the receiver then
-has a gap in `seq`). **The SIEM's copy is the record of truth**, and a gap in `seq` is worth an alert.
+ECS module, RPA Control runs with a database role that cannot remove or turn off that trigger. So that role cannot
+change an event, backdate a mark, or delete an event that is not marked delivered or is less than a day old. The
+trigger does not check that an event marked delivered reached the receiver: that mark is the delivering code's word,
+and the runtime role can set it on an event that has no mark, which is then deleted with the delivered events once
+the retention allows. The receiver never gets such an event and sees a gap in `seq` within its `instance`. The compose
+stack runs the migration and the service as one role, which owns the table: there the guard stops mistakes only. It
+does not stop the database's owner role or a superuser, who can remove the trigger. The function's comment in the
+database (`\df+ audit_outbox_guard`) says the same. **The SIEM's copy is the record of truth**: a receiver should
+alert on a gap in `seq` within an `instance`.
 
 **Without an address**, events are stored and nothing is delivered, given up or deleted: the outbox is then the
 record, and it grows by about one kilobyte per event (two per run). Read it with SQL as the database's owner or

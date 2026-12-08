@@ -10,7 +10,8 @@ import { connect } from 'node:net';
 import { QUEUE_NEXT } from '../protocol/limits.mjs';
 import { parseQueueAddAnswer, parseQueueClaimAnswer, parseQueueItemAnswer } from '../protocol/messages.mjs';
 import { ADMIN_KEY_ACTOR } from '../src/admin.mjs';
-import { createClientKey } from '../src/client-keys.mjs';
+import { runAdminCli } from '../src/admin-cli.mjs';
+import { createClientKey, revokeClientKey, rotateClientKey } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
 import { issueSecret } from '../src/secrets.mjs';
@@ -576,6 +577,182 @@ test('a claim waiting when the replica stops leading is answered 503 not_leader'
     const r = await waiting;
     assert.deepEqual([r.status, r.json.error, r.headers.get('retry-after')], [503, 'not_leader', '1']);
     assert.deepEqual(await claimItems(), []);
+  });
+});
+
+// ---- a client key revoked or expired while its claims wait
+
+/** A claim of `invoices` that waits with `secret` (watcher `watcher`): its answer, once the service holds it as waiting. */
+async function waitingClaim({ control, post }, secret, watcher) {
+  const before = control.queues.waiting;
+  const answer = post('/v1/queues/invoices/next', { max: 5, waitMs: 20_000, lockSeconds: 600, watcher, limit: 10 }, secret);
+  await until(() => control.queues.waiting > before);
+  return answer;
+}
+
+/** The answer to a request with a client key the service does not know: what a refused waiting claim must match. */
+const unknownKeyAnswer = async (post) => post('/v1/queues/invoices/next', { max: 1, waitMs: 0, lockSeconds: 600, watcher: 'w-unknown', limit: 1 }, issueSecret('clientKey').secret);
+
+/** The parts of an answer a refusal for a key that is not valid is judged by. */
+const refusal = (r) => ({ status: r.status, body: r.json, authenticate: r.headers.get('www-authenticate') });
+
+test('a client key revoked through the admin API: its waiting claims end at once with 401, the answer of a key that is not valid, and nothing is claimed for it after', { skip: dbSkip }, async () => {
+  await withQueues(async (q) => {
+    const { pool, control, post, adminCall, addItems, item, key } = q;
+    const leaving = await createClientKey(pool, { name: 'leaving', queues: ['invoices'], by: ADMIN_KEY_ACTOR });
+    const first = await waitingClaim(q, leaving.secret, 'w-leaving-1');
+    const second = await waitingClaim(q, leaving.secret, 'w-leaving-2');
+    // Another key's claim on the same queue goes on waiting.
+    const staying = await waitingClaim(q, key, 'w-staying');
+    const started = performance.now();
+    const revoked = await adminCall('POST', `/v1/admin/client-keys/${leaving.id}/revoke`);
+    assert.equal(revoked.status, 200, revoked.text);
+    const answers = await Promise.all([first, second]);
+    assert.ok(performance.now() - started < 2_000, 'ended at once, not when their wait ran out');
+    const unknown = refusal(await unknownKeyAnswer(post));
+    assert.deepEqual(unknown, { status: 401, body: { error: 'unauthorized', message: QUEUE_MESSAGES.unauthorized }, authenticate: 'Bearer' });
+    for (const a of answers) assert.deepEqual(refusal(a), unknown);
+    assert.equal(control.queues.waiting, 1, 'the other key still waits');
+    // An item added now goes to the claim that still holds, never to the revoked key.
+    const { added } = await addItems([{ payload: { n: 1 } }]);
+    const got = await staying;
+    assert.equal(got.status, 200, got.text);
+    assert.deepEqual(parseQueueClaimAnswer(got.text).items.map((i) => i.id), [added[0].id]);
+    const more = await addItems([{ payload: { n: 2 } }]);
+    assert.deepEqual(refusal(await post('/v1/queues/invoices/next', { max: 5, waitMs: 0, lockSeconds: 600, watcher: 'w-leaving-1', limit: 10 }, leaving.secret)), unknown);
+    assert.equal((await item(more.added[0].id)).status, 'new');
+  });
+});
+
+test('a revocation this replica is not told of (committed by another) still stops every try: the waiting claim is answered 401 at its next try and claims nothing', { skip: dbSkip }, async () => {
+  await withQueues(async (q) => {
+    const { pool, post, addItems, item } = q;
+    const leaving = await createClientKey(pool, { name: 'leaving', queues: ['invoices'], by: ADMIN_KEY_ACTOR });
+    const waiting = await waitingClaim(q, leaving.secret, 'w-leaving');
+    // Revoked in the database only: no endKey reaches this replica's waiting claims.
+    await revokeClientKey(pool, leaving.id, { by: ADMIN_KEY_ACTOR });
+    // The add wakes the claim; its try reads the key in its own transaction and finds it revoked.
+    const { added } = await addItems([{ payload: { n: 1 } }]);
+    assert.deepEqual(refusal(await waiting), refusal(await unknownKeyAnswer(post)));
+    const row = await item(added[0].id);
+    assert.deepEqual([row.status, row.attempts, row.claimed_by], ['new', 0, null]);
+  });
+});
+
+test('one value of a client key revoked: the claims that value made end with 401, those of the other value keep waiting and are handed items', { skip: dbSkip }, async () => {
+  await withQueues(async (q) => {
+    const { pool, control, post, adminCall, addItems } = q;
+    const made = await createClientKey(pool, { name: 'rotating', queues: ['invoices'], by: ADMIN_KEY_ACTOR });
+    const rotated = await rotateClientKey(pool, made.id, { by: ADMIN_KEY_ACTOR });
+    const oldClaim = await waitingClaim(q, made.secret, 'w-old');
+    const newClaim = await waitingClaim(q, rotated.secret, 'w-new');
+    // The first value is revoked: the second takes its place in the key's row, and its claim must still hold there.
+    const r = await adminCall('POST', `/v1/admin/client-keys/${made.id}/values/${made.values[0].id}/revoke`);
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(refusal(await oldClaim), refusal(await unknownKeyAnswer(post)));
+    assert.equal(control.queues.waiting, 1);
+    const { added } = await addItems([{ payload: { n: 1 } }]);
+    const got = await newClaim;
+    assert.equal(got.status, 200, got.text);
+    assert.deepEqual(parseQueueClaimAnswer(got.text).items.map((i) => i.id), [added[0].id]);
+  });
+});
+
+test('a client key value that reaches its expiry while its claim waits: the claim ends with 401 within a second of it', { skip: dbSkip }, async () => {
+  await withQueues(async (q) => {
+    const { pool, control, post, key } = q;
+    const expiresAt = new Date(Date.now() + 3_000).toISOString();
+    const short = await createClientKey(pool, { name: 'short', queues: ['invoices'], expiresAt, by: ADMIN_KEY_ACTOR });
+    const waiting = await waitingClaim(q, short.secret, 'w-short');
+    const staying = await waitingClaim(q, key, 'w-staying');
+    const r = await waiting;
+    const late = Date.now() - Date.parse(expiresAt);
+    assert.deepEqual(refusal(r), refusal(await unknownKeyAnswer(post)));
+    assert.ok(late >= -50 && late < 1_000, `answered ${late} ms after the expiry`);
+    assert.equal(control.queues.waiting, 1, 'a key without an expiry still waits');
+    control.queues.endAll();
+    assert.equal((await staying).status, 503);
+  });
+});
+
+test('control key revoke (the command line, through the admin API) ends the key\'s waiting claims; a replica that stops leading answers the rest 503', { skip: dbSkip }, async () => {
+  await withQueues(async (q) => {
+    const { pool, control, post, admin, key } = q;
+    const leaving = await createClientKey(pool, { name: 'leaving', queues: ['invoices'], by: ADMIN_KEY_ACTOR });
+    const waiting = await waitingClaim(q, leaving.secret, 'w-leaving');
+    const staying = await waitingClaim(q, key, 'w-staying');
+    const { port } = new URL(admin);
+    let out = '';
+    let err = '';
+    const code = await runAdminCli(['key', 'revoke', leaving.id], {
+      env: { RPA_CONTROL_ADMIN_LISTEN: `127.0.0.1:${port}`, RPA_CONTROL_ADMIN_KEY_FILE: '/run/secrets/admin-key', RPA_CONTROL_ADMIN_KEY_EXPIRES: '2999-01-01T00:00:00Z' },
+      readFile: (p) => ({ '/run/secrets/admin-key': `${ADMIN_KEY}\n` })[p],
+      out: (s) => (out += `${s}\n`),
+      err: (s) => (err += `${s}\n`),
+    });
+    assert.equal(code, 0, err);
+    assert.match(out, /is revoked since/);
+    assert.deepEqual(refusal(await waiting), refusal(await unknownKeyAnswer(post)));
+    // The replica stops leading: the claim of the key that holds is answered 503 not_leader, as before.
+    control.queues.endAll();
+    const r = await staying;
+    assert.deepEqual([r.status, r.json.error], [503, 'not_leader']);
+  });
+});
+
+/**
+ * A POST of `body` with `secret` whose head and first byte go now and whose rest goes with finish(): the route looks
+ * the key up before it reads the body, so a revocation between the two comes after the lookup. finish() resolves to
+ * the answer's status, JSON body and WWW-Authenticate.
+ */
+function slowPost(base, path, secret, body) {
+  const text = JSON.stringify(body);
+  const socket = connect(Number(new URL(base).port), '127.0.0.1');
+  let data = '';
+  socket.setEncoding('utf8');
+  socket.on('data', (d) => (data += d));
+  socket.on('error', () => {});
+  const closed = new Promise((resolve) => socket.on('close', resolve));
+  socket.write(
+    `POST ${path} HTTP/1.1\r\nHost: rpa.example.com\r\nAuthorization: Bearer ${secret}\r\nContent-Type: application/json\r\n` +
+    `Content-Length: ${Buffer.byteLength(text)}\r\nConnection: close\r\n\r\n${text.slice(0, 1)}`,
+  );
+  return {
+    async finish() {
+      socket.write(text.slice(1));
+      await closed;
+      const at = data.indexOf('\r\n\r\n');
+      return {
+        status: Number(/^HTTP\/1\.1 ([0-9]{3}) /.exec(data)?.[1]),
+        body: JSON.parse(data.slice(at + 4)),
+        authenticate: /\r\nWWW-Authenticate: ([^\r]*)\r\n/i.exec(data.slice(0, at + 2))?.[1] ?? null,
+      };
+    },
+  };
+}
+
+test('every queue route checks the key again where it acts: an add, a peek, a complete, an extend and a defer whose key was looked up before its revocation committed, and acted after, are refused 401 and change nothing', { skip: dbSkip }, async () => {
+  await withQueues(async ({ pool, post, service, addItems, claimItems, item }) => {
+    const leaving = await createClientKey(pool, { name: 'leaving', queues: ['invoices'], by: ADMIN_KEY_ACTOR });
+    await addItems([{ payload: { n: 1 } }, { payload: { n: 2 } }], 'invoices', leaving.secret);
+    const [held] = await claimItems({ max: 1 }, 'invoices', leaving.secret);
+    const requests = [
+      ['/v1/queues/invoices/items', { items: [{ payload: {} }] }],
+      ['/v1/queues/invoices/next', { max: 5, waitMs: 0, lockSeconds: 60, watcher: 'editor', limit: 1, peek: true }],
+      [`/v1/items/${held.id}/complete`, { lockToken: held.lockToken, outcome: 'done' }],
+      [`/v1/items/${held.id}/extend`, { lockToken: held.lockToken, lockSeconds: 60 }],
+      [`/v1/items/${held.id}/defer`, { lockToken: held.lockToken, until: ahead(600) }],
+    ].map(([path, body]) => [path, slowPost(service, path, leaving.secret, body)]);
+    // Each has its key looked up (a lookup is the first thing a route does, before it reads the body).
+    await sleep(500);
+    await revokeClientKey(pool, leaving.id, { by: ADMIN_KEY_ACTOR });
+    const before = (await pool.query('SELECT count(*)::int AS n FROM items')).rows[0].n;
+    const unknown = refusal(await unknownKeyAnswer(post));
+    for (const [path, request] of requests) assert.deepEqual(await request.finish(), unknown, path);
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM items')).rows[0].n, before, 'nothing was added');
+    const row = await item(held.id);
+    assert.deepEqual([row.status, row.lock_token, row.deferrals, row.outcome], ['in_progress', held.lockToken, 0, null]);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_outbox WHERE event->>'event' = 'queue.peek'")).rows[0].n, 0, 'no peek was answered');
   });
 });
 

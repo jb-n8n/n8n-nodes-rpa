@@ -14,7 +14,7 @@ import { migrate } from '../src/db.mjs';
 import { createLeader, NotLeaderError } from '../src/leader.mjs';
 import { createListener, proxyList } from '../src/http.mjs';
 import { createControl } from '../src/server.mjs';
-import { consoleRoutes, CONSOLE_HEADERS, escapeHtml, html, htmlText, SIGN_IN_FAILURE_LIMIT, SIGN_IN_FAILURE_WINDOW_MS, SIGN_IN_PATHS } from '../src/console/console.mjs';
+import { consoleRoutes, CONSOLE_HEADERS, escapeHtml, html, htmlText, SIGN_IN_FAILURE_LIMIT, SIGN_IN_FAILURE_WINDOW_MS, SIGN_IN_PATHS, SIGN_IN_START_LIMIT } from '../src/console/console.mjs';
 import { STYLESHEET } from '../src/console/html.mjs';
 import { csrfAllowed, csrfToken } from '../src/console/csrf.mjs';
 import { DISCOVERY_RETRY_MS, localReturnPath, newSignIn, parseSignIn, roleOf, signInSecrets, SIGN_IN_COOKIE } from '../src/console/oidc.mjs';
@@ -66,9 +66,9 @@ function setCookies(res) {
 }
 
 /** The console on an admin listener of its own, with an extra page that needs the operator role (POST /console/test). */
-async function withConsole(fn, { pool = fakePool(), cfg = config(), audit: given, now } = {}) {
+async function withConsole(fn, { pool = fakePool(), cfg = config(), audit: given, now, proxies = [] } = {}) {
   const mem = memoryLog();
-  const listener = createListener('admin', { log: mem.log, proxies: proxyList([]) });
+  const listener = createListener('admin', { log: mem.log, proxies: proxyList(proxies) });
   const audit = given ?? createAudit({ pool, settings: cfg.audit, log: mem.log });
   const ui = consoleRoutes(listener, { pool, config: cfg, log: mem.log, audit, ...(now ? { now } : {}) });
   let changed = 0;
@@ -465,6 +465,30 @@ test('refused callbacks without a verified user are counted, not written one by 
   }, { audit });
 });
 
+test('the start of a sign-in is limited per address: past SIGN_IN_START_LIMIT starts in a minute the next is 429 before the provider is asked; another address, as a trusted proxy reports it, is not affected', async () => {
+  const emitted = [];
+  const audit = { emit: async (event, fields) => emitted.push({ event, ...fields }), close: async () => {} };
+  await withConsole(async ({ base, ui }) => {
+    const from = (address) => ({ headers: { 'x-forwarded-for': address } });
+    assert.equal(SIGN_IN_START_LIMIT, 30);
+    for (let i = 0; i < SIGN_IN_START_LIMIT; i++) assert.equal((await get(base, '/console/login', from('203.0.113.7'))).status, 303, `start ${i + 1}`);
+    const calls = issuer.calls.length;
+    const over = await get(base, '/console/login', from('203.0.113.7'));
+    assert.equal(over.status, 429);
+    assertConsoleHeaders(over, 'the 429 page');
+    const retry = Number(over.headers.get('retry-after'));
+    assert.ok(retry >= 1 && retry <= SIGN_IN_FAILURE_WINDOW_MS / 1000, `Retry-After ${retry}`);
+    assert.equal(over.headers.get('location'), null, 'not sent to the provider');
+    assert.equal(setCookies(over)[SIGN_IN_COOKIE]?.value ?? '', '', 'no sign-in cookie');
+    assert.equal(issuer.calls.length, calls, 'nothing asked of the provider');
+    // A client that writes another address in front of the proxy's is still counted as the proxy reports it.
+    assert.equal((await get(base, '/console/login', from('192.0.2.1, 203.0.113.7'))).status, 429);
+    assert.equal((await get(base, '/console/login', from('203.0.113.8'))).status, 303, 'another address');
+    await ui.close();
+    assert.ok(emitted.some((e) => e.event === 'console.sign-in-refused' && e.reason === 'rate_limited' && e.count === 2), 'the 429s are counted');
+  }, { audit, proxies: ['127.0.0.1'] });
+});
+
 // ---- Roles
 
 test('roles come from the configured claim, the highest counts; a role map reads groups; nothing else gives a role', () => {
@@ -520,8 +544,9 @@ test('without a session a page sends the browser to sign in (and back), and a PO
 
 test('the stylesheet is inside each page, and the Content-Security-Policy allows exactly it by its SHA-256', async () => {
   await withConsole(async ({ base }) => {
-    const page = await get(base, '/console/signed-out');
-    assert.equal(page.status, 200);
+    // A page every caller gets without a database: the callback's refusal of a sign-in that was never started.
+    const page = await get(base, '/console/callback');
+    assert.equal(page.status, 400);
     assertConsoleHeaders(page, 'a page');
     assert.doesNotMatch(page.body, /<link\b/i, 'no stylesheet link');
     const styles = [...page.body.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]);
@@ -722,14 +747,17 @@ test('sign-out deletes the session row and the cookie, needs the CSRF token, and
     const s = await signIn(base, { user: { sub: 'u-1', name: 'Ada', roles: ['viewer'] } });
     assert.equal((await post(base, '/console/logout', s.session, {})).status, 403, 'no token: not signed out');
     const r = await post(base, '/console/logout', s.session, { csrf: csrfToken(s.session) });
-    assert.equal(r.status, 303);
-    assert.equal(r.headers.get('location'), '/console/signed-out');
+    // The answer is the signed-out page itself: no route shows it to a caller without a session.
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('location'), null);
+    assert.match(r.body, /You are signed out of the RPA Control console/);
+    assertConsoleHeaders(r, 'the signed-out page');
     assert.equal(setCookies(r)[SESSION_COOKIE].attributes['max-age'], '0');
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM sessions')).rows[0].n, 0);
     assert.equal((await get(base, '/console', withSession(s.session))).status, 303, 'the old value no longer works');
     const out = await get(base, '/console/signed-out');
-    assert.equal(out.status, 200);
-    assertConsoleHeaders(out, 'the signed-out page');
+    assert.equal(out.status, 303, 'the old address of the signed-out page is any console page: sign in first');
+    assert.match(out.headers.get('location'), /^\/console\/login\?return=/);
     const signOuts = await until(async () => (await events(pool, 'console.sign-out')).length === 1 && events(pool, 'console.sign-out'), 5000, 'the sign-out event');
     assert.equal(signOuts[0].actor, 'user:u-1');
   });
@@ -744,7 +772,7 @@ test('two instances on one database: a sign-in begun on one completes on the oth
     assert.equal((await get(a, '/console', withSession(r.session))).status, 200);
     assert.equal((await get(b, '/console', withSession(r.session))).status, 200);
     // Signed out on one: gone on both.
-    assert.equal((await post(a, '/console/logout', r.session, { csrf: csrfToken(r.session) })).status, 303);
+    assert.equal((await post(a, '/console/logout', r.session, { csrf: csrfToken(r.session) })).status, 200);
     assert.equal((await get(b, '/console', withSession(r.session))).status, 303);
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM sessions')).rows[0].n, 0);
   }, { instances: 2 });

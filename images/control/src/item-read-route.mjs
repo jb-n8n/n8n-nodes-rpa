@@ -18,6 +18,7 @@
 // deferUntil (while deferred), result and error (when the claimer gave them). Never the lock token. The payload only
 // with payload=true, and each such read writes the audit event queue.peek (actor, queue, items: [id]) on its own, as a
 // peek does; a read without the payload writes none. Nothing of the item reaches a log line.
+import { isAddressLimited } from './address-limit.mjs';
 import { ControlProtocolError } from '../protocol/errors.mjs';
 import { FINAL_STATUSES } from '../protocol/limits.mjs';
 import { parseClientKey, parseItemRead, requestHeaders } from '../protocol/messages.mjs';
@@ -82,8 +83,10 @@ export function itemReadRoute({ pool, lookupClientKey, audit, log, role = IMAGE_
     }
     let client;
     try {
-      client = await lookupClientKey(key);
+      client = await lookupClientKey(key, ctx.address);
     } catch (err) {
+      // An address over its limit of refused credentials: answered 429 by the listener (http.mjs).
+      if (isAddressLimited(err)) throw err;
       log.error('could not look up a client key', { error: err });
       return ctx.error(500, 'internal_error', texts.internal_error);
     }

@@ -8,12 +8,14 @@
 //   GET  /console              who is signed in, with which role, the pages, and a sign-out button (any role)
 //   GET  /console/login        starts a sign-in (?return=<a /console path>) and sends the browser to the provider
 //   GET  /console/callback     the redirect URI: completes the sign-in, makes the session, returns to the path
-//   POST /console/logout       ends the session (CSRF token required)
-//   GET  /console/signed-out   the page after sign-out (it does not sign in again by itself)
+//   POST /console/logout       ends the session (CSRF token required) and answers with the signed-out page itself
+//                              (it does not sign in again by itself)
 //
-// The three sign-in routes (SIGN_IN_PATHS) are the only paths of the console that answer without a session. Every page
-// carries the stylesheet in its head (html.mjs), so there is no stylesheet route, and an unknown console path without a
-// session goes to sign-in like a known one (signed in, it is a page that says there is no such page).
+// The two sign-in routes (SIGN_IN_PATHS) are the only paths of the console that answer without a session: they are the
+// sign-in itself, which no credential can come before. What protects them: the sign-in cookie, from which the state,
+// the nonce and the PKCE verifier are derived (oidc.mjs), and a limit per address on each. Every page carries the
+// stylesheet in its head (html.mjs), so there is no stylesheet route, and an unknown console path without a session
+// goes to sign-in like a known one (signed in, it is a page that says there is no such page).
 //
 // RPA Queue has no machine side: there is no Machines or Enrollment tokens page, no link to them and no line about
 // machines waiting for approval; their paths are answered as any other unknown console path.
@@ -36,19 +38,26 @@
 // token) can be caused by anyone with a sign-in cookie from /console/login, as often as they like: it is counted and
 // written as one event per reason per minute, so a flood of them cannot fill the outbox.
 //
-// The callback is limited per address (http.mjs addressBucket): after SIGN_IN_FAILURE_LIMIT refused callbacks without
-// a verified user in SIGN_IN_FAILURE_WINDOW_MS, the address is answered 429 for the rest of the window before anything
-// is checked or sent to the identity provider, so nobody can make RPA Control hammer the provider's token endpoint
-// (a provider that throttles the client would lock real admins out). The counts are this replica's own (only the
-// replica that leads serves the console) and are not sign-in state: losing them on a restart loses nothing. A
-// discovery of the provider that failed is not tried again for a few seconds (oidc.mjs DISCOVERY_RETRY_MS).
+// The callback is limited per address (address-limit.mjs, by http.mjs addressBucket): after SIGN_IN_FAILURE_LIMIT
+// refused callbacks without a verified user in SIGN_IN_FAILURE_WINDOW_MS, the address is answered 429 for the rest of
+// the window before anything is checked or sent to the identity provider, so nobody can make RPA Control hammer the
+// provider's token endpoint (a provider that throttles the client would lock real admins out). The start of a sign-in
+// is limited the same way, counting every start: after SIGN_IN_START_LIMIT starts from one address in the same window,
+// the next is answered 429 before the provider's configuration is read or discovered. The
+// counts are this replica's own (only the replica that leads serves the console) and are not sign-in state: losing
+// them on a restart loses nothing. A discovery of the provider that failed is not tried again for a few seconds
+// (oidc.mjs DISCOVERY_RETRY_MS).
+//
+// A session cookie of the console's form that names no session is a refused credential (address-limit.mjs, the
+// service's refusals): an address with too many recent refusals is answered 429 before its cookie is looked up,
+// unless the cookie is one this replica accepted lately.
 //
 // Writes (the session, sign-out, the audit events in a transaction) go through the database handle the console is
 // given: in the service, the leader's checked writes (leader.mjs fenced), so a replica that stopped leading meanwhile
 // fails the write with not_leader, which the listener answers 503 like any request on a replica that does not lead.
 import { recordEvent } from '../audit.mjs';
 import { readBody, utf8 } from '../enroll.mjs';
-import { addressBucket } from '../http.mjs';
+import { createAddressLimit } from '../address-limit.mjs';
 import { isSecret } from '../secrets.mjs';
 import { SAFE_METHODS, csrfAllowed, csrfToken } from './csrf.mjs';
 import { STYLE_SOURCE, html, renderPage } from './html.mjs';
@@ -61,7 +70,7 @@ import { IMAGE_ROLE } from '../role.mjs';
 export { escapeHtml, html, htmlText, renderPage } from './html.mjs';
 
 /** The console's sign-in: the only paths of the console that answer without a session. */
-export const SIGN_IN_PATHS = Object.freeze(['/console/login', '/console/callback', '/console/signed-out']);
+export const SIGN_IN_PATHS = Object.freeze(['/console/login', '/console/callback']);
 
 /**
  * The headers of every console answer. Referrer-Policy is same-origin, not no-referrer: under no-referrer a browser
@@ -88,6 +97,12 @@ const REFUSED_ADDRESSES = 10;
 /** Refused callbacks without a verified user one address may cause per window; more are answered 429. */
 export const SIGN_IN_FAILURE_LIMIT = 10;
 export const SIGN_IN_FAILURE_WINDOW_MS = 60_000;
+/**
+ * Sign-ins one address may start per window (the same window); more are answered 429. Above the callbacks' limit, so
+ * that a person who retries a failing sign-in meets the callback's limit first, and a few people behind one address
+ * can sign in at the same time.
+ */
+export const SIGN_IN_START_LIMIT = 30;
 /** Addresses counted at once at most; past it, the oldest count is dropped. */
 const SIGN_IN_FAILURE_ADDRESSES = 10_000;
 
@@ -170,14 +185,16 @@ const userOf = (s) => ({ subject: s.subject, name: s.name, role: s.role });
  * (nothing is registered), else { route, close }.
  * @param {{ route: Function }} admin the admin listener (http.mjs)
  * @param {{ pool: any, config: ReturnType<typeof import('../config.mjs').loadConfig>, log: any,
- *   audit: { emit: Function }, registry?: any, workerLeg?: any, queues?: any, now?: () => number }} options pool: where the console
+ *   audit: { emit: Function }, registry?: any, workerLeg?: any, queues?: any, now?: () => number,
+ *   refusals?: ReturnType<typeof import('../address-limit.mjs').createRefusals> }} options refusals: the service's count of
+ *   refused credentials per address, which a session cookie that names no session adds to; pool: where the console
  *   writes, the same handle as the admin API (in the service the leader's checked writes, leader.mjs fenced: query and
  *   connect); registry and workerLeg: the machine leg's registry and the worker leg, which the pages read live state
  *   from and whose connections an action ends (pages/pages.mjs; both undefined in RPA Queue); queues: the work queues
  *   (queues.mjs createQueues), whose resolve the Queues page calls (undefined in RPA Control: without them there is no
  *   Queues page). config.role: the image's when the config has none.
  */
-export function consoleRoutes(admin, { pool, config, log, audit, registry, workerLeg, queues, now = Date.now }) {
+export function consoleRoutes(admin, { pool, config, log, audit, registry, workerLeg, queues, now = Date.now, refusals }) {
   const settings = config.console;
   if (settings === undefined) return undefined;
   // The service the console belongs to: every page takes its name and its sections from here, never from the image.
@@ -232,30 +249,12 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
     if (err.fields.error !== undefined && c.errors.size < REFUSED_ADDRESSES) c.errors.add(err.fields.error);
   }
 
-  // Refused callbacks per address (addressBucket): { count, until }, in the order they were first counted.
-  const failures = new Map();
-  /** The seconds until the address may try again, or 0 when it is under the limit. */
-  function blockedFor(address) {
-    const f = failures.get(addressBucket(address));
-    const t = now();
-    if (f === undefined || f.until <= t || f.count < SIGN_IN_FAILURE_LIMIT) return 0;
-    return Math.max(1, Math.ceil((f.until - t) / 1000));
-  }
-  function noteFailure(address) {
-    const key = addressBucket(address);
-    const t = now();
-    let f = failures.get(key);
-    if (f === undefined || f.until <= t) {
-      failures.delete(key);
-      if (failures.size >= SIGN_IN_FAILURE_ADDRESSES) {
-        for (const [k, v] of failures) if (v.until <= t) failures.delete(k);
-        if (failures.size >= SIGN_IN_FAILURE_ADDRESSES) failures.delete(failures.keys().next().value);
-      }
-      f = { count: 0, until: t + SIGN_IN_FAILURE_WINDOW_MS };
-      failures.set(key, f);
-    }
-    f.count++;
-  }
+  // Refused callbacks per address, and sign-ins started per address (address-limit.mjs).
+  const counting = { windowMs: SIGN_IN_FAILURE_WINDOW_MS, addresses: SIGN_IN_FAILURE_ADDRESSES, now };
+  const failures = createAddressLimit({ limit: SIGN_IN_FAILURE_LIMIT, ...counting });
+  const starts = createAddressLimit({ limit: SIGN_IN_START_LIMIT, ...counting });
+  /** The 429 of an address over a sign-in limit: the sign-in cookie removed, when to try again. */
+  const tooMany = (res, wait, body) => send(res, 429, page('Too many attempts', body), { cookies: [clearSignIn], extra: { 'Retry-After': String(wait) } });
 
   function refused(session, reason, need, ctx, method) {
     audit.emit('console.refused', { actor: `user:${session.subject}`, user: userOf(session), reason, need, method, path: ctx.path, address: ctx.address });
@@ -274,9 +273,22 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
     if (!['viewer', 'operator', 'admin'].includes(access)) throw new TypeError(`a console route needs a role, not ${access}`);
     admin.route(method, path, async (req, res, ctx) => {
       const presented = cookieValue(req, SESSION_COOKIE);
+      // A cookie of the session's form is a credential: an address with too many recent refusals waits before it is
+      // looked up, unless this replica accepted the cookie lately (address-limit.mjs).
+      const formed = presented !== undefined && isSecret('sessionCookie', presented);
+      const wait = formed ? refusals?.waitFor(ctx.address, presented) ?? 0 : 0;
+      if (wait > 0) {
+        return send(res, 429, page('Too many attempts', html`<p>Too many requests from your address were refused. Wait a minute, then try again.</p>`), {
+          extra: { 'Retry-After': String(wait) },
+        });
+      }
       const found = await loadSession(pool, presented);
       const safeMethod = SAFE_METHODS.includes(req.method);
-      if (found === undefined || found.ended) return answerWithoutSession(req, res, PRODUCT);
+      if (found === undefined || found.ended) {
+        if (formed) refusals?.refused(ctx.address, presented);
+        return answerWithoutSession(req, res, PRODUCT);
+      }
+      refusals?.accepted(presented);
       const session = found;
       const shown = { ...userOf(session), csrf: csrfToken(session.secret) };
       const framed = (title, body) => page(title, body, { session: shown, machines, queues: withQueues });
@@ -312,6 +324,13 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
   // ---- Sign-in
 
   admin.route('GET', '/console/login', async (req, res, ctx) => {
+    // Every start counts: one address cannot make the service start sign-ins (or discover the provider) without end.
+    const wait = starts.waitFor(ctx.address);
+    if (wait > 0) {
+      refusedSignIn(new SignInRefused('rate_limited'), ctx.address);
+      return tooMany(res, wait, html`<p>Too many sign-ins were started from your address. Wait a minute, then <a href="/console/login">sign in again</a>.</p>`);
+    }
+    starts.note(ctx.address);
     let begun;
     try {
       begun = await oidc.begin(ctx.query.get('return') ?? undefined);
@@ -325,12 +344,10 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
 
   admin.route('GET', '/console/callback', async (req, res, ctx) => {
     if (req.method !== 'GET') return send(res, 405, page('Not accepted', html`<p>Open the console to sign in.</p>`));
-    const wait = blockedFor(ctx.address);
+    const wait = failures.waitFor(ctx.address);
     if (wait > 0) {
       refusedSignIn(new SignInRefused('rate_limited'), ctx.address);
-      return send(res, 429, page('Too many attempts', html`<p>Too many sign-ins from your address did not complete. Wait a minute, then <a href="/console/login">sign in again</a>.</p>`), {
-        cookies: [clearSignIn], extra: { 'Retry-After': String(wait) },
-      });
+      return tooMany(res, wait, html`<p>Too many sign-ins from your address did not complete. Wait a minute, then <a href="/console/login">sign in again</a>.</p>`);
     }
     let result;
     try {
@@ -338,7 +355,7 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
     } catch (err) {
       if (!(err instanceof SignInRefused)) throw err;
       refusedSignIn(err, ctx.address);
-      if (!VERIFIED_REASONS.includes(err.reason)) noteFailure(ctx.address);
+      if (!VERIFIED_REASONS.includes(err.reason)) failures.note(ctx.address);
       const again = html`<p><a href="/console/login">Sign in again</a>.</p>`;
       const cookies = [clearSignIn];
       if (VERIFIED_REASONS.includes(err.reason)) {
@@ -368,10 +385,9 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
     await inTransaction(pool, async (c) => {
       if (await deleteSession(c, ctx.secret)) await recordEvent(c, 'console.sign-out', { actor: `user:${ctx.session.subject}`, user: userOf(ctx.session), address: ctx.address });
     });
-    return redirect(res, '/console/signed-out', [clearSession]);
+    // The signed-out page is this answer itself: no route shows it without a session.
+    return send(res, 200, page('Signed out', html`<p>You are signed out of the ${PRODUCT} console.</p><p><a href="/console/login">Sign in</a></p>`), { cookies: [clearSession] });
   });
-
-  admin.route('GET', '/console/signed-out', (req, res) => send(res, 200, page('Signed out', html`<p>You are signed out of the ${PRODUCT} console.</p><p><a href="/console/login">Sign in</a></p>`)));
 
   // ---- Pages
 

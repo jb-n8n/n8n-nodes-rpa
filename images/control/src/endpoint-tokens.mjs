@@ -16,7 +16,10 @@
 // that opens the endpoint. A request without one, with a wrong one or with two Authorization headers gets 401
 // unauthorized with WWW-Authenticate: Bearer, in the protocol's error shape, the same answer whatever the state of the
 // service (its database, its stop, its leadership). A refusal writes no audit event, and at most one log line a minute
-// for each endpoint, with the number of refusals since the last one.
+// for each endpoint, with the number of refusals since the last one. A wrong token (not a missing one: a load balancer
+// may ask without one) counts as a refused credential of the caller's address (address-limit.mjs createRefusals), so
+// it counts toward the limit on the routes that look credentials up; /healthz and /metrics themselves compare in
+// memory and are never held back.
 import { randomBytes } from 'node:crypto';
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -58,15 +61,17 @@ export function bearerToken(req) {
 }
 
 /**
- * The check in front of an endpoint: gate(req, res) is true when the request carries a token whose hash is one of
+ * The check in front of an endpoint: gate(req, res, ctx) is true when the request carries a token whose hash is one of
  * `hashes`; otherwise it has answered 401 and is false. No hashes: every request is refused.
- * @param {{ hashes: readonly string[], log: { info: Function }, path: string, message: string, now?: () => number }} options
- *   path: the endpoint, for the log line; message: the refusal's text (endpointMessages)
+ * @param {{ hashes: readonly string[], log: { info: Function }, path: string, message: string, now?: () => number,
+ *   refusals?: { refused: (address: string) => void } }} options
+ *   path: the endpoint, for the log line; message: the refusal's text (endpointMessages); refusals: where a wrong token
+ *   is counted against ctx.address (address-limit.mjs createRefusals)
  */
-export function tokenGate({ hashes, log, path, message, now = Date.now }) {
+export function tokenGate({ hashes, log, path, message, now = Date.now, refusals }) {
   let refused = 0;
   let lastLine = -Infinity;
-  return function gate(req, res) {
+  return function gate(req, res, ctx) {
     const presented = bearerToken(req);
     if (presented !== undefined) {
       const hash = secretHash(presented);
@@ -76,6 +81,7 @@ export function tokenGate({ hashes, log, path, message, now = Date.now }) {
       if (ok) return true;
     }
     refused++;
+    if (presented !== undefined && ctx?.address !== undefined) refusals?.refused(ctx.address);
     const t = now();
     if (t - lastLine >= REFUSAL_LOG_MS) {
       log.info('calls refused without a valid token', { path, refused });

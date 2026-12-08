@@ -8,6 +8,7 @@
 // The answer: `items`, the oldest in review first, at most QUEUE_LIMITS.maxReviewItems, each with its queue, id,
 // reference (when it has one), attempt, deferrals, reason (reviewReason: submitted, deferred or lock_expired) and since (when the
 // item last changed); and `total`, how many items of those queues are in review. Never a payload, a result or an error text.
+import { isAddressLimited } from './address-limit.mjs';
 import { QUEUE_LIMITS } from '../protocol/limits.mjs';
 import { parseClientKey, requestHeaders } from '../protocol/messages.mjs';
 import { foldName, foldSql } from './names.mjs';
@@ -30,8 +31,10 @@ export function reviewRoute({ pool, lookupClientKey, log, role = IMAGE_ROLE }) {
     }
     let client;
     try {
-      client = await lookupClientKey(key);
+      client = await lookupClientKey(key, ctx.address);
     } catch (err) {
+      // An address over its limit of refused credentials: answered 429 by the listener (http.mjs).
+      if (isAddressLimited(err)) throw err;
       log.error('could not look up a client key', { error: err });
       return ctx.error(500, 'internal_error', texts.internal_error);
     }

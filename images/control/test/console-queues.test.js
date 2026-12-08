@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ADMIN_KEY_ACTOR } from '../src/admin.mjs';
-import { createClientKey } from '../src/client-keys.mjs';
+import { createClientKey, rotateClientKey } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
 import { ROLES } from '../src/role.mjs';
@@ -471,6 +471,72 @@ test('queues: resolve is an admin\'s, after the page that says what each choice 
       for (const token of tokens) assert.ok(!text.includes(token), `${where}: no lock token`);
     }
     assert.ok(mem.entries().some((e) => e.msg === 'queue item resolved' && e.via === 'console' && e.to === 'new'), 'the resolve is logged');
+  });
+});
+
+test('queues: a queue made on the console writes queue.create with the person, the queue and what it feeds, in the transaction that made it', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withQueuePages(async ({ base, pool, signedIn, events }) => {
+    const o = await signedIn('operator');
+    const a = await signedIn('admin', 'adm-1', 'Ada');
+    const queueNames = async () => (await pool.query('SELECT name FROM queues ORDER BY name')).rows.map((r) => r.name);
+    const before = await queueNames();
+    // Refused: by role, without CSRF, a name that is taken, a new thing fed without its limit. No queue, no event.
+    assertPage(await post(base, '/console/queues', o, { name: 'orders', feeds: 'browser' }), 403, 'an operator');
+    assertPage(await post(base, '/console/queues', a, { name: 'orders', feeds: 'browser' }, { csrf: null }), 403, 'no CSRF token');
+    assertPage(await post(base, '/console/queues', a, { name: 'INVOICES', feeds: 'browser' }), 409, 'a name that is taken');
+    assertPage(await post(base, '/console/queues', a, { name: 'payroll', feeds: 'pool:Finance' }), 400, 'no limit for a new thing fed');
+    assert.deepEqual(await queueNames(), before);
+    assert.deepEqual(await events('queue.create'), []);
+    // Made: a queue of a thing fed that exists, and one whose thing fed is new (its first limit just before it).
+    assertPage(await post(base, '/console/queues', a, { name: 'orders', feeds: 'browser' }), 201, 'orders');
+    assertPage(await post(base, '/console/queues', a, { name: 'payroll', feeds: 'pool:Finance', limit: '2' }), 201, 'payroll');
+    const created = await events('queue.create');
+    const user = { subject: 'adm-1', name: 'Ada', role: 'admin' };
+    assert.deepEqual(created.map((e) => [e.actor, e.queue, e.feeds, e.user, e.via]), [['user:adm-1', 'orders', 'browser', user, 'console'], ['user:adm-1', 'payroll', 'pool:Finance', user, 'console']]);
+    const [first] = await events('queue.feeds.limit');
+    assert.deepEqual([first.feeds, first.to, created[1].seq], ['pool:Finance', 2, first.seq + 1], 'the first limit, then the queue');
+  });
+});
+
+test('client keys: ending a key or one of its values in the console ends the claims it has waiting, with 401, at once', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withQueuePages(async ({ base, pool, control, signedIn }) => {
+    const service = control.address('service');
+    const claim = (secret, watcher) => fetch(`${service}/v1/queues/invoices/next`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ max: 1, waitMs: 20_000, lockSeconds: 600, watcher, limit: 1 }),
+    }).then(async (res) => ({ status: res.status, body: await res.json() }));
+    const waitingFor = async (secret, watcher) => {
+      const before = control.queues.waiting;
+      const answer = claim(secret, watcher);
+      await until(() => control.queues.waiting > before, 10_000, 'the claim waits');
+      return answer;
+    };
+    const unauthorized = { status: 401, body: { error: 'unauthorized', message: 'The client key is not valid.' } };
+    const a = await signedIn('admin');
+    // One value of a key with two.
+    const two = await createClientKey(pool, { name: 'two-values', queues: ['invoices'], by: ADMIN_KEY_ACTOR });
+    const next = await rotateClientKey(pool, two.id, { by: ADMIN_KEY_ACTOR });
+    const oldValue = await waitingFor(two.secret, 'w-old');
+    const newValue = await waitingFor(next.secret, 'w-new');
+    let t0 = Date.now();
+    const valueEnded = await post(base, `/console/client-keys/${two.id}/values/${two.values[0].id}/revoke`, a);
+    assertPage(valueEnded, 200, 'a value ended');
+    assert.match(valueEnded.body, /; 1 waiting claim was ended\. The other value keeps working/);
+    assert.deepEqual(await oldValue, unauthorized);
+    assert.ok(Date.now() - t0 < 5_000, 'ended, not timed out');
+    assert.equal(control.queues.waiting, 1, 'the other value still waits');
+    // The whole key.
+    const one = await createClientKey(pool, { name: 'one-value', queues: ['invoices'], by: ADMIN_KEY_ACTOR });
+    const waiting = await waitingFor(one.secret, 'w-one');
+    t0 = Date.now();
+    const ended = await post(base, `/console/client-keys/${one.id}/revoke`, a);
+    assertPage(ended, 200, 'a key ended');
+    assert.match(ended.body, /; 1 waiting claim was ended\./);
+    assert.deepEqual(await waiting, unauthorized);
+    assert.ok(Date.now() - t0 < 5_000, 'ended, not timed out');
+    control.queues.endAll();
+    assert.equal((await newValue).status, 503);
   });
 });
 

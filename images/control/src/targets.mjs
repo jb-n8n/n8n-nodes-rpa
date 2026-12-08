@@ -6,6 +6,7 @@
 // set" changes it (the admin API, `control feeds set`, the console). Both write the audit event queue.feeds.limit: the
 // first limit (to, no from) where the first queue that feeds the thing is made, a change (from, to) where it is set. A
 // limit lowered below what is in progress cancels nothing: claims hand out nothing until the count has fallen under it.
+// Every queue made writes queue.create (who made it, the queue, what it feeds) in the transaction that made it.
 //
 // In code a thing fed is a target (queue_targets, queues.target, which every queue has: migration 0018); in words a
 // person reads it is what a queue feeds. RPA Control has no work queues, so it has no target.
@@ -133,10 +134,24 @@ export async function recordFirstLimit(client, target, by) {
 }
 
 /**
+ * The audit event of a queue made: queue.create with the queue's name as stored and what it feeds, written by the caller
+ * at the end of the transaction that made the queue, after the event of a first limit when there is one. Every way a
+ * queue is made writes it: the admin API, the console (makeQueue) and queue-key (queue-key.mjs).
+ * @param {{ query: Function }} client
+ * @param {string} queue the name as the INSERT returned it
+ * @param {string} feeds the target's name
+ * @param {{ fields: object }} by who made it
+ */
+export async function recordQueueMade(client, queue, feeds, by) {
+  await recordEvent(client, 'queue.create', { ...by.fields, queue, feeds });
+}
+
+/**
  * Makes a work queue that feeds `feeds`, in one transaction on db: the target (made with `limit` when nothing feeds it
- * yet), then the queue, then, when the target was made here, the event of its first limit (recordFirstLimit) as the
- * last statement. The caller has checked the name and parsed feeds and limit. Resolves to { name, createdAt, feeds,
- * limit, feedsMade }. Throws FeedsRefusal: limit_needed, limit_differs, name_taken (409).
+ * yet), then the queue, then the events, the last statements: when the target was made here the event of its first
+ * limit (recordFirstLimit), then always queue.create (recordQueueMade). The caller has checked the name and parsed
+ * feeds and limit. Resolves to { name, createdAt, feeds, limit, feedsMade }. Throws FeedsRefusal: limit_needed,
+ * limit_differs, name_taken (409); nothing is written then.
  * @param {{ connect: Function }} db
  * @param {{ name: string, feeds: { name: string, kind: string, pool: string | null }, limit?: number,
  *   by: { fields: object, createdBy: string }, field?: string }} request
@@ -152,6 +167,7 @@ export async function makeQueue(db, { name, feeds, limit, by, field = 'limit' })
       throw err;
     }
     if (made) await recordFirstLimit(client, target, by);
+    await recordQueueMade(client, rows[0].name, target.name, by);
     return { name: rows[0].name, createdAt: iso(rows[0].created_at), feeds: target.name, limit: target.run_limit, feedsMade: made };
   });
 }

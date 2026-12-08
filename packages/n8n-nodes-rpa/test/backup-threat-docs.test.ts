@@ -155,10 +155,10 @@ describe('the backup and restore page', () => {
     expect(queues).toContain("'Only an item in review can be resolved.'");
     expect(text).toContain('Only an item in `review` can be decided by hand: `control item resolve <id> --to new|done|failed`');
     // RPA Queue records no event for an add or a done: its queue events about items are these four. The fifth is
-    // for a limit on runs at once.
+    // for a limit on runs at once, the sixth for a queue made.
     const events = read('images/control/src/audit.mjs');
     const list = events.slice(events.indexOf('export const AUDIT_EVENTS'), events.indexOf('export const AUDIT_DELIVERY'));
-    expect([...list.matchAll(/'(queue\.[a-z.]+)':/g)].map((m) => m[1])).toEqual(['queue.item.failed', 'queue.item.review', 'queue.item.resolve', 'queue.peek', 'queue.feeds.limit']);
+    expect([...list.matchAll(/'(queue\.[a-z.]+)':/g)].map((m) => m[1])).toEqual(['queue.item.failed', 'queue.item.review', 'queue.item.resolve', 'queue.peek', 'queue.feeds.limit', 'queue.create']);
     expect(text).toContain('RPA Queue records no event when an item is added or done');
   });
 

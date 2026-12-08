@@ -9,7 +9,9 @@
 // Every route answers a caller without a valid credential with a refusal and nothing else. /healthz takes only the
 // health token, which the process makes at every start and writes to the HEALTH_TOKEN_FILE setting's file before the
 // listeners take connections (the image's health command reads it), and removes at a clean stop; /metrics takes only a
-// token of the METRICS_TOKEN_FILE setting, and refuses every call without that setting (endpoint-tokens.mjs).
+// token of the METRICS_TOKEN_FILE setting, and refuses every call without that setting (endpoint-tokens.mjs). An address
+// whose recent requests were refused for a credential that is not valid is answered 429 for a short time before its
+// next credential is looked up (address-limit.mjs createRefusals); a valid credential never counts toward it.
 // RPA Queue (role queue) makes no machine side (createMachineSide): its service listener has /healthz, the work queue
 // routes, the review list and the audit intake only, and answers every other path as one that never existed; its admin
 // API and console refuse what is about enrollment tokens, machines and pools. RPA Control (role control) is the mirror
@@ -64,6 +66,7 @@ import { enrollRoute } from './enroll.mjs';
 import { adminKeyCheck, adminMessages, adminRoutes, MAX_ADMIN_BODY_BYTES } from './admin.mjs';
 import { advertisedAdminAddress, createAdminForwarding } from './admin-forward.mjs';
 import { answerWithoutSession, consoleRoutes, hasSessionCookie, SIGN_IN_PATHS } from './console/console.mjs';
+import { createRefusals, limitedLookup } from './address-limit.mjs';
 import { createAudit } from './audit.mjs';
 import { auditIntakeRoute } from './audit-intake.mjs';
 import { createChannelRecords, createChannelStore } from './channel-records.mjs';
@@ -200,10 +203,12 @@ const LISTEN_SETTING = { service: setting('SERVICE_LISTEN'), admin: setting('ADM
  * The machine side of RPA Control (role.machines): enrollment, the machine registry and leg, the records of
  * resumable data channels, the worker leg, the machine list and the pools' capacity, with their metrics and closers.
  * Registered on `service` in the order the routes always had; the data channels' upgrade comes last (attachData).
- * closeMachineLegs: what a replica that stops leading closes after the worker legs and the waiting claims.
+ * closeMachineLegs: what a replica that stops leading closes after the worker legs and the waiting claims. clientKeys:
+ * the client key lookup behind the limit on refused credentials (address-limit.mjs); refusals: that limit, which
+ * enrollment's tokens count in too.
  */
-function createMachineSide({ config, pool, writes, log, audit, leader, service, metrics, closers }) {
-  service.route('POST', CONTROL_PATHS.enroll, enrollRoute({ pool: writes, config, log }));
+function createMachineSide({ config, pool, writes, log, audit, leader, service, metrics, closers, clientKeys, refusals }) {
+  service.route('POST', CONTROL_PATHS.enroll, enrollRoute({ pool: writes, config, log, refusals }));
   // The machine leg; the registry holds its machines (the admin API drops and lists them through it).
   const machineOf = (e) => ({ id: e.machineId, name: e.name, pool: e.pool });
   const registry = createRegistry({
@@ -229,12 +234,12 @@ function createMachineSide({ config, pool, writes, log, audit, leader, service, 
   closers.push(() => registry.close(), () => machineLeg.close());
   // The worker leg and the data channels.
   const workerLeg = createWorkerLeg({
-    registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: (key) => lookupClientKey(pool, key), audit, leading: leader.isLeader, records,
+    registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: clientKeys, audit, leading: leader.isLeader, records,
   });
   service.upgrade(CONTROL_PATHS.connect, workerLeg.connect);
-  service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
+  service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: clientKeys, log }));
   // The capacity of the key's pools, as the admin API's pool list has it (admin.mjs listPools), on the replica that leads.
-  service.route('GET', CONTROL_PATHS.pools, poolsRoute({ db: pool, workerLeg, lookupClientKey: (key) => lookupClientKey(pool, key), log, leading: leader.isLeader }));
+  service.route('GET', CONTROL_PATHS.pools, poolsRoute({ db: pool, workerLeg, lookupClientKey: clientKeys, log, leading: leader.isLeader }));
   return {
     registry,
     workerLeg,
@@ -286,16 +291,16 @@ function standbyGate({ config, refusedAdmin }) {
  * what queues feed.
  * queueOptions: the sweeper's interval (start() runs it; without one only sweep() does) and, in tests, the clock.
  */
-function createWorkQueues({ config, pool, writes, log, audit, leader, service, admin, adminApi, poolRead, closers, queueOptions }) {
+function createWorkQueues({ config, pool, writes, log, audit, leader, service, admin, adminApi, poolRead, closers, queueOptions, clientKeys }) {
   const queues = createQueues({
     pool, writes, log, audit, leading: leader.isLeader, actor: () => `replica:${leader.holder ?? replicaName()}`,
-    lookupClientKey: (key) => lookupClientKey(pool, key), sweepMs: 0, crowded: service.crowded, role: config.role, follow: poolRead, ...queueOptions,
+    lookupClientKey: clientKeys, sweepMs: 0, crowded: service.crowded, role: config.role, follow: poolRead, ...queueOptions,
   });
   service.route('POST', { prefix: CONTROL_PATHS.queues }, queues.queueRoute);
   service.route('POST', { prefix: CONTROL_PATHS.items }, queues.itemRoute);
-  service.route('GET', CONTROL_PATHS.review, reviewRoute({ pool, lookupClientKey: (key) => lookupClientKey(pool, key), log, role: config.role }));
+  service.route('GET', CONTROL_PATHS.review, reviewRoute({ pool, lookupClientKey: clientKeys, log, role: config.role }));
   // One item, by its id or by its queue and reference: one handler for both paths.
-  const itemRead = itemReadRoute({ pool, lookupClientKey: (key) => lookupClientKey(pool, key), audit, log, role: config.role });
+  const itemRead = itemReadRoute({ pool, lookupClientKey: clientKeys, audit, log, role: config.role });
   service.route('GET', { prefix: CONTROL_PATHS.queues }, itemRead);
   service.route('GET', { prefix: CONTROL_PATHS.items }, itemRead);
   queues.adminRoutes(admin, { ...adminApi, db: writes });
@@ -343,6 +348,10 @@ export function createControl({
   // events of what this process saw (audit.mjs) use the pool.
   const writes = leader.fenced;
   const proxies = proxyList(config.trustedProxies);
+  // Refused credentials per address (address-limit.mjs): client keys, enrollment tokens, console session cookies, and
+  // health and metrics tokens. An address over the limit is answered 429 before its next credential is looked up.
+  const refusals = createRefusals();
+  const clientKeys = limitedLookup(refusals, (key) => lookupClientKey(pool, key));
   const service = createListener('service', { log, proxies, limits, maxConnections: config.service.maxConnections, tls: config.tls, leading: leader.isLeader, role: config.role });
   // A replica that does not lead passes admin requests on to the one that leads (admin-forward.mjs).
   // It checks a request itself before it passes it on (standbyGate); the audit outbox counts its refused admin requests.
@@ -368,9 +377,9 @@ export function createControl({
   metrics.provide({ leader: () => leader.isLeader(), serviceConnections: () => service.connections() });
 
   // /healthz on both listeners with the health token alone, /metrics with a metrics token alone (endpoint-tokens.mjs).
-  const refusals = endpointMessages(config.role);
-  const healthGate = tokenGate({ hashes: [secretHash(healthToken)], log, path: '/healthz', message: refusals.health });
-  const metricsGate = tokenGate({ hashes: config.metricsToken?.hashes ?? [], log, path: '/metrics', message: refusals.metrics });
+  const endpointTexts = endpointMessages(config.role);
+  const healthGate = tokenGate({ hashes: [secretHash(healthToken)], log, path: '/healthz', message: endpointTexts.health, refusals });
+  const metricsGate = tokenGate({ hashes: config.metricsToken?.hashes ?? [], log, path: '/metrics', message: endpointTexts.metrics, refusals });
   service.route('GET', '/healthz', healthRoute(health, healthGate));
   admin.route('GET', '/healthz', healthRoute(health, healthGate));
   admin.route('GET', '/metrics', metricsRoute(metrics, metricsGate));
@@ -383,16 +392,19 @@ export function createControl({
   // The machine side: enrollment, the machine leg, the worker leg and the data channels, the machine list and the
   // pools' capacity. In RPA Queue none of it is made: its paths are not registered, so the service listener answers them
   // as a path that never existed (http.mjs), and nothing of it runs in the background.
-  const machineSide = !config.role.machines ? undefined : createMachineSide({ config, pool, writes, log, audit, leader, service, metrics, closers });
-  service.route('POST', CONTROL_PATHS.audit, auditIntakeRoute({ writes, lookupClientKey: (key) => lookupClientKey(pool, key), log, role: config.role }));
-  const adminApi = adminRoutes(admin, { pool: writes, config, log, registry: machineSide?.registry, workerLeg: machineSide?.workerLeg, audit });
+  const machineSide = !config.role.machines ? undefined : createMachineSide({ config, pool, writes, log, audit, leader, service, metrics, closers, clientKeys, refusals });
+  service.route('POST', CONTROL_PATHS.audit, auditIntakeRoute({ writes, lookupClientKey: clientKeys, log, role: config.role }));
+  // The work queues are made below, with the admin API's guard: a revoked key's waiting claims are ended through them
+  // once they exist (every admin request comes after createControl returns).
+  const queueClaims = config.role.workQueues ? { endKey: (keyId, options) => queues?.endKey(keyId, options) ?? 0 } : undefined;
+  const adminApi = adminRoutes(admin, { pool: writes, config, log, registry: machineSide?.registry, workerLeg: machineSide?.workerLeg, queues: queueClaims, audit });
   // The work queues. In RPA Control none of it is made: its paths are not registered, so the service listener answers
   // them as a path that never existed (http.mjs) without reading a body or looking a key up, the admin API refuses
   // their routes (admin.mjs), and no sweeper runs.
-  const queues = !config.role.workQueues ? undefined : createWorkQueues({ config, pool, writes, log, audit, leader, service, admin, adminApi, poolRead, closers, queueOptions });
+  const queues = !config.role.workQueues ? undefined : createWorkQueues({ config, pool, writes, log, audit, leader, service, admin, adminApi, poolRead, closers, queueOptions, clientKeys });
   if (poolRead) closers.push(() => poolRead.close());
   // The console, only with single sign-on configured; its writes go through the leader's check, as the admin API's.
-  const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit, registry: machineSide?.registry, workerLeg: machineSide?.workerLeg, queues });
+  const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit, registry: machineSide?.registry, workerLeg: machineSide?.workerLeg, queues, refusals });
   if (consoleUi) closers.push(() => consoleUi.close());
   if (machineSide) machineSide.attachData();
   // A replica that stops leading closes every connection at once (close code 1012, reason not_leader): machines and

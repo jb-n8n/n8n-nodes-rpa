@@ -99,9 +99,20 @@ and returns its answer, so the console works behind one address whichever replic
 replicas to reach each other's admin listener (on Kubernetes the chart's network policy admits it); where they cannot,
 the replica that does not lead answers 503.
 
-A callback that fails to sign in is counted per address: after 10 in a minute, that address gets 429 for the rest of
-the minute before RPA Control calls the identity provider, so nobody can make RPA Control hammer the provider's token
-endpoint. Behind a proxy, set `RPA_CONTROL_TRUSTED_PROXIES` to it, or every person counts as the proxy's address.
+The start of a sign-in (`/console/login`) and the callback (`/console/callback`) are the only two console routes
+that answer without a credential: they are the sign-in itself. What protects them:
+
+- The sign-in cookie that `/console/login` sets. The state, the nonce and the PKCE verifier of the sign-in are derived
+  from it, so the callback completes only the sign-in that this browser started, within 10 minutes, and only with a
+  code and an ID token the provider issued for it.
+- A limit per address. Each start is counted: after 30 in a minute, that address gets 429 for the rest of the minute
+  before RPA Control reads the provider's configuration. A callback that fails to sign in is counted: after 10 in a
+  minute, that address gets 429 for the rest of the minute before RPA Control calls the identity provider, so the
+  provider's token endpoint is not called for it.
+
+Behind a proxy, set `RPA_CONTROL_TRUSTED_PROXIES` to it, or every person counts as the proxy's address. A session
+cookie that names no session counts toward the limit on refused credentials
+([Connections RPA Control accepts](../reference/rpa-control-protocol.md#connections-rpa-control-accepts)).
 
 ## The settings
 

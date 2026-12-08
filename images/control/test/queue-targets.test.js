@@ -543,6 +543,13 @@ test('queue create in RPA Queue: what it feeds, and its refusals in one sentence
     // refused request, wrote none.
     const firsts = (await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'queue.feeds.limit' ORDER BY seq")).rows.map((r) => r.event);
     assert.deepEqual(firsts.map((e) => [e.actor, e.feeds, e.to, 'from' in e]), [['admin-key', 'browser', 3, false], ['admin-key', 'pool:Finance', 2, false]]);
+    // Every queue made writes queue.create with who made it, the queue and what it feeds, the second of a thing fed
+    // too; a refused request writes none. A first limit comes just before the queue's own event.
+    const created = (await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'queue.create' ORDER BY seq")).rows.map((r) => r.event);
+    assert.deepEqual(created.map((e) => [e.actor, e.queue, e.feeds]), [['admin-key', 'x', 'browser'], ['admin-key', 'y', 'browser'], ['admin-key', 'p1', 'pool:Finance'], ['admin-key', 'p2', 'pool:Finance']]);
+    assert.equal(created[0].seq, firsts[0].seq + 1, 'the first limit, then the queue');
+    assert.equal(created[2].seq, firsts[1].seq + 1);
+    assert.ok(created.every((e) => e.user === undefined && e.via === undefined), 'with the admin key: no user');
   });
 });
 

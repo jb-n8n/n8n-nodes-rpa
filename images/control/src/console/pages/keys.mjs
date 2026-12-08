@@ -201,9 +201,11 @@ export function valueConsequences(k, valueId, connections, product = IMAGE_ROLE.
 
 /**
  * Registers the Client keys page and its actions.
- * @param {{ route: Function, pool: any, config: any, log: any, workerLeg: any, now: () => number }} deps
+ * @param {{ route: Function, pool: any, config: any, log: any, workerLeg: any, queues?: any, now: () => number }} deps
+ *   workerLeg: RPA Control's, whose connections an ended key or value closes; queues: RPA Queue's work queues, whose
+ *   waiting claims an ended key or value ends (queues.mjs endKey)
  */
-export function keyPages({ route, pool, config, log, workerLeg, now }) {
+export function keyPages({ route, pool, config, log, workerLeg, queues: workQueues, now }) {
   const role = config.role ?? IMAGE_ROLE;
   const machines = role.machines;
   const product = role.product;
@@ -211,6 +213,12 @@ export function keyPages({ route, pool, config, log, workerLeg, now }) {
   // In RPA Queue there is no worker leg, and so no open connection.
   const connections = (valueId) => (workerLeg === undefined ? 0 : workerLeg.valueConnections(valueId));
   const keyConnections = (k) => k.values.reduce((n, v) => n + connections(v.id), 0);
+  // What an ended key or value ended: RPA Control's connections, or RPA Queue's waiting claims.
+  const endedText = (n) => (n === 0
+    ? ''
+    : workerLeg === undefined
+      ? html`; ${n} waiting ${n === 1 ? 'claim was' : 'claims were'} ended`
+      : html`; ${n} ${n === 1 ? 'connection was' : 'connections were'} closed`);
   const back = html`<p><a href="${BASE}">Back to client keys</a></p>`;
   const refused = (ctx, title, err) => ctx.page(err.status, title, problem(html`<p>${refusal(err)} Nothing was changed.</p>${back}`), { current: BASE });
   const sentAlready = (ctx, what) => ctx.page(409, 'This form was sent already', problem(html`<p>This form made its ${what} already (the page was reloaded, or the button pressed twice), so nothing else was made. It was shown once, then; ${product} cannot show it again.</p><p>If you did not copy it, end it on the list and make a new one.</p>${back}`), { current: BASE });
@@ -290,14 +298,14 @@ ${rotateForm({ csrf: ctx.session.csrf, k })}<p><a href="${BASE}">Cancel</a></p>`
       }
       if (p.action === 'revoke-value') {
         const done = await revokeClientKeyValue(pool, p.id, p.valueId, { by });
-        const ended = endClientKeyConnections({ workerLeg, log }, done.id, done.value.id);
+        const ended = endClientKeyConnections({ workerLeg, queues: workQueues, log }, done.id, done.value.id);
         log.info('client key value revoked', { clientKeyId: done.id, valueId: done.value.id, ended });
-        return ctx.page(200, 'Value ended', notice(html`<p>The value <code>${done.value.id}</code> of ${done.name} is ended since ${time(done.value.revokedAt)}${ended > 0 ? html`; ${ended} ${ended === 1 ? 'connection was' : 'connections were'} closed` : ''}. The other value keeps working.</p>${back}`), { current: BASE });
+        return ctx.page(200, 'Value ended', notice(html`<p>The value <code>${done.value.id}</code> of ${done.name} is ended since ${time(done.value.revokedAt)}${endedText(ended)}. The other value keeps working.</p>${back}`), { current: BASE });
       }
       const key = await revokeClientKey(pool, p.id, { by });
-      const ended = endClientKeyConnections({ workerLeg, log }, key.id);
+      const ended = endClientKeyConnections({ workerLeg, queues: workQueues, log }, key.id);
       log.info('client key revoked', { clientKeyId: key.id, ended });
-      return ctx.page(200, 'Client key ended', notice(html`<p>${key.name} is ended since ${time(key.revokedAt)}${ended > 0 ? html`; ${ended} ${ended === 1 ? 'connection was' : 'connections were'} closed` : ''}.</p>${back}`), { current: BASE });
+      return ctx.page(200, 'Client key ended', notice(html`<p>${key.name} is ended since ${time(key.revokedAt)}${endedText(ended)}.</p>${back}`), { current: BASE });
     } catch (err) {
       if (!(err instanceof ClientKeyError)) throw err;
       if (err.code === 'form_used') return sentAlready(ctx, 'value');

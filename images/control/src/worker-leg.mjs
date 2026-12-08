@@ -22,8 +22,10 @@
 // counted (openTimeouts, for /metrics). A worker that closes with runner_busy keeps that machine from being offered
 // until its next heartbeat. RPA Control never forwards a peer's close code.
 //
-// Client keys: the option lookupClientKey(presentedKey) resolves to { id, name, pools, queues, valueId, expiresAt } or
-// undefined; the service passes lookupClientKey(db, presentedKey) of secrets.mjs, which reads the client_keys table. A
+// Client keys: the option lookupClientKey(presentedKey, address) resolves to { id, name, pools, queues, valueId, expiresAt }
+// or undefined; the service passes lookupClientKey(db, presentedKey) of secrets.mjs, which reads the client_keys table,
+// behind its limit on refused credentials per address (address-limit.mjs: an address over it is refused 429
+// rate_limited before the lookup). A
 // key may have two values (client-keys.mjs): every connection remembers the value it authenticated with, so revoking
 // one value (endKey with valueId) ends only the connections that value opened, and a connection whose value reaches its
 // expiry ends within EXPIRY_SWEEP_MS, as for a revoked key.
@@ -58,6 +60,7 @@
 // is closed with 4440 channel_unknown. A newer resume of a channel replaces one still waiting (closed with 1001). The
 // machine, which holds the secret, checks it inside the channel: the service only routes.
 import { ControlProtocolError } from '../protocol/errors.mjs';
+import { isAddressLimited } from './address-limit.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS } from '../protocol/limits.mjs';
 import { closeFor, message, newChannelId, newNonce, newSecret, parseClientKey, parseConnectRequest, requestHeaders } from '../protocol/messages.mjs';
 import { parseFeaturesHeader, RESUME_ERRORS, RESUME_FEATURE, RESUME_SECRET_KIND, withChannelOffer } from '../protocol/resumable.mjs';
@@ -109,6 +112,7 @@ const NO_AUDIT = Object.freeze({ record: async () => {}, emit: async () => true 
 const MESSAGES = Object.freeze({
   unauthorized: 'The client key is not valid.',
   rate_limited: 'This client key is over one of its caps.',
+  address_limited: 'Too many requests from this address were refused for a credential that is not valid; try again later.',
   invalid_message: 'The request does not follow the protocol.',
   resume: 'Resuming a data channel is not supported by this version.',
   too_large: 'A header of the request is too large.',
@@ -227,8 +231,10 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     let client;
     const noted = revocations;
     try {
-      client = await lookupClientKey(key);
+      client = await lookupClientKey(key, ctx?.address);
     } catch (err) {
+      // An address over its limit of refused credentials (address-limit.mjs): 429 before any lookup.
+      if (isAddressLimited(err)) return refuse(socket, 'rate_limited', MESSAGES.address_limited);
       log.error('could not look up a client key', { error: err });
       return refuse(socket, 'internal_error');
     }

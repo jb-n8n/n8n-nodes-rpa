@@ -693,13 +693,20 @@ The answer is `200`:
 
 ## Connections RPA Control accepts
 
-- **Client address.** The per-address limit counts the connection's own address, or, when the connection comes from
+- **Client address.** The per-address limits count the connection's own address, or, when the connection comes from
   one of the **trusted proxies** (a setting of RPA Control: the addresses of the load balancers in front of it), the
   client address that proxy reports. IPv6 addresses count by their
   /64. At most **64** machine-leg connections from one address and **4,096** from all addresses together
   (`maxUnauthenticatedTotal`, fixed) may be open without having authenticated; the next gets `429`
-  `too_many_connections` with `Retry-After: 1`. Other requests have no per-address limit; the service listener as a
-  whole holds at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` (in RPA Queue `RPA_QUEUE_SERVICE_MAX_CONNECTIONS`)
+  `too_many_connections` with `Retry-After: 1`.
+- **Refused credentials.** RPA Control and RPA Queue count, per client address, the requests they refused for a
+  credential that is not valid: a client key, an enrollment token, a console session cookie, or a health or metrics
+  token. A request without a credential is not counted, and neither is one whose credential is valid. After **100** in
+  a minute, the address gets `429` `rate_limited` with `Retry-After` until that minute ends, before its credential is
+  looked up. A credential the replica accepted in the last 10 minutes is still served from that address, so a valid
+  key keeps working from an address it shares (a NAT). The counts are each replica's own, in memory. `/healthz` and
+  `/metrics` check their token in memory and are not limited. Beyond these two, the service listener has no
+  per-address limit; as a whole it holds at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` (in RPA Queue `RPA_QUEUE_SERVICE_MAX_CONNECTIONS`)
   connections (8,192 by default).
 - **Room for runs and short requests.** Machine legs hold at most three quarters of those connections (**6,144** by
   default), so that runs always have room: the next machine leg gets `429` `too_many_connections` with
