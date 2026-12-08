@@ -40,17 +40,14 @@
 //
 // The callback is limited per address (address-limit.mjs, by http.mjs addressBucket): after SIGN_IN_FAILURE_LIMIT
 // refused callbacks without a verified user in SIGN_IN_FAILURE_WINDOW_MS, the address is answered 429 for the rest of
-// the window before anything is checked or sent to the identity provider, so nobody can make RPA Control hammer the
-// provider's token endpoint (a provider that throttles the client would lock real admins out). The start of a sign-in
-// is limited the same way, counting every start: after SIGN_IN_START_LIMIT starts from one address in the same window,
-// the next is answered 429 before the provider's configuration is read or discovered. The
+// the window before anything is checked or sent to the identity provider, so the provider's token endpoint is not
+// called for it (a provider that throttles the client would lock real admins out). The start of a sign-in
+// is limited the same way: each start counts, and a sign-in that completes takes its start back off the count, so
+// after SIGN_IN_START_LIMIT starts in the same window that did not end in a session, the next start from that address
+// is answered 429 before the provider's configuration is read or discovered. The
 // counts are this replica's own (only the replica that leads serves the console) and are not sign-in state: losing
 // them on a restart loses nothing. A discovery of the provider that failed is not tried again for a few seconds
 // (oidc.mjs DISCOVERY_RETRY_MS).
-//
-// A session cookie of the console's form that names no session is a refused credential (address-limit.mjs, the
-// service's refusals): an address with too many recent refusals is answered 429 before its cookie is looked up,
-// unless the cookie is one this replica accepted lately.
 //
 // Writes (the session, sign-out, the audit events in a transaction) go through the database handle the console is
 // given: in the service, the leader's checked writes (leader.mjs fenced), so a replica that stopped leading meanwhile
@@ -185,16 +182,14 @@ const userOf = (s) => ({ subject: s.subject, name: s.name, role: s.role });
  * (nothing is registered), else { route, close }.
  * @param {{ route: Function }} admin the admin listener (http.mjs)
  * @param {{ pool: any, config: ReturnType<typeof import('../config.mjs').loadConfig>, log: any,
- *   audit: { emit: Function }, registry?: any, workerLeg?: any, queues?: any, now?: () => number,
- *   refusals?: ReturnType<typeof import('../address-limit.mjs').createRefusals> }} options refusals: the service's count of
- *   refused credentials per address, which a session cookie that names no session adds to; pool: where the console
+ *   audit: { emit: Function }, registry?: any, workerLeg?: any, queues?: any, now?: () => number }} options pool: where the console
  *   writes, the same handle as the admin API (in the service the leader's checked writes, leader.mjs fenced: query and
  *   connect); registry and workerLeg: the machine leg's registry and the worker leg, which the pages read live state
  *   from and whose connections an action ends (pages/pages.mjs; both undefined in RPA Queue); queues: the work queues
  *   (queues.mjs createQueues), whose resolve the Queues page calls (undefined in RPA Control: without them there is no
  *   Queues page). config.role: the image's when the config has none.
  */
-export function consoleRoutes(admin, { pool, config, log, audit, registry, workerLeg, queues, now = Date.now, refusals }) {
+export function consoleRoutes(admin, { pool, config, log, audit, registry, workerLeg, queues, now = Date.now }) {
   const settings = config.console;
   if (settings === undefined) return undefined;
   // The service the console belongs to: every page takes its name and its sections from here, never from the image.
@@ -273,22 +268,9 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
     if (!['viewer', 'operator', 'admin'].includes(access)) throw new TypeError(`a console route needs a role, not ${access}`);
     admin.route(method, path, async (req, res, ctx) => {
       const presented = cookieValue(req, SESSION_COOKIE);
-      // A cookie of the session's form is a credential: an address with too many recent refusals waits before it is
-      // looked up, unless this replica accepted the cookie lately (address-limit.mjs).
-      const formed = presented !== undefined && isSecret('sessionCookie', presented);
-      const wait = formed ? refusals?.waitFor(ctx.address, presented) ?? 0 : 0;
-      if (wait > 0) {
-        return send(res, 429, page('Too many attempts', html`<p>Too many requests from your address were refused. Wait a minute, then try again.</p>`), {
-          extra: { 'Retry-After': String(wait) },
-        });
-      }
       const found = await loadSession(pool, presented);
       const safeMethod = SAFE_METHODS.includes(req.method);
-      if (found === undefined || found.ended) {
-        if (formed) refusals?.refused(ctx.address, presented);
-        return answerWithoutSession(req, res, PRODUCT);
-      }
-      refusals?.accepted(presented);
+      if (found === undefined || found.ended) return answerWithoutSession(req, res, PRODUCT);
       const session = found;
       const shown = { ...userOf(session), csrf: csrfToken(session.secret) };
       const framed = (title, body) => page(title, body, { session: shown, machines, queues: withQueues });
@@ -324,7 +306,7 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
   // ---- Sign-in
 
   admin.route('GET', '/console/login', async (req, res, ctx) => {
-    // Every start counts: one address cannot make the service start sign-ins (or discover the provider) without end.
+    // Each start counts until its sign-in completes (the callback takes it back): SIGN_IN_START_LIMIT per address.
     const wait = starts.waitFor(ctx.address);
     if (wait > 0) {
       refusedSignIn(new SignInRefused('rate_limited'), ctx.address);
@@ -375,6 +357,9 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
       await recordEvent(c, 'console.sign-in', { actor: `user:${user.subject}`, user: { subject: user.subject, name: user.name, role: user.role }, address: ctx.address });
       return made;
     });
+    // A sign-in that completed takes its start back off the address's count: only starts that did not end in a session
+    // count toward SIGN_IN_START_LIMIT.
+    starts.forgive(ctx.address);
     log.info('console sign-in', { role: user.role });
     return redirect(res, returnPath, [clearSignIn, hostCookie(SESSION_COOKIE, secret, ABSOLUTE_MS / 1000)]);
   });

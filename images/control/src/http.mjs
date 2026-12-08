@@ -33,10 +33,8 @@
 // an add or a complete: while the listener's other connections fill all but those, a new upgrade of any kind is
 // refused here with 429 too_many_connections and Retry-After, and a work queue claim that would wait is answered 429
 // (queues.mjs). The count is the server's own (getConnections, the number maxConnections is checked against), so with
-// TLS a connection counts from its first byte, its handshake included. Per-address limits are the legs' own, and
-// address-limit.mjs's on refused credentials: a handler whose credential lookup was refused for its address (an error
-// with code address_limited) is answered 429 rate_limited with Retry-After here. An upgraded connection has TCP
-// keep-alive on (UPGRADED_KEEPALIVE_MS).
+// TLS a connection counts from its first byte, its handshake included. Per-address limits are the legs' own. An
+// upgraded connection has TCP keep-alive on (UPGRADED_KEEPALIVE_MS).
 //
 // The admin listener also runs the requests a replica that does not lead passed on (admin-forward.mjs) over in-memory
 // connections (acceptInner). Those never go through a TLS handshake: with TLS they are handed to a plain HTTP server
@@ -126,7 +124,6 @@ export function httpMessages(role) {
     internal_error: `${role.product} could not answer this request.`,
     not_leader: `This replica of ${role.product} does not lead: another replica leads, or this one cannot reach its database (its log says which); try again.`,
     too_many_connections: `${role.product} keeps its last connections (${role.settingsPrefix}SERVICE_MAX_CONNECTIONS) for short requests, and the others are in use; try again.`,
-    address_limited: 'Too many requests from this address were refused for a credential that is not valid; try again later.',
   });
 }
 /** The image's (a listener uses those of the role it is created with). */
@@ -445,10 +442,6 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     ctx.error = (status, code, message, headers) => sendError(res, status, code, message ?? texts[code] ?? '', headers);
     const failed = (err) => {
       if (err?.code === 'not_leader' && !res.headersSent) return notLeader();
-      // A credential lookup refused because the address is over its limit (address-limit.mjs AddressLimited).
-      if (err?.code === 'address_limited' && !res.headersSent) {
-        return sendError(res, 429, 'rate_limited', texts.address_limited, { 'Retry-After': String(err.retryAfter ?? 1) });
-      }
       log.error('request failed', { listener: kind, method: req.method, path: loggedPath(path), error: err });
       if (!res.headersSent) sendError(res, 500, 'internal_error', texts.internal_error);
       else res.destroy();

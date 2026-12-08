@@ -24,7 +24,6 @@
 // Bounded. While AUDIT_INTAKE.maxUndeliveredPerKey events of the key wait for delivery (the receiver is down, or no
 // receiver is configured), a post that would add more is refused with 429 rate_limited and Retry-After, and nothing of
 // it is stored: one key cannot fill the database. Events that were abandoned after their days of retries do not count.
-import { isAddressLimited } from './address-limit.mjs';
 import { CONTROL_LIMITS, AUDIT_LIMITS } from '../protocol/limits.mjs';
 import { matchesFormat, parseClientKey, requestHeaders } from '../protocol/messages.mjs';
 import { readBody, utf8 } from './enroll.mjs';
@@ -189,10 +188,8 @@ export function auditIntakeRoute({ writes, lookupClientKey, log, maxUndelivered 
     }
     let key;
     try {
-      key = await lookupClientKey(presented, ctx.address);
+      key = await lookupClientKey(presented);
     } catch (err) {
-      // An address over its limit of refused credentials: answered 429 by the listener (http.mjs).
-      if (isAddressLimited(err)) throw err;
       log.error('could not look up a client key', { error: err });
       return ctx.error(500, 'internal_error', `${product} could not answer this request.`);
     }

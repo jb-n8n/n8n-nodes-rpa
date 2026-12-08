@@ -376,13 +376,13 @@ export function createMetrics({
 
 /**
  * The route handler for GET and HEAD /metrics.
- * @param {(req: any, res: any, ctx?: any) => boolean} gate the metrics token's check (endpoint-tokens.mjs tokenGate): false when it
+ * @param {(req: any, res: any) => boolean} gate the metrics token's check (endpoint-tokens.mjs tokenGate): false when it
  *   has answered 401
  */
 export function metricsRoute(metrics, gate) {
   if (typeof gate !== 'function') throw new TypeError('/metrics needs the check of its token');
-  return async (req, res, ctx) => {
-    if (!gate(req, res, ctx)) return undefined;
+  return async (req, res) => {
+    if (!gate(req, res)) return undefined;
     let text;
     try {
       text = await metrics.render();

@@ -66,13 +66,13 @@ export function createHealth({ pool, timeoutMs = HEALTH_DEFAULTS.timeoutMs, cach
 /**
  * The route handler for GET and HEAD /healthz.
  * @param {{ check: Function }} health createHealth
- * @param {(req: any, res: any, ctx?: any) => boolean} gate the health token's check (endpoint-tokens.mjs tokenGate): false when
+ * @param {(req: any, res: any) => boolean} gate the health token's check (endpoint-tokens.mjs tokenGate): false when
  *   it has answered 401
  */
 export function healthRoute(health, gate) {
   if (typeof gate !== 'function') throw new TypeError('/healthz needs the check of its token');
-  return async (req, res, ctx) => {
-    if (!gate(req, res, ctx)) return;
+  return async (req, res) => {
+    if (!gate(req, res)) return;
     const { ok } = await health.check();
     if (ok) sendJson(res, 200, { status: 'ok' });
     else sendJson(res, 503, { status: 'unavailable' }, { 'Retry-After': '5' });

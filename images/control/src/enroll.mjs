@@ -43,7 +43,6 @@ export const ENROLL_MESSAGES = Object.freeze({
   key_taken: 'This key is enrolled under another name: enroll that name again, or make a new key for this one.',
   machine_revoked: 'This key was revoked and is never accepted again: make a new key.',
   too_large: `The enrollment request is larger than ${PRODUCT} accepts.`,
-  address_limited: 'Too many requests from this address were refused for a credential that is not valid; try again later.',
 });
 
 /** The audience each configured public host name stands for: the port always written, 443 when none is given. */
@@ -209,15 +208,12 @@ export async function enroll(db, request, options) {
 /**
  * The route: POST /v1/enroll. Answers 200 { machineId, name, pool, status }, or the protocol's refusal (400
  * invalid_message naming the first wrong field, 413 too_large, 403 token_invalid, 400 proof_invalid, 409 name_taken,
- * 410 machine_revoked, 429 rate_limited for an address over its limit of refused credentials). The body is read up to
- * ENROLL_LIMITS.maxBodyBytes (16 KiB) before it is parsed: a caller with no identity yet cannot make RPA Control hold
- * more of its request than an enrollment needs.
+ * 410 machine_revoked). The body is read up to ENROLL_LIMITS.maxBodyBytes (16 KiB) before it is parsed: a caller with
+ * no identity yet cannot make RPA Control hold more of its request than an enrollment needs.
  * @param {{ pool: { connect(): Promise<any> }, config: { publicHosts: readonly string[], approveNewMachines?: boolean },
- *   log: { info: Function }, refusals?: ReturnType<typeof import('./address-limit.mjs').createRefusals> }} options
- *   refusals: the service's count of refused credentials per address; a token_invalid counts, any other answer means
- *   the token was valid
+ *   log: { info: Function } }} options
  */
-export function enrollRoute({ pool, config, log, refusals }) {
+export function enrollRoute({ pool, config, log }) {
   const options = { audiences: audiences(config.publicHosts), approveNewMachines: config.approveNewMachines === true };
   return async (req, res, ctx) => {
     const bytes = await readBody(req, ENROLL_LIMITS.maxBodyBytes);
@@ -234,13 +230,7 @@ export function enrollRoute({ pool, config, log, refusals }) {
         : `the field ${err.field} is ${err.code === 'too_large' ? 'too large' : 'missing or not valid'}`;
       return ctx.error(CONTROL_ERRORS[err.code].http, err.code, `The enrollment request is not valid: ${where}.`);
     }
-    // An address whose recent requests were refused for a credential that is not valid waits, unless this token was
-    // accepted lately (address-limit.mjs): no transaction is opened for it.
-    const wait = refusals?.waitFor(ctx.address, request.token) ?? 0;
-    if (wait > 0) return ctx.error(429, 'rate_limited', ENROLL_MESSAGES.address_limited, { 'Retry-After': String(wait) });
     const result = await enroll(pool, request, options);
-    if (result.error === 'token_invalid') refusals?.refused(ctx.address, request.token);
-    else refusals?.accepted(request.token);
     if (result.error) return ctx.error(CONTROL_ERRORS[result.error].http, result.error, ENROLL_MESSAGES[result.message]);
     log.info('machine enrolled', { machineId: result.answer.machineId, pool: result.answer.pool, status: result.answer.status, outcome: result.outcome });
     return ctx.json(200, result.answer);

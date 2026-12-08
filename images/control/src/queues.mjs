@@ -108,7 +108,6 @@ import {
   parseClientKey, parseItemPath, parseQueueAdd, parseQueueClaim, parseQueueComplete, parseQueueDefer, parseQueueExtend, parseQueuePath,
   requestHeaders,
 } from '../protocol/messages.mjs';
-import { isAddressLimited } from './address-limit.mjs';
 import { recordEvent } from './audit.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { foldName, foldSql } from './names.mjs';
@@ -395,7 +394,7 @@ function sizeRefusal(err, field) {
 /**
  * The work queues.
  * @param {{ pool: { query: Function }, writes: { query: Function, connect: Function }, log: any,
- *   lookupClientKey: (key: string, address?: string) => Promise<{ id: string, queues: string[], valueId?: string, expiresAt?: string | null } | undefined>,
+ *   lookupClientKey: (key: string) => Promise<{ id: string, queues: string[], valueId?: string, expiresAt?: string | null } | undefined>,
  *   audit: { emit: (event: string, fields: object) => void }, leading?: () => boolean, actor?: () => string,
  *   now?: () => number, sweepMs?: number, sweepLimits?: typeof SWEEP, clock?: () => number,
  *   crowded?: () => Promise<boolean>, role?: typeof IMAGE_ROLE, claimGraceMs?: number,
@@ -550,11 +549,8 @@ export function createQueues({
   /** What `feeds list`, the admin API and the console show: each thing fed with what it may run now (pool-read.mjs view). */
   const feedsNow = (list) => (follow === undefined ? list : list.map((f) => ({ ...f, ...follow.view(f.feeds, f.limit, f.inProgress) })));
 
-  /**
-   * The client key of a request, or throws Refused 401 (looked up before anything else of the request). The lookup is
-   * given the request's address (address-limit.mjs): one over its limit throws AddressLimited, answered 429.
-   */
-  async function clientOf(req, ctx) {
+  /** The client key of a request, or throws Refused 401 (looked up before anything else of the request). */
+  async function clientOf(req) {
     let key;
     try {
       key = parseClientKey(requestHeaders(req));
@@ -563,9 +559,8 @@ export function createQueues({
     }
     let client;
     try {
-      client = await lookupClientKey(key, ctx?.address);
+      client = await lookupClientKey(key);
     } catch (err) {
-      if (isAddressLimited(err)) throw err;
       log.error('could not look up a client key', { error: err });
       throw new Refused(500, 'internal_error', texts.internal_error);
     }
@@ -962,7 +957,7 @@ export function createQueues({
   // ---- the routes of the service listener
 
   const queueRoute = route(async (req, res, ctx) => {
-    const client = await clientOf(req, ctx);
+    const client = await clientOf(req);
     let path;
     try {
       path = parseQueuePath(ctx.path);
@@ -994,7 +989,7 @@ export function createQueues({
   const PARSERS = { complete: parseQueueComplete, extend: parseQueueExtend, defer: parseQueueDefer };
   const ACTIONS = { complete, extend, defer };
   const itemRoute = route(async (req, res, ctx) => {
-    const client = await clientOf(req, ctx);
+    const client = await clientOf(req);
     let path;
     try {
       path = parseItemPath(ctx.path);

@@ -658,6 +658,24 @@ test('sign-in: a session row that holds only the hash, the session cookie (__Hos
   });
 });
 
+test('a sign-in that completes does not count toward the limit on starts; starts that end in no sign-in do', { skip: dbSkip, timeout: 120_000 }, async () => {
+  await withDatabaseConsole(async ({ base, pool }) => {
+    const user = { sub: 'user-1', name: 'Ada', roles: ['viewer'] };
+    for (let i = 0; i < SIGN_IN_START_LIMIT + 5; i++) {
+      const r = await signIn(base, { user });
+      assert.equal(r.callback.status, 303, `sign-in ${i + 1}: ${r.callback.body}`);
+      assert.ok(r.session, `sign-in ${i + 1} made a session`);
+    }
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM sessions')).rows[0].n, SIGN_IN_START_LIMIT + 5);
+    // The same address, starts left unfinished: the limit counts them alone.
+    for (let i = 0; i < SIGN_IN_START_LIMIT; i++) assert.equal((await get(base, '/console/login')).status, 303, `start ${i + 1}`);
+    const over = await get(base, '/console/login');
+    assert.equal(over.status, 429);
+    assert.match(over.body, /Too many sign-ins were started from your address\. Wait a minute/);
+    assert.ok(Number(over.headers.get('retry-after')) >= 1);
+  });
+});
+
 test('a new session id at every sign-in: the session the browser held before is deleted, so a planted value is worth nothing', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabaseConsole(async ({ base, pool }) => {
     const first = await signIn(base, { user: { sub: 'user-1', name: 'Ada', roles: ['admin'] } });

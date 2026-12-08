@@ -105,14 +105,17 @@ that answer without a credential: they are the sign-in itself. What protects the
 - The sign-in cookie that `/console/login` sets. The state, the nonce and the PKCE verifier of the sign-in are derived
   from it, so the callback completes only the sign-in that this browser started, within 10 minutes, and only with a
   code and an ID token the provider issued for it.
-- A limit per address. Each start is counted: after 30 in a minute, that address gets 429 for the rest of the minute
-  before RPA Control reads the provider's configuration. A callback that fails to sign in is counted: after 10 in a
-  minute, that address gets 429 for the rest of the minute before RPA Control calls the identity provider, so the
-  provider's token endpoint is not called for it.
+- A limit per address. A start is counted, and taken back off the count when its sign-in completes: after 30 in a
+  minute that did not end in a sign-in, that address gets 429 for the rest of the minute before RPA Control reads the
+  provider's configuration. A callback that fails to sign in is counted: after 10 in a minute, that address gets 429
+  for the rest of the minute before RPA Control calls the identity provider, so the provider's token endpoint is not
+  called for it. A sign-in that completes never adds to either count. Whoever is shown the 429 page ("Too many
+  attempts") at that address waits for the minute to end, then signs in again; a session that exists already is not
+  affected.
 
-Behind a proxy, set `RPA_CONTROL_TRUSTED_PROXIES` to it, or every person counts as the proxy's address. A session
-cookie that names no session counts toward the limit on refused credentials
-([Connections RPA Control accepts](../reference/rpa-control-protocol.md#connections-rpa-control-accepts)).
+Behind a load balancer or proxy, set `RPA_CONTROL_TRUSTED_PROXIES` to its addresses, so that the limit counts each
+person's own address; without it, everyone counts as the proxy's address
+([RPA Control settings](../../images/control/README.md#settings)).
 
 ## The settings
 
@@ -286,6 +289,6 @@ control:
 | "No access" | The ID token's roles claim gave none of `admin`, `operator`, `viewer`: assign a role, or check `RPA_CONTROL_OIDC_ROLES_CLAIM` and `RPA_CONTROL_OIDC_ROLE_MAP`. The audit event says `no_role`, or `claim_overage` for a groups claim the provider left out. |
 | "Sign-in is not available" | RPA Control cannot reach the provider, or its discovery document does not fit: the issuer differs from `RPA_CONTROL_OIDC_ISSUER` by as much as a trailing slash, an address is not HTTPS, or the certificate does not chain to a public CA or `RPA_CONTROL_OIDC_CA_FILE`. The log line says which, by a code. |
 | "Sign-in did not complete" | It took more than 10 minutes, was started in another browser, or the provider refused it (a wrong client secret or redirect URI: the log line, and the counted audit event's `errors`, name the provider's error code). Check that the clock of the RPA Control host is right: ID tokens are checked for expiry. |
-| "Too many attempts" (429) | Ten sign-ins from the address did not complete within a minute; it may try again after the minute. Behind a proxy that `RPA_CONTROL_TRUSTED_PROXIES` does not name, everyone counts as the proxy's address. |
+| "Too many attempts" (429) | Ten sign-ins from the address did not complete within a minute, or 30 were started that did not end in a sign-in; it may try again after the minute. Behind a proxy that `RPA_CONTROL_TRUSTED_PROXIES` does not name, everyone counts as the proxy's address. |
 | 503 `not_leader` | No replica leads just now (a takeover takes up to 10 seconds), the replica that answered cannot reach its database, or the replica that does not lead could not pass the request on to the leader: try again; if it stays, the warning in that replica's log says which. |
 | The provider says the redirect URI does not match | Register exactly `<RPA_CONTROL_CONSOLE_URL>/console/callback`. |
