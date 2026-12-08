@@ -38,7 +38,7 @@ Names of machines, pools, queues and client keys, ids, a work queue item's refer
 and network addresses are in events. No event holds a work queue item's payload, result or error text.
 **No event holds a secret**: no enrollment token, client key, admin key, password, HMAC key, hash of one of them, or a
 value a bot types or reads. As a second guard, every string RPA Control puts into an event is checked for the shape of
-its own secrets (`rpa_et_…`, `rpa_ck_…`, `rpa_ak_…`, `rpa_cs_…`, `rpa_ch_…`), bearer values and URL passwords, and
+its own secrets (`rpa_et_…`, `rpa_ck_…`, `rpa_ak_…`, `rpa_cs_…`, `rpa_ch_…`, `rpa_mt_…`, `rpa_ht_…`), bearer values and URL passwords, and
 those are written as `[redacted]`, also in a bot name a worker declared.
 
 ## Events
