@@ -540,7 +540,7 @@ export async function testCredential(client: Client, id: string): Promise<{ ok: 
 /**
  * The fingerprint of the key that approves steps, by n8n's tests of RPA Step Signing and RPA Step Verification as
  * check layout --fix reads them: the signing key pair's fingerprint, which the verify credential must hold as a This
- * Instance key; when the signing test names none, the verify credential's one This Instance key. Else why not.
+ * Instance key. Else why not.
  */
 export async function approvingFingerprint(client: Client, signing: Ref, verify: Ref): Promise<{ fingerprint: string } | { why: string }> {
   const v = await testCredential(client, verify.id);
@@ -548,13 +548,12 @@ export async function approvingFingerprint(client: Client, signing: Ref, verify:
   const held = v.ok ? thisInstanceFingerprints(v.message) : [];
   if (!held.length) return { why: `n8n's test of RPA Step Verification ${q(verify.name, verify.id)} names no This Instance key` };
   const s = await testCredential(client, signing.id);
+  if (s.why) return { why: `n8n could not test RPA Step Signing ${q(signing.name, signing.id)} (${s.why}; the API key needs the scope credential:read)` };
+  // The signing credential's own key, never a key RPA Step Verification alone holds: that one may be in a project of bots.
   const pair = s.ok ? signingFingerprint(s.message) : undefined;
-  if (pair) {
-    return held.includes(pair) ? { fingerprint: pair }
-      : { why: `RPA Step Signing ${q(signing.name, signing.id)} is a key pair (fingerprint ${pair}) whose public key RPA Step Verification ${q(verify.name, verify.id)} does not hold as a This Instance key` };
-  }
-  if (held.length === 1) return { fingerprint: held[0] };
-  return { why: `RPA Step Verification ${q(verify.name, verify.id)} holds ${held.length} This Instance keys, and n8n's test of RPA Step Signing ${q(signing.name, signing.id)} does not say which one approves` };
+  if (!pair) return { why: `n8n's test of RPA Step Signing ${q(signing.name, signing.id)} names no key pair's fingerprint` };
+  return held.includes(pair) ? { fingerprint: pair }
+    : { why: `RPA Step Signing ${q(signing.name, signing.id)} is a key pair (fingerprint ${pair}) whose public key RPA Step Verification ${q(verify.name, verify.id)} does not hold as a This Instance key` };
 }
 
 /**
