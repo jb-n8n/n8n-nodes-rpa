@@ -120,13 +120,7 @@ Without a work queue a bot is one workflow, and its own trigger starts the RPA n
 
 ```mermaid
 graph TD
-  subgraph ADDWF["n8n workflow 1: adds the work to a queue"]
-    direction LR
-    START["A trigger: schedule, webhook, form"]
-    ADD["RPA node: Add Queue Items"]
-    START --> ADD
-  end
-  subgraph RUNWF["n8n workflow 2: runs the bot for each queue item"]
+  subgraph RUNWF["n8n workflow: runs the bot for each queue item"]
     direction LR
     TRIG["RPA Queue Trigger: one run for each queue item"]
     NODE["RPA node: runs a bot's approved steps"]
@@ -135,15 +129,21 @@ graph TD
     TRIG --> NODE --> REST
     NODE -.- MODEL
   end
-  ADDWF -- "adds items, client key" --> QUEUE["RPA Queue: work queues"]
-  RUNWF -- "claims items, client key" --> QUEUE
-  RUNWF -- "client key" --> CTRL["RPA Control: Windows machines"]
-  RUNWF -- "token" --> BROWSER["Browser service"] --> SITES["Websites"]
+  subgraph ADDWF["n8n workflow: adds the work to a queue"]
+    direction LR
+    START["A trigger: schedule, webhook, form"]
+    ADD["RPA node: Add Queue Items"]
+    START --> ADD
+  end
   RUNWF -- "repair requests" --> PROVIDER["The model's provider"]
-  QUEUE & CTRL --> PG[("PostgreSQL: one database for each service")]
-  QUEUE & CTRL -- "signed audit events" --> SIEM["Your SIEM"]
+  RUNWF -- "token" --> BROWSER["Browser service"] --> SITES["Websites"]
+  RUNWF -- "client key" --> CTRL["RPA Control: Windows machines"]
+  RUNWF -- "claims items, client key" --> QUEUE["RPA Queue: work queues"]
+  ADDWF -- "adds items, client key" --> QUEUE
   CTRL ~~~ WIN["Windows Server machines"]
   WIN -- "dial out on 443, machine key" --> CTRL
+  QUEUE & CTRL -- "signed audit events" --> SIEM["Your SIEM"]
+  QUEUE & CTRL --> PG[("PostgreSQL: one database for each service")]
 ```
 
 [Architecture](docs/architecture.md) describes every component, the keys each one holds, and the path of a run, an
