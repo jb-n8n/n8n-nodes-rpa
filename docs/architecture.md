@@ -4,47 +4,52 @@
 part holds which key.
 
 Every arrow in the diagrams is a connection that one part opens to another; the label says what travels over it.
-Inside the n8n box of the first diagram, an arrow is the order of a workflow's nodes, and the dotted line joins the
-chat model node to the RPA node that uses it.
+Inside the two workflow boxes of the first diagram, an arrow is the order of a workflow's nodes, and the dotted line
+joins the chat model node to the RPA node that uses it.
 
 ## The whole system
 
 ```mermaid
 graph TD
-  PERSON["A person"]
-  subgraph N8N["n8n: your workflow"]
+  subgraph RUNWF["n8n workflow: runs the bot for each queue item"]
     direction LR
-    START["A trigger: schedule, webhook, form"]
     TRIG["RPA Queue Trigger: one run for each queue item"]
     NODE["RPA node: runs a bot's approved steps"]
     MODEL["Chat model node: repairs steps"]
     REST["Your other nodes: record the result, notify people"]
-    START & TRIG --> NODE --> REST
+    TRIG --> NODE --> REST
     NODE -.- MODEL
   end
-  PERSON -- "approves every version" --> N8N
-  N8N -- "repair requests" --> PROVIDER["The model's provider"]
-  N8N -- "token" --> BROWSER["Browser service"] --> SITES["Websites"]
-  N8N -- "queue client key" --> QUEUE["RPA Queue: work queues"]
-  N8N -- "client key" --> CTRL["RPA Control: Windows machines"]
+  subgraph ADDWF["n8n workflow: adds the work to a queue"]
+    direction LR
+    START["A trigger: schedule, webhook, form"]
+    ADD["RPA node: Add Queue Items"]
+    START --> ADD
+  end
+  RUNWF -- "repair requests" --> PROVIDER["The model's provider"]
+  RUNWF -- "token" --> BROWSER["Browser service"] --> SITES["Websites"]
+  RUNWF -- "client key" --> CTRL["RPA Control: Windows machines"]
+  RUNWF -- "claims items, queue client key" --> QUEUE["RPA Queue: work queues"]
+  ADDWF -- "adds items, queue client key" --> QUEUE
   QUEUE -- "read-only client key: counts of a pool's machines, only with pool following" --> CTRL
   CTRL ~~~ WIN["Windows Server machines"]
   WIN -- "dial out on 443, machine key" --> CTRL
-  QUEUE --> QPG[("PostgreSQL: RPA Queue's database")]
-  CTRL --> PG[("PostgreSQL: RPA Control's database")]
   QUEUE & CTRL -- "signed audit events" --> SIEM["Your SIEM"]
+  QUEUE & CTRL --> PG[("PostgreSQL: one database for each service")]
 ```
 
 The direct connection to one Windows machine is left out of this picture; it has [its own section](#the-direct-connection).
 
-**A person** approves every version of a bot, on the import form or by email, before it runs as an approved version
-([Steps, approval and self-healing](#steps-approval-and-self-healing)). With **Require Signed Steps** off (it is on by
-default), Run Steps also runs unsigned steps, under the narrower limits in
+**Approval** is not in the picture. A person approves every version of a bot, on the import form or by email, before
+it runs as an approved version ([Steps, approval and self-healing](#steps-approval-and-self-healing)). With
+**Require Signed Steps** off (it is on by default), Run Steps also runs unsigned steps, under the narrower limits in
 [Browser runs](reference/security.md#browser-runs).
 
 **n8n.** A bot is a workflow of yours. A trigger starts it: any n8n trigger, or the **RPA Queue Trigger**, which starts
 one run for each item of a work queue. The **RPA** node runs the bot's approved steps, and your other nodes do what
-follows, such as recording the result or telling a person.
+follows, such as recording the result or telling a person. With a work queue there are two workflows, as in the
+picture: one adds items with **Add Queue Items**, and the other starts on the RPA Queue Trigger and runs the bot.
+Without a work queue a bot is one workflow, and its own trigger starts the RPA node.
 
 Everything a bot is lives in your n8n: the **RPA** node, the **RPA Queue Trigger**, the credentials, and two
 Data Tables (n8n's built-in tables), `playwright_steps` (each bot's approved, signed versions) and `playwright_runs`
