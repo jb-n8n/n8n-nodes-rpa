@@ -85,7 +85,7 @@ GRANT CONNECT ON DATABASE rpa_control TO rpa_control_app;
 \connect rpa_control
 ALTER DEFAULT PRIVILEGES FOR ROLE rpa_control_owner GRANT USAGE ON SCHEMAS TO rpa_control_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE rpa_control_owner GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO rpa_control_app;
--- PostgreSQL 13 and 14 only:
+-- On some managed services the public schema belongs to the service's admin role, not to the database's owner:
 GRANT CREATE ON SCHEMA public TO rpa_control_owner;
 GRANT USAGE ON SCHEMA public TO rpa_control_app;
 ```
@@ -93,7 +93,9 @@ GRANT USAGE ON SCHEMA public TO rpa_control_app;
 These are the statements of `images/control/migrations/0001_init.sql`, in an order that works on a managed PostgreSQL
 (Amazon RDS, Cloud SQL, Azure), where the administrator is not a superuser: `GRANT rpa_control_owner TO CURRENT_USER`
 lets the administrator make the database for the owner and set the owner's default privileges, and is harmless for a
-superuser. Keep the server's `log_statement` at `none` (the usual default) while you run them: with `ddl`, `mod` or
+superuser. The two grants on the schema `public` let the owner create the tables and the runtime role use them, also where
+the service's admin role owns that schema (Azure Database for PostgreSQL), and change nothing where the owner has these
+rights already. Keep the server's `log_statement` at `none` (the usual default) while you run them: with `ddl`, `mod` or
 `all` the server would log the passwords.
 
 Each role connects with a `postgres://` URL, password included. Write the two URLs into files the same way, without
@@ -298,6 +300,23 @@ control:
   `control.networkPolicy.service.from`, next to the machines' ranges (in the module: `service_from`). When
   `service.from` is empty, the chart copies `loadBalancerSourceRanges` into it (TLS in the pod, a `LoadBalancer` Service,
   `externalTrafficPolicy: Local`), so set it yourself with both.
+  On AKS, these annotations make an internal Azure load balancer whose address is in the named subnet of the cluster's
+  VNet. AKS turns `loadBalancerSourceRanges` into an allow rule of the cluster's network security group, and the last
+  annotation adds the rule that denies every other source
+  ([Azure: internal load balancer](https://learn.microsoft.com/azure/aks/internal-lb)):
+
+  ```yaml
+  control:
+    service:
+      annotations:
+        service.beta.kubernetes.io/azure-load-balancer-internal: "true"
+        service.beta.kubernetes.io/azure-load-balancer-internal-subnet: machines   # the subnet's name
+        service.beta.kubernetes.io/azure-deny-all-except-load-balancer-source-ranges: "true"
+  ```
+
+  The cluster's identity needs the right to read and join that subnet and the nodes' subnet. With
+  `externalTrafficPolicy: Local` the Azure load balancer checks each node's health check port, not the pod, so the
+  service listener needs the machines' ranges and no range of the load balancer.
 - n8n connects to the one address too. Inside the cluster the address must resolve to RPA Control's Service
   (`rpa-browser-control.rpa.svc.cluster.local`), not to the load balancer. A load balancer that keeps the client's
   address delivers a connection from a pod on the same node as RPA Control's pod to that node again with the pod's own
@@ -317,6 +336,10 @@ control:
   block, and apply it with `aws eks update-addon --cluster-name <name> --addon-name coredns --configuration-values
   file://coredns.json`, where the file is `{"corefile": "<the Corefile, with newlines as \n>"}`, or the same value in
   the `configuration_values` of an `aws_eks_addon` resource.
+- **Keeping the rewrite on AKS.** AKS puts back what you edit in the `coredns` ConfigMap. Put the rewrite in the
+  ConfigMap `coredns-custom` in `kube-system` instead, under a key that ends in `.override`, then restart CoreDNS
+  ([Azure: customize CoreDNS](https://learn.microsoft.com/azure/aks/coredns-custom)). The managed AKS example's README
+  has the two commands.
 - RPA Control reads the certificate at start: after you renew the Secret, run
   `kubectl -n rpa rollout restart deploy/rpa-browser-control`. Renewing is yours to do: the chart and the module never
   renew a certificate. The trial CA of [the compose page](rpa-control.md#2-the-secret-files-and-env) lasts 365 days. Note when

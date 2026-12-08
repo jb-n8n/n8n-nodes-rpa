@@ -74,8 +74,9 @@ inputs. `network_policy_enabled` is on by default, and `queue` and `control` eac
   }
 ```
 
-The example [`eks-managed-terraform-aws-n8n`](../../deploy/terraform/examples/eks-managed-terraform-aws-n8n/README.md)
-sets them for both services, with the browser's PodMonitor, and installs a Prometheus that scrapes all three. Its three
+The examples [`eks-managed-terraform-aws-n8n`](../../deploy/terraform/examples/eks-managed-terraform-aws-n8n/README.md)
+and [`aks-managed-terraform-azurerm-n8n`](../../deploy/terraform/examples/aks-managed-terraform-azurerm-n8n/README.md)
+set them for both services, with the browser's PodMonitor, and install a Prometheus that scrapes all three. Their three
 monitors scrape over HTTPS and trust the CA in the ConfigMap `rpa-ca`, which you make from the public certificate of
 the CA that issued `rpa-control-tls`, `rpa-queue-tls` and `rpa-browser-tls`.
 

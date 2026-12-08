@@ -17,6 +17,8 @@ Each service runs in pods of its own. Chromium never runs in an n8n pod. The exa
 
 You can install less than the whole shape: see [Less than the whole shape](#less-than-the-whole-shape).
 
+For n8n on Azure, [`aks-managed-terraform-azurerm-n8n`](../aks-managed-terraform-azurerm-n8n) sets up the same shape on AKS.
+
 > **Early alpha.** Worker pools are an early-alpha n8n feature. They need an Enterprise license with the feature **`feat:workerPools`**. n8n's module marks `n8n_worker_pools` as early alpha, subject to change without notice. The chart side (`queueMode.workerGroups`) is not in a numbered chart release yet, so the example pins n8n's official preview build, `1.11.0-preview.workerpools.1`. Read [n8n's worker-pools example](https://github.com/n8n-io/terraform-aws-n8n/tree/0.6.0/examples/worker-pools) before you rely on it.
 
 ## Requirements

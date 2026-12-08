@@ -3,8 +3,8 @@
 #   terraform  for each module and example: terraform init -backend=false, validate, test (mock providers, plan only),
 #              then tests/chart.sh where there is one (the module's values rendered through the real chart).
 #              make -C deploy check TF_ROOTS="terraform/modules/k8s-browser ..." limits it to those roots, and
-#              TF_SKIP="terraform/examples/..." leaves roots out (CI's Terraform 1.11 job skips the managed example, whose
-#              floor is 1.13). The managed example fetches n8n's module from the registry.
+#              TF_SKIP="terraform/examples/..." leaves roots out (CI's Terraform 1.11 job skips the two managed examples,
+#              whose floor is 1.13). The managed examples fetch n8n's modules from the registry.
 #   tflint     tflint --recursive with .tflint.hcl; skipped with a notice when tflint is not installed, unless
 #              REQUIRE_TFLINT=1 (CI sets it, so a missing tflint fails there)
 #   helm       the chart's render checks (helm lint, helm template | kubeconform, the policy asserts)
@@ -21,7 +21,7 @@ SHELL := /bin/bash
 # .SHELLFLAGS needs GNU make 3.82+; macOS ships 3.81, so the multi-command recipes also start with `set -euo pipefail`.
 .SHELLFLAGS := -euo pipefail -c
 
-# TF_SKIP names roots to leave out, for a Terraform older than their floor (CI's 1.11 job skips the managed example).
+# TF_SKIP names roots to leave out, for a Terraform older than their floor (CI's 1.11 job skips the managed examples).
 TF_SKIP ?=
 TF_ROOTS := $(filter-out $(TF_SKIP),$(sort $(patsubst %/,%,$(wildcard terraform/modules/*/ terraform/examples/*/))))
 TF_DATA_ROOT ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/rpa-deploy-check$(CURDIR)
