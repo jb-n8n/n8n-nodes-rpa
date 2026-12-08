@@ -37,7 +37,10 @@ address) and refuses plain `ws://`. The installed package starts it by `mode` an
 - **Direct, signed in** (`-AutoSignIn`, or a person signs in): the runner listens on the runner's port, on every
   address, and checks its token inside TLS. The firewall rules (`-AllowFrom`) decide who may connect.
 - **Dialing out to RPA Control** (`-ControlUrl`, unattended): the runner listens on `127.0.0.1` only, at its port
-  (8765 by default), and nothing on the network reaches it. The machine opens no inbound port.
+  (8765 by default), and nothing on the network reaches it. The machine opens no inbound port. RPA's own programs
+  listen for nothing from the network, Windows' Remote Desktop service is on because the sign-in uses it from the
+  machine to itself, and the machine's firewall decides whether port 3389 can be reached from the network: the
+  installer opens no rule for it.
 
 There is no direct unattended mode: running with nobody signed in needs RPA Control.
 
@@ -68,10 +71,15 @@ as an administrator: the runner leaves an existing directory's permissions alone
 the ERP Demo. The keys:
 
 - `allowedApps`: the only executables `app.launch` starts. `exe` is the file name a step set names; `path` (required)
-  pins the absolute local path that runs (UNC and device paths are refused). Optional: `sha256` pins the file's hash;
-  `allowedArgs` lists the exact argument lists a launch may pass (without it, none); `allowUserWritable: true` permits
-  a path the runner's own user could modify or replace, which is refused otherwise. Install apps in a protected folder
-  (such as `C:\Program Files`) and run the runner as a normal, non-elevated user.
+  pins the absolute local path that runs (UNC and device paths are refused). Optional: `sha256` pins the file's hash,
+  checked at every launch while the file is held open; `allowedArgs` lists the exact argument lists a launch may pass
+  (without it, none). An app without `sha256` starts only where administrators alone can change it: its file, its
+  folder and every folder above it, the check helper programs get. Otherwise `app.launch` is `policy_refused`:
+  `application "<exe>" at "<path>" is refused because <account> can change or replace "<file or folder>"; install it
+  where only administrators can change files, or pin its sha256 in the policy`. An app with `sha256` is refused at a
+  path the runner's own user could modify or replace, unless `allowUserWritable: true`, which applies only to an app
+  with a pin. Install apps in a protected folder (such as `C:\Program Files`) and run the runner as a normal,
+  non-elevated user.
 - `writeControls`: controls (by process and automation id) that act only with `write: true`, including through a child
   element, the mouse landing on them, or the keyboard focus being on them. While any window of the run holds a write
   control, every key without `write: true` must be plain navigation (Tab, Shift+Tab, arrows, Home, End, PageUp,
@@ -665,8 +673,9 @@ JSON-RPC 2.0 over WebSocket, one request per message, `Authorization: Bearer <to
 otherwise). Methods: `hello`, `run.begin` (`{ runId, leaseMs }`, 5000 to 600000), `run.heartbeat`, `run.end` (`{ runId }`, or with
 `reserveFor` and `reserveMs` up to 30000: until then `run.begin` is busy for every other run id, so a repair's proof
 takes the runner next),
-`app.launch`, `snapshot`, `isVisible`, `resolve`, `act`, `windows`, `file.retrieve`, `screenshot`, `clipboard.read`, `look`, `table.read`. One run at a time; a lease that
-expires ends the run as `run.end` does (its apps closed, its export directory deleted). `run.end` answers at once and
+`app.launch`, `snapshot`, `isVisible`, `resolve`, `act`, `windows`, `file.retrieve`, `clipboard.read`, `look`, `table.read`. Any
+other method is -32601 (method not found): the only picture of the app the runner sends is `look`'s, masked. One run at a time; a lease that
+expires ends the run as `run.end` does (its apps closed, the clipboard emptied, its export directory deleted). `run.end` answers at once and
 the runner closes the run's apps after it: it asks them to close and stops any still open after 3 seconds. A
 `run.begin` that comes meanwhile waits for that, up to 8 seconds, and then begins. It is `runner_busy` only while
 another run or a reservation holds the runner, or when the close-down takes longer. Requests on one connection
@@ -717,7 +726,10 @@ answers -32601.
 the run's own copy: it does not return text another application or a person copied (a password). A paste key
 (`Ctrl+V`, `Shift+Insert`) is a key like any other, though: `act` sends it, the app pastes whatever the clipboard
 holds, and an `act` with `action: "read"` or a `snapshot` returns the field's text (a password field, or one named
-like a credential, comes back redacted). On a machine where the clipboard matters, such as a person's own desktop,
+like a credential, comes back redacted). The runner empties the clipboard of its session (every format) before each
+`run.begin` takes the runner and when each run ends, by `run.end`, its lease running out or the runner stopping, after
+the run's apps are stopped: a run starts with nothing an earlier run copied. Emptying it is tried for about a second
+while another application holds it open; a failure is a line in the log and does not stop the run. On a machine where the clipboard matters, such as a person's own desktop,
 list both chords in `gatedKeys`, so that an `act` needs `write: true` to send them (an app's own Paste menu item is a
 click, which the two chords do not cover). `clipboard.read` is `policy_refused`:
 

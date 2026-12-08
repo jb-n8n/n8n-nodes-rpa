@@ -150,9 +150,18 @@ internal sealed class RdpHostWindow : Form
             advanced.AuthenticationLevel = 0u;
             advanced.EnableAutoReconnect = false;
             advanced.MinutesToIdleTimeout = 0;
+            // The session only signs the bot user in: every redirection and channel this client could open to it is off,
+            // so the bot user's session has no path to this process (which runs as SYSTEM) beyond the screen and input.
             advanced.RedirectClipboard = false;
             advanced.RedirectPrinters = false;
             advanced.RedirectDrives = false;
+            advanced.RedirectPorts = false; // COM and LPT
+            advanced.RedirectSmartCards = false;
+            advanced.RedirectDevices = false; // Plug and Play devices
+            advanced.RedirectPOSDevices = false;
+            advanced.AudioRedirectionMode = 2; // AUDIO_MODE_NONE: the session's sound is not played here
+            advanced.AudioCaptureRedirectionMode = false; // no audio input to the session
+            TurnOffNewerRedirections((object)rdp);
             advanced.BitmapPeristence = 0; // the control's own spelling
             ((IMsTscNonScriptable)rdp).PutClearTextPassword(_password);
             _password = null;
@@ -161,6 +170,24 @@ internal sealed class RdpHostWindow : Form
         catch (Exception e)
         {
             Fail($"The Remote Desktop connection could not be started: {e.Message}");
+        }
+    }
+
+    // Named properties (IMsRdpExtendedSettings) that only newer versions of the control have: an older control refuses
+    // the name, and then has nothing to turn off.
+    private static void TurnOffNewerRedirections(object rdp)
+    {
+        foreach (var name in new[] { "EnableLocationRedirection", "RedirectTextProcessing" })
+        {
+            object value = false;
+            try
+            {
+                ((IMsRdpExtendedSettings)rdp).PutProperty(name, ref value);
+            }
+            catch (Exception e) when (e is COMException or ArgumentException or NotImplementedException or InvalidCastException)
+            {
+                // Not a property of this version of the control.
+            }
         }
     }
 
@@ -432,6 +459,17 @@ internal sealed class RdpHostWindow : Form
 internal interface IMsTscNonScriptable
 {
     void PutClearTextPassword([MarshalAs(UnmanagedType.BStr)] string? value);
+}
+
+/// <summary>The control's named properties (IMsRdpExtendedSettings, obtained from the control itself).</summary>
+[ComImport, Guid("302D8188-0052-4807-806A-362B628F9AC5"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IMsRdpExtendedSettings
+{
+    // The property's put, then its get: the order of the interface's methods.
+    void PutProperty([MarshalAs(UnmanagedType.BStr)] string name, [In] ref object value);
+
+    [return: MarshalAs(UnmanagedType.Struct)]
+    object GetProperty([MarshalAs(UnmanagedType.BStr)] string name);
 }
 
 /// <summary>The control's events the host uses (IMsTscAxEvents, a dispatch interface).</summary>

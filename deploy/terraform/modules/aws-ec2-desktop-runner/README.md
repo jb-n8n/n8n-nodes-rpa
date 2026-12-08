@@ -159,7 +159,7 @@ The default change:
   - `path` (required) is the absolute local path that runs. It must end in `exe`; UNC and device paths and short (8.3) names are refused.
   - `sha256` (optional) pins the file's hash.
   - `allowedArgs` (optional) lists the exact argument lists a launch may pass; without it, none.
-  - `allowUserWritable` (optional, default false) permits a path the bot user could change or replace.
+  - `allowUserWritable` (optional, default false) permits, for an app with `sha256`, a path the bot user could change or replace. An app without `sha256` starts only where administrators alone can change it, its folder and every folder above it.
 - `writeControls`: controls (process and automation id) that act only with `write: true`. The default lists the demo app's Post button and automation id `1`, which Windows gives the OK or Save button of a common dialog: that gates the Save of the demo's Export dialog, so the export step must be signed as a write. It gates every OK and Save button of a common dialog owned by `ErpDemo.exe` (Open, Save As, Print), and while such a dialog is open, keys without `write: true` are limited to navigation keys (Tab, arrows, Home, End, PageUp, PageDown, Escape).
 - `gatedKeys`: key chords that need `write: true`.
 

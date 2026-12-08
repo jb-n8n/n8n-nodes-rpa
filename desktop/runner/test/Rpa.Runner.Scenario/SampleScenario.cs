@@ -105,7 +105,7 @@ internal sealed partial class Scenario
     private const string Probe_DateWhole = "date input: type the whole date";
     private const string Probe_DateParts = "date input: type each part into its own field";
     private const string Probe_Scroll = "grid: scroll to a row far down with PageDown";
-    private const string Probe_Screenshot = "screenshot of the window";
+    private const string Probe_Screenshot = "picture of the window (look)";
     private const string Probe_ReadTable = "grid: read every row (readTable)";
     private const string Probe_ReadTableLimit = "grid: readTable with maxRows 100 fails at the limit and says why";
 
@@ -283,7 +283,10 @@ internal sealed partial class Scenario
 
             await Probe(s, Probe_Screenshot, async () =>
             {
-                var png = Convert.FromBase64String((await Call("screenshot", new { runId = _runId }))["base64"]!.GetValue<string>());
+                var look = await Call("look", new { runId = _runId, labelStart = 1 });
+                var base64 = look["picture"]?["base64"]?.GetValue<string>();
+                Expect(base64 is not null, $"look sent a picture (got noPicture: {look["noPicture"]})");
+                var png = Convert.FromBase64String(base64!);
                 File.WriteAllBytes(Path.Combine(outDir, $"screenshot-{kind}.png"), png);
                 var (w, h, colours) = Png.Describe(png);
                 Expect(w >= s.MinWidth && h >= s.MinHeight, $"the picture is {w}x{h}, smaller than the window ({s.MinWidth}x{s.MinHeight})");

@@ -13,8 +13,11 @@ What the package puts on the machine:
 
 n8n reaches the runner in one of two ways:
 - **Through RPA Control** (`-ControlUrl`): the machine dials out to RPA Control, the service n8n asks for a free machine.
-  The install makes no inbound firewall rule, and nothing on the network reaches the runner. Use it wherever you run
-  RPA Control, and always where n8n cannot reach the machine (a NAT, a home or office network, another cloud).
+  The install makes no inbound firewall rule, and nothing on the network reaches the runner. RPA's own programs listen
+  for nothing from the network, Windows' Remote Desktop service is on because the sign-in uses it from the machine to
+  itself, and the machine's firewall decides whether port 3389 can be reached from the network: the installer opens no
+  rule for it. Use it wherever you run RPA Control, and always where n8n cannot reach the machine (a NAT, a home or
+  office network, another cloud).
 - **Directly** (`-AllowFrom`): n8n connects to the runner at `wss://<machine>:8765/rpa/v1`. This is for a machine
   where the bot user stays signed in.
 
@@ -337,7 +340,9 @@ Secret Variables credential. The output has `values` (`out_ResultCount`: `12 lin
 
 ## 8. Allow your own app
 
-Install the app for all users under `C:\Program Files` (the runner refuses an app at a path the bot user could change).
+Install the app for all users under `C:\Program Files`. The runner starts an app without a pinned hash only where
+administrators alone can change it, its folder and every folder above it, and refuses it at a path the bot user or
+any other non-administrator could change, naming the account and the file or folder.
 The recorder's **Allow this app…** allows the app it recorded, and protects the buttons it clicked that save or send (below). By hand:
 
 ```powershell
@@ -439,8 +444,11 @@ powershell.exe -ExecutionPolicy Bypass -File "C:\Program Files\RPA package\<vers
 On a direct install, then run `rpa connection -ShowTokens` and paste the new lines into the n8n credentials. Until n8n
 has them, runs fail with a refused token or a fingerprint mismatch. Through RPA Control nothing changes in n8n.
 
-The installer writes tokens of 48 characters. A token you write into either file yourself must be at least 32
-characters long, with no spaces: the runner and the browser refuse to start with a shorter one.
+The installer writes tokens of 48 characters, each one of `A-Z`, `a-z`, `0-9`, `-` and `_`. On a direct install, a
+token you write into either file yourself must be at least 32 characters long, with no spaces: the runner and the
+browser refuse to start with a shorter one. Through RPA Control, the runner's token must have the installer's form,
+exactly 48 of those characters: with any other, the RPA Supervisor does not reach the runner, and each run fails with
+`The runner did not answer ...: the runner's token could not be read` in `supervisor.log`.
 
 ## 11. When something fails
 

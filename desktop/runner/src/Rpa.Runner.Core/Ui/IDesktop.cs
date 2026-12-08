@@ -111,9 +111,6 @@ public interface IDesktop
     /// <summary>Performs the operation; returns text for <c>read</c>, else null.</summary>
     string? Perform(UiOperation op);
 
-    /// <summary>A PNG of one window (its own pixels, not what overlaps it).</summary>
-    byte[] CaptureWindowPng(IUiNode window);
-
     /// <summary>
     /// One top-level window's own pixels (not what overlaps it) and the processes of its child windows, for AI repair's
     /// masked picture (RepairPicture). Null when the window is minimized or has no size. Throws ElementGoneException when
@@ -144,6 +141,13 @@ public interface IDesktop
     /// never log the text.
     /// </summary>
     string? ReadClipboardText(int maxChars, Action<ClipboardState> check);
+
+    /// <summary>
+    /// Empties the clipboard of the runner's session (every format, not only text), so nothing one run copied is there
+    /// for the next. True when it was emptied; false when another application held the clipboard open the whole time.
+    /// Throws a timeout (<see cref="TimedCall"/>) when emptying it takes too long.
+    /// </summary>
+    bool ClearClipboard();
 
     /// <summary>
     /// The element as a grid whose rows a table read can take (<see cref="GridReader"/>): UI Automation's Grid pattern,

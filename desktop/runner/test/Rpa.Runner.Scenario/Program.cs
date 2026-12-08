@@ -17,6 +17,8 @@ using Rpa.Runner.Scenario;
 // policy's allowedArgs must list). With --rows on it also drives row targets on the line items grid and the vendor list,
 // each launched with --pin-column (RowScenario.cs; allowedArgs must list --pin-column and --vendors --pin-column). A
 // sample (--sample) always runs its row targets after its scenario, launched with --pin-column.
+// With --app-unprotected <path> (an allowed app without a sha256 pin, in a folder standard users can change) it also
+// checks that app.launch refuses that app and names its folder.
 // The token comes from RPA_RUNNER_TOKEN. Exit code 0 when every check passed.
 // Through RPA Control instead of to the runner: --control https://<RPA Control's host:port> --pool <pool> in place of
 // --url and --fingerprint, and the client key (bare, rpa_ck_…) in RPA_CONTROL_CLIENT_KEY. RPA Control's certificate is
@@ -48,7 +50,10 @@ var sample = opts.TryGetValue("--sample", out var smp) ? smp : null;
 var vendors = opts.TryGetValue("--vendors", out var vnd) && vnd == "on";
 // --rows on: also drive row targets on the v1 app's grids (ErpDemo.exe --pin-column, --vendors --pin-column).
 var rows = opts.TryGetValue("--rows", out var rws) && rws == "on";
-var scenario = new Scenario(endpoint, Opt("--app"), writeGate is null && sample is null ? Opt("--app-v2") : "", Opt("--out"), writeGate, sample, vendors, rows);
+var scenario = new Scenario(endpoint, Opt("--app"), writeGate is null && sample is null ? Opt("--app-v2") : "", Opt("--out"), writeGate, sample, vendors, rows)
+{
+    UnprotectedApp = opts.TryGetValue("--app-unprotected", out var unprotected) ? unprotected : null,
+};
 return await scenario.RunAsync();
 
 /// <summary>Where the scenario connects: to the runner (its token, its certificate pinned), or through RPA Control's
@@ -68,6 +73,9 @@ internal sealed record Endpoint(Func<Task<RpcClient>> Connect, Func<bool, Task<H
 
 internal sealed partial class Scenario(Endpoint endpoint, string appPath, string appV2Path, string outDir, bool? writeGate = null, string? sample = null, bool vendors = false, bool rows = false)
 {
+    /// <summary>An allowed app without a pin in a folder standard users can change (--app-unprotected), or null.</summary>
+    public string? UnprotectedApp { get; init; }
+
     private const string LoginTitle = "ERP Demo - Sign in";
     private const string MainTitle = "ERP Demo - Line items";
     private const string SaveTitle = "Export line items";
@@ -153,6 +161,16 @@ internal sealed partial class Scenario(Endpoint endpoint, string appPath, string
                 ExpectError(-32001, () => Call("run.begin", new { runId = "other", leaseMs = 10000 })));
             await Step("app.launch of an app outside the policy is policy_refused (-32003)", () =>
                 ExpectError(-32003, () => Call("app.launch", new { runId = _runId, app = new { exe = @"C:\Windows\System32\notepad.exe" } })));
+            if (UnprotectedApp is { } unprotectedApp)
+                await Step("app.launch of an allowed app without a pin, in a folder standard users can change, is policy_refused (-32003) and names the folder", async () =>
+                {
+                    var e = await ExpectError(-32003, () => Call("app.launch", new { runId = _runId, app = new { exe = unprotectedApp } }));
+                    var folder = Path.GetDirectoryName(unprotectedApp)!;
+                    Expect(e.RunnerMessage.Contains("is refused because", StringComparison.Ordinal) && e.RunnerMessage.Contains(folder, StringComparison.OrdinalIgnoreCase)
+                           && e.RunnerMessage.Contains("install it where only administrators can change files", StringComparison.Ordinal),
+                        $"the refusal names the app's folder and what to do (got: {e.RunnerMessage})");
+                    Observe(e.RunnerMessage);
+                });
 
             ok = await Step("app.launch starts ErpDemo.exe", async () =>
             {
@@ -298,11 +316,9 @@ internal sealed partial class Scenario(Endpoint endpoint, string appPath, string
                 await ExpectError(-32006, () => Call("file.retrieve", new { runId = _runId, pattern = @"^nothing\.csv$", timeoutMs = 500, maxBytes = 1048576 }));
             });
 
-            await Step("screenshot returns a PNG of the run's window", async () =>
+            await Step("the runner has no unmasked picture method: screenshot is method not found (-32601)", async () =>
             {
-                var png = Convert.FromBase64String((await Call("screenshot", new { runId = _runId }))["base64"]!.GetValue<string>());
-                Expect(png.Length > 100 && png[0] == 0x89 && png[1] == 'P', "PNG signature");
-                File.WriteAllBytes(Path.Combine(outDir, "screenshot-main.png"), png);
+                await ExpectError(-32601, () => Call("screenshot", new { runId = _runId }));
             });
 
             await Step("look returns the snapshot and a masked, labelled PNG of the run's windows (AI repair's picture)", async () =>
@@ -965,8 +981,10 @@ internal sealed partial class Scenario(Endpoint endpoint, string appPath, string
     {
         try
         {
-            var png = Convert.FromBase64String((await Call("screenshot", new { runId = _runId }))["base64"]!.GetValue<string>());
-            File.WriteAllBytes(Path.Combine(outDir, $"failure-{label}.png"), png);
+            // The runner's only picture, look's: masked as AI repair gets it.
+            var look = await Call("look", new { runId = _runId, labelStart = 1 });
+            if (look["picture"]?["base64"]?.GetValue<string>() is { } base64)
+                File.WriteAllBytes(Path.Combine(outDir, $"failure-{label}.png"), Convert.FromBase64String(base64));
             await SaveSnapshot($"failure-{label}-snapshot.json", null, 1500);
         }
         catch (Exception e)

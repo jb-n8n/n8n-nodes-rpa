@@ -694,24 +694,6 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         return keys.ToArray();
     }
 
-    public byte[] CaptureWindowPng(IUiNode window)
-    {
-        var h = window is UiaNode u ? u.Handle : window is HwndNode hn ? hn.Handle : IntPtr.Zero;
-        if (h == IntPtr.Zero || !Native.GetWindowRect(h, out var r)) throw RpcErrors.NotFound("a window to capture", null);
-        var width = Math.Max(1, r.Right - r.Left);
-        var height = Math.Max(1, r.Bottom - r.Top);
-        using var bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(bmp))
-        {
-            var hdc = g.GetHdc();
-            try { Native.PrintWindow(h, hdc, Native.PW_RENDERFULLCONTENT); }
-            finally { g.ReleaseHdc(hdc); }
-        }
-        using var ms = new MemoryStream();
-        bmp.Save(ms, ImageFormat.Png);
-        return ms.ToArray();
-    }
-
     /// <summary>
     /// The window's own pixels through PrintWindow (PW_RENDERFULLCONTENT): never the screen, so whatever overlaps it,
     /// another application's window included, is not in it. Its child windows' processes are listed so the core can refuse
@@ -771,6 +753,28 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         _clipboard.Run(() => ReadClipboardOnThisThread(maxChars, check));
 
     public IUiGrid? OpenGrid(IUiNode element) => element is UiaNode node ? UiaGrid.Open(_automation, node) : null;
+
+    /// <summary>How often, and how far apart, the clear tries again while another application holds the clipboard open.</summary>
+    private const int ClearAttempts = 10;
+    private static readonly TimeSpan ClearRetry = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>
+    /// EmptyClipboard on the same one-at-a-time, time-limited thread as the reads (it may wait for the owner window to
+    /// answer WM_DESTROYCLIPBOARD). The clipboard is opened with no owner window, so afterwards nothing owns it.
+    /// </summary>
+    public bool ClearClipboard() => _clipboard.Run(() =>
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            if (Native.OpenClipboard(IntPtr.Zero))
+            {
+                try { return Native.EmptyClipboard(); }
+                finally { Native.CloseClipboard(); }
+            }
+            if (attempt >= ClearAttempts) return false;
+            Thread.Sleep(ClearRetry);
+        }
+    });
 
     private static string? ReadClipboardOnThisThread(int maxChars, Action<ClipboardState> check)
     {
