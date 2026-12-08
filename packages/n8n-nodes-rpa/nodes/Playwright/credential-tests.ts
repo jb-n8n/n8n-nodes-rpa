@@ -65,9 +65,17 @@ export function stepVerifyResult(data: CredentialData, engine: StepKeyEngine): I
   }
 }
 
-/** Connects to Redis (through the sentinels with Sentinel) and PINGs; the error is the ConfigError message (no password in it). */
-export async function redisTestResult(data: CredentialData, ping: typeof pingRedis = pingRedis): Promise<INodeCredentialTestResult> {
+/**
+ * Connects to Redis (through the sentinels with Sentinel) and PINGs; the error is the ConfigError message (no password in
+ * it). The instance policy comes first, as for the other service tests: an invalid or unreadable policy refuses the test
+ * before any connection, so the stored password is not sent while the policy cannot be read.
+ */
+export async function redisTestResult(
+  data: CredentialData, ping: typeof pingRedis = pingRedis, policy: () => Promise<PolicyState> = () => readInstancePolicy(),
+): Promise<INodeCredentialTestResult> {
   try {
+    const state = await policy();
+    if (state.state === 'invalid') throw new PolicyInvalidError(state.reason);
     return { status: 'OK', message: (await ping(data)) || REDIS_TEST_OK };
   } catch (error) {
     return { status: 'Error', message: reason(error) };

@@ -185,8 +185,9 @@ words, shown in logs, errors and on the review page) and one verb. The full refe
   read the item. Its value is not masked unless a secret `fill` or a password change types it (in desktop steps, a
   value of 4 characters or more that a step types from a variable is masked). In a locator a variable works only in a
   Role and Name's `name`, a Visible Text, `within`, `fallbacks` and a desktop condition's `name`, and never in a step
-  that writes or signs in. The import's replay needs a value to try for each one: tell the person to add it in the
-  import form's **Import steps → Options → Variables**.
+  that writes or signs in (a sign-in, a `submit`, a `download`, a step with an allowed request, a desktop step with
+  `write`, or the paginate around a write). The import's replay needs a value to try for each one: tell the person to
+  add it in the import form's **Import steps → Options → Variables**.
 - **Writes.** A run sends no write by default: only GET, HEAD and OPTIONS leave the browser. A form post is a declared
   `submit` step, or a request the approver allows on the review page. With an RPA Site Login, a `submit` passes only
   when the Site Login's **Forms It May Submit** lists it, and an allowed request only when that list holds it too or

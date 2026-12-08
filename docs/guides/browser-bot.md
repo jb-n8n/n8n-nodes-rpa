@@ -31,7 +31,9 @@ It does steps 1 and 2 of this guide in one go:
 - It creates n8n's owner account, when n8n has none yet. The email is `owner@example.com`, or the one in
   `RPA_OWNER_EMAIL` (`RPA_OWNER_EMAIL=you@example.com ./quickstart.sh`). The password is random and made for this
   account alone. The script writes both to `n8n-owner-login.txt` in the repository folder, which only you can read,
-  and prints where the file is, never the password. Sign in to n8n with them.
+  and prints where the file is, never the password. Sign in to n8n with them. When this run started n8n with new data
+  and n8n has an owner account all the same, someone else made it in the seconds before: the script stops there,
+  without the setup command, and says how to start over.
 - It runs the setup command of [step 2](#2-set-up-the-import-form-with-one-command), whose output ends with the
   import form's address.
 
