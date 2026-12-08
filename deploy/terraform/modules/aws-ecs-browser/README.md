@@ -273,7 +273,7 @@ Each fact below was checked on 2026-10-22 against the provider changelogs, the p
 | Fargate task sizes: the CPU/memory pairs `memory` is validated against (32768 CPU isn't offered by the module) | AWS | [Fargate task CPU and memory](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html#fargate-tasks-size) |
 | awslogs `mode = "non-blocking"` with `max-buffer-size` | AWS | [Route logs to CloudWatch (example)](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/specify-log-config.html) |
 
-`terraform validate` and `terraform test` pass on Terraform 1.11.4 with the providers at their floors (AWS 5.89.0, random 3.7.1), and on Terraform 1.11.4 and 1.15.5 with the locked versions (AWS 6.70.0, random 3.9.1).
+`terraform validate` and `terraform test` pass on Terraform 1.11.4 with the providers at their floors (AWS 5.89.0, random 3.7.1). CI runs them on Terraform 1.11.4 and 1.16.7 with the locked versions (AWS 6.70.0, random 3.9.1).
 
 ### Unverified until the first apply
 
