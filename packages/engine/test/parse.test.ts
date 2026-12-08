@@ -362,7 +362,7 @@ describe('run variables in locators of write steps', () => {
     ];
     it('refuses {{var.*}} in its locator, when, expect and fallbacks, as for any write', () => {
       for (const [where, over, path] of cases) expect(issuesOf(withStep(click({ ...over, allow }))), where).toEqual([varInWriteLocator(path)]);
-      expect(issuesOf(withStep({ intent: 'F', fill: { field: { label: '{{var.who}}' }, value: 'x' }, allow }))).toEqual([varInWriteLocator('steps[0].fill.field.label')]);
+      expect(issuesOf(withStep({ intent: 'F', fill: { field: { role: 'textbox', name: '{{var.who}}' }, value: 'x' }, allow }))).toEqual([varInWriteLocator('steps[0].fill.field.name')]);
     });
     it('accepts the same steps without allow', () => {
       for (const [where, over] of cases) expect(issuesOf(withStep(click(over))), where).toEqual([]);
