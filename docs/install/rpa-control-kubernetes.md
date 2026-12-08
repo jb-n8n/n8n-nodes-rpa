@@ -434,7 +434,8 @@ control:
   `control.networkPolicy.audit.to` must hold the load balancer's addresses (one `ipBlock` per address or subnet, as it
   resolves from inside the cluster), because the pod may connect nowhere else. An application load balancer's
   addresses can change over time: when deliveries start failing with a connection error, compare
-  `control.networkPolicy.audit.to` with the addresses again. The outbox keeps the events meanwhile, for 7 days.
+  `control.networkPolicy.audit.to` with the addresses again. The outbox keeps the events meanwhile and tries them again
+  for 7 days. Events still not delivered then are given up and stay in the outbox.
 - `kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control audit` shows the backlog and
   the last delivery error, with the admin key on. Without it, the `rpa_control_audit_*` metrics show the backlog and
   the failures ([Audit events](../reference/audit-events.md)).
