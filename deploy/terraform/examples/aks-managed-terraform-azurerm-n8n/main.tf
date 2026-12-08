@@ -304,11 +304,12 @@ resource "kubernetes_secret_v1" "browser_metrics_token" {
 # starts without it.
 locals {
   # The browser release, and the labels the chart puts on the browser pods (templates/_helpers.tpl,
-  # rpa-browser.selectorLabels: the chart's name and the release's). RPA Queue's and RPA Control's pods carry other
-  # names (rpa-queue, rpa-control), so the rule selects the browser pods alone.
+  # rpa-browser.selectorLabels: app.kubernetes.io/name is the chart's name, "name" in deploy/helm/rpa-browser/Chart.yaml,
+  # and app.kubernetes.io/instance the release's). The plan test checks the name against Chart.yaml. RPA Queue's and
+  # RPA Control's pods carry other names (rpa-queue, rpa-control), so the rule selects the browser pods alone.
   browser_release_name = "rpa-browser"
   browser_pod_labels = {
-    "app.kubernetes.io/name"     = yamldecode(file("${path.module}/../../../helm/rpa-browser/Chart.yaml")).name
+    "app.kubernetes.io/name"     = "rpa-browser"
     "app.kubernetes.io/instance" = local.browser_release_name
   }
 }

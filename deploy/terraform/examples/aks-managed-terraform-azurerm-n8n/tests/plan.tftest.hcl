@@ -158,6 +158,10 @@ run "denies_the_browser_pods_the_api_server" {
     error_message = "The rule selects the browser pods by the chart's selector labels: the chart's name and the release's."
   }
   assert {
+    condition     = local.browser_pod_labels["app.kubernetes.io/name"] == yamldecode(file("${path.module}/../../../helm/rpa-browser/Chart.yaml")).name
+    error_message = "The rule's app.kubernetes.io/name is the chart's name in deploy/helm/rpa-browser/Chart.yaml, the label the chart puts on the browser pods."
+  }
+  assert {
     condition     = length(regexall("\n  release_name      = local\\.browser_release_name\n", file("${path.module}/main.tf"))) == 1
     error_message = "module \"browser\" takes its release name from the same local the rule's selector uses."
   }
