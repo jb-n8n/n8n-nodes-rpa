@@ -1086,6 +1086,8 @@ async function withAddRoute(fn, limits = {}) {
         db.inserted++;
         return { rows: [{ id: nextId++ }] };
       }
+      // The key still holds (the first statement of each transaction).
+      if (/^SELECT 1 AS holds FROM client_keys/.test(text)) return { rows: [{ holds: 1 }] };
       return { rows: [] };
     },
     release: () => {
