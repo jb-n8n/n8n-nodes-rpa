@@ -4,6 +4,35 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 [Semantic Versioning](https://semver.org/); until 1.0, a minor version may change behavior. The node is released with
 `v<version>` tags, the image with `browser-v<version>` tags, the Windows package with `desktop-v<version>` tags.
 
+## Unreleased
+
+### Added
+
+- **n8n on Azure Kubernetes Service with n8n's own Terraform module, and RPA next to it.** The new example
+  [`aks-managed-terraform-azurerm-n8n`](https://github.com/jb-n8n/n8n-nodes-rpa/tree/main/deploy/terraform/examples/aks-managed-terraform-azurerm-n8n)
+  calls `n8n-io/n8n/azurerm` 0.2.0 for the cluster and n8n, and installs the browser service, RPA Queue and RPA
+  Control in a namespace of their own, as the EKS example does on AWS. A worker pool named `rpa` runs the RPA
+  workflows, and only its workers may open browser sessions. The cluster's network policy engine is Cilium, so the
+  NetworkPolicies are enforced. The browser pods reach public pages on 80 and 443 and nothing inside the network,
+  and one Cilium rule denies them the Kubernetes API server, which has a public address on AKS. RPA Control gets an
+  internal load balancer in the subnet of your Windows machines, with a fixed private address if you give one, and
+  AKS admits only that subnet to it. KEDA scales the browser service from a Prometheus the example installs. The
+  license key can come from a Secret you make, so it stays out of Terraform state.
+
+### Changed
+
+- **The install pages always grant the database owner the `public` schema.** The two `GRANT ... ON SCHEMA public`
+  statements for RPA Control's and RPA Queue's databases were marked for PostgreSQL 13 and 14 only. On Azure Database
+  for PostgreSQL the service's admin role owns that schema on every version, and the first start failed with
+  `permission denied for schema public` without them. They change nothing where the owner has these rights already
+  ([RPA Control on Kubernetes](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/rpa-control-kubernetes.md)).
+- **A manual run of a pool's project runs on the pool.** The Kubernetes runbook and the AKS example now say what
+  n8n 2.45.3 does: with worker pools, a manual run of a workflow in a project assigned to a pool runs on that pool's
+  workers, as a webhook run does. Only the RPA Browser credential's Test button still runs on the main pod.
+- **The Kubernetes runbook says how to retry after a failed first install**: remove the failed Helm release, then
+  apply again
+  ([Run it](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/deploy/kubernetes.md)).
+
 ## 0.4.0 (2026-12-07)
 
 The node `n8n-nodes-rpa` 0.4.0, the images `ghcr.io/jb-n8n/rpa-browser:0.4.0` (Playwright 1.63.0),
