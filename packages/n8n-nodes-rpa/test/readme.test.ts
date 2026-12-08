@@ -158,9 +158,10 @@ describe('the README', () => {
       'ghcr.io/jb-n8n/rpa-browser:0.4.0', '`browser-v0.4.0`', '`desktop-v0.4.0`', 'Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile', 'gh attestation verify',
       'ghcr.io/jb-n8n/rpa-control:0.4.0', 'docker compose --profile control up --build -d', '(windows.md#6-connect-n8n)']) expect(install, text).toContain(text);
     for (const text of ['npx n8n-nodes-rpa@0.4.0', 'ghcr.io/jb-n8n/rpa-browser:0.4.0', '`browser-v0.4.0`', '`desktop-v0.4.0`']) expect(doc.npm, text).toContain(text);
-    // The Quick start is ./quickstart.sh, which runs the browser guide's setup command as written there.
+    // The Quick start is ./quickstart.sh, which runs the browser guide's setup command as written there, with the token
+    // from the last BROWSER_TOKEN line of .env, the one Compose reads.
     expect(section(doc.readme, '## Quick start')).toContain('```bash\ngit clone https://github.com/jb-n8n/n8n-nodes-rpa && cd n8n-nodes-rpa\n./quickstart.sh\n```');
-    expect(read('quickstart.sh')).toContain(`${SETUP_IN_STACK} --sample-site`);
+    expect(read('quickstart.sh')).toContain(`RPA_BROWSER_TOKEN="$(env_value BROWSER_TOKEN)"${SETUP_IN_STACK.slice(SETUP_IN_STACK.indexOf(' docker compose exec '))} --sample-site`);
     expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
   });
 
@@ -309,7 +310,7 @@ describe('the browser bot guide', () => {
     expect(script).toMatch(/^ {2}put BROWSER_TOKEN "\$\(openssl rand -hex 32\)"$/m);
     expect(script).toMatch(/^ {2}put N8N_ENCRYPTION_KEY "\$\(openssl rand -hex 32\)"$/m);
     expect(script.split('\n').filter((l) => !/^\s*#/.test(l) && l.includes('$(openssl rand'))).toHaveLength(2);
-    for (const text of ['umask 077', '/rest/owner/setup', 'showSetupOnFirstLoad', 'randomBytes(48)', "'browser-id': 'quickstart'", 'login=n8n-owner-login.txt', 'mktemp "$login.XXXXXX"']) {
+    for (const text of ['umask 077', 'chmod 600 .env', '/rest/owner/setup', 'showSetupOnFirstLoad', 'randomBytes(48)', "'browser-id': 'quickstart'", 'login=n8n-owner-login.txt', 'mktemp "$login.XXXXXX"']) {
       expect(script, text).toContain(text);
     }
     expect(script).not.toMatch(/set -x|set -o xtrace|\bcurl\b|\bjq\b/);

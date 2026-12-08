@@ -14,7 +14,8 @@ Starts the compose stack of RPA for n8n in this folder, the first time and any t
   1. Writes .env with two separate random values, each when .env has none yet:
      BROWSER_TOKEN, the password n8n uses to reach the browser, and
      N8N_ENCRYPTION_KEY, the key n8n encrypts its saved credentials with.
-     A value that is in .env already is never changed.
+     A value that is in .env already is never changed. When it writes a value, it makes .env
+     readable by you only.
   2. Runs docker compose up --build -d and waits until n8n is ready.
   3. Creates n8n's owner account when n8n has none yet, with a random password of its own.
      Its email and password go to n8n-owner-login.txt, which only you can read.
@@ -55,6 +56,9 @@ trap 'exit 130' INT TERM
 # Is there a line NAME=<value> in .env? An empty NAME= line, as in .env.example, does not count.
 has_value() { [ -f .env ] && grep -Eq "^$1=[\"']?[^\"'[:space:]]" .env; }
 
+# The value of NAME in .env: the last NAME= line, as Compose reads it.
+env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
+
 # Adds NAME=VALUE at the end of .env (VALUE: 64 hex characters), and drops an empty NAME= line if there is one.
 put() {
   case "$2" in *[!0-9a-f]*) fail "openssl rand gave no value for $1." ;; esac
@@ -67,6 +71,8 @@ put() {
   fi
   if [ -s .env ] && [ -n "$(tail -c 1 .env)" ]; then printf '\n' >>.env; fi
   printf '%s=%s\n' "$1" "$2" >>.env
+  # A .env written by hand before, such as one with only a port in it, may be readable by others: now it holds a secret.
+  chmod 600 .env
   say ".env: wrote $1, a new random value."
 }
 
@@ -167,14 +173,13 @@ case "$status" in
   *) fail "could not create n8n's owner account (see above). Read n8n's log with: docker compose logs n8n" ;;
 esac
 
-# 6. The setup command, as the Quick start in README.md runs it: the browser token goes from .env into the environment
-# of this one command only.
+# 6. The setup command, as the browser bot guide runs it: the browser token goes from .env (its last BROWSER_TOKEN line,
+# the one Compose reads) into the environment of this one command only.
 say "== The setup command"
-RPA_BROWSER_TOKEN="$(sed -n 's/^BROWSER_TOKEN=//p' .env)" docker compose exec -e RPA_BROWSER_TOKEN n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --browser-url ws://browser:3000/ --sample-site \
+RPA_BROWSER_TOKEN="$(env_value BROWSER_TOKEN)" docker compose exec -e RPA_BROWSER_TOKEN n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --browser-url ws://browser:3000/ --sample-site \
   || fail "the setup command failed (see above). Run ./quickstart.sh again, or read n8n's log with: docker compose logs n8n"
 
 # 7. Where things are. Compose reads these settings from the environment first, then from .env.
-env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
 port="${RPA_N8N_PORT:-$(env_value RPA_N8N_PORT)}"
 address="${RPA_N8N_PUBLIC_URL:-$(env_value RPA_N8N_PUBLIC_URL)}"
 [ -n "$address" ] || address="http://localhost:${port:-5678}/"

@@ -26,7 +26,7 @@ In the repository folder, run the quick start script. The first build takes a fe
 It does steps 1 and 2 of this guide in one go:
 - It writes `.env` with two separate random values, each when `.env` has none yet: `BROWSER_TOKEN`, the password
   n8n uses to reach the browser, and `N8N_ENCRYPTION_KEY`, the key n8n encrypts its credentials with. A value that is
-  in `.env` already stays as it is.
+  in `.env` already stays as it is. When it writes a value, it makes `.env` readable by you only.
 - It runs `docker compose up --build -d` and waits until n8n is ready.
 - It creates n8n's owner account, when n8n has none yet. The email is `owner@example.com`, or the one in
   `RPA_OWNER_EMAIL` (`RPA_OWNER_EMAIL=you@example.com ./quickstart.sh`). The password is random and made for this

@@ -602,7 +602,7 @@ describe('--queue: the RPA Queue credential from RPA_QUEUE_KEY or a key file, st
     expectNoSecrets(r.out + again.out, [key]);
   });
 
-  it('the help: --queue next to --control, RPA_QUEUE_KEY with the secrets, and the compose-stack example in the form of the README\'s RPA_BROWSER_TOKEN line', () => {
+  it('the help: --queue next to --control, RPA_QUEUE_KEY with the secrets, and the compose-stack example in the form of the browser guide\'s RPA_BROWSER_TOKEN line', () => {
     expect(USAGE).toContain(`    ${QUEUE_EXAMPLE}\n`);
     expect(USAGE).toContain('  RPA_QUEUE_KEY          the client key RPA Queue made for this n8n, with --queue (or --queue-key-file, not both).');
     expect(USAGE).toContain('  --control <url>        RPA Control, the control service that connects the Windows machines:');
@@ -611,8 +611,9 @@ describe('--queue: the RPA Queue credential from RPA_QUEUE_KEY or a key file, st
     // The key queue-key prints goes straight into this command's environment: never a file, never a flag.
     const made = /^RPA_QUEUE_KEY="\$\(docker compose exec -T rpa-queue \/opt\/rpa-queue\/entrypoint\.sh queue-key invoices --feeds browser --limit 4\)" /;
     expect(QUEUE_EXAMPLE).toMatch(made);
-    const readme = readFileSync(new URL('../../../README.md', import.meta.url), 'utf8');
-    const browserLine = /^RPA_BROWSER_TOKEN="\$\(sed -n 's\/\^BROWSER_TOKEN=\/\/p' \.env\)" (docker compose exec -e RPA_BROWSER_TOKEN n8n .+)$/m.exec(readme);
+    // The README's Quick start runs ./quickstart.sh: the setup command's line by hand is in the browser bot guide.
+    const guide = readFileSync(new URL('../../../docs/guides/browser-bot.md', import.meta.url), 'utf8');
+    const browserLine = /^RPA_BROWSER_TOKEN="\$\(sed -n 's\/\^BROWSER_TOKEN=\/\/p' \.env\)" (docker compose exec -e RPA_BROWSER_TOKEN n8n .+)$/m.exec(guide);
     expect(browserLine).not.toBeNull();
     const theirs = browserLine![1].split(' ');
     const ours = QUEUE_EXAMPLE.replace(made, '').split(' ');

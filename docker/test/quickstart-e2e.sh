@@ -2,8 +2,9 @@
 # quickstart.sh end to end, run as a person runs it in a fresh checkout (.github/workflows/n8n-compat.yml, job
 # quickstart). It checks that
 #   1. ./quickstart.sh exits 0;
-#   2. .env is mode 600 and holds BROWSER_TOKEN and N8N_ENCRYPTION_KEY once each, each 64 hex characters, and the two
-#      differ;
+#   2. .env, which the check first writes at mode 644 with one setting of its own (as a person who sets a port first
+#      does), is mode 600, still holds that setting, and holds BROWSER_TOKEN and N8N_ENCRYPTION_KEY once each, each 64
+#      hex characters, and the two differ;
 #   3. n8n-owner-login.txt is mode 600, and its password follows n8n's rules and is neither value of .env;
 #   4. signing in to n8n with its email and password works (POST /rest/login, through the port the stack publishes),
 #      as the owner;
@@ -101,8 +102,11 @@ no_secret_in() {
   done
 }
 
-echo "== quickstart.sh, first run"
+echo "== quickstart.sh, first run, over a .env of mode 644 that holds one setting"
 started=1
+seed='RPA_EXPORTS_DIR=./exports'
+printf '%s\n' "$seed" >.env
+chmod 644 .env
 status=0
 ./quickstart.sh </dev/null >"$work/first.log" 2>&1 || status=$?
 read_secrets
@@ -112,13 +116,14 @@ tail -n 40 "$work/first.log" | hide
 
 echo "== .env"
 [ "$(mode .env)" = 600 ] || fail ".env is mode $(mode .env), not 600"
+grep -qx -- "$seed" .env || fail ".env no longer holds the setting it had before: $seed"
 for name in BROWSER_TOKEN N8N_ENCRYPTION_KEY; do
   [ "$(grep -c "^$name=" .env)" -eq 1 ] || fail ".env does not hold exactly one $name line"
 done
 [[ "$token" =~ ^[0-9a-f]{64}$ ]] || fail "BROWSER_TOKEN is not 64 hex characters"
 [[ "$key" =~ ^[0-9a-f]{64}$ ]] || fail "N8N_ENCRYPTION_KEY is not 64 hex characters"
 [ "$token" != "$key" ] || fail "BROWSER_TOKEN and N8N_ENCRYPTION_KEY are the same value"
-echo "BROWSER_TOKEN and N8N_ENCRYPTION_KEY: 64 hex characters each, two different values, in a file of mode 600"
+echo "BROWSER_TOKEN and N8N_ENCRYPTION_KEY: 64 hex characters each, two different values, added to the setting .env had, in a file now of mode 600"
 
 echo "== $login"
 [ "$(mode "$login")" = 600 ] || fail "$login is mode $(mode "$login"), not 600"
