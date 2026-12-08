@@ -30,23 +30,22 @@ of `rpa.example.com`.
 
 ## 2. The secret files and .env
 
-Get the repository and make the two keys n8n needs, as in the [Quick start](../../README.md#quick-start).
-`BROWSER_TOKEN` is the password n8n uses to reach the browser. `N8N_ENCRYPTION_KEY` is the key n8n encrypts its
-credentials with. They are two separate random values, each from its own `openssl rand`, and neither is used for the
-other's purpose. The lines below write them only when there is no `.env` yet, readable by you only:
+Get the repository and write the browser token to `.env`, as in the [Quick start](../../README.md#quick-start).
+`BROWSER_TOKEN` is the password n8n uses to reach the browser: a random value from `openssl rand`, in a `.env` that
+only you can read. The line writes it only when `.env` has none yet:
 
 ```sh
 git clone https://github.com/jb-n8n/n8n-nodes-rpa && cd n8n-nodes-rpa
-test -f .env || (
-  umask 077
-  echo "BROWSER_TOKEN=$(openssl rand -hex 32)" > .env
-  echo "N8N_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
-)
+grep -qs '^BROWSER_TOKEN=.' .env || (umask 077 && echo "BROWSER_TOKEN=$(openssl rand -hex 32)" >> .env && chmod 600 .env)
 ```
 
-`./quickstart.sh` writes the same two keys, adding each one `.env` lacks, and also starts the stack without RPA
-Control, creates n8n's owner account and sets up the import form for browser bots
-([Quick start](../../README.md#quick-start)). Either way is fine before the steps below.
+n8n makes its own encryption key on its first start and keeps it in the `n8n_data` volume
+([Backup and restore](../reference/backup-and-restore.md)). Set `N8N_ENCRYPTION_KEY` in `.env` before that start only
+if you manage the key yourself (`.env.example`).
+
+`./quickstart.sh` writes the same token, and also starts the stack without RPA Control, creates n8n's owner account and
+sets up the import form for browser bots ([Quick start](../../README.md#quick-start)). Either way is fine before the
+steps below.
 
 RPA Control reads its secrets from files in the folder `control-secrets` (`RPA_CONTROL_SECRETS_DIR` in `.env` names
 another). Make the folder and the database password. RPA Control and its database read the same password, each from a

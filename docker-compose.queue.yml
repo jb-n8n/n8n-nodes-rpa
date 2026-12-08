@@ -11,9 +11,11 @@
 # own queue mode; RPA Queue, the work queue service, is the rpa-queue services and networks of docker-compose.yml.)
 name: n8n-rpa-queue
 
-# Merged into n8n and both workers. Workers take everything else (the encryption key included) from docker-compose.yml's
-# n8n service through `extends`.
+# Merged into n8n and both workers. Workers take everything else from docker-compose.yml's n8n service through
+# `extends`. The encryption key is required here: a worker has no n8n_data volume to keep a key of n8n's own in, and n8n
+# and every worker must hold the same key. Set it in .env before the first start (openssl rand -hex 32).
 x-queue-env: &queue-env
+  N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?set N8N_ENCRYPTION_KEY in .env for queue mode (openssl rand -hex 32)}
   N8N_WEBHOOK_URL: http://localhost:${RPA_QUEUE_N8N_PORT:-35678}/
   EXECUTIONS_MODE: queue
   OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS: "true"

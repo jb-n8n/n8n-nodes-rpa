@@ -82,10 +82,10 @@ git clone https://github.com/jb-n8n/n8n-nodes-rpa && cd n8n-nodes-rpa
 ./quickstart.sh
 ```
 
-The script writes `.env` with two separate random values. One is the browser token, the password n8n uses to reach
-the browser. The other is the key n8n encrypts credentials with. Then it starts the stack and creates the n8n owner
-account, with a random password of its own, in `n8n-owner-login.txt`. Last, it runs the setup command. That command
-creates the form you use to import and approve bots, and an n8n credential for the sample site's sign-in.
+The script writes `.env` with one random value, the browser token. That is the password n8n uses to reach the
+browser. Then it starts the stack and creates the n8n owner account, with a random password of its own, in
+`n8n-owner-login.txt`. Last, it runs the setup command. That command creates the form you use to import and approve
+bots, and an n8n credential for the sample site's sign-in.
 
 The first build takes a few minutes. You can run the script again at any time. It keeps the values and the owner
 account it finds.

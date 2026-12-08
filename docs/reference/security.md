@@ -799,8 +799,9 @@ with a configuration error that names this command). Bots approved with such a k
    meanwhile; once each runs on a new approval, retire the old key (steps 6 and 7 there).
 
 There is no copy of the private key to keep: it is only in RPA Step Signing, the setup command never prints it, and the
-file `keys rotate --out` writes is deleted once pasted. n8n's own backup protects it, n8n's database with
-`N8N_ENCRYPTION_KEY` kept apart from it ([Backup and restore](backup-and-restore.md)): without that backup, a lost n8n
+file `keys rotate --out` writes is deleted once pasted. n8n's own backup protects it, n8n's database with its
+encryption key kept apart from it, or in the compose stack the whole `n8n_data` volume, which holds both and is
+protected like the key ([Backup and restore](backup-and-restore.md)): without that backup, a lost n8n
 means a new key pair and every bot approved again. A lost private key alone stops approving, not running: make a new key
 pair (step 1) and approve new versions with it; a bot approved with the old key runs while RPA Step Verification holds
 its public key.

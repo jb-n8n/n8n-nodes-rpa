@@ -24,9 +24,9 @@ In the repository folder, run the quick start script. The first build takes a fe
 ```
 
 It does steps 1 and 2 of this guide in one go:
-- It writes `.env` with two separate random values, each when `.env` has none yet: `BROWSER_TOKEN`, the password
-  n8n uses to reach the browser, and `N8N_ENCRYPTION_KEY`, the key n8n encrypts its credentials with. A value that is
-  in `.env` already stays as it is. When it writes a value, it makes `.env` readable by you only.
+- It writes `BROWSER_TOKEN` to `.env`, when `.env` has none yet: a random value, the password n8n uses to reach the
+  browser. A token that is in `.env` already stays as it is. When it writes the token, it makes `.env` readable by you
+  only.
 - It runs `docker compose up --build -d` and waits until n8n is ready.
 - It creates n8n's owner account, when n8n has none yet. The email is `owner@example.com`, or the one in
   `RPA_OWNER_EMAIL` (`RPA_OWNER_EMAIL=you@example.com ./quickstart.sh`). The password is random and made for this
@@ -35,7 +35,7 @@ It does steps 1 and 2 of this guide in one go:
 - It runs the setup command of [step 2](#2-set-up-the-import-form-with-one-command), whose output ends with the
   import form's address.
 
-Run it again at any time: it keeps the values in `.env`, and an n8n that has an owner account already keeps it.
+Run it again at any time: it keeps the token in `.env`, and an n8n that has an owner account already keeps it.
 Then go on to [step 3](#3-import-the-sample-bot-and-approve-it). The rest of this step and step 2 say what the script
 did, for when you do it by hand.
 
@@ -53,30 +53,23 @@ approval links then use that port.
 
 ### By hand
 
-In the repository folder, write the two keys the stack needs, then start it:
+In the repository folder, write the browser token to `.env` when it has none yet, then start the stack:
 
 ```bash
-test -f .env || (
-  umask 077
-  echo "BROWSER_TOKEN=$(openssl rand -hex 32)" > .env
-  echo "N8N_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
-)
+grep -qs '^BROWSER_TOKEN=.' .env || (umask 077 && echo "BROWSER_TOKEN=$(openssl rand -hex 32)" >> .env && chmod 600 .env)
 docker compose up --build -d
 ```
 
-`BROWSER_TOKEN` is the password n8n uses to reach the browser. `N8N_ENCRYPTION_KEY` is the key n8n encrypts its
-credentials with. They are two separate random values, each from its own `openssl rand`, and neither is used for the
-other's purpose. `umask 077` makes `.env` readable by you only. `test -f .env ||` writes the keys only when there is no
-`.env` yet: new keys over a stack that runs would leave n8n unable to start with the credentials it saved.
-`./quickstart.sh` goes one key at a time instead: it adds each key `.env` lacks, such as the empty ones of a copy of
-`.env.example`, and keeps the others. Keep `.env`: without the same key, n8n cannot read the
-credentials it saved. If you change `BROWSER_TOKEN` later, the **RPA Browser** credential still holds the old one:
-paste the new token into that credential in n8n (the command of step 2 says that it kept the old one). A stack
-started before `N8N_ENCRYPTION_KEY` existed has its key in the `n8n_data` volume, and n8n then refuses to start with a new one
-(`Mismatching encryption keys`). Print the old key with
-`docker run --rm -v n8n-rpa_n8n_data:/data:ro --entrypoint cat n8n-rpa/n8n:local /data/config` (with another project
-name, see below, put it in place of both `n8n-rpa`) and put its `encryptionKey` into `.env`, or start fresh with
-`docker compose down -v`, which deletes the stack's workflows and credentials.
+`BROWSER_TOKEN` is the password n8n uses to reach the browser: a random value from `openssl rand`, in a `.env` that
+only you can read. If you change it later, the **RPA Browser** credential still holds the old one: paste the new token
+into that credential in n8n (the command of step 2 says that it kept the old one).
+
+The **encryption key** is the key n8n encrypts its saved credentials with. n8n makes its own on its first start and
+keeps it in the `n8n_data` volume, next to its database. So that volume, and any backup of it, is as sensitive as the
+key ([Backup and restore](../reference/backup-and-restore.md)). Setting `N8N_ENCRYPTION_KEY` in `.env` before the
+first start is optional, for when you manage the key yourself (`.env.example`). Once n8n has a key, a different
+`N8N_ENCRYPTION_KEY` stops it at start (`Mismatching encryption keys`). Queue mode (`docker-compose.queue.yml`) needs
+the key in `.env`.
 
 Then open http://localhost:5678 and create the owner account. If the page does not show the setup form yet, n8n is
 still starting: reload after a minute. When n8n offers its own Assistant, choose **Set up later in Settings**.
@@ -93,7 +86,7 @@ RPA_SANDBOX_PORT=48901
 RPA_MAILPIT_PORT=48902
 ```
 
-Then run `./quickstart.sh` in that copy's folder: it adds the two keys to these lines.
+Then run `./quickstart.sh` in that copy's folder: it adds the browser token to these lines.
 The project name names its containers, volumes, networks and the images it builds, so the two copies share none of
 them. Docker Compose reads `.env` for every command, so the commands in these guides, such as
 `docker compose exec n8n …`, work as written when you run them in that copy's folder. The addresses change with the

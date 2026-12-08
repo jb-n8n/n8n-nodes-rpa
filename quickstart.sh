@@ -11,11 +11,9 @@ Usage: ./quickstart.sh
 
 Starts the compose stack of RPA for n8n in this folder, the first time and any time after:
 
-  1. Writes .env with two separate random values, each when .env has none yet:
-     BROWSER_TOKEN, the password n8n uses to reach the browser, and
-     N8N_ENCRYPTION_KEY, the key n8n encrypts its saved credentials with.
-     A value that is in .env already is never changed. When it writes a value, it makes .env
-     readable by you only.
+  1. Writes BROWSER_TOKEN to .env when .env has none yet: a random value, the password n8n
+     uses to reach the browser. A value that is in .env already is never changed. When it
+     writes the value, it makes .env readable by you only.
   2. Runs docker compose up --build -d and waits until n8n is ready.
   3. Creates n8n's owner account when n8n has none yet, with a random password of its own.
      Its email and password go to n8n-owner-login.txt, which only you can read.
@@ -47,7 +45,7 @@ docker compose version >/dev/null 2>&1 || fail "Docker Compose is not installed:
 command -v openssl >/dev/null 2>&1 || fail "openssl is not installed: there is no openssl command."
 docker info >/dev/null 2>&1 || fail "Docker does not answer: start Docker, then run ./quickstart.sh again."
 
-# 2. .env: two separate random values. Neither is made from the other, and neither is used for the other's purpose.
+# 2. .env: the browser token.
 login=n8n-owner-login.txt
 tmp=""
 trap 'if [ -n "$tmp" ]; then rm -f "$tmp"; fi' EXIT
@@ -59,7 +57,8 @@ has_value() { [ -f .env ] && grep -Eq "^$1=[\"']?[^\"'[:space:]]" .env; }
 # The value of NAME in .env: the last NAME= line, as Compose reads it.
 env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
 
-# Adds NAME=VALUE at the end of .env (VALUE: 64 hex characters), and drops an empty NAME= line if there is one.
+# Adds NAME=VALUE at the end of .env (VALUE: 64 hex characters), drops an empty NAME= line if there is one, and makes
+# .env readable by you only.
 put() {
   case "$2" in *[!0-9a-f]*) fail "openssl rand gave no value for $1." ;; esac
   [ "${#2}" -eq 64 ] || fail "openssl rand gave no value for $1."
@@ -82,12 +81,6 @@ if has_value BROWSER_TOKEN; then
 else
   # BROWSER_TOKEN: the password n8n uses to reach the browser. 32 random bytes from this openssl call, for this alone.
   put BROWSER_TOKEN "$(openssl rand -hex 32)"
-fi
-if has_value N8N_ENCRYPTION_KEY; then
-  say ".env: N8N_ENCRYPTION_KEY is set, kept as it is."
-else
-  # N8N_ENCRYPTION_KEY: the key n8n encrypts its saved credentials with. 32 random bytes from a second openssl call.
-  put N8N_ENCRYPTION_KEY "$(openssl rand -hex 32)"
 fi
 
 # 3. The stack.

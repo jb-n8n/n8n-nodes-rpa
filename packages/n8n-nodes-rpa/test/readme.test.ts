@@ -283,33 +283,38 @@ describe('the browser bot guide', () => {
     ]) expect(doc.browserBot, text).toContain(text);
   });
 
-  it('starts with ./quickstart.sh, keeps the way by hand, and makes each secret beside its own name and its own random value', () => {
+  it('starts with ./quickstart.sh, keeps the way by hand, and writes the browser token alone: n8n makes its own encryption key', () => {
     // The README's Quick start: the script, and what it makes, in words.
     const quick = section(doc.readme, '## Quick start');
-    for (const text of ['./quickstart.sh', 'two separate random values', 'the browser token', 'the key n8n encrypts credentials with', '`n8n-owner-login.txt`', 'runs the setup command']) {
+    for (const text of ['./quickstart.sh', 'one random value, the browser token', '`n8n-owner-login.txt`', 'runs the setup command']) {
       expect(quick, text).toContain(text);
     }
-    // The guides keep the way by hand: each name on its own line with its own openssl rand, under umask 077, and the
-    // sentence that says they are two values with two purposes.
-    const byHand = ['test -f .env || (', '  umask 077', '  echo "BROWSER_TOKEN=$(openssl rand -hex 32)" > .env', '  echo "N8N_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env', ')'].join('\n');
-    const separate = 'They are two separate random values, each from its own `openssl rand`, and neither is used for the\nother\'s purpose.';
-    for (const name of ['browserBot', 'rpaControl'] as const) {
-      expect(doc[name], name).toContain(byHand);
-      expect(doc[name], name).toContain(separate);
+    // The guides keep the way by hand: one line for the browser token, with its own openssl rand, under umask 077 and
+    // mode 600. The browser guide says where n8n keeps its own key and that setting one is optional.
+    const byHand = `grep -qs '^BROWSER_TOKEN=.' .env || (umask 077 && echo "BROWSER_TOKEN=$(openssl rand -hex 32)" >> .env && chmod 600 .env)`;
+    for (const name of ['browserBot', 'rpaControl'] as const) expect(doc[name], name).toContain(`\n${byHand}\n`);
+    const start = section(doc.browserBot, '## 1. Start n8n and the browser');
+    expect(start).toContain('```bash\n./quickstart.sh\n```');
+    expect(start).toContain('docker compose up --build -d');
+    for (const text of ['n8n makes its own on its first start', 'keeps it in the `n8n_data` volume', 'as sensitive as the\nkey', 'is optional', 'Queue mode (`docker-compose.queue.yml`) needs']) {
+      expect(start, text).toContain(text);
     }
-    expect(section(doc.browserBot, '## 1. Start n8n and the browser')).toContain('```bash\n./quickstart.sh\n```');
-    expect(section(doc.browserBot, '## 1. Start n8n and the browser')).toContain('docker compose up --build -d');
-    // The one-liner that wrote both values with one printf, far from their two openssl calls, is in no Markdown file.
+    expect(start).not.toContain('started before `N8N_ENCRYPTION_KEY` existed');
+    // No quick-start command in a Markdown file writes the encryption key, and the one-liner that wrote both values with
+    // one printf is in none.
     const pages = execFileSync('git', ['ls-files', '*.md'], { cwd: fileURLToPath(root), encoding: 'utf8' }).split('\n').filter(Boolean);
     expect(pages.length).toBeGreaterThan(30);
-    for (const page of pages) expect(read(page), page).not.toContain("printf 'BROWSER_TOKEN=%s");
-    // The script: each value from its own openssl call on its own line, and those two calls alone; the owner's password
-    // made in n8n's container (randomBytes) and created through n8n's first-run endpoint; no tracing that would print it;
-    // nothing on the host but docker and openssl.
+    for (const page of pages) {
+      expect(read(page), page).not.toContain("printf 'BROWSER_TOKEN=%s");
+      expect(read(page), page).not.toMatch(/N8N_ENCRYPTION_KEY=(\$\(|%s)/);
+    }
+    // The script: the browser token from its own openssl call, and no other; it never names the encryption key; the
+    // owner's password made in n8n's container (randomBytes) and created through n8n's first-run endpoint; no tracing
+    // that would print it; nothing on the host but docker and openssl.
     const script = read('quickstart.sh');
     expect(script).toMatch(/^ {2}put BROWSER_TOKEN "\$\(openssl rand -hex 32\)"$/m);
-    expect(script).toMatch(/^ {2}put N8N_ENCRYPTION_KEY "\$\(openssl rand -hex 32\)"$/m);
-    expect(script.split('\n').filter((l) => !/^\s*#/.test(l) && l.includes('$(openssl rand'))).toHaveLength(2);
+    expect(script.split('\n').filter((l) => !/^\s*#/.test(l) && l.includes('$(openssl rand'))).toHaveLength(1);
+    expect(script).not.toContain('N8N_ENCRYPTION_KEY');
     for (const text of ['umask 077', 'chmod 600 .env', '/rest/owner/setup', 'showSetupOnFirstLoad', 'randomBytes(48)', "'browser-id': 'quickstart'", 'login=n8n-owner-login.txt', 'mktemp "$login.XXXXXX"']) {
       expect(script, text).toContain(text);
     }
