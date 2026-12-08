@@ -1,0 +1,7 @@
+# On top of cilium.yaml: no names, and networkPolicy.cilium.enabled. The chart still renders its CiliumNetworkPolicy,
+# which then holds the API server's deny alone.
+networkPolicy:
+  cilium:
+    enabled: true
+egress:
+  fqdns: []

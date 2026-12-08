@@ -130,6 +130,17 @@ networkPolicy:
   # (Alibaba), 168.63.129.16/32 (Azure WireServer), fd20:ce::254/128 (GCP IPv6 metadata). Needs a CNI that enforces
   # NetworkPolicy (on EKS: the VPC CNI network policy agent).
   enabled: true
+  # Cilium only: a CiliumNetworkPolicy for the browser pods, next to the NetworkPolicy. The chart renders it with
+  # egress.fqdns, and with cilium.enabled even without them. Needs Cilium's CRDs.
+  cilium:
+    # Set it when Cilium enforces the cluster's policies (AKS with Cilium, GKE Dataplane V2, ...), so the deny below is
+    # rendered without egress.fqdns too.
+    enabled: false
+    # Deny the browser pods the cluster's API server (Cilium's entity kube-apiserver) on every port, in the
+    # CiliumNetworkPolicy. A deny wins over every allow. The NetworkPolicy matches the API server by address only, and
+    # where it has an address outside the cluster's ranges (AKS, GKE), egress.exceptCIDRs does not cover it. The browser
+    # pods need nothing from it: they mount no service account token.
+    denyKubeAPIServer: true
 
 egress:
   # The CIDRs the browser may reach on 80 and 443, IPv4 or IPv6, for example the customer's portals or 0.0.0.0/0. Empty:
@@ -396,8 +407,11 @@ control:
     audit:
       # Required with control.audit.url: where the collector is (egress on the address's port, 443 when it names none),
       # for example [{ipBlock: {cidr: 192.0.2.10/32}}], or a podSelector for one in the cluster. An n8n webhook in
-      # the same cluster is reached by n8n's public https address, so list its load balancer's addresses here, and let
-      # the load balancer's allow-list hold the cluster's outgoing (NAT) address.
+      # the same cluster is reached by n8n's public https address, so list its load balancer's addresses here. The
+      # browser's traffic to the internet leaves the cluster from the same outgoing (NAT) address, so a load balancer
+      # allow-list that admits that address also admits the pages the browser has open. Keep the webhook closed another
+      # way: authentication on the webhook (and the events' signature checked in the workflow), or an outgoing address
+      # for RPA Control and n8n that the browser's pods do not share.
       to: []
   serviceMonitor:
     # A Prometheus Operator ServiceMonitor for /metrics on the admin listener, with the token of metricsToken. Needs

@@ -197,8 +197,10 @@ Browser runs with n8n's network identity and files: use it for development only.
 behind a small gate on port 3000 that checks the token (`images/browser/gate`). No port is published on your machine:
 n8n connects to `ws://browser:3000/` over the compose network. The gate accepts a connection only with
 `Authorization: Bearer <BROWSER_TOKEN>` (from `.env`, see `.env.example`) and refuses launch options other than
-`headless`, `timeout` and `slowMo`. The container runs with no Linux capabilities and Chromium without its own
-sandbox, so the container is the boundary around the pages it opens. `docker compose up -d browser` starts only the
+`headless`, `timeout` and `slowMo`, and any browser but Chromium. The container runs with no Linux capabilities and
+Chromium without its own sandbox, so the container is the boundary around the pages it opens. Its root file system is
+read-only, as in the chart and the ECS module: Chromium, the gate and the caches write to `/tmp` only, a tmpfs that
+starts empty with each container. `docker compose up -d browser` starts only the
 browser, and `docker-compose.dev.yml` publishes the gate on `127.0.0.1:3000` for tools on your machine. A wrong token
 fails `browser_unavailable` with `The browser server at ws://browser:3000/ refused the token. Check the Token in the RPA Browser credential.`
 The service, from `docker-compose.yml`:
@@ -213,12 +215,16 @@ The service, from `docker-compose.yml`:
     working_dir: /home/pwuser
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
     mem_limit: 4g
     pids_limit: 1024
     environment:
       BROWSER_GATE_TOKEN: ${BROWSER_TOKEN:?set BROWSER_TOKEN in .env}
       BROWSER_GATE_PORT: "3000"
       BROWSER_UPSTREAM_PORT: "3001"
+      XDG_CACHE_HOME: /tmp/.cache
+      XDG_CONFIG_HOME: /tmp/.config
     networks: [browser]
 ```
 

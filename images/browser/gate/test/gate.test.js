@@ -165,6 +165,49 @@ test('a client may not expose its own network to the browser (x-playwright-proxy
   assert.equal(upstream.seen.connections, before);
 });
 
+test('chromium is the only browser a client may ask for, in the x-playwright-browser header or the browser query', async () => {
+  // The run-server reads the browser query when it is not empty, else the header: either one names the browser it launches.
+  const refusedBefore = gate.stats().refused.forbidden;
+  const before = upstream.seen.connections;
+  const names = ['firefox', 'webkit', 'Chromium', 'CHROMIUM', 'chromium ', ' chromium', 'android', 'electron', '_bidiChromium', 'chrome', 'msedge', 'chromium,firefox'];
+  for (const name of names) {
+    assert.equal((await upgrade(gatePort, { ...AUTH, 'x-playwright-browser': name })).status, 403, `header ${JSON.stringify(name)}`);
+    assert.equal((await upgrade(gatePort, AUTH, `/?browser=${encodeURIComponent(name)}`)).status, 403, `query ${JSON.stringify(name)}`);
+  }
+  // A name the URL decodes to "browser" counts as the browser query, as on the run-server.
+  assert.equal((await upgrade(gatePort, AUTH, '/?brows%65r=firefox')).status, 403);
+  // Given twice, even as chromium both times: the run-server would read only one of them.
+  assert.equal((await upgrade(gatePort, AUTH, '/?browser=chromium&browser=firefox')).status, 403);
+  assert.equal((await upgrade(gatePort, AUTH, '/?browser=firefox&browser=chromium')).status, 403);
+  assert.equal((await upgrade(gatePort, AUTH, '/?browser=chromium&browser=chromium')).status, 403);
+  // Two headers arrive joined ("chromium, firefox"), so they never match.
+  const twice = await raw(gatePort, `GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nAuthorization: Bearer ${TOKEN}\r\nx-playwright-browser: chromium\r\nx-playwright-browser: firefox\r\n\r\n`);
+  assert.match(twice, /^HTTP\/1\.1 403 /);
+  const same = await raw(gatePort, `GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nAuthorization: Bearer ${TOKEN}\r\nx-playwright-browser: chromium\r\nx-playwright-browser: chromium\r\n\r\n`);
+  assert.match(same, /^HTTP\/1\.1 403 /);
+  // A chromium query does not hide another browser in the header, nor an empty query (the run-server then reads the header).
+  assert.equal((await upgrade(gatePort, { ...AUTH, 'x-playwright-browser': 'firefox' }, '/?browser=chromium')).status, 403);
+  assert.equal((await upgrade(gatePort, { ...AUTH, 'x-playwright-browser': 'webkit' }, '/?browser=')).status, 403);
+  assert.equal(upstream.seen.connections, before, 'no refused upgrade reaches the run-server');
+  assert.equal(gate.stats().refused.forbidden - refusedBefore, names.length * 2 + 8, 'each counts as forbidden');
+});
+
+test('chromium, by header or query, and no browser name at all still pass', async () => {
+  for (const [headers, path] of [
+    [{ ...AUTH, 'x-playwright-browser': 'chromium' }, '/'],
+    [AUTH, '/?browser=chromium'],
+    [{ ...AUTH, 'x-playwright-browser': 'chromium' }, '/?browser=chromium'],
+    [{ ...AUTH, 'x-playwright-browser': 'chromium' }, '/?browser='],
+    [AUTH, '/'],
+  ]) {
+    const before = upstream.seen.requests.length;
+    const { status, socket } = await upgrade(gatePort, headers, path);
+    assert.equal(status, 101, `${JSON.stringify(headers['x-playwright-browser'])} ${path}`);
+    socket.destroy();
+    assert.equal(upstream.seen.requests[before].url, `${UPSTREAM_PATH}${path.slice(1)}`, 'the query is passed on as written');
+  }
+});
+
 test('the secret run-server path never appears in a response the gate writes', async () => {
   const replies = [
     await raw(gatePort, 'GET /json HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'),
