@@ -110,32 +110,40 @@ RPA_QUEUE_KEY="$(docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh q
 ## How it works
 
 A bot is an n8n workflow. A trigger starts it, the RPA node runs the bot's approved steps, and your other nodes do the
-rest. The RPA node drives a browser service for browser bots. For work queues it talks to RPA Queue, the work queue
-service. For desktop bots it talks to RPA Control, the control service that connects the Windows machines.
+rest. The RPA node drives a browser service for browser bots. For desktop bots it talks to RPA Control, the control
+service that connects the Windows machines.
+
+With a work queue there are two workflows. One adds items to a queue in RPA Queue, the work queue service. The other
+starts once for each item and runs the bot. The diagram shows this setup.
+
+Without a work queue a bot is one workflow, and its own trigger starts the RPA node.
 
 ```mermaid
 graph TD
-  PERSON["A person"]
-  subgraph N8N["n8n: your workflow"]
+  subgraph RUNWF["n8n workflow: runs the bot for each queue item"]
     direction LR
-    START["A trigger: schedule, webhook, form"]
     TRIG["RPA Queue Trigger: one run for each queue item"]
     NODE["RPA node: runs a bot's approved steps"]
     MODEL["Chat model node: repairs steps"]
     REST["Your other nodes: record the result, notify people"]
-    START & TRIG --> NODE --> REST
+    TRIG --> NODE --> REST
     NODE -.- MODEL
   end
-  PERSON -- "approves every version" --> N8N
-  N8N -- "repair requests" --> PROVIDER["The model's provider"]
-  N8N -- "token" --> BROWSER["Browser service"] --> SITES["Websites"]
-  N8N -- "client key" --> QUEUE["RPA Queue: work queues"]
-  N8N -- "client key" --> CTRL["RPA Control: Windows machines"]
+  subgraph ADDWF["n8n workflow: adds the work to a queue"]
+    direction LR
+    START["A trigger: schedule, webhook, form"]
+    ADD["RPA node: Add Queue Items"]
+    START --> ADD
+  end
+  RUNWF -- "repair requests" --> PROVIDER["The model's provider"]
+  RUNWF -- "token" --> BROWSER["Browser service"] --> SITES["Websites"]
+  RUNWF -- "client key" --> CTRL["RPA Control: Windows machines"]
+  RUNWF -- "claims items, client key" --> QUEUE["RPA Queue: work queues"]
+  ADDWF -- "adds items, client key" --> QUEUE
   CTRL ~~~ WIN["Windows Server machines"]
   WIN -- "dial out on 443, machine key" --> CTRL
-  QUEUE --> QPG[("PostgreSQL: RPA Queue's database")]
-  CTRL --> PG[("PostgreSQL: RPA Control's database")]
   QUEUE & CTRL -- "signed audit events" --> SIEM["Your SIEM"]
+  QUEUE & CTRL --> PG[("PostgreSQL: one database for each service")]
 ```
 
 [Architecture](docs/architecture.md) describes every component, the keys each one holds, and the path of a run, an
