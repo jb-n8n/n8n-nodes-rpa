@@ -79,23 +79,24 @@ a sample site, Mailpit for approval emails, and RPA Queue for work queues.
 
 ```bash
 git clone https://github.com/jb-n8n/n8n-nodes-rpa && cd n8n-nodes-rpa
-test -f .env || (umask 077 && printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env)
-docker compose up --build -d
+./quickstart.sh
 ```
 
-**2. Create the owner account.** Open http://localhost:5678 and follow the prompts.
+The script writes `.env` with two separate random values. One is the browser token, the password n8n uses to reach
+the browser. The other is the key n8n encrypts credentials with. Then it starts the stack and creates the n8n owner
+account, with a random password of its own, in `n8n-owner-login.txt`. Last, it runs the setup command. That command
+creates the form you use to import and approve bots, and an n8n credential for the sample site's sign-in.
 
-**3. Run the setup command.** It creates the form you use to import and approve bots. It also stores the sample
-site's sign-in as an n8n credential named **RPA Site Login (sample site)**.
+The first build takes a few minutes. You can run the script again at any time. It keeps the values and the owner
+account it finds.
 
-```bash
-RPA_BROWSER_TOKEN="$(sed -n 's/^BROWSER_TOKEN=//p' .env)" docker compose exec -e RPA_BROWSER_TOKEN n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --browser-url ws://browser:3000/ --sample-site
-```
+**2. Sign in.** Open the form address the setup command prints. Sign in with the email and password in
+`n8n-owner-login.txt`. When n8n asks whether the form may use your login, choose **Allow access**.
 
-**4. Approve the sample bot.** Open the address the command prints, upload
-`docs/samples/sandbox-line-items.steps.json`, read the steps and choose **Approve and sign**.
+**3. Approve the sample bot.** On that form, upload `docs/samples/sandbox-line-items.steps.json`, read the steps and
+choose **Approve and sign**.
 
-**5. Run it.** Import the workflow file the form gives you into n8n and run it. The bot signs in to the sample site
+**4. Run it.** Import the workflow file the form gives you into n8n and run it. The bot signs in to the sample site
 and returns a report as a CSV file.
 
 [Your first browser bot](docs/guides/browser-bot.md) explains each step and what to do when one fails.

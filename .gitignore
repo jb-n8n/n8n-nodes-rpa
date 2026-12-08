@@ -10,6 +10,8 @@ sandbox/portal/state/
 .claude/worktrees/
 packages/eval/eval-report-*.json
 .env
+# quickstart.sh's temporary copy of .env while it drops an empty line.
+.env.quickstart
 .DS_Store
 # Local recordings and their stack configs (may hold secrets); never committed.
 demo/
@@ -31,3 +33,7 @@ demo
 # RPA Queue admin key folder (docker-compose.yml): in the repository with its own .gitignore, its content never committed.
 /rpa-queue-secrets/*
 !/rpa-queue-secrets/.gitignore
+
+# The n8n owner login quickstart.sh writes (and its temporary file while it writes it): never committed.
+n8n-owner-login.txt
+n8n-owner-login.txt.*

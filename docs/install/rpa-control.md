@@ -30,12 +30,23 @@ of `rpa.example.com`.
 
 ## 2. The secret files and .env
 
-Get the repository and make the keys n8n needs, as in the [Quick start](../../README.md#quick-start):
+Get the repository and make the two keys n8n needs, as in the [Quick start](../../README.md#quick-start).
+`BROWSER_TOKEN` is the password n8n uses to reach the browser. `N8N_ENCRYPTION_KEY` is the key n8n encrypts its
+credentials with. They are two separate random values, each from its own `openssl rand`, and neither is used for the
+other's purpose. The lines below write them only when there is no `.env` yet, readable by you only:
 
 ```sh
 git clone https://github.com/jb-n8n/n8n-nodes-rpa && cd n8n-nodes-rpa
-test -f .env || (umask 077 && printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env)
+test -f .env || (
+  umask 077
+  echo "BROWSER_TOKEN=$(openssl rand -hex 32)" > .env
+  echo "N8N_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
+)
 ```
+
+`./quickstart.sh` writes the same two keys, adding each one `.env` lacks, and also starts the stack without RPA
+Control, creates n8n's owner account and sets up the import form for browser bots
+([Quick start](../../README.md#quick-start)). Either way is fine before the steps below.
 
 RPA Control reads its secrets from files in the folder `control-secrets` (`RPA_CONTROL_SECRETS_DIR` in `.env` names
 another). Make the folder and the database password. RPA Control and its database read the same password, each from a
@@ -115,8 +126,9 @@ docker compose logs control control-db
 
 RPA Control stops at start with one line that names the setting or the file that is wrong, such as
 `cannot read RPA_CONTROL_DATABASE_PASSWORD_FILE (EACCES)` for a file it may not read. A missing or unreadable
-`postgres_password` shows in the log of `control-db`. Open http://localhost:5678 and create n8n's owner account, if
-this n8n is new.
+`postgres_password` shows in the log of `control-db`. If this n8n is new and you did not run `./quickstart.sh`, open
+http://localhost:5678 and create n8n's owner account. `./quickstart.sh` creates it with a random password of its own,
+in `n8n-owner-login.txt`.
 
 ## 4. Turn the admin key on
 

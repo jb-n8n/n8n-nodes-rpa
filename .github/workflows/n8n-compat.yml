@@ -4,7 +4,8 @@
 # node and its credentials, runs the setup command, imports the shipped workflows, runs the Hello world example
 # against the sample site, and runs the retention pass of RPA: Operations on rows made for it (what it deletes), and last
 # connects n8n to the stack's RPA Queue and adds, claims and completes an item through it. Oldest and stable must pass;
-# beta may fail, and the run's summary and a warning say so.
+# beta may fail, and the run's summary and a warning say so. The job quickstart runs quickstart.sh in the fresh checkout
+# twice, on the pinned n8n, as a person does (docker/test/quickstart-e2e.sh).
 # Runs on pull requests that change what it builds or runs, nightly (a new n8n release is tested the night it is
 # published; it also covers main after a merge, which the pull request's run already tested) and on demand. Uses no
 # repository secrets: the script makes its own tokens. Actions are pinned by full commit SHA.
@@ -14,7 +15,8 @@ on:
   pull_request:
     branches: [main]
     # What the script reads: docker/ (the Dockerfile, the entrypoint, the script and its workflow runner), the compose
-    # file and the images it builds (images/, sandbox/), and what docker/n8n.Dockerfile copies from the repository root.
+    # file and the images it builds (images/, sandbox/), what docker/n8n.Dockerfile copies from the repository root, and
+    # quickstart.sh.
     paths:
       - "packages/**"
       - "docker/**"
@@ -30,6 +32,7 @@ on:
       - "skills/**"
       - "docs/reference/steps.md"
       - ".dockerignore"
+      - "quickstart.sh"
       - ".github/workflows/n8n-compat.yml"
   schedule:
     - cron: "41 2 * * *"
@@ -114,25 +117,42 @@ jobs:
           fi
           exit "$status"
 
+  # quickstart.sh in this fresh checkout, as a person runs it: .env, the stack, the owner account and the setup command,
+  # then a second run that changes nothing. It starts the stack with its default project name and ports, on a runner of
+  # its own. The script checks the files' modes, signs in with the owner's login and finds no secret in any output or log.
+  quickstart:
+    name: quickstart.sh
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: quickstart.sh in a fresh checkout, twice
+        run: docker/test/quickstart-e2e.sh
+
   # One check of a fixed name for branch protection: the jobs above are named after versions that change.
   result:
     name: n8n compatibility
-    needs: n8n
+    needs: [n8n, quickstart]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
           RESULT: ${{ needs.n8n.result }}
+          QUICKSTART: ${{ needs.quickstart.result }}
         run: |
           echo "the oldest supported and the stable n8n: $RESULT"
+          echo "quickstart.sh: $QUICKSTART"
           test "$RESULT" = success
+          test "$QUICKSTART" = success
 
   # GitHub tells only whoever last edited the cron line when the nightly run fails. So when any job of it did not succeed
   # (a beta failure does not count: its job passes), open the issue "Nightly n8n compatibility check failed on main", or
   # comment on the open one, with the run's link and those jobs.
   nightly-failed:
-    needs: [versions, n8n, result]
+    needs: [versions, n8n, quickstart, result]
     if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -40,7 +40,8 @@ Run one test file with `pnpm --filter n8n-rpa-engine exec vitest run <file>` or
 | Desktop | see [`desktop/README.md`](desktop/README.md#building-and-testing) | The runner, the recorder and the installer (.NET and Pester). |
 
 **Stacks.** `docker compose up --build -d` runs n8n with the node built from the source, the browser, the sandbox and
-Mailpit ([browser bot guide](docs/guides/browser-bot.md)). `docker compose -p n8n-rpa-queue -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.queue.yml up -d --build`
+Mailpit ([browser bot guide](docs/guides/browser-bot.md)). `./quickstart.sh` does the first run: `.env`, the stack, n8n's
+owner account and the setup command. `docker compose -p n8n-rpa-queue -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.queue.yml up -d --build`
 runs n8n in queue mode with Postgres, Redis and two workers, on its own ports (n8n http://localhost:35678).
 With `docker-compose.dev.yml` in the command, `SANDBOX_SAP=realistic` switches the sandbox's SAP pages to a realistic
 look-alike ([runbook](docs/onboarding/sap-lookalike.md)). `docker/n8n.Dockerfile` builds the n8n image with the node

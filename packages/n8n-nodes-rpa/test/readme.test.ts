@@ -1,6 +1,8 @@
 // The README, the guides and the reference pages quote the product: these tests keep the quotes true, the facts on the
 // page where a reader looks for them, and every relative link working.
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CONTROL_ERRORS, CONTROL_QUEUE_ITEM_STATUSES, DESKTOP_VERBS, STEP_VERBS, USE_CASE_WORDS } from 'n8n-rpa-engine';
 import {
@@ -156,7 +158,9 @@ describe('the README', () => {
       'ghcr.io/jb-n8n/rpa-browser:0.4.0', '`browser-v0.4.0`', '`desktop-v0.4.0`', 'Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile', 'gh attestation verify',
       'ghcr.io/jb-n8n/rpa-control:0.4.0', 'docker compose --profile control up --build -d', '(windows.md#6-connect-n8n)']) expect(install, text).toContain(text);
     for (const text of ['npx n8n-nodes-rpa@0.4.0', 'ghcr.io/jb-n8n/rpa-browser:0.4.0', '`browser-v0.4.0`', '`desktop-v0.4.0`']) expect(doc.npm, text).toContain(text);
-    expect(section(doc.readme, '## Quick start')).toContain(SETUP_IN_STACK);
+    // The Quick start is ./quickstart.sh, which runs the browser guide's setup command as written there.
+    expect(section(doc.readme, '## Quick start')).toContain('```bash\ngit clone https://github.com/jb-n8n/n8n-nodes-rpa && cd n8n-nodes-rpa\n./quickstart.sh\n```');
+    expect(read('quickstart.sh')).toContain(`${SETUP_IN_STACK} --sample-site`);
     expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
   });
 
@@ -274,7 +278,44 @@ describe('the browser bot guide', () => {
       '+ → New credential → RPA Site Login', '--new-workflow --site-login "RPA Site Login account"', 'Private network: on.', 'docs/samples/sandbox-line-items.steps.json', '**Allow access**',
       'Approved and signed: sandbox-line-items version 1 is now the version that runs under that name.', 'sandbox-line-items.workflow.json',
       'packages/n8n-nodes-rpa/templates/example-hello-world.json', 'docker-compose.dev.yml', 'SKU-1001', 'Private Network Endpoint', TOKEN_REFUSED, 'Mismatching encryption keys',
+      './quickstart.sh', 'n8n-owner-login.txt', 'RPA_OWNER_EMAIL',
     ]) expect(doc.browserBot, text).toContain(text);
+  });
+
+  it('starts with ./quickstart.sh, keeps the way by hand, and makes each secret beside its own name and its own random value', () => {
+    // The README's Quick start: the script, and what it makes, in words.
+    const quick = section(doc.readme, '## Quick start');
+    for (const text of ['./quickstart.sh', 'two separate random values', 'the browser token', 'the key n8n encrypts credentials with', '`n8n-owner-login.txt`', 'runs the setup command']) {
+      expect(quick, text).toContain(text);
+    }
+    // The guides keep the way by hand: each name on its own line with its own openssl rand, under umask 077, and the
+    // sentence that says they are two values with two purposes.
+    const byHand = ['test -f .env || (', '  umask 077', '  echo "BROWSER_TOKEN=$(openssl rand -hex 32)" > .env', '  echo "N8N_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env', ')'].join('\n');
+    const separate = 'They are two separate random values, each from its own `openssl rand`, and neither is used for the\nother\'s purpose.';
+    for (const name of ['browserBot', 'rpaControl'] as const) {
+      expect(doc[name], name).toContain(byHand);
+      expect(doc[name], name).toContain(separate);
+    }
+    expect(section(doc.browserBot, '## 1. Start n8n and the browser')).toContain('```bash\n./quickstart.sh\n```');
+    expect(section(doc.browserBot, '## 1. Start n8n and the browser')).toContain('docker compose up --build -d');
+    // The one-liner that wrote both values with one printf, far from their two openssl calls, is in no Markdown file.
+    const pages = execFileSync('git', ['ls-files', '*.md'], { cwd: fileURLToPath(root), encoding: 'utf8' }).split('\n').filter(Boolean);
+    expect(pages.length).toBeGreaterThan(30);
+    for (const page of pages) expect(read(page), page).not.toContain("printf 'BROWSER_TOKEN=%s");
+    // The script: each value from its own openssl call on its own line, and those two calls alone; the owner's password
+    // made in n8n's container (randomBytes) and created through n8n's first-run endpoint; no tracing that would print it;
+    // nothing on the host but docker and openssl.
+    const script = read('quickstart.sh');
+    expect(script).toMatch(/^ {2}put BROWSER_TOKEN "\$\(openssl rand -hex 32\)"$/m);
+    expect(script).toMatch(/^ {2}put N8N_ENCRYPTION_KEY "\$\(openssl rand -hex 32\)"$/m);
+    expect(script.split('\n').filter((l) => !/^\s*#/.test(l) && l.includes('$(openssl rand'))).toHaveLength(2);
+    for (const text of ['umask 077', '/rest/owner/setup', 'showSetupOnFirstLoad', 'randomBytes(48)', "'browser-id': 'quickstart'", 'login=n8n-owner-login.txt', 'mktemp "$login.XXXXXX"']) {
+      expect(script, text).toContain(text);
+    }
+    expect(script).not.toMatch(/set -x|set -o xtrace|\bcurl\b|\bjq\b/);
+    expect(execFileSync('git', ['ls-files', '-s', 'quickstart.sh'], { cwd: fileURLToPath(root), encoding: 'utf8' })).toMatch(/^100755 /);
+    // The login file never enters git or a build context (the n8n image builds with the repository root as its context).
+    for (const file of ['.gitignore', '.dockerignore']) expect(read(file).split('\n'), file).toEqual(expect.arrayContaining(['n8n-owner-login.txt', 'n8n-owner-login.txt.*']));
   });
 
   it('runs the setup command with no API key; the API key way is one section of the operator reference', () => {

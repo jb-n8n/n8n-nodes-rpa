@@ -16,7 +16,7 @@ It is a look-alike built from public documentation, not SAP. [What this look-ali
 
 ## 1. Start
 
-Start the stack as in step 1 of the [browser bot guide](../guides/browser-bot.md) (`.env` with `BROWSER_TOKEN` and `N8N_ENCRYPTION_KEY`, then `docker compose up --build -d`). Then switch the sandbox to realistic mode:
+Start the stack as in step 1 of the [browser bot guide](../guides/browser-bot.md#1-start-n8n-and-the-browser): `./quickstart.sh`, or by hand `.env` with `BROWSER_TOKEN` and `N8N_ENCRYPTION_KEY`, two separate random values, then `docker compose up --build -d`. Then switch the sandbox to realistic mode:
 
 ```bash
 SANDBOX_SAP=realistic docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build sandbox
