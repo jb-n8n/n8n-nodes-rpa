@@ -402,6 +402,23 @@ describe('the compose stacks', () => {
     // n8n's own database is not RPA Control's.
     expect(service(queue, 'control')).not.toMatch(/@postgres:/);
   });
+
+  it('N8N_ENCRYPTION_KEY: optional in the default stack, passed through only when the shell or .env sets it; required in queue mode for n8n and both workers', () => {
+    // A key with no value: Compose takes it from the shell or .env and leaves it out of the container when neither sets
+    // it, so n8n makes its own key in the n8n_data volume. An empty string would not be left out.
+    const n8n = service(read('docker-compose.yml'), 'n8n');
+    expect(n8n).toMatch(/^ {6}N8N_ENCRYPTION_KEY:$/m);
+    expect(read('docker-compose.yml')).not.toMatch(/\$\{N8N_ENCRYPTION_KEY/);
+    // Queue mode: workers have no n8n_data volume, and every process must hold the same key, so a start without it stops
+    // with one line that names it. The anchor is merged into n8n and both workers.
+    const queue = read('docker-compose.queue.yml');
+    expect(queue).toMatch(/^x-queue-env: &queue-env\n {2}N8N_ENCRYPTION_KEY: \$\{N8N_ENCRYPTION_KEY:\?set N8N_ENCRYPTION_KEY in \.env for queue mode \(openssl rand -hex 32\)\}$/m);
+    expect(service(queue, 'n8n')).toMatch(/^ {4}environment: \*queue-env$/m);
+    for (const name of ['n8n-worker-1', 'n8n-worker-2']) expect(service(queue, name), name).toMatch(/^ {4}environment:\n {6}<<: \*queue-env$/m);
+    // .env.example names it as optional, commented out: a copy of it sets no empty key.
+    expect(read('.env.example')).toMatch(/^# N8N_ENCRYPTION_KEY=$/m);
+    expect(read('.env.example')).not.toMatch(/^N8N_ENCRYPTION_KEY=/m);
+  });
 });
 
 describe('RPA Queue in the compose stacks', () => {

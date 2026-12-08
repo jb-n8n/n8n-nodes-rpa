@@ -44,9 +44,13 @@ services:
       N8N_EDITOR_BASE_URL: ${RPA_N8N_PUBLIC_URL:-}
       N8N_SECURE_COOKIE: "false"
       GENERIC_TIMEZONE: UTC
-      # The key that encrypts credentials comes from .env, not from n8n's own first start. n8n 2.41 still writes it
-      # to ~/.n8n/config in the n8n_data volume, so protect that volume and its backups like the key itself.
-      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?set N8N_ENCRYPTION_KEY in .env (openssl rand -hex 32)}
+      # The key n8n encrypts credentials with. Optional: with no value here, Compose takes N8N_ENCRYPTION_KEY from the
+      # shell or .env, and leaves it out of the container when neither sets it. Left out, n8n makes its own key on its
+      # first start and keeps it in ~/.n8n/config in the n8n_data volume, next to its database, and reads it from there
+      # at every later start. Set, n8n uses it, writes it to that file on the first start, and refuses to start when the
+      # file holds another key ("Mismatching encryption keys"). Either way the volume holds the key: protect it and its
+      # backups like the key itself. docker-compose.queue.yml requires it, for n8n and its workers.
+      N8N_ENCRYPTION_KEY:
       N8N_COMMUNITY_PACKAGES_ENABLED: "true"
       # "false": nobody can install an unverified community package from Settings > Community nodes. The baked-in
       # package still loads: in n8n 2.41 this switch only gates installs (CommunityPackagesService

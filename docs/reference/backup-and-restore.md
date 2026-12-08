@@ -15,7 +15,7 @@ What this page says about loss and recovery follows from how the parts work; non
 | Store | What it holds | How often it changes | What you lose without it |
 |---|---|---|---|
 | n8n's database | The credentials (encrypted), the Data Tables `playwright_steps` (every bot's versions: approved, waiting and earlier) and `playwright_runs` (the run log), the workflows (**RPA: Operations** among them), the executions that wait for an approver, each workflow's static data | With every approval, run and edit | Every approval and every credential: each bot must be approved again |
-| `N8N_ENCRYPTION_KEY` | The key n8n encrypts the credentials with | Only when you change it | Every credential, the approval keys and the RPA Control client key among them |
+| n8n's encryption key | The key n8n encrypts the credentials with: `N8N_ENCRYPTION_KEY` when you set it (required in queue mode), else the key n8n made on its first start, in the `config` file of the compose stack's `n8n_data` volume | Only when you change it | Every credential, the approval keys and the RPA Control client key among them |
 | The signing key pair | The private key in **RPA Step Signing**; its public key in **RPA Step Verification** and, by fingerprint, in the instance policy | When you rotate it | The private key: new approvals until you make a new key. The public key: the bots it approved |
 | The instance policy file | Trusted keys, allowed services, audit settings. No secret | When an administrator edits it or runs `keys trust`, `keys retire` or `keys revoke` | With `RPA_POLICY_FILE` still set, no RPA operation runs |
 | The node's audit key file (`audit.hmacKeyFile`, or `audit.clientKeyFile` through RPA Control) | The key that signs the node's audit deliveries, or the audit key it posts them to RPA Control with | When you change it | No RPA operation runs until it is back, with a policy that names it |
@@ -28,8 +28,9 @@ What this page says about loss and recovery follows from how the parts work; non
 
 **Who may read a backup.** A backup holds what its store holds. A backup of n8n's database and the encryption key
 together give every credential, so keep the key apart from the database backups, as you keep it apart from the
-database. In the compose stack n8n also writes the key into the `n8n_data` volume (`docker-compose.yml` says so), so a
-backup of that volume holds the key: protect it like the key. RPA Control's database holds enrollment tokens, client
+database. In the compose stack n8n keeps its key in the `config` file of the `n8n_data` volume, next to its database:
+the key it made on its first start, or `N8N_ENCRYPTION_KEY` when you set it (`docker-compose.yml` says so). So a backup
+of that volume holds key and data together: protect it like the key. RPA Control's database holds enrollment tokens, client
 keys and console sessions only as SHA-256 hashes, but a copy of it is still a copy of the database. A copy of RPA
 Queue's database holds each work queue item's payload and result as the workflows sent them. Protect each copy as you
 protect the database itself
@@ -39,7 +40,7 @@ protect the database itself
 
 ### What it holds for RPA
 
-- **Credentials**, encrypted with `N8N_ENCRYPTION_KEY`: RPA Step Signing (the private key that approves), RPA Step
+- **Credentials**, encrypted with n8n's encryption key: RPA Step Signing (the private key that approves), RPA Step
   Verification (public keys and **Revoked Versions**), RPA Control and RPA Queue (each a client key), RPA Site
   Login, RPA Secret Variables, RPA Browser, RPA Desktop Runner and RPA Redis.
 - **Data Tables**: `playwright_steps`, where a bot's `active` row is the version that runs and a `pending` row waits
@@ -55,12 +56,22 @@ Nothing of this can be made again without people: an approval needs its approver
 ### Back it up
 
 Back up n8n's database as n8n's own documentation says for the database you use: in the compose stack it is in the
-`n8n_data` volume, in queue mode it is n8n's Postgres. Keep `N8N_ENCRYPTION_KEY` in your secret store, apart from the
-backups. With RPA Redis, the breakers live in Redis and are not part of n8n's backup.
+`n8n_data` volume, in queue mode it is n8n's Postgres.
+
+- **The compose stack.** By default the `n8n_data` volume holds the key too, in its `config` file. A backup of the
+  volume holds key and data together: keep it where only those who may read every credential can read it. To back up
+  the database alone, you need the key as well: set `N8N_ENCRYPTION_KEY` in `.env` from your secret store before n8n's
+  first start, and keep it there, apart from the backups.
+- **Queue mode, Kubernetes and ECS.** `N8N_ENCRYPTION_KEY` is set from your secret store. Keep it there, apart from the
+  backups.
+
+With RPA Redis, the breakers live in Redis and are not part of n8n's backup.
 
 ### Restore
 
-Restore the database with the same `N8N_ENCRYPTION_KEY`. Without it n8n cannot read any credential, and the security
+Restore the database with the same encryption key: in the compose stack, the whole `n8n_data` volume (its `config`
+file holds the key) or the same `N8N_ENCRYPTION_KEY`, elsewhere the same `N8N_ENCRYPTION_KEY`. Without it n8n cannot
+read any credential, and the security
 reference's [If the signing key is lost or changed](security.md#if-the-signing-key-is-lost-or-changed) applies. Restore
 n8n as the same instance: a key-pair approval names n8n's instance id, and Run Steps refuses it on an n8n with another
 instance id (`script_untrusted`, reason `bind_mismatch`). n8n keeps its instance id in its database, or takes it from `N8N_INSTANCE_ID`, so
@@ -123,7 +134,8 @@ What changed after the backup is gone from n8n, and what was undone comes back:
 new one once, to a file only its user can read, for you to paste into RPA Step Signing and then delete
 ([Key commands](security.md#signing-and-approval)). There is no copy of the private key to keep: it is only in RPA Step
 Signing, the setup command never prints it, and the file `keys rotate --out` writes is deleted once pasted. n8n's own
-backup protects it, n8n's database with `N8N_ENCRYPTION_KEY` kept apart from it: without that backup, a lost n8n means
+backup protects it, n8n's database with its encryption key kept apart from it (or, in the compose stack, the whole
+`n8n_data` volume, protected like the key): without that backup, a lost n8n means
 a new key pair and every bot approved again. The public key is in RPA Step Verification, and the instance policy's
 `signing.trustedKeys` lists its fingerprint. Neither is secret.
 

@@ -35,8 +35,9 @@ The numbered sections below give every command; through RPA Control, the path is
   [Desktop bots through RPA Control](../install/rpa-control.md) start them, turn the admin key on and make an
   enrollment token for the pool `erp`. Keep the token for step 3. That page also says what RPA Control needs: a DNS
   name, a certificate the machines and n8n trust, and TCP port 443 open to the machines. The stack's n8n has the RPA
-  node installed. Open http://localhost:5678 and create the owner account. When n8n offers its own Assistant, choose
-  **Set up later in Settings**.
+  node installed. It needs its owner account: `./quickstart.sh` creates it, with a random password of its own in
+  `n8n-owner-login.txt` ([Quick start](../../README.md#quick-start)). Or open http://localhost:5678 and create it
+  there. When n8n offers its own Assistant, choose **Set up later in Settings**.
 - **A Windows Server 2019 or later machine** (a virtual machine is fine) with an administrator account. It must reach
   RPA Control's address; nothing has to reach it. Windows 10 and 11 have no unattended mode, so no RPA Control: use the
   direct connection there.
@@ -308,9 +309,9 @@ Each further machine then needs a port rule, its own credential in n8n and its b
 and a runner does one run at a time. For more machines, use RPA Control.
 
 1. **n8n.** Start the compose stack without RPA Control, as
-   [step 1 of the browser bot guide](browser-bot.md#1-start-n8n-and-the-browser) does, and create the owner account at
-   http://localhost:5678. n8n must reach the Windows machine on TCP port 8765: note n8n's IP address as the Windows
-   machine sees it.
+   [step 1 of the browser bot guide](browser-bot.md#1-start-n8n-and-the-browser) does. `./quickstart.sh` starts it and
+   creates the owner account. By hand, create the owner account at http://localhost:5678. n8n must reach the Windows
+   machine on TCP port 8765: note n8n's IP address as the Windows machine sees it.
 2. **The Windows machine.** Download and check `Get-Rpa.ps1` as in [step 3](#3-install-the-windows-machine-and-record-the-bot),
    then install it with your n8n's address after `-AllowFrom`:
 

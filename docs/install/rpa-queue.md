@@ -37,8 +37,9 @@ docker compose logs rpa-queue-init rpa-queue-db rpa-queue
 
 ## 2. Make a queue and connect n8n
 
-Create n8n's owner account first, if this n8n is new (http://localhost:5678). Then one command makes a queue and the
-**RPA Queue** credential in n8n:
+n8n needs its owner account first. `./quickstart.sh` creates it ([Quick start](../../README.md#quick-start)). If you
+started the stack another way and this n8n is new, create it at http://localhost:5678. Then one command makes a queue
+and the **RPA Queue** credential in n8n:
 
 ```sh
 RPA_QUEUE_KEY="$(docker compose exec -T rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices --feeds browser --limit 4)" docker compose exec -e RPA_QUEUE_KEY n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --queue https://rpa-queue --queue-ca-file /run/rpa-queue/ca.pem

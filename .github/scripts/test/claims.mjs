@@ -42,6 +42,7 @@ export const CLAIMS = [
   ['deploy/test/control-load.sh', 'load.yml', 'load', { run: 'bash deploy/test/control-load.sh' }],
   ['deploy/test/control-e2e.sh', 'ci.yml', 'control-e2e', { run: 'bash deploy/test/control-e2e.sh', notRequired: 'not a required check yet, and not a need of `test`: it gates pull requests once it has proved stable; until then a failure shows on the pull request without blocking it' }],
   ['docker/test/n8n-compat.sh', 'n8n-compat.yml', 'n8n', { run: 'docker/test/n8n-compat.sh "$VERSION" 2>&1 | tee "$RUNNER_TEMP/n8n-compat.log"', executable: true }],
+  ['docker/test/quickstart-e2e.sh', 'n8n-compat.yml', 'quickstart', { run: 'docker/test/quickstart-e2e.sh', executable: true }],
   // The C# unit tests run on Linux here and again in desktop.yml's windows job.
   ['desktop/runner/test/Rpa.Runner.Core.Tests/*', 'desktop.yml', 'core-tests', { run: 'dotnet test desktop/runner/test/Rpa.Runner.Core.Tests -c Release --no-build --logger "console;verbosity=normal" | tee -a "$RUNNER_TEMP/dotnet-test.txt"', project: 'desktop/runner/test/Rpa.Runner.Core.Tests' }],
   ['desktop/runner/test/Rpa.Supervisor.Core.Tests/*', 'desktop.yml', 'core-tests', { run: 'dotnet test desktop/runner/test/Rpa.Supervisor.Core.Tests -c Release --no-build --filter "Category!=Windows" --logger "console;verbosity=normal" | tee -a "$RUNNER_TEMP/dotnet-test.txt"', project: 'desktop/runner/test/Rpa.Supervisor.Core.Tests' }],

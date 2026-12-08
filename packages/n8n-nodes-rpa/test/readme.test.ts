@@ -1,6 +1,8 @@
 // The README, the guides and the reference pages quote the product: these tests keep the quotes true, the facts on the
 // page where a reader looks for them, and every relative link working.
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CONTROL_ERRORS, CONTROL_QUEUE_ITEM_STATUSES, DESKTOP_VERBS, STEP_VERBS, USE_CASE_WORDS } from 'n8n-rpa-engine';
 import {
@@ -156,7 +158,10 @@ describe('the README', () => {
       'ghcr.io/jb-n8n/rpa-browser:0.4.0', '`browser-v0.4.0`', '`desktop-v0.4.0`', 'Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile', 'gh attestation verify',
       'ghcr.io/jb-n8n/rpa-control:0.4.0', 'docker compose --profile control up --build -d', '(windows.md#6-connect-n8n)']) expect(install, text).toContain(text);
     for (const text of ['npx n8n-nodes-rpa@0.4.0', 'ghcr.io/jb-n8n/rpa-browser:0.4.0', '`browser-v0.4.0`', '`desktop-v0.4.0`']) expect(doc.npm, text).toContain(text);
-    expect(section(doc.readme, '## Quick start')).toContain(SETUP_IN_STACK);
+    // The Quick start is ./quickstart.sh, which runs the browser guide's setup command as written there, with the token
+    // from the last BROWSER_TOKEN line of .env, the one Compose reads.
+    expect(section(doc.readme, '## Quick start')).toContain('```bash\ngit clone https://github.com/jb-n8n/n8n-nodes-rpa && cd n8n-nodes-rpa\n./quickstart.sh\n```');
+    expect(read('quickstart.sh')).toContain(`RPA_BROWSER_TOKEN="$(env_value BROWSER_TOKEN)"${SETUP_IN_STACK.slice(SETUP_IN_STACK.indexOf(' docker compose exec '))} --sample-site`);
     expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
   });
 
@@ -274,7 +279,49 @@ describe('the browser bot guide', () => {
       '+ → New credential → RPA Site Login', '--new-workflow --site-login "RPA Site Login account"', 'Private network: on.', 'docs/samples/sandbox-line-items.steps.json', '**Allow access**',
       'Approved and signed: sandbox-line-items version 1 is now the version that runs under that name.', 'sandbox-line-items.workflow.json',
       'packages/n8n-nodes-rpa/templates/example-hello-world.json', 'docker-compose.dev.yml', 'SKU-1001', 'Private Network Endpoint', TOKEN_REFUSED, 'Mismatching encryption keys',
+      './quickstart.sh', 'n8n-owner-login.txt', 'RPA_OWNER_EMAIL',
     ]) expect(doc.browserBot, text).toContain(text);
+  });
+
+  it('starts with ./quickstart.sh, keeps the way by hand, and writes the browser token alone: n8n makes its own encryption key', () => {
+    // The README's Quick start: the script, and what it makes, in words.
+    const quick = section(doc.readme, '## Quick start');
+    for (const text of ['./quickstart.sh', 'one random value, the browser token', '`n8n-owner-login.txt`', 'runs the setup command']) {
+      expect(quick, text).toContain(text);
+    }
+    // The guides keep the way by hand: one line for the browser token, with its own openssl rand, under umask 077 and
+    // mode 600. The browser guide says where n8n keeps its own key and that setting one is optional.
+    const byHand = `grep -qs '^BROWSER_TOKEN=.' .env || (umask 077 && echo "BROWSER_TOKEN=$(openssl rand -hex 32)" >> .env && chmod 600 .env)`;
+    for (const name of ['browserBot', 'rpaControl'] as const) expect(doc[name], name).toContain(`\n${byHand}\n`);
+    const start = section(doc.browserBot, '## 1. Start n8n and the browser');
+    expect(start).toContain('```bash\n./quickstart.sh\n```');
+    expect(start).toContain('docker compose up --build -d');
+    for (const text of ['n8n makes its own on its first start', 'keeps it in the `n8n_data` volume', 'as sensitive as the\nkey', 'is optional', 'Queue mode (`docker-compose.queue.yml`) needs']) {
+      expect(start, text).toContain(text);
+    }
+    expect(start).not.toContain('started before `N8N_ENCRYPTION_KEY` existed');
+    // No quick-start command in a Markdown file writes the encryption key, and the one-liner that wrote both values with
+    // one printf is in none.
+    const pages = execFileSync('git', ['ls-files', '*.md'], { cwd: fileURLToPath(root), encoding: 'utf8' }).split('\n').filter(Boolean);
+    expect(pages.length).toBeGreaterThan(30);
+    for (const page of pages) {
+      expect(read(page), page).not.toContain("printf 'BROWSER_TOKEN=%s");
+      expect(read(page), page).not.toMatch(/N8N_ENCRYPTION_KEY=(\$\(|%s)/);
+    }
+    // The script: the browser token from its own openssl call, and no other; it never names the encryption key; the
+    // owner's password made in n8n's container (randomBytes) and created through n8n's first-run endpoint; no tracing
+    // that would print it; nothing on the host but docker and openssl.
+    const script = read('quickstart.sh');
+    expect(script).toMatch(/^ {2}put BROWSER_TOKEN "\$\(openssl rand -hex 32\)"$/m);
+    expect(script.split('\n').filter((l) => !/^\s*#/.test(l) && l.includes('$(openssl rand'))).toHaveLength(1);
+    expect(script).not.toContain('N8N_ENCRYPTION_KEY');
+    for (const text of ['umask 077', 'chmod 600 .env', '/rest/owner/setup', 'showSetupOnFirstLoad', 'randomBytes(48)', "'browser-id': 'quickstart'", 'login=n8n-owner-login.txt', 'mktemp "$login.XXXXXX"']) {
+      expect(script, text).toContain(text);
+    }
+    expect(script).not.toMatch(/set -x|set -o xtrace|\bcurl\b|\bjq\b/);
+    expect(execFileSync('git', ['ls-files', '-s', 'quickstart.sh'], { cwd: fileURLToPath(root), encoding: 'utf8' })).toMatch(/^100755 /);
+    // The login file never enters git or a build context (the n8n image builds with the repository root as its context).
+    for (const file of ['.gitignore', '.dockerignore']) expect(read(file).split('\n'), file).toEqual(expect.arrayContaining(['n8n-owner-login.txt', 'n8n-owner-login.txt.*']));
   });
 
   it('runs the setup command with no API key; the API key way is one section of the operator reference', () => {
