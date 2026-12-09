@@ -119,8 +119,9 @@ internal sealed record ActMark(uint ClipboardSequence, DateTimeOffset At);
 /// <summary>
 /// One run at a time (the run lock), held under a lease. run.heartbeat renews the lease, and so does the end of every
 /// other request for the run; the lease never expires while a request for the run is still being handled. When the
-/// lease expires the run ends exactly as on run.end: the processes it launched are killed, its export directory is
-/// deleted and the lock is released.
+/// lease expires the run ends exactly as on run.end: the processes it launched are killed, the clipboard is emptied, its
+/// export directory is deleted and the lock is released. The clipboard is also emptied before a run begins, so a run
+/// starts with nothing an earlier run, or anything else in the session, copied.
 /// </summary>
 public sealed class RunManager : IDisposable
 {
@@ -144,11 +145,15 @@ public sealed class RunManager : IDisposable
     private readonly IPathSecurity _paths;
     private readonly TimeProvider _time;
     private readonly RunnerLog _log;
+    private readonly Func<bool>? _clearClipboard;
     private RunState? _active;
     private ITimer? _timer;
     private (string RunId, DateTimeOffset Until)? _reserved;
 
-    public RunManager(string exportRoot, IProcessHost processes, TimeProvider time, RunnerLog log, IPathSecurity? paths = null)
+    /// <param name="clearClipboard">Empties the session's clipboard (IDesktop.ClearClipboard): called before every run
+    /// begins and at the end of every run, however it ends.</param>
+    public RunManager(string exportRoot, IProcessHost processes, TimeProvider time, RunnerLog log, IPathSecurity? paths = null,
+        Func<bool>? clearClipboard = null)
     {
         _exportRoot = exportRoot;
         _processes = processes;
@@ -156,6 +161,7 @@ public sealed class RunManager : IDisposable
         _paths.CreatePrivateDirectory(exportRoot);
         _time = time;
         _log = log;
+        _clearClipboard = clearClipboard;
     }
 
     /// <summary>Fires after a run ended (explicitly or by lease), with the run id and the reason.</summary>
@@ -192,6 +198,9 @@ public sealed class RunManager : IDisposable
         {
             // Checked again: another run.begin may have taken the runner while this one waited.
             if (_active is not null || _cleaning is not null || ReservedForAnother(runId)) throw RpcErrors.RunnerBusy();
+            // Under the lock, and only once the run is sure to begin: a run.begin that ends busy never touches the
+            // clipboard of the run that holds the runner. No run is active, so nothing waits on the lock meanwhile.
+            ClearClipboard("before the run");
             // The reserved id takes the runner, and the reservation is used up (or it has run out).
             _reserved = null;
             // A fresh, unguessable directory per run; the run id is caller-chosen and never used in the path.
@@ -354,6 +363,8 @@ public sealed class RunManager : IDisposable
                 try { _processes.KillTree(pid); }
                 catch (Exception e) { _log.Warn($"could not stop a process the run launched ({e.GetType().Name})"); }
             }
+            // After the apps are stopped, so none of them puts anything back on it.
+            ClearClipboard("at the end of the run");
             DeleteDirectory(run.ExportDir);
         }
         finally
@@ -362,6 +373,21 @@ public sealed class RunManager : IDisposable
             _log.Info($"run ended ({reason})");
             try { RunEnded?.Invoke(run.RunId, reason); }
             finally { finished.SetResult(); }
+        }
+    }
+
+    /// <summary>Empties the clipboard; a failure is logged (never what the clipboard held) and does not stop the run's
+    /// start or end.</summary>
+    private void ClearClipboard(string when)
+    {
+        if (_clearClipboard is null) return;
+        try
+        {
+            if (!_clearClipboard()) _log.Warn($"could not clear the clipboard {when}: another application held it open");
+        }
+        catch (Exception e)
+        {
+            _log.Warn($"could not clear the clipboard {when} ({e.GetType().Name})");
         }
     }
 

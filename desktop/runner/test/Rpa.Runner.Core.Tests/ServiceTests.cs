@@ -36,7 +36,7 @@ public sealed class ServiceTests : IDisposable
     [Fact]
     public void Methods_other_than_hello_and_run_begin_need_the_active_run_id()
     {
-        foreach (var m in new[] { "run.heartbeat", "run.end", "app.launch", "snapshot", "isVisible", "resolve", "act", "windows", "file.retrieve", "screenshot", "clipboard.read", "look", "table.read" })
+        foreach (var m in new[] { "run.heartbeat", "run.end", "app.launch", "snapshot", "isVisible", "resolve", "act", "windows", "file.retrieve", "clipboard.read", "look", "table.read" })
             _h.Err(m, new { runId = "nope" }, RpcErrors.NoRunCode);
         _h.Begin();
         _h.Err("snapshot", new { runId = "other" }, RpcErrors.NoRunCode);
@@ -113,14 +113,78 @@ public sealed class ServiceTests : IDisposable
     }
 
     [Fact]
-    public void App_launch_refuses_unlisted_arguments_a_user_writable_path_and_a_wrong_hash()
+    public void App_launch_refuses_unlisted_arguments()
     {
         _h.Begin();
         _h.Err("app.launch", new { runId = Harness.RunId, app = new { exe = "ErpDemo.exe", args = new[] { "--evil" } } }, RpcErrors.PolicyRefusedCode);
-        _h.Paths.Writable = true;
-        var e = _h.Err("app.launch", new { runId = Harness.RunId, app = new { exe = "ErpDemo.exe" } }, RpcErrors.PolicyRefusedCode);
-        Assert.Contains("replace", e["message"]!.GetValue<string>());
         Assert.Empty(_h.Processes.Started);
+    }
+
+    [Fact]
+    public void An_app_without_a_pin_starts_only_where_only_administrators_can_change_it()
+    {
+        _h.Begin();
+        var folder = Path.GetDirectoryName(_h.AppPath)!;
+        string Refusal(string why) =>
+            $"policy_refused: application \"ErpDemo.exe\" at \"{_h.AppPath}\" is refused because {why}; install it where only administrators can change files, or pin its sha256 in the policy";
+
+        // Someone other than an administrator can add files to its folder (or change a folder above it, which the
+        // folder's answer covers), or can change the program: refused, and nothing starts.
+        _h.Paths.NonAdmin[folder] = $"BUILTIN\\Users can create files or folders in \"{folder}\"";
+        var e = _h.Err("app.launch", new { runId = Harness.RunId, app = new { exe = "ErpDemo.exe" } }, RpcErrors.PolicyRefusedCode);
+        Assert.Equal(Refusal($"BUILTIN\\Users can create files or folders in \"{folder}\""), e["message"]!.GetValue<string>());
+        _h.Paths.NonAdmin.Clear();
+        _h.Paths.NonAdmin[_h.AppPath] = $"BOT\\bot can change or replace \"{_h.AppPath}\"";
+        e = _h.Err("app.launch", new { runId = Harness.RunId, app = new { exe = "ErpDemo.exe" } }, RpcErrors.PolicyRefusedCode);
+        Assert.Equal(Refusal($"BOT\\bot can change or replace \"{_h.AppPath}\""), e["message"]!.GetValue<string>());
+        Assert.Empty(_h.Processes.Started);
+
+        // Administrators only: it starts. Its folder and the program are what is asked about, at every launch.
+        _h.Paths.NonAdmin.Clear();
+        _h.Paths.AskedNonAdmin.Clear();
+        _h.Ok("app.launch", new { runId = Harness.RunId, app = new { exe = "ErpDemo.exe" } });
+        Assert.Equal([folder, _h.AppPath], _h.Paths.AskedNonAdmin);
+        Assert.Single(_h.Processes.Started);
+    }
+
+    [Fact]
+    public void Allow_user_writable_does_not_let_an_app_without_a_pin_start_from_a_place_others_can_change()
+    {
+        using var h = new Harness();
+        using var w = new Harness($$"""
+            { "allowedApps": [{ "exe": "ErpDemo.exe", "path": {{System.Text.Json.JsonSerializer.Serialize(h.AppPath)}}, "allowUserWritable": true }] }
+            """);
+        w.Begin();
+        var folder = Path.GetDirectoryName(h.AppPath)!;
+        w.Paths.NonAdmin[folder] = "BUILTIN\\Users can create files or folders in it";
+        var e = w.Err("app.launch", new { runId = Harness.RunId, app = new { exe = "ErpDemo.exe" } }, RpcErrors.PolicyRefusedCode);
+        Assert.EndsWith("or pin its sha256 in the policy (allowUserWritable applies only to an app with a sha256 pin)", e["message"]!.GetValue<string>());
+        Assert.Empty(w.Processes.Started);
+    }
+
+    [Fact]
+    public void A_pinned_app_is_checked_by_its_hash_at_launch_and_refused_where_the_runner_s_user_can_replace_it()
+    {
+        using var probe = new Harness();
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(probe.AppPath)));
+        using var h = new Harness($$"""
+            { "allowedApps": [{ "exe": "ErpDemo.exe", "path": {{System.Text.Json.JsonSerializer.Serialize(probe.AppPath)}}, "sha256": "{{hash}}" }] }
+            """);
+        h.Begin();
+        // The pin, checked at launch, is what holds the program; its place is not asked about.
+        h.Paths.NonAdmin[Path.GetDirectoryName(probe.AppPath)!] = "BUILTIN\\Users can create files or folders in it";
+        h.Ok("app.launch", new { runId = Harness.RunId, app = new { exe = "ErpDemo.exe" } });
+        Assert.Empty(h.Paths.AskedNonAdmin);
+        // A file that changed after the policy was written no longer matches the pin, and does not start.
+        File.WriteAllText(probe.AppPath, "changed");
+        var e = h.Err("app.launch", new { runId = Harness.RunId, app = new { exe = "ErpDemo.exe" } }, RpcErrors.PolicyRefusedCode);
+        Assert.Contains("does not match the sha256 the policy pins", e["message"]!.GetValue<string>());
+        File.WriteAllText(probe.AppPath, "fake");
+        // Where the runner's own user can replace it, only with allowUserWritable.
+        h.Paths.Writable = true;
+        e = h.Err("app.launch", new { runId = Harness.RunId, app = new { exe = "ErpDemo.exe" } }, RpcErrors.PolicyRefusedCode);
+        Assert.Contains("replace", e["message"]!.GetValue<string>());
+        Assert.Single(h.Processes.Started);
     }
 
     [Fact]
@@ -1507,12 +1571,44 @@ public sealed class ServiceTests : IDisposable
     }
 
     [Fact]
-    public void Snapshot_of_a_window_selector_and_screenshot_of_the_current_window()
+    public void Snapshot_of_a_window_selector_that_matches_no_window_is_not_found()
     {
         _h.BeginWithApp();
         _h.Err("snapshot", new { runId = Harness.RunId, window = new { title = "Nope" } }, RpcErrors.NotFoundCode);
-        var shot = _h.Ok("screenshot", new { runId = Harness.RunId });
-        Assert.Equal("iVBORw==", shot["base64"]!.GetValue<string>());
+    }
+
+    // The methods the runner answers, pinned: a new method, a picture or capture method above all, changes this list on
+    // purpose. The only picture of the app the runner sends is look's, masked.
+    private static readonly string[] AnsweredMethods =
+    [
+        "hello", "run.begin", "run.heartbeat", "run.end", "app.launch", "snapshot", "isVisible", "resolve", "act", "windows",
+        "file.retrieve", "look", "clipboard.read", "table.read",
+    ];
+
+    [Fact]
+    public void The_runner_answers_exactly_the_pinned_methods()
+    {
+        Assert.Equal(AnsweredMethods, RunnerService.Methods);
+        foreach (var m in AnsweredMethods)
+        {
+            var r = _h.Send(m, new { runId = "nope" });
+            Assert.NotEqual(RpcErrors.MethodNotFound, r["error"]?["code"]?.GetValue<int>());
+        }
+    }
+
+    [Theory]
+    [InlineData("screenshot")]
+    [InlineData("capture")]
+    [InlineData("picture")]
+    [InlineData("Look")]
+    [InlineData("LOOK")]
+    [InlineData("look ")]
+    public void A_method_outside_the_list_is_method_not_found_even_during_a_run(string method)
+    {
+        _h.BeginWithApp();
+        var e = _h.Err(method, new { runId = Harness.RunId, labelStart = 0 }, RpcErrors.MethodNotFound);
+        Assert.Equal("method_not_found", e["data"]!["name"]!.GetValue<string>());
+        Assert.Equal(0, _h.Desktop.CaptureCount);
     }
 
     [Fact]
@@ -2158,6 +2254,24 @@ public sealed class ServiceTests : IDisposable
         Assert.Contains("clipboardRead", e["message"]!.GetValue<string>());
         Assert.DoesNotContain(Code, e.ToJsonString());
         Assert.Equal(0, _h.Desktop.ClipboardReads);
+    }
+
+    [Fact]
+    public async Task What_a_run_copied_is_off_the_clipboard_once_the_run_ends()
+    {
+        using var h = new Harness(policyExtra: ", \"clipboardRead\": true");
+        h.Desktop.ClipboardText = "copied before the run";
+        h.BeginWithApp();
+        Assert.Null(h.Desktop.ClipboardText);
+        Assert.Equal(1, h.Desktop.ClipboardClears);
+        h.Processes.ClosesOnRequest.Add(h.Processes.Names.Keys.Single());
+        CopyInApp(h, Code);
+        Assert.Equal(Code, h.Ok("clipboard.read", new { runId = Harness.RunId })["text"]!.GetValue<string>());
+        h.Ok("run.end", new { runId = Harness.RunId });
+        await h.Runs.WaitForCleanupAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Null(h.Desktop.ClipboardText);
+        Assert.Null(h.Desktop.ClipboardOwnerPid);
+        Assert.Equal(2, h.Desktop.ClipboardClears);
     }
 
     [Fact]

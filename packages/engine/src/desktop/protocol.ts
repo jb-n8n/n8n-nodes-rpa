@@ -99,7 +99,6 @@ export interface RunnerMethods {
     result: { text?: string };
   };
   'file.retrieve': { params: { runId: string; pattern: string; timeoutMs: number; maxBytes: number }; result: { name: string; size: number; base64: string } };
-  screenshot: { params: { runId: string }; result: { base64: string } };
   /** The run's top-level windows: the foreground window first when it is the run's, then front to back. */
   windows: { params: { runId: string }; result: { windows: RunnerWindow[] } };
   /**

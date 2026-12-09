@@ -156,7 +156,7 @@ on:
   # For a workflow that needs the package. Any job of the calling run can upload an artifact of the same name, with a
   # .sha256 file that matches its own zip, before the caller downloads it. So a caller downloads the artifact by its
   # id (package-artifact-id) from its own run, and compares rpa-windows-x64.zip with package-sha256, the hash this
-  # workflow computed, not with the .sha256 file inside the artifact.
+  # workflow computed, not with the .sha256 file inside the artifact, and Get-Rpa.ps1 with get-rpa-sha256.
   workflow_call:
     outputs:
       package-artifact:
@@ -174,6 +174,9 @@ on:
       browser-package-sha256:
         description: The SHA-256 of rpa-browser-windows-x64.zip as the stage step computed it; compare the downloaded zip with this
         value: ${{ jobs.windows.outputs.browser-package-sha256 }}
+      get-rpa-sha256:
+        description: The SHA-256 of Get-Rpa.ps1 as the stage step computed it, right after the script was made; compare the downloaded script with this
+        value: ${{ jobs.windows.outputs.get-rpa-sha256 }}
       # The MSI, by the same rules: download it by its id, compare it with msi-sha256. msi-version is its numeric version.
       msi-artifact:
         description: The name of the artifact that holds rpa-windows-x64.msi
@@ -270,12 +273,13 @@ jobs:
       contents: read
     outputs:
       # The name the step "Upload the Windows package" uses, the id and digest that step reports, and the SHA-256 of
-      # each zip from the step "Stage the Windows package".
+      # each zip and of Get-Rpa.ps1 from the step "Stage the Windows package".
       package-artifact: rpa-windows-package
       package-artifact-id: ${{ steps.upload-package.outputs.artifact-id }}
       package-artifact-digest: ${{ steps.upload-package.outputs.artifact-digest }}
       package-sha256: ${{ steps.stage.outputs.sha256 }}
       browser-package-sha256: ${{ steps.stage.outputs.browser-sha256 }}
+      get-rpa-sha256: ${{ steps.stage.outputs.get-rpa-sha256 }}
       # The MSI and the newer build the msi job upgrades to: the MSI's artifact name (the step "Upload the MSI" uses
       # it) and MSI version, each artifact's id and the file's SHA-256.
       msi-artifact: rpa-windows-msi
@@ -383,8 +387,11 @@ jobs:
 
       # One step for the runner and the client: the step starts the runner, runs the scenario against it and ends the
       # runner in its finally block (a process a step starts goes on running after the step otherwise). The policy
-      # sits at the contract's default location; the token is fresh, random and masked. allowUserWritable: the
-      # workspace belongs to the runner's own (admin) user, which a real install must avoid.
+      # sits at the contract's default location; the token is fresh, random and masked. The apps are built into the
+      # workspace, which a standard user could change: each is pinned by its SHA-256 (an app without a pin must sit
+      # where only administrators can change it). allowUserWritable: the workspace belongs to the runner's own (admin)
+      # user, which a real install must avoid. A third entry, a copy of v1 without a pin in a folder BUILTIN\Users may
+      # change, is one the runner must refuse to start (the scenario's --app-unprotected).
       - name: Start the runner and run the protocol scenario (drives the ERP Demo through the runner)
         timeout-minutes: 12
         run: |
@@ -392,9 +399,15 @@ jobs:
           New-Item -ItemType Directory -Force $data, "$env:OUT\logs" | Out-Null
           $v1 = "$env:OUT\erp-demo\v1\ErpDemo.exe"
           $v2 = "$env:OUT\erp-demo\v2\ErpDemo.exe"
+          $unprotected = "$env:OUT\erp-demo-unprotected"
+          New-Item -ItemType Directory -Force $unprotected | Out-Null
+          icacls $unprotected /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+          if ($LASTEXITCODE) { throw "icacls could not let BUILTIN\Users change $unprotected" }
+          Copy-Item -LiteralPath $v1 -Destination "$unprotected\ErpDemo.exe" -Force
           @{
-            allowedApps   = @(@{ exe = 'ErpDemo.exe'; path = $v1; allowUserWritable = $true; allowedArgs = @(@('--vendors'), @('--pin-column'), @('--vendors', '--pin-column')) },
-                              @{ exe = 'ErpDemo.exe'; path = $v2; allowUserWritable = $true })
+            allowedApps   = @(@{ exe = 'ErpDemo.exe'; path = $v1; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $v1).Hash; allowUserWritable = $true; allowedArgs = @(@('--vendors'), @('--pin-column'), @('--vendors', '--pin-column')) },
+                              @{ exe = 'ErpDemo.exe'; path = $v2; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $v2).Hash; allowUserWritable = $true },
+                              @{ exe = 'ErpDemo.exe'; path = "$unprotected\ErpDemo.exe" })
             writeControls = @(@{ exe = 'ErpDemo.exe'; automationId = 'btnPost' })
             gatedKeys     = @('Ctrl+S', 'F11')
             maxFileBytes  = 20971520
@@ -417,7 +430,7 @@ jobs:
             if ($line.Line -notmatch 'listening on wss://0\.0\.0\.0:8765/rpa/v1, fingerprint ((?:[0-9A-F]{2}:){31}[0-9A-F]{2})$') { throw "unexpected start line: $($line.Line)" }
             dotnet desktop/runner/test/Rpa.Runner.Scenario/bin/Release/net8.0/Rpa.Runner.Scenario.dll `
               --url wss://127.0.0.1:8765/rpa/v1 --fingerprint $Matches[1] `
-              --app $v1 --app-v2 $v2 --vendors on --rows on --out "$env:OUT\scenario"
+              --app $v1 --app-v2 $v2 --app-unprotected "$unprotected\ErpDemo.exe" --vendors on --rows on --out "$env:OUT\scenario"
             $code = $LASTEXITCODE
             if ($p.HasExited) { Write-Host "::error::the runner exited during the scenario (code $($p.ExitCode))"; $code = 1 }
             exit $code
@@ -451,8 +464,8 @@ jobs:
           $wpf = "$env:GITHUB_WORKSPACE\desktop\samples\wpf-demo\bin\Release\net8.0-windows\WpfDemo.exe"
           $web = "$env:GITHUB_WORKSPACE\desktop\samples\webview2-demo\bin\Release\net8.0-windows\WebView2Demo.exe"
           @{
-            allowedApps   = @(@{ exe = 'WpfDemo.exe'; path = $wpf; allowUserWritable = $true; allowedArgs = @(, @('--pin-column')) },
-                              @{ exe = 'WebView2Demo.exe'; path = $web; allowUserWritable = $true; allowedArgs = @(, @('--pin-column')) })
+            allowedApps   = @(@{ exe = 'WpfDemo.exe'; path = $wpf; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $wpf).Hash; allowUserWritable = $true; allowedArgs = @(, @('--pin-column')) },
+                              @{ exe = 'WebView2Demo.exe'; path = $web; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $web).Hash; allowUserWritable = $true; allowedArgs = @(, @('--pin-column')) })
             writeControls = @(@{ exe = 'WpfDemo.exe'; automationId = 'btnSave' }, @{ exe = 'WebView2Demo.exe'; automationId = 'btnSave' })
             gatedKeys     = @('Ctrl+S', 'F11')
             maxFileBytes  = 20971520
@@ -553,8 +566,9 @@ jobs:
           Assert ($notices.Count -eq 1) 'the recorder said once that Yes to replacing the file is not a step'
           Assert (-not @($events | Where-Object { $_.window.title -eq 'Confirm Save As' -or $_.target.window.title -eq 'Confirm Save As' -or $_.label -eq 'Yes' })) 'the recording has no step of Confirm Save As'
           Assert ($last.kind -eq 'click' -and $last.target.path[-1].automationId -eq '1' -and $events[-2].exportFile -eq 'line-items.csv') 'the recording ends with the Save into the run''s export folder'
-          # allowUserWritable: the workspace belongs to this job's (admin) user, as in the protocol scenario.
-          @{ allowedApps = @(@{ exe = 'ErpDemo.exe'; path = $v1; allowUserWritable = $true }); maxFileBytes = 20971520 } |
+          # Pinned by its SHA-256 with allowUserWritable: the workspace belongs to this job's (admin) user, as in the
+          # protocol scenario.
+          @{ allowedApps = @(@{ exe = 'ErpDemo.exe'; path = $v1; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $v1).Hash; allowUserWritable = $true }); maxFileBytes = 20971520 } |
             ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 $policy
           $bytes = [byte[]]::new(32); [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
           $env:RPA_RUNNER_TOKEN = [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
@@ -670,7 +684,9 @@ jobs:
 
       # Downloads Node (checked against the SHA-256 in the script), Playwright (npm ci, checked against the lockfile)
       # and Chromium (Playwright's installer; the list of its files checked against the SHA-256 in the script). The
-      # SHA-256 of each zip is an output of this step and of the workflow (package-sha256, browser-package-sha256).
+      # SHA-256 of each zip is an output of this step and of the workflow (package-sha256, browser-package-sha256), and so
+      # is the SHA-256 of Get-Rpa.ps1 (get-rpa-sha256), taken as the first thing after Stage.ps1 made it: before any step
+      # installs or runs the package, so the release compares the script it publishes with the one staged here.
       # The package's zip holds nothing of the browser; the browser's holds browser\ and its start script only.
       - name: Stage the Windows package
         id: stage
@@ -678,6 +694,9 @@ jobs:
         shell: powershell
         run: |
           & desktop\installer\build\Stage.ps1 -Out "$env:OUT\package" -RunnerDir "$env:OUT\rpa-desktop-runner" -PolicyToolDir "$env:OUT\rpa-policy-tool" -RecorderDir "$env:OUT\rpa-recorder" -ErpDemoDir "$env:OUT\erp-demo"
+          $getRpaSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:OUT\package\Get-Rpa.ps1").Hash.ToLowerInvariant()
+          "Get-Rpa.ps1 SHA-256 $getRpaSha256"
+          "get-rpa-sha256=$getRpaSha256" | Out-File -Append -Encoding ascii -LiteralPath $env:GITHUB_OUTPUT
           $getRpa = [IO.File]::ReadAllText("$env:OUT\package\Get-Rpa.ps1")
           $hashes = @{}
           foreach ($part in @(@{ Name = 'rpa-windows-x64'; Line = 'PackageSha256' }, @{ Name = 'rpa-browser-windows-x64'; Line = 'BrowserPackageSha256' })) {
@@ -886,10 +905,10 @@ jobs:
       # The policy tool honours --yes when every other process attached to its console is elevated, as the shell of
       # this step is, or when it runs as SYSTEM (the step before the uninstall). The letter n on its input would
       # decline if the tool asked after all.
-      # ci-policy-change.json is for this hosted machine only. No bot user signs in here, so the runner runs as this
-      # job's account, an administrator, who can change the installed demo apps: hence allowUserWritable for both.
-      # On a real machine the change leaves allowUserWritable out: the runner runs as the bot user, a standard user,
-      # and the access rules of Program Files give standard users read and run there, not write.
+      # ci-policy-change.json allows the two installed demo apps without a pin, as a real machine does: they sit under
+      # Program Files, where only administrators can change them, their folders and every folder above them, which the
+      # runner checks at each launch. No bot user signs in here, so the runner runs as this job's account, an elevated
+      # administrator, which counts as one.
       - name: Change the policy with the installed RpaPolicy.exe
         timeout-minutes: 5
         shell: powershell
@@ -1582,7 +1601,8 @@ jobs:
           if-no-files-found: ignore
 
       # The two packages that were installed above, as zips with their SHA-256, and the Get-Rpa.ps1 that names the
-      # version and both SHA-256; the artifact's id and digest are outputs of the job.
+      # version and both SHA-256; the artifact's id and digest are outputs of the job. A caller compares each file with
+      # the SHA-256 the stage step took (package-sha256, browser-package-sha256, get-rpa-sha256).
       # Kept 7 days for a pull request (together about 570 MB), 30 otherwise.
       - name: Upload the Windows package
         id: upload-package

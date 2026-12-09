@@ -86,25 +86,40 @@ public sealed class RunnerService
         }
     }
 
-    private JsonNode Dispatch(string method, Params p, CancellationToken ct) => method switch
+    /// <summary>
+    /// Every method the runner answers; any other name is method not found before anything else is read. The only picture
+    /// of the app the runner sends is look's, masked (RepairPicture). A test pins this list.
+    /// </summary>
+    public static readonly IReadOnlyList<string> Methods =
+    [
+        "hello", "run.begin", "run.heartbeat", "run.end", "app.launch", "snapshot", "isVisible", "resolve", "act", "windows",
+        "file.retrieve", "look", "clipboard.read", "table.read",
+    ];
+
+    private static RpcException MethodNotFound() => new(RpcErrors.MethodNotFound, "method_not_found", "method not found");
+
+    private JsonNode Dispatch(string method, Params p, CancellationToken ct)
     {
-        "hello" => Hello(),
-        "run.begin" => RunBegin(p, ct),
-        "run.heartbeat" => RunHeartbeat(p),
-        "run.end" => RunEnd(p),
-        "app.launch" => WithRun(p, ct, AppLaunch),
-        "snapshot" => WithRun(p, ct, Snapshot),
-        "isVisible" => WithRun(p, ct, IsVisible),
-        "resolve" => WithRun(p, ct, Resolve),
-        "act" => WithRun(p, ct, Act),
-        "windows" => WithRun(p, ct, Windows),
-        "file.retrieve" => WithRun(p, ct, FileRetrieve, ui: false),
-        "screenshot" => WithRun(p, ct, Screenshot),
-        "look" => WithRun(p, ct, Look),
-        "clipboard.read" => WithRun(p, ct, ClipboardRead),
-        "table.read" => WithRun(p, ct, TableRead),
-        _ => throw new RpcException(RpcErrors.MethodNotFound, "method_not_found", "method not found"),
-    };
+        if (!Methods.Contains(method, StringComparer.Ordinal)) throw MethodNotFound();
+        return method switch
+        {
+            "hello" => Hello(),
+            "run.begin" => RunBegin(p, ct),
+            "run.heartbeat" => RunHeartbeat(p),
+            "run.end" => RunEnd(p),
+            "app.launch" => WithRun(p, ct, AppLaunch),
+            "snapshot" => WithRun(p, ct, Snapshot),
+            "isVisible" => WithRun(p, ct, IsVisible),
+            "resolve" => WithRun(p, ct, Resolve),
+            "act" => WithRun(p, ct, Act),
+            "windows" => WithRun(p, ct, Windows),
+            "file.retrieve" => WithRun(p, ct, FileRetrieve, ui: false),
+            "look" => WithRun(p, ct, Look),
+            "clipboard.read" => WithRun(p, ct, ClipboardRead),
+            "table.read" => WithRun(p, ct, TableRead),
+            _ => throw MethodNotFound(),
+        };
+    }
 
     private JsonNode Hello()
     {
@@ -180,7 +195,16 @@ public sealed class RunnerService
         var path = entry.Path;
         RequireSession();
         if (!File.Exists(path)) throw RpcErrors.NotFound($"application executable \"{entry.Exe}\"", null);
-        if (!entry.AllowUserWritable && _paths.IsWritableByRunnerUser(path))
+        if (entry.Sha256 is null)
+        {
+            // Without a pin, the app's place is what keeps it the app the policy means: only administrators may be able
+            // to change its folder, the folders above it, or the file (the check helper programs get).
+            if (AppPlaceProblem(path) is { } why)
+                throw RpcErrors.PolicyRefused(
+                    $"application \"{entry.Exe}\" at \"{path}\" is refused because {why}; install it where only administrators can change files, " +
+                    "or pin its sha256 in the policy" + (entry.AllowUserWritable ? " (allowUserWritable applies only to an app with a sha256 pin)" : ""));
+        }
+        else if (!entry.AllowUserWritable && _paths.IsWritableByRunnerUser(path))
             throw RpcErrors.PolicyRefused($"\"{entry.Exe}\" sits where the runner's own user can replace it; install it in a protected folder or set allowUserWritable in the policy");
         int pid;
         // Held open (sharing reads only) from the hash check until the process has started, so the file cannot be
@@ -200,6 +224,14 @@ public sealed class RunnerService
         }
         _log.Info($"app.launch {Path.GetFileName(path)} pid={pid}");
         return new JsonObject { ["pid"] = pid };
+    }
+
+    /// <summary>Why someone other than an administrator could change an allowed app's folder (or a folder above it) or
+    /// the app itself, or null when only administrators can (IPathSecurity.NonAdminWriteAccess).</summary>
+    private string? AppPlaceProblem(string path)
+    {
+        var folder = Path.GetDirectoryName(path);
+        return (folder is null ? null : _paths.NonAdminWriteAccess(folder)) ?? _paths.NonAdminWriteAccess(path);
     }
 
     private JsonNode Snapshot(RunState run, Params p, CancellationToken ct)
@@ -822,13 +854,6 @@ public sealed class RunnerService
         var f = _files.Retrieve(run.ExportDir, pattern, timeout, limit, ct);
         _log.Info($"file.retrieve size={f.Size}");
         return new JsonObject { ["name"] = f.Name, ["size"] = f.Size, ["base64"] = Convert.ToBase64String(f.Bytes) };
-    }
-
-    private JsonNode Screenshot(RunState run, Params p, CancellationToken ct)
-    {
-        RequireSession();
-        var window = _scope.CurrentWindow(run) ?? throw RpcErrors.NotFound("a window of the run", null);
-        return new JsonObject { ["base64"] = Convert.ToBase64String(_desktop.CaptureWindowPng(window)) };
     }
 
     /// <summary>The longest a look spends on its picture (masks, captures, retries); then no picture, the snapshot alone.</summary>

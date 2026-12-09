@@ -113,7 +113,7 @@ public sealed class RunnerHost : IAsyncDisposable
         var fingerprint = CertificateStore.Fingerprint(cert);
         paths.WritePrivateFile(Path.Combine(options.DataDir, CertificateStore.FingerprintFileName), fingerprint);
         var exportRoot = Path.Combine(options.DataDir, "exports");
-        var runs = new RunManager(exportRoot, processes, time, log, paths);
+        var runs = new RunManager(exportRoot, processes, time, log, paths, desktop.ClearClipboard);
         runs.SweepStaleExportDirs();
         var service = new RunnerService(desktop, processes, policy, runs, time, log, version, paths);
         var dispatcher = new RpcDispatcher(service, log);

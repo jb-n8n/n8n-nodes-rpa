@@ -828,7 +828,10 @@ the runner cannot filter. What holds is the runner's local policy on the Windows
 (`C:\ProgramData\RPA Runner\policy.json`, which only administrators can change): the allowed apps, the write controls,
 the gated keys and the export folder. n8n cannot switch it off.
 
-- The runner starts only the apps its policy lists, at the path the policy names.
+- The runner starts only the apps its policy lists, at the path the policy names. An app without a pinned hash
+  (`sha256`) must sit where only administrators can change it, its folder and every folder above it, as a helper
+  program must: otherwise someone else could replace it and it would run in the bot user's session. An app with a
+  pinned hash is checked against it at every launch.
 - A step marked `"write": true` may use a write control or gated key. The runner refuses those without the mark. The
   recorder's **Allow this app…** proposes, with the app, the clicked buttons that the review page ticks as writes and
   that have an automation id, except a dialog's standard buttons (ids 1 to 11) and any key; the administrator's one
@@ -839,8 +842,12 @@ the gated keys and the export folder. n8n cannot switch it off.
   refused before any row is read, or at a hidden cell anywhere in the column, so no step can find out a hidden value
   by trying values. A read of such a cell of the row is refused too. The value a row target compares is in no message
   and no log.
-- Whoever holds the key that reaches a machine can do whatever a marked write could do in the allowed apps. Protect
-  each as you would the n8n instance:
+- The runner empties the clipboard of the bot user's session before each run and when each run ends, however it
+  ends, so a run does not find what an earlier run copied.
+- Whoever holds the key that reaches a machine can do whatever a marked write could do in the allowed apps, and so
+  whatever Windows lets the bot user do: an allowed app can start other programs (through its file dialogs, for
+  example), which run as the bot user although the runner acts in none of their windows. Keep the bot user's rights to
+  what its bots need, and protect each key as you would the n8n instance:
   - **The RPA Desktop Runner credential** (the direct connection): the runner's token and certificate fingerprint, for
     one machine.
   - **The RPA Control credential's client key** (`rpa_ck_…`): every machine of the pools it names. On RPA Control,
@@ -973,7 +980,11 @@ the gated keys and the export folder. n8n cannot switch it off.
   named events that SYSTEM owns, that only SYSTEM and Administrators may open (the bot user cannot), and that the
   service and the installer use only with exactly that owner and access list. For that first sign-in the supervisor
   reaches the runner as for a run, on `127.0.0.1` with the pinned certificate and the token, and closes the connection
-  at once. Nothing new listens for it. A direct install is for a signed-in bot
+  at once. Nothing new listens for it. RPA's own programs listen for nothing from the network, Windows' Remote Desktop
+  service is on because the sign-in uses it from the machine to itself, and the machine's firewall decides whether port
+  3389 can be reached from the network: the installer opens no rule for it. The Remote Desktop client the supervisor
+  runs for the sign-in turns off what it does not use: the redirection of the clipboard, drives, printers, ports,
+  smart cards, Plug and Play and point of service devices, sound, audio input and, where the client has it, location. A direct install is for a signed-in bot
   user: there the runner and the browser listen themselves and check their token inside TLS.
 
 ## Post-quantum cryptography

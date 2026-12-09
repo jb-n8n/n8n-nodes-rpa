@@ -2,8 +2,8 @@
 // once, right after the failing step and before AI repair touches the app, with the same view AI repair reads: the
 // runner's `look` (the masked picture of the run's own windows, RepairPicture) and the masked text view of the window's
 // controls. No second masking path: the runner covers password and credential-like fields, every control the run typed
-// into and every control showing a masked value, or makes no picture; the text view masks the same values. The runner's
-// unmasked `screenshot` method is never used here.
+// into and every control showing a masked value, or makes no picture; the text view masks the same values. The runner
+// has no other picture.
 import type { Masker } from '../secrets/mask.js';
 import { otherWindows, viewText } from './repair/session.js';
 import type { DesktopSurface } from './surface.js';

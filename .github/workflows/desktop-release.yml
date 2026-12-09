@@ -26,14 +26,14 @@
 #   of the MSI's custom action from its lock file, for the MSI's SBOM.
 # - desktop (needs environment-check and check; contents: read): the reusable desktop workflow, which builds, tests,
 #   stages, installs and drives the package and the MSI and uploads them as artifacts. Its outputs are each artifact's
-#   name and id, package-sha256, browser-package-sha256 and msi-sha256, each file's SHA-256 as the step that made it
-#   computed it, and msi-version, the MSI's numeric version, for the notes. A failed job of it (the MSI's install, upgrade and uninstall included) stops this workflow there.
+#   name and id, package-sha256, browser-package-sha256, get-rpa-sha256 and msi-sha256, each file's SHA-256 as the step
+#   that made it computed it (Get-Rpa.ps1's right after it was staged, before anything installed or ran the package), and msi-version, the MSI's numeric version, for the notes. A failed job of it (the MSI's install, upgrade and uninstall included) stops this workflow there.
 # - verify (needs check and desktop; no permissions, no environment): checks the outputs' shape, then downloads the
 #   package by the artifact id, not by name: another job of this run could upload an artifact of the same name, with a
 #   .sha256 file that matches its own zip. The download action compares the archive with the digest GitHub recorded
 #   for that artifact at upload, when there is one, and fails the step on a difference. Then it checks the package:
-#   exactly the five files, each zip's SHA-256 equal to its output (not to the .sha256 file in the artifact), each
-#   .sha256 file exactly '<sha-256>  <zip name>', the version in each zip (VERSION, browser/VERSION) equal to the tag's,
+#   exactly the five files, each zip's SHA-256 equal to its output (not to the .sha256 file in the artifact), the
+#   SHA-256 of Get-Rpa.ps1 equal to get-rpa-sha256, each .sha256 file exactly '<sha-256>  <zip name>', the version in each zip (VERSION, browser/VERSION) equal to the tag's,
 #   and Get-Rpa.ps1 naming that version, package-sha256 and browser-package-sha256 once each. It downloads the MSI the
 #   same way and checks that the artifact is the one file rpa-windows-x64.msi with the SHA-256 msi-sha256. It does not
 #   read the MSI's tables: the desktop workflow's windows job read them right after it built the MSI, in this same run
@@ -205,6 +205,7 @@ jobs:
           ARTIFACT_ID: ${{ needs.desktop.outputs.package-artifact-id }}
           PACKAGE_SHA256: ${{ needs.desktop.outputs.package-sha256 }}
           BROWSER_PACKAGE_SHA256: ${{ needs.desktop.outputs.browser-package-sha256 }}
+          GET_RPA_SHA256: ${{ needs.desktop.outputs.get-rpa-sha256 }}
           MSI_ARTIFACT: ${{ needs.desktop.outputs.msi-artifact }}
           MSI_ARTIFACT_ID: ${{ needs.desktop.outputs.msi-artifact-id }}
           MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
@@ -214,7 +215,8 @@ jobs:
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::desktop.yml's package-artifact-id is '${ARTIFACT_ID}', not an artifact id"; exit 1; }
           [[ "$PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's package-sha256 is '${PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
           [[ "$BROWSER_PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's browser-package-sha256 is '${BROWSER_PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
-          echo "artifact ${ARTIFACT} (id ${ARTIFACT_ID}), rpa-windows-x64.zip SHA-256 ${PACKAGE_SHA256} (package-sha256), rpa-browser-windows-x64.zip SHA-256 ${BROWSER_PACKAGE_SHA256} (browser-package-sha256)"
+          [[ "$GET_RPA_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's get-rpa-sha256 is '${GET_RPA_SHA256}', not 64 lower-case hex digits"; exit 1; }
+          echo "artifact ${ARTIFACT} (id ${ARTIFACT_ID}), rpa-windows-x64.zip SHA-256 ${PACKAGE_SHA256} (package-sha256), rpa-browser-windows-x64.zip SHA-256 ${BROWSER_PACKAGE_SHA256} (browser-package-sha256), Get-Rpa.ps1 SHA-256 ${GET_RPA_SHA256} (get-rpa-sha256)"
           test "$MSI_ARTIFACT" = rpa-windows-msi || { echo "::error::desktop.yml names the MSI's artifact '${MSI_ARTIFACT}', not rpa-windows-msi"; exit 1; }
           [[ "$MSI_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::desktop.yml's msi-artifact-id is '${MSI_ARTIFACT_ID}', not an artifact id"; exit 1; }
           [[ "$MSI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's msi-sha256 is '${MSI_SHA256}', not 64 lower-case hex digits"; exit 1; }
@@ -246,6 +248,7 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
           PACKAGE_SHA256: ${{ needs.desktop.outputs.package-sha256 }}
           BROWSER_PACKAGE_SHA256: ${{ needs.desktop.outputs.browser-package-sha256 }}
+          GET_RPA_SHA256: ${{ needs.desktop.outputs.get-rpa-sha256 }}
           MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
         run: |
           set -euo pipefail
@@ -255,6 +258,8 @@ jobs:
           for f in rpa-windows-x64.zip rpa-windows-x64.zip.sha256 rpa-browser-windows-x64.zip rpa-browser-windows-x64.zip.sha256 Get-Rpa.ps1; do
             [ -f "$f" ] && [ ! -L "$f" ] || { echo "::error::the artifact holds no regular file $f"; exit 1; }
           done
+          actual="$(sha256sum Get-Rpa.ps1 | cut -d' ' -f1)"
+          test "$actual" = "$GET_RPA_SHA256" || { echo "::error::Get-Rpa.ps1 has the SHA-256 $actual, not $GET_RPA_SHA256, the hash desktop.yml computed when it staged the script (get-rpa-sha256)"; exit 1; }
           for zip in "rpa-windows-x64:$PACKAGE_SHA256:package-sha256" "rpa-browser-windows-x64:$BROWSER_PACKAGE_SHA256:browser-package-sha256"; do
             IFS=: read -r name expected output <<<"$zip"
             actual="$(sha256sum "$name.zip" | cut -d' ' -f1)"
@@ -357,6 +362,7 @@ jobs:
           ARTIFACT_ID: ${{ needs.desktop.outputs.package-artifact-id }}
           PACKAGE_SHA256: ${{ needs.desktop.outputs.package-sha256 }}
           BROWSER_PACKAGE_SHA256: ${{ needs.desktop.outputs.browser-package-sha256 }}
+          GET_RPA_SHA256: ${{ needs.desktop.outputs.get-rpa-sha256 }}
           MSI_ARTIFACT: ${{ needs.desktop.outputs.msi-artifact }}
           MSI_ARTIFACT_ID: ${{ needs.desktop.outputs.msi-artifact-id }}
           MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
@@ -366,7 +372,8 @@ jobs:
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::desktop.yml's package-artifact-id is '${ARTIFACT_ID}', not an artifact id"; exit 1; }
           [[ "$PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's package-sha256 is '${PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
           [[ "$BROWSER_PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's browser-package-sha256 is '${BROWSER_PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
-          echo "artifact ${ARTIFACT} (id ${ARTIFACT_ID}), rpa-windows-x64.zip SHA-256 ${PACKAGE_SHA256} (package-sha256), rpa-browser-windows-x64.zip SHA-256 ${BROWSER_PACKAGE_SHA256} (browser-package-sha256)"
+          [[ "$GET_RPA_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's get-rpa-sha256 is '${GET_RPA_SHA256}', not 64 lower-case hex digits"; exit 1; }
+          echo "artifact ${ARTIFACT} (id ${ARTIFACT_ID}), rpa-windows-x64.zip SHA-256 ${PACKAGE_SHA256} (package-sha256), rpa-browser-windows-x64.zip SHA-256 ${BROWSER_PACKAGE_SHA256} (browser-package-sha256), Get-Rpa.ps1 SHA-256 ${GET_RPA_SHA256} (get-rpa-sha256)"
           test "$MSI_ARTIFACT" = rpa-windows-msi || { echo "::error::desktop.yml names the MSI's artifact '${MSI_ARTIFACT}', not rpa-windows-msi"; exit 1; }
           [[ "$MSI_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::desktop.yml's msi-artifact-id is '${MSI_ARTIFACT_ID}', not an artifact id"; exit 1; }
           [[ "$MSI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's msi-sha256 is '${MSI_SHA256}', not 64 lower-case hex digits"; exit 1; }
@@ -409,6 +416,7 @@ jobs:
           CHECKED_VERSION: ${{ needs.check.outputs.version }}
           PACKAGE_SHA256: ${{ needs.desktop.outputs.package-sha256 }}
           BROWSER_PACKAGE_SHA256: ${{ needs.desktop.outputs.browser-package-sha256 }}
+          GET_RPA_SHA256: ${{ needs.desktop.outputs.get-rpa-sha256 }}
           MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
           NOTES_SHA256: ${{ needs.check.outputs.notes-sha256 }}
         run: |
@@ -438,6 +446,8 @@ jobs:
           for f in rpa-windows-x64.zip rpa-windows-x64.zip.sha256 rpa-browser-windows-x64.zip rpa-browser-windows-x64.zip.sha256 Get-Rpa.ps1; do
             [ -f "$f" ] && [ ! -L "$f" ] || { echo "::error::the artifact holds no regular file $f"; exit 1; }
           done
+          actual="$(sha256sum Get-Rpa.ps1 | cut -d' ' -f1)"
+          test "$actual" = "$GET_RPA_SHA256" || { echo "::error::Get-Rpa.ps1 has the SHA-256 $actual, not $GET_RPA_SHA256, the hash desktop.yml computed when it staged the script (get-rpa-sha256)"; exit 1; }
           for zip in "rpa-windows-x64:$PACKAGE_SHA256:package-sha256" "rpa-browser-windows-x64:$BROWSER_PACKAGE_SHA256:browser-package-sha256"; do
             IFS=: read -r name expected output <<<"$zip"
             actual="$(sha256sum "$name.zip" | cut -d' ' -f1)"

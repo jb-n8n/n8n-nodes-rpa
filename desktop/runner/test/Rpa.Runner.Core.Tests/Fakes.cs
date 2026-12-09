@@ -165,8 +165,6 @@ public sealed class FakeDesktop : IDesktop
         return op.Action == ActionKind.Read ? (op.Element.Value ?? op.Element.Name) : null;
     }
 
-    public byte[] CaptureWindowPng(IUiNode window) => [0x89, 0x50, 0x4E, 0x47];
-
     /// <summary>
     /// Window captures for AI repair's picture. Without an entry, a window with <see cref="FakeNode.Bounds"/> is drawn in
     /// <see cref="WindowColor"/> (one solid color per window, so a test can tell whose pixels a spot shows), and a window
@@ -196,8 +194,12 @@ public sealed class FakeDesktop : IDesktop
     /// <summary>Runs before each window is captured (a slow app: advance a fake clock).</summary>
     public Action? BeforeCapture { get; set; }
 
+    /// <summary>How many window captures were made.</summary>
+    public int CaptureCount { get; private set; }
+
     public WindowCapture? CaptureWindow(IUiNode window)
     {
+        CaptureCount++;
         BeforeCapture?.Invoke();
         var c = CaptureNow((FakeNode)window);
         AfterCapture?.Invoke((FakeNode)window);
@@ -248,6 +250,27 @@ public sealed class FakeDesktop : IDesktop
     }
 
     public uint GetClipboardSequenceNumber() => ClipboardSequence;
+
+    /// <summary>How many times the clipboard was emptied.</summary>
+    public int ClipboardClears { get; private set; }
+
+    /// <summary>The next this many clears find the clipboard held by another application (ClearClipboard answers false).</summary>
+    public int ClipboardClearBusy { get; set; }
+
+    /// <summary>As EmptyClipboard opened with no owner window: no text, no owner, a new sequence number.</summary>
+    public bool ClearClipboard()
+    {
+        if (ClipboardClearBusy > 0)
+        {
+            ClipboardClearBusy--;
+            return false;
+        }
+        ClipboardClears++;
+        ClipboardText = null;
+        ClipboardOwnerPid = null;
+        ClipboardSequence++;
+        return true;
+    }
 
     /// <summary>When set, reads go through <see cref="ClipboardCall"/>, as the Windows driver's do, and each waits for
     /// this event inside it before it opens the clipboard (an owner that does not hand over its text).</summary>

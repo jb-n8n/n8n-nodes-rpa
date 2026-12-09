@@ -64,11 +64,13 @@ icacls C:\rpa-setup /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544
 Write the token to `C:\rpa-setup\enrollment-token.txt`, then run:
 
 ```
-msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\Windows\Temp\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN_FILE=C:\rpa-setup\enrollment-token.txt
+msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\rpa-setup\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN_FILE=C:\rpa-setup\enrollment-token.txt
 ```
 
-`/qn` installs with no window, `/l*v` writes a full log. Exit code **0** is done, **3010** is done with a restart
-pending, anything else failed: the log says why, in the lines that start with `RPA:` (the installer's own output).
+`/qn` installs with no window, `/l*v` writes a full log, here into the folder only administrators and SYSTEM can open,
+not a shared one such as `C:\Windows\Temp`, so no other user can read it or put a file in its place. Exit code **0**
+is done, **3010** is done with a restart pending, anything else failed: the log says why, in the lines that start with
+`RPA:` (the installer's own output).
 
 The MSI reads each file once, as the account that runs `msiexec`, and keeps what it holds out of every log and every
 command line. It refuses a file another user could change or replace, since the token picks the pool the machine
@@ -310,8 +312,10 @@ Without `--timeout` the command waits as long as the run takes.
 Then uninstall:
 
 ```
-msiexec /x {<product code>} /qn /norestart /l*v C:\Windows\Temp\rpa-msi-remove.log
+msiexec /x {<product code>} /qn /norestart /l*v C:\rpa-setup\rpa-msi-remove.log
 ```
+
+Its log goes into a folder only administrators and SYSTEM can open (made as in section 1), for the same reason.
 
 It removes the service, the scheduled tasks, the programs and the package. It keeps, and its log lists under `RPA:`:
 `C:\ProgramData\RPA Runner` (with `connection.json`), the bot user, and the machine key in the Windows key store. The

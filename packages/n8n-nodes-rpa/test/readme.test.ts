@@ -400,7 +400,7 @@ describe('the desktop bot guide and the Windows guide', () => {
   it('keeps the section numbers the installer, the credentials and the licensing note name', () => {
     const headings = doc.windows.match(/^## .+$/gm) ?? [];
     for (const h of ['## 4. Signing in', '## 6. Connect n8n', '## 10. Changing the tokens and the certificates']) expect(headings).toContain(h);
-    expect(doc.windows.split('\n').length).toBeLessThanOrEqual(505); // 0.2.0: the script check (supply chain) and the system32 note (getting started) both added lines; 0.3.0: the web view note under the policy
+    expect(doc.windows.split('\n').length).toBeLessThanOrEqual(512); // 0.2.0: the script check (supply chain) and the system32 note (getting started) both added lines; 0.3.0: the web view note under the policy; 0.5: the Remote Desktop note, the allowed-app rule and the token forms
     for (const text of ['rpa connection', 'rpa status', 'rpa policy apply', '-Unattended', '-AutoSignIn', 'No sign-in mode was given, so this install is unattended']) {
       expect(doc.windows, text).toContain(text);
     }
@@ -428,8 +428,9 @@ describe('the fleet guide (the MSI)', () => {
 
   it('gives the push command, the exit codes and the version rule the build uses', () => {
     // Every secret from a file, so that none is on a command line.
-    expect(doc.fleet).toContain('msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\\Windows\\Temp\\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN_FILE=C:\\rpa-setup\\enrollment-token.txt');
+    expect(doc.fleet).toContain('msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\\rpa-setup\\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN_FILE=C:\\rpa-setup\\enrollment-token.txt');
     expect(doc.fleet).toContain('The MSI takes no secret on its command line');
+    expect(doc.fleet).toContain('here into the folder only administrators and SYSTEM can open,\nnot a shared one such as `C:\\Windows\\Temp`, so no other user can read it or put a file in its place');
     expect(doc.fleet).toContain('remove it after the install');
     for (const text of ['**0**', '**3010**', '1603', 'A release `X.Y.Z`\nis MSI version `X.Y.Z`: `0.4.0` is `0.4.0`']) expect(doc.fleet, text).toContain(text);
     expect(doc.fleet).not.toMatch(/beta/i);

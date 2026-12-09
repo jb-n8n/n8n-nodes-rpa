@@ -37,7 +37,7 @@ public sealed class Harness : IDisposable
             """);
         Time = realTime ? null : new FakeTimeProvider(DateTimeOffset.Parse("2026-10-29T10:00:00Z"));
         TimeProvider time = Time is null ? TimeProvider.System : Time;
-        Runs = new RunManager(Path.Combine(Root, "exports"), Processes, time, Log, Paths);
+        Runs = new RunManager(Path.Combine(Root, "exports"), Processes, time, Log, Paths, Desktop.ClearClipboard);
         Service = new RunnerService(Desktop, Processes, Policy, Runs, time, Log, "0.1.0-test", Paths);
         Dispatcher = new RpcDispatcher(Service, Log);
     }

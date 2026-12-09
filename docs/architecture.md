@@ -189,7 +189,9 @@ Where the browser runs, its token gate and TLS: [n8n operator reference](referen
 ## Windows desktop bots through RPA Control
 
 Nothing connects in to a Windows machine. Its RPA Supervisor dials out to RPA Control, and n8n's workers connect to
-the same address. RPA Control picks a free machine of the pool and passes the run's data between the two, unchanged:
+the same address. RPA's own programs listen for nothing from the network, Windows' Remote Desktop service is on because
+the sign-in uses it from the machine to itself, and the machine's firewall decides whether port 3389 can be reached
+from the network: the installer opens no rule for it. RPA Control picks a free machine of the pool and passes the run's data between the two, unchanged:
 inside, n8n speaks the runner's own protocol, as it does on the direct connection.
 
 ```mermaid
