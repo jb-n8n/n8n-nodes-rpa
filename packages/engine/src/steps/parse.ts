@@ -155,13 +155,21 @@ const VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const WHEN_FORMS = ['visible', 'hidden', 'var'] as const;
 
 /**
- * Whether running the step may sign in or write: its own verb does, it carries requests the approver allowed, or it
- * is a paginate whose body holds a write (skipping the paginate skips that write too). `allow` is top-level only.
+ * Whether the step itself signs in or writes: its verb is signIn, submit or download, or it carries requests the
+ * approver allowed (`allow`, top-level only). The one definition the `when` rule and the locator rule both use.
+ */
+function writesItself(s: unknown): boolean {
+  return isObj(s) && (BROWSER_WRITE_VERBS.some((w) => Object.hasOwn(s, w)) || (Array.isArray(s.allow) && s.allow.length > 0));
+}
+
+/**
+ * Whether running the step may sign in or write: it writes itself (writesItself), or it is a paginate whose body
+ * holds a write (skipping the paginate skips that write too).
  */
 function writesWhenRun(s: Obj, verb: StepVerb): boolean {
-  if (BROWSER_WRITE_VERBS.includes(verb) || (Array.isArray(s.allow) && s.allow.length > 0)) return true;
+  if (writesItself(s)) return true;
   const each = verb === 'paginate' && isObj(s.paginate) ? s.paginate.each : undefined;
-  return Array.isArray(each) && each.some((e) => isObj(e) && BROWSER_WRITE_VERBS.some((w) => Object.hasOwn(e, w)));
+  return Array.isArray(each) && each.some(writesItself);
 }
 
 /**
@@ -652,20 +660,20 @@ function varsInLocators(v: unknown, path: string, out: string[]) {
 }
 
 /**
- * A run variable must never steer a write: signIn, submit and download steps (and, for a desktop step set, any step
- * with write: true) may not hold `{{var.x}}` in any locator, including `when`, `expect` and fallbacks. Walks paginate
- * bodies. A paginate whose body writes may not hold one in its own locators either (`when` and `expect` gate the body,
- * `next` decides how often it repeats). The write window step is checked by the policy (it is declared there, not in
- * the steps).
+ * A run variable must never steer a write: a step that writes itself (signIn, submit, download, or any step with
+ * requests the approver allowed; and, for a desktop step set, any step with write: true) may not hold `{{var.x}}` in
+ * any locator, including `when`, `expect` and fallbacks. Walks paginate bodies. A paginate whose body writes may not
+ * hold one in its own locators either (`when` and `expect` gate the body, `next` decides how often it repeats). The
+ * write window step is checked by the policy (it is declared there, not in the steps). The `allow` entries are left
+ * to checkAllow, which already refuses a template there.
  */
 function checkBrowserWriteLocators(steps: unknown, issues: string[], path = 'steps') {
   if (!Array.isArray(steps)) return;
-  const writes = (s: unknown) => isObj(s) && BROWSER_WRITE_VERBS.some((verb) => Object.hasOwn(s, verb));
   steps.forEach((s, i) => {
     if (!isObj(s)) return;
     const at = `${path}[${i}]`;
-    const ownLocators = writes(s) ? s
-      : isObj(s.paginate) && Array.isArray(s.paginate.each) && s.paginate.each.some(writes) ? { ...s, paginate: { ...s.paginate, each: undefined } }
+    const ownLocators = writesItself(s) ? { ...s, allow: undefined }
+      : isObj(s.paginate) && Array.isArray(s.paginate.each) && s.paginate.each.some(writesItself) ? { ...s, paginate: { ...s.paginate, each: undefined } }
       : undefined;
     if (ownLocators) {
       const hits: string[] = [];

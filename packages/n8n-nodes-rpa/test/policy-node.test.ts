@@ -9,7 +9,7 @@ import type { ICredentialDataDecryptedObject, ICredentialsDecrypted, ICredential
 import * as real from 'n8n-rpa-engine';
 import type { TaskInput, TaskResult } from 'n8n-rpa-engine';
 import { FakeRunner } from '../../engine/test/fake-runner.js';
-import { browserTestResult, desktopRunnerTestResult } from '../nodes/Playwright/credential-tests.js';
+import { browserTestResult, desktopRunnerTestResult, redisTestResult } from '../nodes/Playwright/credential-tests.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
 import type { Engine } from '../nodes/Playwright/engine.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
@@ -502,6 +502,19 @@ describe('instance policy: credential tests', () => {
     }
   });
 
+  it('the RPA Redis test does not connect when the policy is invalid or cannot be read', async () => {
+    const ping = vi.fn(async () => {});
+    const invalid = await redisTestResult({ host: 'redis.example.com', password: 'stored' }, ping, policy('{"version":2}'));
+    expect(invalid).toEqual({ status: 'Error', message: 'policy_invalid: The instance policy in RPA_POLICY is not valid: "version" must be the number 1. Nothing runs until it is fixed.' });
+    const unreadable = await redisTestResult({ host: 'redis.example.com' }, ping, () => readInstancePolicy({ env: { RPA_POLICY_FILE: '/nonexistent/rpa-policy.json' } }));
+    expect(unreadable.message).toMatch(/^policy_invalid: /);
+    expect(ping).not.toHaveBeenCalled();
+    // Without a policy, and with a valid one, it connects as it always has.
+    expect(await redisTestResult({ host: 'redis.example.com' }, ping, policy())).toMatchObject({ status: 'OK' });
+    expect(await redisTestResult({ host: 'redis.example.com' }, ping, policy(ONLY_LISTED))).toMatchObject({ status: 'OK' });
+    expect(ping).toHaveBeenCalledTimes(2);
+  });
+
   it("the node's Test buttons read the instance policy of the n8n process", async () => {
     vi.stubEnv('RPA_POLICY', '{"version":2}');
     loaded.engine = { ...stubBrowser().engine, probeRunner: vi.fn(), runnerConnected: real.runnerConnected };
@@ -510,5 +523,6 @@ describe('instance policy: credential tests', () => {
     expect((await call('browserTest', { mode: 'local' })).message).toMatch(/^policy_invalid: /);
     expect((await call('desktopRunnerTest', { url: 'wss://runner.example.com:8765', token: 't', fingerprint: 'ab'.repeat(32) })).message).toMatch(/^policy_invalid: /);
     expect((loaded.engine as { probeRunner: ReturnType<typeof vi.fn> }).probeRunner).not.toHaveBeenCalled();
+    expect((await call('guardRedisTest', { host: '127.0.0.1', port: 1 })).message).toMatch(/^policy_invalid: /);
   });
 });

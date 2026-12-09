@@ -187,10 +187,12 @@ anything new needs the private key of RPA Step Signing, so that key is what to p
 it was made on another instance (`bind_mismatch`), after a rebuild on a new database or a move, is signed for this
 instance again on the **Re-sign approvals** page of **RPA: Approve by email**
 ([Templates](templates.md#re-sign-approvals), [Backup and restore](backup-and-restore.md#rebuilt-on-a-new-database)),
-only when it was made with the same key pair as that page's RPA Step Signing. Re-signing changes the instance binding
-and nothing else: an approval of another key, even one this instance trusts, is never carried over to this key, so
-taking a leaked key out of the trusted keys still ends every approval it made. That page never re-binds an approval
-made on this instance for another Site Login.
+only when it was made with the same key pair as that page's RPA Step Signing. Re-signing changes the binding and
+nothing else: the new approval is bound to this instance and to the RPA Site Login of the page's **Re-sign** node,
+which may not be the Site Login the approval was made for. Before anyone confirms, the page shows for each approval
+the Site Login it is bound to and the one it will be bound to, and marks it when they differ. An approval of another
+key, even one this instance trusts, is never carried over to this key, so taking a leaked key out of the trusted keys
+still ends every approval it made. That page never re-binds an approval made on this instance for another Site Login.
 
 A key-pair approval fits in the `signature` column: it is at most about 22,000 characters, and n8n
 stores a Data Table text column as an unlimited `TEXT` column (n8n 2.45). Only the whole Data Table's size is
@@ -299,8 +301,9 @@ with every browser write blocked, and on the desktop only in the runner's repair
     form (the Approver Allowlist) decides which exact requests a step may send on the Site Login's sites.
   - A run variable can only skip an approved group: `true` runs it, `false` or no value skips it, and anything else
     stops the run before the browser opens. A group never holds the sign-in, and a group that holds a check may not
-    come before a write. No run variable decides whether a step with an allowed request (`allow`) runs: a variable
-    condition (`when`) on such a step is refused.
+    come before a write. No run variable decides whether a step with an allowed request (`allow`) runs or which
+    element it acts on: a variable condition (`when`) on such a step is refused, and so is a variable in any of its
+    locators, its `when` and `expect` and their fallbacks included, as for every step that writes.
   - Steps the test run stopped in, at a form post that would load a new page, come to approval partly replayed: the
     steps from that one on were never run. Any other stop fails the import. Only POST, PUT, PATCH and DELETE are
     learned; a refused GET stops the import as before. They are approved on the import form only: **RPA: Approve by
@@ -1080,7 +1083,15 @@ These connections can cross a network in clear:
   workflow that holds a Sign Steps node and turn **Available in MCP** off on it, then start it from a workflow the MCP
   can see: as a sub-workflow, which runs in `integrated` mode, as RPA: Approve by email does, or through a Webhook
   trigger, which runs in `webhook` mode, as the import form does. It signs there. The guard is then the rules the agent
-  is told to keep and the mail to the approvers, which shows every signed version.
+  is told to keep, and what a signature leaves behind. Sign Steps itself sends no mail. With audit delivery
+  configured, each signature is a `bot.approve` event that names the workflow, the execution, the node and the
+  approver ([Audit events](audit-events.md)), and with `audit.required` set to `approvals` or `all` Sign Steps outputs
+  no signature the receiver did not accept. The shipped templates that sign also save the version's row in
+  `playwright_steps`, with its approver and time, and mail about it: **RPA: Approve by email** mails the approver for
+  every version it signs (**Email signed steps**), and the import form mails the Approver Allowlist only once
+  **Notify approvers** is turned on (it ships off, until an SMTP credential is picked on it). A workflow the agent
+  builds saves a row or sends a mail only if it does so itself. Without audit delivery, nothing outside that
+  workflow and its executions records the signature.
 - **GET side effects.** A page can change something when it is opened. During AI repair and its proof, an address that
   names a destructive action (`cancel`, `delete`, `pay`, `purge`) ends the run, but an ordinary-looking address is not
   detected. The browser agent reads these words in English and, from the word file the desktop reads
