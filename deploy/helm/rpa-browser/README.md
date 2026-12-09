@@ -123,10 +123,12 @@ Every allowed CIDR that contains one of these ranges gets it as an `except`. A C
 
 - **`egress.exceptCIDRs`** cuts more ranges out of every allowed CIDR that contains them. List your VPC, pod and service ranges so that `0.0.0.0/0` doesn't reach n8n, Redis, the database, or other pods listening on 80/443.
 - **NodeLocal DNSCache** listens on `169.254.20.10` on every node, and pods that use it send DNS there, not to kube-dns. Add `169.254.20.10/32` to `egress.dns.ipBlocks`. It is the only address inside a metadata range the chart accepts, and only in the DNS rule.
-- **Cilium (`egress.fqdns`)** adds a CiliumNetworkPolicy:
+- **Cilium (`egress.fqdns`, `networkPolicy.cilium`)** adds a CiliumNetworkPolicy:
   - It allows the listed names on 80 and 443 through Cilium's DNS proxy.
   - It denies the metadata ranges and `egress.exceptCIDRs` on every port, so a name that resolves into them stays blocked.
   - Names are lower case, with one leading `*.` label at most. `*`, `*.*` and `*.<tld>` are refused.
+  - **`networkPolicy.cilium.enabled`** (default `false`) renders the CiliumNetworkPolicy even without `egress.fqdns`. Set it when Cilium enforces the cluster's policies (AKS with Cilium, GKE Dataplane V2). It needs Cilium's CRDs. The NetworkPolicy keeps every allow, so without `egress.fqdns` the policy holds the deny below alone.
+  - **`networkPolicy.cilium.denyKubeAPIServer`** (default `true`) denies the browser pods the cluster's API server on every port. The NetworkPolicy matches it by address only, and on AKS and GKE its address is outside the cluster's ranges, so `egress.exceptCIDRs` does not cover it. The browser pods need nothing from it.
   - **To confirm on a Cilium cluster:** that a deny over the pod range (in `egress.exceptCIDRs`) doesn't also block kube-dns. Cilium's CIDR rules are meant to match only destinations outside the cluster.
 - **Enforcement** needs a CNI that enforces NetworkPolicy. On EKS, enable the VPC CNI network policy agent.
 
