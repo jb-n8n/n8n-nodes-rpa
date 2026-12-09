@@ -126,7 +126,7 @@ public sealed class ServiceTests : IDisposable
         _h.Begin();
         var folder = Path.GetDirectoryName(_h.AppPath)!;
         string Refusal(string why) =>
-            $"application \"ErpDemo.exe\" at \"{_h.AppPath}\" is refused because {why}; install it where only administrators can change files, or pin its sha256 in the policy";
+            $"policy_refused: application \"ErpDemo.exe\" at \"{_h.AppPath}\" is refused because {why}; install it where only administrators can change files, or pin its sha256 in the policy";
 
         // Someone other than an administrator can add files to its folder (or change a folder above it, which the
         // folder's answer covers), or can change the program: refused, and nothing starts.
