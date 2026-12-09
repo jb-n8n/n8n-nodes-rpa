@@ -409,6 +409,8 @@ Approve such steps again on the import form.
 2. The next page lists the key-pair rows made on another instance with the key pair of the RPA Step Signing on
    **Check approvals**, that verify with its public key in RPA Step Verification for their steps, name and version,
    are not expired and not in **Revoked Versions** (name, version, approver, and approval time when the row has one).
+   For browser steps it names the RPA Site Login each approval is bound to and the one re-signing binds it to, and
+   marks the row **Another RPA Site Login** when they differ.
    It asks once: **Re-sign these approvals** or **Change nothing**. Rows signed for another RPA Site Login on this
    instance, or with another key, are not listed. A bot with more than one `active` row is not listed, and the page
    names it: keep one active row of it, then open the page again.

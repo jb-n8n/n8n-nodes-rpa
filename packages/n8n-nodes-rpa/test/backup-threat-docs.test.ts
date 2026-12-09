@@ -224,7 +224,7 @@ describe('the backup and restore page', () => {
     expect(security).toContain('It guards against mistakes between environments');
     expect(security).toContain('It is not a wall against someone who runs another n8n with a copy of the `playwright_steps` table and the public key.');
     expect(security).toContain('Approving anything new needs the private key of RPA Step Signing, so that key is what to protect.');
-    expect(security).toContain('only when it was made with the same key pair as that page\'s RPA Step Signing. Re-signing changes the instance binding and nothing else');
+    expect(security).toContain('only when it was made with the same key pair as that page\'s RPA Step Signing. Re-signing changes the binding and nothing else: the new approval is bound to this instance and to the RPA Site Login of the page\'s **Re-sign** node, which may not be the Site Login the approval was made for. Before anyone confirms, the page shows for each approval the Site Login it is bound to and the one it will be bound to, and marks it when they differ.');
   });
 });
 

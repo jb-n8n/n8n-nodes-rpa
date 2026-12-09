@@ -92,7 +92,9 @@ A locator is an object: `{ "text": "Sign in" }`, `{ "label": "Email address" }`,
   locator, also in `within` and `fallbacks`, and in a desktop condition's `name`. The signed steps keep the template
   text, so the signature does not change. Anywhere else in a locator it is refused when the steps are read
   (`{{var.*}} is never rendered here`). A step that writes or signs in takes no variable in any of its locators, so a
-  run variable does not steer a write. A variable whose value holds a credential secret is refused.
+  run variable does not steer a write: a sign-in, a `submit`, a `download`, a step with an allowed request (`allow`),
+  a desktop step with `write`, and a paginate whose body writes (in its own `when`, `expect` and `next`). A variable
+  whose value holds a credential secret is refused.
 
 **Typing a secret into a password field.** `fill` and `select` do not type into a password input, except a `fill`
 with `secret: true`, for a secret such as an export password on a page that is not a sign-in:

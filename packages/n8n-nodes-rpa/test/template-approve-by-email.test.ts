@@ -1307,7 +1307,8 @@ describe('approve-by-email.json: Re-sign approvals', () => {
       [false, true], [false, undefined], [false, undefined], [false, undefined], [false, undefined], [true, undefined],
     ]);
     const $list = ran({ 'Active approvals': active, 'Check approvals': checks });
-    const { rows, doubles } = evaluate(String(byName(t, 'Approvals to re-sign').parameters.jsonOutput), { $: $list }) as { rows: IDataObject[]; doubles: string[] };
+    const found = evaluate(String(byName(t, 'Approvals to re-sign').parameters.jsonOutput), { $: $list }) as { rows: IDataObject[]; doubles: string[] };
+    const { rows, doubles } = found;
     expect(rows).toEqual([ROWS[0]]);
     expect(doubles).toEqual([]);
     const any = byName(t, 'Any to re-sign?').parameters as { conditions: { conditions: { leftValue: string }[] } };
@@ -1315,10 +1316,11 @@ describe('approve-by-email.json: Re-sign approvals', () => {
     expect(evaluate(any.conditions.conditions[0].leftValue, { $json: { rows: [] } })).toBe(false);
 
     // The page: the rows, what re-signing binds them to, and one question.
-    const $page = ran({ 'Approvals to re-sign': [{ rows, doubles }] });
+    const $page = ran({ 'Approvals to re-sign': [found] });
     const fields = jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), { $: $page });
     expect(fields.map((x) => x.fieldName ?? x.fieldType)).toEqual(['html', 'resign']);
-    expect(fields[0].html).toContain(`<li>orders, version 3, approved by ${APPROVER} at 2026-12-01T08:00:00.000Z</li>`);
+    expect(fields[0].html).toContain(`<li>orders, version 3, approved by ${APPROVER} at 2026-12-01T08:00:00.000Z, bound to the RPA Site Login ERP login (id site-a), which it keeps</li>`);
+    expect(fields[0].html).not.toContain('Another RPA Site Login:');
     for (const other of ['stock', 'prices', 'invoices', 'parcels', 'labels']) expect(fields[0].html).not.toContain(other);
     expect(fields[0].html).toContain('Re-signing binds each to this n8n and to the RPA Site Login of this workflow: the same steps, version, approver and AI choices, and no later expiry.');
     // Where the operator decides: what to do with an approval not recognised.
@@ -1370,6 +1372,40 @@ describe('approve-by-email.json: Re-sign approvals', () => {
     expect(notSaved).toBe('Not saved: 2 rows keep their approval as it was. n8n said: The data table &quot;playwright_steps&quot; was not found.\nOpen this form again once that is fixed: only the rows still listed are re-signed.');
   });
 
+  it('shows the RPA Site Login each approval is bound to and the one re-signing binds it to, marked when they differ', async () => {
+    // returns was approved on n8n-old for another Site Login (site-b): listed, and marked.
+    const other = pairRow(9, 'returns', 2, { siteLoginId: 'site-b' });
+    const active = [ROWS[0], other];
+    const checks = await run('Check approvals', active, ran({}));
+    expect(checks.map((c) => (c.approvedVersion as IDataObject).siteLogins)).toEqual([
+      { approval: 'site-a', here: 'site-a', same: true },
+      { approval: 'site-b', here: 'site-a', same: false },
+    ]);
+    const found = evaluate(String(byName(t, 'Approvals to re-sign').parameters.jsonOutput), { $: ran({ 'Active approvals': active, 'Check approvals': checks }) }) as { rows: IDataObject[]; doubles: string[] };
+    expect(found).toEqual({
+      rows: [ROWS[0], other], doubles: [],
+      siteLogins: [{ approval: 'site-a', here: 'site-a', same: true }, { approval: 'site-b', here: 'site-a', same: false }], siteLogin: 'ERP login',
+    });
+    const html = String(jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), { $: ran({ 'Approvals to re-sign': [found] }) })[0].html);
+    // The same Site Login: named, and kept.
+    expect(html).toContain(`<li>orders, version 3, approved by ${APPROVER} at 2026-12-01T08:00:00.000Z, bound to the RPA Site Login ERP login (id site-a), which it keeps</li>`);
+    // Another Site Login: marked, with the one it was approved for and the one re-signing binds it to.
+    expect(html).toContain(`<li>returns, version 2, approved by ${APPROVER} at 2026-12-01T08:00:00.000Z. <strong>Another RPA Site Login:</strong> approved for the RPA Site Login with id site-b, re-signing binds it to the RPA Site Login ERP login (id site-a)</li>`);
+    expect(html).toContain('One marked Another RPA Site Login was approved for a different Site Login, and once re-signed runs with the Site Login of this workflow instead.');
+    // Without an approval Site Login, or without one on this workflow, the page says so.
+    const none = String(jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), {
+      $: ran({ 'Approvals to re-sign': [{ rows: [other], doubles: [], siteLogins: [{ approval: '', here: 'site-a', same: false }], siteLogin: null }] }),
+    })[0].html);
+    expect(none).toContain('<strong>Another RPA Site Login:</strong> approved for no RPA Site Login, re-signing binds it to the RPA Site Login with id site-a</li>');
+
+    // What the page shows is what Re-sign does: the new approval is bound to this workflow's Site Login, and names the source's.
+    const answer = { resign: 'Re-sign these approvals', user: signedIn(APPROVER) };
+    const out = await run('Re-sign', [other], ran({ 'Approvals to re-sign': [found], 'Confirm re-signing': [answer] }));
+    expect(out).toEqual([expect.objectContaining({ id: 9, name: 'returns', version: 2, reboundFrom: 'n8n-old', signature: expect.stringMatching(/^pw3\./) })]);
+    const checked = verifySignedSteps(JSON.parse(String(other.steps)), String(out[0].signature), { keys: [PUBLIC], trusted: 'any-candidate', siteLogin: 'site-a', instance: 'instance-1', now: NOW });
+    expect(checked.ok && checked.statement).toMatchObject({ bind: { siteLogin: 'site-a', instance: 'instance-1' }, rebound: { siteLogin: 'site-b', instance: 'n8n-old' } });
+  });
+
   it('leaves out and names a bot with two active rows, and says why nothing is listed', async () => {
     // labels has two active rows made on n8n-old: neither is listed, and the page names it.
     const labels = [pairRow(7, 'labels', 1), pairRow(8, 'labels', 2)];
@@ -1377,7 +1413,7 @@ describe('approve-by-email.json: Re-sign approvals', () => {
     const checks = await run('Check approvals', active, ran({}));
     expect(checks.map((c) => (c.approvedVersion as IDataObject).otherInstance)).toEqual([true, true, true]);
     const found = evaluate(String(byName(t, 'Approvals to re-sign').parameters.jsonOutput), { $: ran({ 'Active approvals': active, 'Check approvals': checks }) }) as { rows: IDataObject[]; doubles: string[] };
-    expect(found).toEqual({ rows: [ROWS[0]], doubles: ['labels'] });
+    expect(found).toEqual({ rows: [ROWS[0]], doubles: ['labels'], siteLogins: [{ approval: 'site-a', here: 'site-a', same: true }], siteLogin: 'ERP login' });
     const html = String(jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), { $: ran({ 'Approvals to re-sign': [found] }) })[0].html);
     expect(html.indexOf('made on another n8n with the same key pair as the RPA Step Signing of this workflow')).toBeLessThan(html.indexOf('<li>orders, version 3'));
     expect(html).toContain('<p>Not listed, as the steps table holds more than one active row of each: labels. Keep one active row of each, then open this page again.</p>');
