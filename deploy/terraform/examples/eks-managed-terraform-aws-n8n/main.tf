@@ -200,7 +200,8 @@ resource "kubernetes_secret_v1" "gate_token" {
 }
 
 # The browser's metrics token, made the same way: rpa_mt_ and 43 letters and digits, written write-only. A Secret of its
-# own, because the Prometheus Operator reads it for the PodMonitor and must never read the gate token.
+# own, because the PodMonitor names it and the Prometheus Operator copies it into Prometheus's configuration. No monitor
+# names the gate token's Secret. What the operator may read besides is under Prometheus below.
 ephemeral "random_password" "browser_metrics_token" {
   length  = 43
   special = false
@@ -222,6 +223,14 @@ resource "kubernetes_secret_v1" "browser_metrics_token" {
 # KEDA reads to scale the browser service, and RPA Queue and RPA Control through their ServiceMonitors, which the alert
 # rules read (README, "Scraping"). With a Prometheus Operator of your own, delete this resource and point the three
 # locals below at yours.
+# What the Prometheus Operator may read: kube-prometheus-stack 94.5.0 binds it to a ClusterRole with get, list, watch,
+# create, update and delete on Secrets and ConfigMaps in every namespace, so it can read every Secret of the cluster,
+# RPA's included (the gate token, the admin keys, the audit signing keys, the database addresses). The chart has no
+# setting that narrows the role: prometheusOperator.namespaces narrows what the operator watches, not what the role
+# allows, and RPA's other Secrets share the namespace with the metrics tokens. Prometheus's own role grants no access to
+# Secrets. Give only the people who may read RPA's Secrets the right to change or exec into the namespace "monitoring".
+# For a role of your choosing, run a Prometheus Operator of your own as said above (docs/reference/monitoring.md, "What
+# the Prometheus Operator can read").
 resource "helm_release" "prometheus" {
   name             = "kube-prometheus-stack"
   repository       = "https://prometheus-community.github.io/helm-charts"
@@ -327,7 +336,8 @@ module "browser" {
     database_to  = local.rpa_database_to
 
     # The admin key and the audit signing key are in the Secret rpa-control that deploy/scripts/rpa-secrets.sh makes,
-    # the metrics token in rpa-control-metrics: Prometheus reads that one only.
+    # the metrics token in rpa-control-metrics: the only one of the two a monitor names, so the only one Prometheus is
+    # given. What the Prometheus Operator may read is under Prometheus above.
     admin_key     = { secret_name = "rpa-control", expires = var.admin_key_expires }
     metrics_token = { secret_name = "rpa-control-metrics" }
     # A machine that enrolls waits until an admin approves it.
@@ -368,7 +378,8 @@ module "browser" {
     database_to  = local.rpa_database_to
 
     # The admin key and the audit signing key are in the Secret rpa-queue that deploy/scripts/rpa-secrets.sh makes,
-    # the metrics token in rpa-queue-metrics: Prometheus reads that one only. The admin key lets control queue create
+    # the metrics token in rpa-queue-metrics: the only one of the two a monitor names, so the only one Prometheus is
+    # given. What the Prometheus Operator may read is under Prometheus above. The admin key lets control queue create
     # and control key create make the queues and keys after the first.
     admin_key     = { secret_name = "rpa-queue", expires = var.admin_key_expires }
     metrics_token = { secret_name = "rpa-queue-metrics" }

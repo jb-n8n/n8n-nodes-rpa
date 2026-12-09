@@ -1,10 +1,15 @@
 {{- include "rpa-browser.validate" . }}
-{{- if and .Values.networkPolicy.enabled .Values.egress.fqdns }}
-# Cilium only: egress.fqdns on 80/443, resolved through Cilium's DNS proxy (hence the DNS rule with an L7 dns section).
-# Cilium adds these allows to the NetworkPolicy's, and its deny rules win over any allow: the metadata ranges and
-# egress.exceptCIDRs stay unreachable even when a listed name resolves into them. To confirm on a Cilium cluster: that a
-# deny over the pod range in egress.exceptCIDRs does not also block kube-dns (CIDR rules are meant to match only
-# destinations outside the cluster).
+{{- $cilium := .Values.networkPolicy.cilium }}
+{{- $denyAPIServer := $cilium.denyKubeAPIServer }}
+{{- if and .Values.networkPolicy.enabled (or .Values.egress.fqdns (and $cilium.enabled $denyAPIServer)) }}
+# Cilium only. With egress.fqdns: the names on 80/443, resolved through Cilium's DNS proxy (hence the DNS rule with an
+# L7 dns section). Cilium adds these allows to the NetworkPolicy's, and its deny rules win over any allow: the metadata
+# ranges and egress.exceptCIDRs stay unreachable even when a listed name resolves into them. To confirm on a Cilium
+# cluster: that a deny over the pod range in egress.exceptCIDRs does not also block kube-dns (CIDR rules are meant to
+# match only destinations outside the cluster).
+# With networkPolicy.cilium.denyKubeAPIServer (the default): the cluster's API server is denied on every port. The
+# NetworkPolicy matches it by address only, and on AKS or GKE its address is outside the cluster's ranges. Without
+# egress.fqdns (networkPolicy.cilium.enabled) the policy holds that deny alone: the NetworkPolicy keeps every allow.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -16,6 +21,7 @@ spec:
   endpointSelector:
     matchLabels:
       {{- include "rpa-browser.selectorLabels" . | nindent 6 }}
+  {{- if .Values.egress.fqdns }}
   egress:
     - toEndpoints:
         - matchLabels:
@@ -44,9 +50,16 @@ spec:
               protocol: TCP
             - port: "443"
               protocol: TCP
+  {{- end }}
   egressDeny:
+    {{- if .Values.egress.fqdns }}
     - toCIDRSet:
         {{- range uniq (concat (include "rpa-browser.metadataRanges" . | fromJsonArray) (.Values.egress.exceptCIDRs | default list)) }}
         - cidr: {{ . | quote }}
         {{- end }}
+    {{- end }}
+    {{- if $denyAPIServer }}
+    - toEntities:
+        - kube-apiserver
+    {{- end }}
 {{- end }}

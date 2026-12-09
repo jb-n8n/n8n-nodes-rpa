@@ -82,6 +82,29 @@ test('the compose stack builds the image, runs it hardened and publishes no brow
   assert.match(env, /^BROWSER_TOKEN=$/m);
 });
 
+test('compose, the chart and the ECS module run the browser on a read-only root with /tmp alone writable and the caches under it', () => {
+  // docker-compose.yml: a read-only root, a tmpfs at /tmp and nothing else mounted (no volume, no bind mount).
+  assert.match(service, /^ {4}read_only: true$/m);
+  assert.match(service, /^ {4}tmpfs: \[\/tmp\]$/m);
+  assert.doesNotMatch(service, /^ {4}(volumes|shm_size|devices):/m);
+  const xdg = { XDG_CACHE_HOME: '/tmp/.cache', XDG_CONFIG_HOME: '/tmp/.config' };
+  for (const [name, value] of Object.entries(xdg)) assert.match(service, new RegExp(`^ {6}${name}: ${value.replace(/\./g, '\\.')}$`, 'm'), name);
+  // The chart: readOnlyRootFilesystem from its values (true), /tmp the one mount that is not read-only (the others are
+  // the metrics token's and the certificate's Secrets), the same two settings.
+  const deployment = read('deploy/helm/rpa-browser/templates/deployment.yaml');
+  const browserContainer = deployment.slice(0, deployment.indexOf('\n      volumes:\n'));
+  assert.match(read('deploy/helm/rpa-browser/values.yaml'), /^readOnlyRootFilesystem: true$/m);
+  assert.match(browserContainer, /readOnlyRootFilesystem: \{\{ \.Values\.readOnlyRootFilesystem \}\}/);
+  const mounts = [...browserContainer.matchAll(/^ +mountPath: (\S+)\n( +readOnly: true\n)?/gm)];
+  assert.deepEqual(mounts.filter((m) => !m[2]).map((m) => m[1]), ['/tmp']);
+  for (const [name, value] of Object.entries(xdg)) assert.match(browserContainer, new RegExp(`- name: ${name}\\n +value: ${value.replace(/\./g, '\\.')}\\n`), name);
+  // The ECS module: a read-only root, one mount point at /tmp, the same two settings.
+  const ecs = read('deploy/terraform/modules/aws-ecs-browser/main.tf');
+  assert.match(ecs, /^ +readonlyRootFilesystem = true$/m);
+  assert.match(ecs, /^ +mountPoints += \[\{ sourceVolume = "tmp", containerPath = "\/tmp", readOnly = false \}\]$/m);
+  for (const [name, value] of Object.entries(xdg)) assert.ok(ecs.includes(`{ name = "${name}", value = "${value}" }`), name);
+});
+
 test('compose, the chart and the ECS module give the browser 1 GiB of memory per session at the gate\'s default', () => {
   // Past its memory limit the container is stopped, and every session in it ends at once: one rule everywhere.
   const sessions = Number(/intEnv\('BROWSER_GATE_MAX_SESSIONS', (\d+),/.exec(read('images/browser/gate/gate.mjs'))?.[1]);
