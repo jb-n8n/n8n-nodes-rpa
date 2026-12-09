@@ -371,6 +371,36 @@ describe('the step-document JSON Schema', () => {
     }
   });
 
+  it('schema and parseScript agree on a step with an allowed request: no {{var.*}} in its locators, when or expect', () => {
+    const allow = [{ method: 'POST', host: 'portal.example.com', path: '/export' }];
+    const cases: [string, Record<string, unknown>][] = [
+      ['the click locator', { click: V_ROLE }],
+      ['a within', { click: { css: '#a', within: V_TEXT } }],
+      ['a fallback', { click: { css: '#a', fallbacks: [V_ROLE] } }],
+      ['when.visible', { click: loc, when: { visible: V_ROLE } }],
+      ['when.hidden', { click: loc, when: { hidden: V_TEXT } }],
+      ['a variable condition', { click: loc, when: { var: 'mode', equals: 'full' } }],
+      ['expect.visible', { click: loc, expect: { visible: { css: '#ok', fallbacks: [V_TEXT] } } }],
+      ['a fill field', { fill: { field: { css: '#q', fallbacks: [V_TEXT] }, value: 'x' } }],
+    ];
+    for (const [where, rest] of cases) {
+      const d = (over: Record<string, unknown>) => ({ startUrl: URL_BASE, steps: [{ intent: 'x', ...rest, ...over }] });
+      expect(parses(d({ allow })), `parseScript, ${where} with allow`).toBe(false);
+      expect(validateDocument(d({ allow })), `the schema, ${where} with allow`).toBe(false);
+      expect(parses(d({})), `parseScript, ${where} without allow`).toBe(true);
+      expect(validateDocument(d({})), `the schema, ${where} without allow: ${errorsOf(validateDocument)}`).toBe(true);
+    }
+    // Fixed locators, a variable in a fill value and in an expected url stay accepted with allow.
+    for (const step of [
+      { intent: 'x', click: loc, when: { visible: loc }, expect: { visible: loc, url: '/orders/{{var.id}}' }, allow },
+      { intent: 'x', fill: { field: loc, value: '{{var.q}}' }, allow },
+    ]) {
+      const d = { startUrl: URL_BASE, steps: [step] };
+      expect(parses(d), JSON.stringify(step)).toBe(true);
+      expect(validateDocument(d), `${JSON.stringify(step)}: ${errorsOf(validateDocument)}`).toBe(true);
+    }
+  });
+
   it('the schema accepts a changePassword without current, as parseScript does', () => {
     const d = { startUrl: URL_BASE, steps: [{ intent: 'x', signIn: { username: loc, password: loc, submit: loc, changePassword: { detect: loc, new: [loc, loc], submit: loc, value: '{{var.pw}}' } } }] };
     expect(parses(d)).toBe(true);

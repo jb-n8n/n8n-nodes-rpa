@@ -16,7 +16,10 @@ Starts the compose stack of RPA for n8n in this folder, the first time and any t
      writes the value, it makes .env readable by you only.
   2. Runs docker compose up --build -d and waits until n8n is ready.
   3. Creates n8n's owner account when n8n has none yet, with a random password of its own.
-     Its email and password go to n8n-owner-login.txt, which only you can read.
+     Its email and password go to n8n-owner-login.txt, which only you can read. When this
+     run started n8n with new data and n8n has an owner account all the same, someone else
+     made it in the seconds before: the script stops there, without the setup command, and
+     says how to start over.
   4. Runs the setup command, which makes the import form and the sample site's sign-in.
 
 Setting: RPA_OWNER_EMAIL, the owner account's email (default owner@example.com).
@@ -83,7 +86,16 @@ else
   put BROWSER_TOKEN "$(openssl rand -hex 32)"
 fi
 
-# 3. The stack.
+# 3. The stack. First, whether n8n's data is there already: Compose names n8n's volume <project>_n8n_data (the
+# compose file gives it no name of its own), the project being the name docker compose config resolves
+# (COMPOSE_PROJECT_NAME from the environment or .env, else the compose file's name). No volume yet: this run makes
+# n8n's data, so any owner account n8n has by step 5 is one this script did not make.
+project="$(docker compose config 2>/dev/null | sed -n 's/^name: *//p' | tr -d "\"'")" || project=""
+case "$project" in
+  '' | *[!a-z0-9_-]*) fail "docker compose config named no project for this folder: run docker compose config to see why." ;;
+esac
+if docker volume inspect "${project}_n8n_data" >/dev/null 2>&1; then new_data=0; else new_data=1; fi
+
 say "== docker compose up --build -d (the first build takes a few minutes)"
 docker compose up --build -d
 
@@ -161,6 +173,9 @@ case "$status" in
   3)
     rm -f "$tmp"
     tmp=""
+    if [ "$new_data" = 1 ]; then
+      fail "n8n has an owner account that this script did not create: this run started n8n with new data, and the account was made before the script could make it. The setup command did not run. Unless you created that account yourself just now, remove it: start over with docker compose down -v (it deletes this stack's data), then ./quickstart.sh. If you created it yourself, run ./quickstart.sh again."
+    fi
     say "n8n has an owner account already: nothing changed."
     ;;
   *) fail "could not create n8n's owner account (see above). Read n8n's log with: docker compose logs n8n" ;;

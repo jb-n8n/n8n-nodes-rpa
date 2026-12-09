@@ -325,7 +325,9 @@ No browser opens. Template **RPA: Import and approve a bot** and template **RPA:
   The audit event is `bot.rebind`. Template **RPA: Approve
   by email**'s **Re-sign approvals** page uses it. With **Check Only**, `approvedVersion.otherInstance` is `true` for
   a key-pair row made on another instance that Re-Sign an Approval would take: it needs the node's RPA Step Signing,
-  of which only the public key fingerprint is used.
+  of which only the public key fingerprint is used. For browser steps, `approvedVersion.siteLogins` then gives the id
+  of the RPA Site Login that approval is bound to (`approval`), the node's (`here`), `''` for none, and whether they
+  are the same (`same`): Re-Sign an Approval binds the new approval to its own node's Site Login.
 - **Approver**: where the approver comes from. **Approved By** (the default), or **Who Signed In to n8n on the Approval
   Form**: the n8n user who submitted the form page named in **Approval Form Page** (`Review and approve`), as n8n's
   form reports it. That form must use n8n User Auth. Nobody signed in there is refused, even with one address on the

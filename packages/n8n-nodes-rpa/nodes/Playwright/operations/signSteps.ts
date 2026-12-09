@@ -607,6 +607,12 @@ export interface SigningCheck {
     /** Present (true) only for a key-pair approval made on another n8n instance that fits here but for its instance. */
     otherInstance?: true;
     /**
+     * Present with otherInstance, for browser steps: the id of the RPA Site Login that approval is bound to (approval),
+     * the id of this node's (here), '' for none, and whether they are the same. Re-Sign an Approval binds the new
+     * approval to its own node's Site Login, so the page that confirms it shows both.
+     */
+    siteLogins?: { approval: string; here: string; same: boolean };
+    /**
      * Present only when the signature fits: each step of the row's steps in the words the approval emails use for a step
      * (format.ts approvedStepTexts). RPA: Approve by email shows them as what a step was in the approved version, so the
      * "before" an approver reads comes from the stored row this check accepted, never from the item being approved.
@@ -678,10 +684,14 @@ async function checkOne(ctx: NodeContext, engine: Engine, i: number, json: IData
   // RPA Step Signing: Re-Sign an Approval takes it (and refuses one of another key, so it is not offered).
   const elsewhere = signatureFits === false && sameRow && trust !== undefined ? engine.approvalFromElsewhere(steps, trust, at) : undefined;
   const otherInstance = elsewhere !== undefined && elsewhere.fingerprint === (await ownKeyFingerprint(ctx, engine, i));
+  const siteLogins = elsewhere && otherInstance && !desktop
+    ? { approval: elsewhere.statement.bind.siteLogin, here: siteLoginId ?? '', same: elsewhere.statement.bind.siteLogin === (siteLoginId ?? '') }
+    : undefined;
   return {
     checkOnly: true, siteLogin,
     approvedVersion: {
       version: wholeNumber(json.version), desktop, signatureFits, ...(otherInstance ? { otherInstance: true } : {}),
+      ...(siteLogins ? { siteLogins } : {}),
       ...(signatureFits === true ? { stepTexts: approvedStepTexts(engine, steps) } : {}),
     },
   };
