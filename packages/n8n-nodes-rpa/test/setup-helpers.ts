@@ -45,8 +45,11 @@ export const publicOf = (pem: string) => createPublicKey(pem).export({ type: 'sp
 export const fingerprintOf = (pem: string) => createHash('sha256').update(createPublicKey(pem).export({ type: 'spki', format: 'der' })).digest('hex');
 /** The Key ID a key pair made today by a run gets, from the private key stored: the date and the first 6 hex characters of the fingerprint. */
 export const keyIdOf = (privateKey: string) => `approvals-${new Date().toISOString().slice(0, 10)}-${fingerprintOf(privateKey).slice(0, 6)}`;
-/** The form of a Key ID made today, for output of a key pair that was never stored. */
-export const KEY_ID_TODAY = new RegExp(`approvals-${new Date().toISOString().slice(0, 10)}-[0-9a-f]{6}`);
+/** The UTC date when this file loaded, and the day after: a run that crosses midnight UTC makes its key on either. */
+const LOADED_UTC = new Date();
+const DAY_AFTER_UTC = new Date(LOADED_UTC.getTime() + 24 * 60 * 60 * 1000);
+/** The form of a Key ID made today (the UTC date at load, or the day after), for output of a key pair that was never stored. */
+export const KEY_ID_TODAY = new RegExp(`approvals-(?:${LOADED_UTC.toISOString().slice(0, 10)}|${DAY_AFTER_UTC.toISOString().slice(0, 10)})-[0-9a-f]{6}`);
 /** RPA Step Signing and RPA Step Verification as a first run makes them: a key pair, and its public key. */
 export function expectKeyPair(fake: Fake) {
   const signing = credOf(fake, 'playwrightScriptSigningApi');

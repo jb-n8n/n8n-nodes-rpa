@@ -10,8 +10,9 @@
 #   rpa-queue            keys admin-key and hmac-key: the same for RPA Queue (--queue)
 #   rpa-queue-metrics    key metrics-token: the same for RPA Queue (--queue)
 #
-# The metrics tokens have Secrets of their own because the monitoring stack reads them: give it read access to those
-# Secrets only, never to rpa-browser-token, rpa-control or rpa-queue.
+# The metrics tokens have Secrets of their own because the monitoring stack reads them. It needs read access to those
+# Secrets only. What else it may read is set by its own role: see "What the Prometheus Operator can read" in
+# docs/reference/monitoring.md.
 #
 # What each value is made of, 32 random bytes from openssl rand each time:
 #   token      64 lower-case hex characters (the browser service takes 32 characters or more, without spaces)
