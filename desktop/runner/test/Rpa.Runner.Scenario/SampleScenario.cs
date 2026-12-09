@@ -74,7 +74,9 @@ internal sealed partial class Scenario
         // Returns the date the page saved, or fails saying the value and its parts disagree; never the earlier date.
         [("webview2", Probe_DateReadAfterParts)] = ([Works], "#247"),
         [("webview2", Probe_Scroll)] = ([Works], ""),
-        [("webview2", Probe_Screenshot)] = ([Works], ""),
+        // look sends no picture of this page at that point: a control it must cover is reported outside the window, and
+        // look then sends none rather than one it could not cover (RepairPicture).
+        [("webview2", Probe_Screenshot)] = ([Not], ""),
         [("webview2", Probe_ReadTable)] = ([Works], ""),
         [("webview2", Probe_ReadTableLimit)] = ([Works], ""),
     };

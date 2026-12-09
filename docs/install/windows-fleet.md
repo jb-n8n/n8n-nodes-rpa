@@ -68,8 +68,9 @@ msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\rpa-setup\rpa-msi.log CONT
 ```
 
 `/qn` installs with no window, `/l*v` writes a full log, here into the folder only administrators and SYSTEM can open,
-not a shared one such as `C:\Windows\Temp`, so no other user can read it or put a file in its place. Exit code **0** is done, **3010** is done with a restart
-pending, anything else failed: the log says why, in the lines that start with `RPA:` (the installer's own output).
+not a shared one such as `C:\Windows\Temp`, so no other user can read it or put a file in its place. Exit code **0**
+is done, **3010** is done with a restart pending, anything else failed: the log says why, in the lines that start with
+`RPA:` (the installer's own output).
 
 The MSI reads each file once, as the account that runs `msiexec`, and keeps what it holds out of every log and every
 command line. It refuses a file another user could change or replace, since the token picks the pool the machine
