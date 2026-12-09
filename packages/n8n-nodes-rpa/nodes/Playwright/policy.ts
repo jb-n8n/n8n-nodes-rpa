@@ -507,7 +507,7 @@ const refuse = (problem: string): never => {
 export const REQUIRED_WITHOUT_TRUSTED_KEYS =
   'signing.required is true and signing.trustedKeys lists no key: with approvals required, the policy must name the keys that make them. Add the fingerprint of the key that approves steps: npx n8n-nodes-rpa keys trust <fingerprint> --policy-file <the policy file>';
 
-const TOP_KEYS = ['version','signing', 'services', 'desktop', 'maxApprovalDays', 'audit', 'ai'] as const;
+const TOP_KEYS = ['version', 'signing', 'services', 'desktop', 'maxApprovalDays', 'audit', 'ai'] as const;
 const AUDIT_POLICY_KEYS = ['url', 'hmacKeyFile', 'clientKeyFile', 'required'] as const;
 const SIGNING_KEYS = ['trustedKeys', 'required'] as const;
 const SERVICES_KEYS = ['browser', 'control', 'queue'] as const;
