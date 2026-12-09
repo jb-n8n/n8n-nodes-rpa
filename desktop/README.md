@@ -78,8 +78,10 @@ the ERP Demo. The keys:
   `application "<exe>" at "<path>" is refused because <account> can change or replace "<file or folder>"; install it
   where only administrators can change files, or pin its sha256 in the policy`. An app with `sha256` is refused at a
   path the runner's own user could modify or replace, unless `allowUserWritable: true`, which applies only to an app
-  with a pin. Install apps in a protected folder (such as `C:\Program Files`) and run the runner as a normal,
-  non-elevated user.
+  with a pin. The pin checks the app's exe file only, not the other files in its folder (the DLLs it loads), so an app
+  should still be installed where only administrators can change its folder whenever that is possible:
+  `allowUserWritable` is for an app that cannot be. Install apps in a protected folder (such as `C:\Program Files`)
+  and run the runner as a normal, non-elevated user.
 - `writeControls`: controls (by process and automation id) that act only with `write: true`, including through a child
   element, the mouse landing on them, or the keyboard focus being on them. While any window of the run holds a write
   control, every key without `write: true` must be plain navigation (Tab, Shift+Tab, arrows, Home, End, PageUp,
