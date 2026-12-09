@@ -18,8 +18,63 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   internal load balancer in the subnet of your Windows machines, with a fixed private address if you give one, and
   AKS admits only that subnet to it. KEDA scales the browser service from a Prometheus the example installs. The
   license key can come from a Secret you make, so it stays out of Terraform state.
+- **The chart's Cilium rule has values of its own.** `networkPolicy.cilium.enabled` renders the
+  CiliumNetworkPolicy without `egress.fqdns`, and `networkPolicy.cilium.denyKubeAPIServer` (on by default) denies the
+  browser pods the cluster's API server
+  ([Operator reference](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operator.md)).
+- **Every queue made writes the audit event `queue.create`**, from the admin API, the console or `queue-key`, in the
+  transaction that makes the queue
+  ([Audit events](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/audit-events.md)).
+- **Check Only gives the RPA Site Login of an approval.** `approvedVersion.siteLogins` holds the one the approval is
+  bound to and the one of this node, and says whether they are the same. The page of Re-Sign an Approval shows both
+  for each approval and marks a row where they differ.
+- **What the examples' monitoring stack can read** is written out in the
+  [monitoring reference](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/monitoring.md): the
+  Prometheus Operator of kube-prometheus-stack reads Secrets and ConfigMaps in every namespace, and the page says
+  what to do where that is too wide.
+- **The desktop support tables have a row for the picture AI repair and failure evidence get**: it works for the WPF
+  sample and does not for the WebView2 sample, where they get the window's controls as text and the reason
+  ([Desktop support](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/desktop-support.md)).
 
 ### Changed
+
+- **A policy that requires approvals must name the keys that make them.** An instance policy with
+  `signing.required: true` and no key in `signing.trustedKeys` is not valid, and, as with every invalid policy, no
+  RPA operation runs until it is fixed. The message gives the command:
+  `npx n8n-nodes-rpa keys trust <fingerprint> --policy-file <the policy file>`. `keys trust` adds the first key to a
+  policy that lists none. `setup --profile enterprise` always writes the key that approves steps into the policy it
+  makes, and `check layout` reports such a policy as a finding. A policy without `signing.required` is unchanged
+  ([Instance policy](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/instance-policy.md)).
+- **A step with allowed requests (`allow`) is a step that writes.** It takes no `{{var.x}}` in its locators, its
+  `when`, its `expect` or their fallbacks, as for `signIn`, `submit` and `download`. The step schema says the same
+  ([Steps](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/steps.md)).
+- **An allowed Windows app without a `sha256` pin starts only where administrators alone can change it**: the file,
+  its folder and every folder above it. Elsewhere `app.launch` is `policy_refused` and names the account and the file
+  or folder. `allowUserWritable` now applies only to an app with a pin. A policy that has it on an app without one
+  still loads, and the app starts or is refused by where it sits. A pin checks the app's exe file only
+  ([Windows guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows.md)).
+- **The Windows runner empties the clipboard of its session before each run begins and when it ends.** On a direct
+  install that is the session of the signed-in bot user, so what was copied there before a run is gone.
+- **The Remote Desktop client of the unattended sign-in redirects nothing it can turn off**: ports, smart cards,
+  devices, audio and, where Windows has the settings, location and text processing, besides the clipboard, printers
+  and drives.
+- **The browser service's gate accepts Chromium only.** A connection that asks for another browser, in the query or
+  in the `x-playwright-browser` header, is refused.
+- **The Compose browser service runs on a read-only root file system**, with `/tmp` in memory and its caches under
+  it, as the chart and the ECS module run it. The plain `docker run` line in the operator reference does the same.
+- **A revoked or expired client key stops at once in RPA Queue.** Revoking a key or one of its values ends the key's
+  waiting claims with 401 and no item, and a value that expires ends them within a second. RPA Queue checks the key
+  in each transaction that acts for it, and the audit intake does the same before it stores a request's events.
+- **RPA Control's console limits the start of a sign-in per address**, as it limits the callback. A sign-in that
+  completes does not count.
+- **The RPA Redis credential's test reads the instance policy first.** An invalid or unreadable policy refuses the
+  test before any connection, as for the other service tests.
+- **`quickstart.sh` stops when n8n already has an owner account on data this run made**, before the setup command,
+  and says how to start over.
+- **The release checks `Get-Rpa.ps1` by its SHA-256** between the build and the release, as it checks the zips and
+  the MSI.
+- **The fleet guide writes the MSI log into `C:\rpa-setup`**, the folder only administrators and SYSTEM can open
+  ([fleet guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/install/windows-fleet.md)).
 
 - **The install pages always grant the database owner the `public` schema.** The two `GRANT ... ON SCHEMA public`
   statements for RPA Control's and RPA Queue's databases were marked for PostgreSQL 13 and 14 only. On Azure Database
@@ -32,6 +87,14 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 - **The Kubernetes runbook says how to retry after a failed first install**: remove the failed Helm release, then
   apply again
   ([Run it](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/deploy/kubernetes.md)).
+
+### Removed
+
+- **The Windows runner's `screenshot` method.** The runner answers a fixed list of methods, and the only picture of
+  an app it sends is the covered one of `look`, which AI repair and failure evidence already used. Nothing in the
+  node called `screenshot`.
+- **RPA Control's `/console/signed-out` route.** Signing out answers with the signed-out page itself. The console has
+  two routes without a credential: the start of a sign-in and its callback.
 
 ## 0.4.0 (2026-12-07)
 
