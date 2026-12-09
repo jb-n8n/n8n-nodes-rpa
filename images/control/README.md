@@ -663,8 +663,8 @@ docker compose exec rpa-queue /opt/rpa-queue/entrypoint.sh queue-key invoices --
 
 In one transaction it makes each queue named that does not exist yet, feeding what `--feeds` names (with `--limit` the
 first time that thing is named, as for [Runs at once](#work-queues)), makes one client key that reaches exactly those
-queues, and writes the audit event `client-key.create` with the actor `container-command`
-([Audit events](../../docs/reference/audit-events.md#events)). It prints the key on stdout, once, bound to the first of
+queues, and writes the audit events `queue.create` for each queue it made and `client-key.create`, with the actor
+`container-command` ([Audit events](../../docs/reference/audit-events.md#events)). It prints the key on stdout, once, bound to the first of
 `RPA_QUEUE_PUBLIC_HOSTS` (`rpa_ck_…@<host>`). Every other line goes to stderr. The key name defaults to `n8n`. Names,
 the number of queues (64 at most) and the expiry follow the same rules as `control key create --queues`. It refuses a
 database whose schema is not this build's, and opens no listener.
@@ -732,8 +732,9 @@ To turn off a client key that leaked, revoke it by its id (`control key list` sh
 revoke <id>`, or POST `/v1/admin/client-keys/<id>/revoke`. It sets `revoked_at` once (a second call answers the same and
 changes nothing), records an audit event `client-key.revoke`, and ends the key's waiting connections and open channels
 on the replica that answered with close code 4401 and reason `unauthorized`; a worker that connects with it afterwards is
-refused as for an unknown key. Only the replica that leads holds connections ([Two replicas](#two-replicas)), so those
-are all of them.
+refused as for an unknown key. In RPA Queue it ends the key's waiting work queue claims the same way, each with `401`
+`unauthorized` and no item, and so does the end of one value or a value that expires. Only the replica that leads holds
+connections ([Two replicas](#two-replicas)), so those are all of them.
 
 #### Changing a client key with no downtime
 
@@ -877,7 +878,7 @@ vanished). `src/leader.mjs` has the details.
   and `/metrics` on to the leader and returns its answer, so the admin API, the console and the `control` commands work
   on either replica. It checks each request itself first. An admin API request without a valid admin key (it reads
   the same key file) gets the leader's `401` there and is never passed on. A console request is passed on only when
-  it is one of the three sign-in routes (`/console/login`, `/console/callback`, `/console/signed-out`) or carries a
+  it is one of the two sign-in routes (`/console/login`, `/console/callback`) or carries a
   session cookie of the console's form. Any other console request gets the leader's answer without a session there:
   the redirect to sign-in, or `401` for a form. The leader writes where its admin listener is (its address on the network, as its database
   connection shows it, and the port) into the `leader` row with the lease; the other replica calls only an IP address
@@ -1020,5 +1021,5 @@ server in the test process, and need no database. The signal and exit-code tests
 `test/endpoints-refuse.test.js` keeps the rule that every endpoint is authenticated. It walks every route and upgrade
 of both listeners, in both roles, on a replica that leads and on one that does not, with the console on and off. It
 calls each one without a credential and with well-formed wrong ones, and fails on any answer that is not a refusal.
-The console's three sign-in routes are its only exceptions, by name. The machine leg answers its upgrade with one
+The console's two sign-in routes, the start of a sign-in and its callback, are its only exceptions, by name. The machine leg answers its upgrade with one
 challenge and checks the machine's key inside the connection.

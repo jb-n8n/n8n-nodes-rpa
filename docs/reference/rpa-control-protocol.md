@@ -1024,7 +1024,8 @@ or a read-only key. By id, an item of a queue the key does not name and an id no
 `POST /v1/audit` on the service listener, with `Authorization: Bearer rpa_ck_…`: an audit key, a client key made for
 this alone (`control key create --audit`). The key is looked up before anything else of the request is read: a
 missing, malformed, unknown, expired or revoked key is `401` `unauthorized`, and a key for pools or queues is `403`
-`forbidden` (as is a read-only key). An audit key is `403` `forbidden` on every other request of this protocol (the
+`forbidden` (as is a read-only key). The key is checked again where the events are stored: a request whose key or value
+was revoked, or whose value expired, by then is also `401` `unauthorized`, and none of its events is stored. An audit key is `403` `forbidden` on every other request of this protocol (the
 worker leg, the machine list, the pool capacity, the work queues).
 
 The body is JSON lines, `Content-Type: application/x-ndjson`: one event per line, each line ending with a line feed, at

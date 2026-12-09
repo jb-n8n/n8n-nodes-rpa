@@ -193,13 +193,14 @@ test('queue-key makes the queue and a key for it alone: stdout is the key, it ad
     assert.equal(rows[0].hash, secretHash(key), 'only the hash is stored');
     assert.deepEqual((await pool.query('SELECT name FROM queues ORDER BY name')).rows.map((q) => q.name), ['invoices', 'orders']);
 
-    // Two audit events, in this order of their numbers: the first limit of browser (to, no from), then client-key.create
-    // with the actor of its own, the last statement; never the key or its hash.
+    // Three audit events, in this order of their numbers: the first limit of browser (to, no from), the queue it made
+    // (queue.create), then client-key.create with the actor of its own, the last statement; never the key or its hash.
     const written = await events(pool);
-    assert.equal(written.length, 2);
-    const [limit, event] = written;
+    assert.equal(written.length, 3);
+    const [limit, created, event] = written;
     assert.deepEqual([limit.event, limit.actor, limit.feeds, limit.to, 'from' in limit], ['queue.feeds.limit', QUEUE_KEY_ACTOR, 'browser', 3, false]);
-    assert.ok(limit.seq < event.seq, 'the key\'s event last');
+    assert.deepEqual([created.event, created.actor, created.queue, created.feeds], ['queue.create', QUEUE_KEY_ACTOR, 'invoices', 'browser']);
+    assert.deepEqual([created.seq, event.seq], [limit.seq + 1, limit.seq + 2], 'the key\'s event last');
     assert.equal(event.event, 'client-key.create');
     assert.equal(event.actor, QUEUE_KEY_ACTOR);
     assert.deepEqual(event.queuesMade, ['invoices']);
@@ -267,7 +268,11 @@ test('queues that exist are kept and reused, without regard to ASCII case, and n
     assert.equal(await count(pool, 'queues'), 2);
     const keys = (await pool.query('SELECT name, queues, expires_at FROM client_keys ORDER BY created_at, name')).rows;
     assert.deepEqual(keys.map((k) => [k.name, k.queues, k.expires_at?.toISOString() ?? null]), [['billing', ['invoices', 'orders'], '2999-01-01T00:00:00.000Z'], ['n8n', ['orders'], null]]);
-    assert.deepEqual((await events(pool)).map((e) => [e.event, e.actor, e.queuesMade]), [['client-key.create', QUEUE_KEY_ACTOR, ['orders']], ['client-key.create', QUEUE_KEY_ACTOR, []]]);
+    // The queue it made has its queue.create (the kept one none, the second run made none), before its key's event.
+    assert.deepEqual(
+      (await events(pool)).map((e) => [e.event, e.actor, e.queuesMade ?? e.queue]),
+      [['queue.create', QUEUE_KEY_ACTOR, 'orders'], ['client-key.create', QUEUE_KEY_ACTOR, ['orders']], ['client-key.create', QUEUE_KEY_ACTOR, []]],
+    );
     await withService(pool, undefined, async (service) => {
       assert.equal((await add(service, key, 'INVOICES')).status, 200, 'the kept queue, by any case');
     });
@@ -355,6 +360,7 @@ test('two commands at once for the same new queue: one queue, two keys that both
     assert.deepEqual(made.flat(), ['shared'], 'exactly one of them made it');
     assert.equal(made.length, 2, 'one event each');
     assert.deepEqual((await events(pool)).filter((e) => e.event === 'queue.feeds.limit').map((e) => [e.feeds, e.to]), [['browser', 2]], 'one first limit: the other found it made');
+    assert.deepEqual((await events(pool)).filter((e) => e.event === 'queue.create').map((e) => e.queue), ['shared'], 'one queue.create: by the one that made it');
     assert.deepEqual([...a.err, ...b.err].filter((l) => /^(made|kept) work queue/.test(l)).sort(), ['kept work queue shared: it existed', 'made work queue shared, which feeds browser']);
 
     const [c, d] = await Promise.all([queueKey(['left,right', ...feeds], { url }), queueKey(['right,left', ...feeds], { url })]);

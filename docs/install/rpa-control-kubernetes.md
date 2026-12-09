@@ -130,7 +130,8 @@ deploy/scripts/rpa-secrets.sh --namespace rpa --control --queue
 
 - `rpa-control` holds RPA Control's admin key under `admin-key` and its audit signing key under `hmac-key`.
 - `rpa-control-metrics` holds the token that `/metrics` asks for under `metrics-token`, and nothing else. Your
-  monitoring stack reads it, so give it read access to this Secret only, never to `rpa-control`.
+  monitoring stack reads it and needs read access to this Secret only. What else it may read is set by its own role
+  ([What the Prometheus Operator can read](../reference/monitoring.md#what-the-prometheus-operator-can-read)).
 - `rpa-queue` and `rpa-queue-metrics` hold the same for RPA Queue ([RPA Queue on Kubernetes](rpa-queue-kubernetes.md)). Leave `--queue`
   out when you do not install RPA Queue.
 - `rpa-browser-token` holds the browser service's token under `token`, the one

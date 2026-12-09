@@ -71,6 +71,17 @@
 // once instead; a claim that finds items is answered with them as always. A replica that stops leading answers every
 // waiting claim 503 not_leader; a stop answers them [] at once.
 //
+// The client key holds for the whole request, not only when it is looked up. Every transaction of a queue route (an
+// add, each try of a claim, a complete, an extend, a defer) starts by reading the key's row FOR KEY SHARE, with the
+// value the request authenticated with still valid (KEY_HOLDS_SQL, secrets.mjs): not revoked, the value not revoked and not past its
+// expiry on the database's clock. A revoke takes the row FOR UPDATE, so the two are ordered: a claim that commits
+// before the revocation commits took its items before it; any try after it finds the key gone and is answered 401
+// unauthorized, the same answer as a request with no valid key, having claimed nothing. A peek checks the same before
+// it reads. A waiting claim also ends at once, 401, when its key or its value is revoked on this replica, the one that
+// leads (endKey, which the admin API and the console call after the revocation commits), or when its value reaches its
+// expiry (this process's clock). Items a try claimed for a key whose revocation arrived while the try ran are given
+// back, as for a caller that went away: the answer never left, so nobody holds their tokens.
+//
 // Adds take turns (ADD_TURNS): at most that many adds are read and worked at once, shared fairly between client keys
 // (one key holds at most one of the two), the others wait in the order they came, before their body is read and
 // holding no database connection. An add may be 16 MiB, and reading, decoding and
@@ -101,6 +112,7 @@ import { recordEvent } from './audit.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { foldName, foldSql } from './names.mjs';
 import { IMAGE_ROLE } from './role.mjs';
+import { KEY_HOLDS_SQL } from './secrets.mjs';
 import { FeedsRefusal, listTargets, parseFeeds, parseLimit, setTargetLimit, TARGET_TEXTS } from './targets.mjs';
 
 /**
@@ -372,7 +384,7 @@ function sizeRefusal(err, field) {
 /**
  * The work queues.
  * @param {{ pool: { query: Function }, writes: { query: Function, connect: Function }, log: any,
- *   lookupClientKey: (key: string) => Promise<{ id: string, queues: string[] } | undefined>,
+ *   lookupClientKey: (key: string) => Promise<{ id: string, queues: string[], valueId?: string, expiresAt?: string | null } | undefined>,
  *   audit: { emit: (event: string, fields: object) => void }, leading?: () => boolean, actor?: () => string,
  *   now?: () => number, sweepMs?: number, sweepLimits?: typeof SWEEP, clock?: () => number,
  *   crowded?: () => Promise<boolean>, role?: typeof IMAGE_ROLE, claimGraceMs?: number,
@@ -549,6 +561,18 @@ export function createQueues({
     return client;
   }
 
+  /**
+   * Throws Refused 401 unless the request's client key still holds with the value it authenticated with
+   * (KEY_HOLDS_SQL), read on `c`: in a transaction, the first statement, so a revoke is ordered with it.
+   */
+  async function keyHolds(c, client) {
+    const { rows } = await c.query(KEY_HOLDS_SQL, [client.id, client.valueId ?? null]);
+    if (rows.length === 0) throw new Refused(401, 'unauthorized', texts.unauthorized);
+  }
+
+  /** Whether the value a client key authenticated with has reached its expiry (this process's clock). */
+  const expiredAt = (client) => (typeof client.expiresAt === 'string' ? Date.parse(client.expiresAt) : Infinity);
+
   const reaches = (client, queue) => client.queues.some((q) => foldName(q) === foldName(queue));
 
   /** The queue a path names, when the key reaches it: { name, max_attempts, visibility_s, target }, or throws 403. */
@@ -586,6 +610,7 @@ export function createQueues({
       return { ...item, index, status: deferred ? 'deferred' : 'new', deferUntil: deferred ? item.deferUntil : null };
     });
     const answer = await inTransaction(writes, async (c) => {
+      await keyHolds(c, client);
       const added = [];
       const skipped = [];
       for (const item of items) {
@@ -628,6 +653,8 @@ export function createQueues({
 
   /** The claim's statements, inside its transaction. */
   async function claimIn(c, client, queue, request, granted, seat) {
+    // The key first, in this try's transaction: a try after its revocation committed claims nothing.
+    await keyHolds(c, client);
     await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`rpa-control queue watcher\n${client.id}\n${request.watcher}`]);
     const held = await c.query(
       "SELECT count(*)::int AS n FROM items WHERE claimed_by = $1 AND watcher = $2 AND status = 'in_progress'",
@@ -693,6 +720,8 @@ export function createQueues({
 
   /** A peek: up to max items that are new, the next ones a claim would take, unchanged and without a lock. */
   async function peek(client, queue, request) {
+    // A read, not a transaction: the key is checked again just before it, as a claim checks it in each try.
+    await keyHolds(pool, client);
     const { rows } = await pool.query(
       "SELECT id, reference, payload, attempts, deferrals FROM items WHERE queue = $1 AND status = 'new' ORDER BY priority DESC, id LIMIT $2",
       [queue.name, request.max],
@@ -709,6 +738,7 @@ export function createQueues({
     waitingByKey.set(client.id, count + 1);
     const granted = Math.min(request.lockSeconds, queue.visibility_s);
     const deadline = performance.now() + request.waitMs;
+    const expiry = expiredAt(client);
     let signalled = false;
     let waited = false;
     let ended;
@@ -716,6 +746,8 @@ export function createQueues({
     const waiter = {
       queue: foldName(queue.name),
       target: queue.target,
+      keyId: client.id,
+      valueId: client.valueId,
       wake(reason) {
         signalled = true;
         if (reason !== 'ready') ended ??= reason;
@@ -736,13 +768,18 @@ export function createQueues({
         if (ended === 'not_leader') throw Object.assign(new Error('this replica stopped leading'), { code: 'not_leader' });
         if (ended === 'gone') return undefined;
         if (ended === 'closing') return [];
+        // The key or its value was revoked, or the value reached its expiry, while this claim waited: refused as a
+        // request without a valid key is.
+        if (ended === 'unauthorized' || now() >= expiry) throw new Refused(401, 'unauthorized', texts.unauthorized);
         const items = await claimOnce(client, queue, request, granted, seat);
-        // The caller went away while the items were claimed: the answer never left, so nobody holds their tokens.
-        // They are given back as they were, rather than left to run out into review.
-        if (items.length > 0 && ended === 'gone') {
-          await unclaim(queue, items).catch((err) => log.warn('could not give back the items of a claim whose caller left', { error: err }));
-          return undefined;
+        // The caller went away, or the key was revoked, while the items were claimed: the answer never left, so nobody
+        // holds their tokens. They are given back as they were, rather than left to run out into review.
+        if (items.length > 0 && (ended === 'gone' || ended === 'unauthorized')) {
+          await unclaim(queue, items).catch((err) => log.warn('could not give back the items of a claim that was not answered', { error: err }));
+          if (ended === 'gone') return undefined;
+          throw new Refused(401, 'unauthorized', texts.unauthorized);
         }
+        if (ended === 'unauthorized') throw new Refused(401, 'unauthorized', texts.unauthorized);
         // The replica stopped leading while this try ran: with nothing claimed, the answer is 503 not_leader, as for
         // a claim that waited, and not an empty list. Items that were claimed are answered: their write went through.
         if (items.length === 0 && ended === 'not_leader') throw Object.assign(new Error('this replica stopped leading'), { code: 'not_leader' });
@@ -760,7 +797,8 @@ export function createQueues({
         }
         if (!signalled) {
           await new Promise((resolve) => {
-            const timer = setTimeout(resolve, left);
+            // Woken at the value's expiry too, if it comes first (expiry is Infinity for a value without one).
+            const timer = setTimeout(resolve, Math.max(0, Math.min(left, expiry - now())));
             wakeUp = () => {
               clearTimeout(timer);
               resolve();
@@ -802,6 +840,7 @@ export function createQueues({
   async function complete(client, id, request) {
     let freed;
     const answer = await inTransaction(writes, async (c) => {
+      await keyHolds(c, client);
       const row = await lockedItem(c, client, id);
       if (row === undefined || !sameToken(row.lock_token, request.lockToken)) throw lockLost();
       // A repeat of a complete that was applied: the same outcome is answered with the item as it is, applied once.
@@ -853,6 +892,7 @@ export function createQueues({
 
   async function extend(client, id, request) {
     return inTransaction(writes, async (c) => {
+      await keyHolds(c, client);
       const row = await lockedItem(c, client, id);
       if (!holds(row, request.lockToken)) throw lockLost();
       const granted = Math.min(request.lockSeconds, row.visibility_s);
@@ -872,6 +912,7 @@ export function createQueues({
     }
     let freed;
     const answer = await inTransaction(writes, async (c) => {
+      await keyHolds(c, client);
       const row = await lockedItem(c, client, id);
       if (!holds(row, request.lockToken)) throw lockLost();
       freed = row;
@@ -1289,6 +1330,20 @@ export function createQueues({
     /** The adds: those read and worked now (at most ADD_TURNS), and those waiting for their turn. */
     get adds() {
       return { busy: addTurns.busy, waiting: addTurns.waiting };
+    },
+    /**
+     * A client key was revoked, or one value of it (valueId), and the revocation committed: its claims waiting on this
+     * replica (only those that value made) end at once with 401 unauthorized, as a request without a valid key is
+     * answered. Returns how many ended.
+     */
+    endKey(keyId, { valueId } = {}) {
+      let ended = 0;
+      for (const w of [...waiters]) {
+        if (w.keyId !== keyId || (valueId !== undefined && w.valueId !== valueId)) continue;
+        w.wake('unauthorized');
+        ended++;
+      }
+      return ended;
     },
     /** A replica that stops leading: every waiting claim is answered 503 not_leader. */
     endAll() {

@@ -186,8 +186,9 @@ the client secret named by its Secret; the chart checks them, and it needs `netw
 
 `/metrics` on the admin listener answers only a request with the metrics token. `control.metrics_token` names its
 Secret, mounted as a file, and `control.service_monitor` sends it from the same Secret. A ServiceMonitor needs it.
-The monitoring stack reads that Secret, so it holds the token and nothing else. Give the monitoring stack read access
-to it only, never to `rpa-control`:
+The monitoring stack reads that Secret, so it holds the token and nothing else. The monitoring stack needs read access
+to it only. What else it may read is set by its own role
+([What the Prometheus Operator can read](../../../../docs/reference/monitoring.md#what-the-prometheus-operator-can-read)):
 
 With `tls_mode = "pod"` the admin listener serves HTTPS with the certificate of `tls_secret_name`, and the
 ServiceMonitor checks it against the first public host. For a certificate from a private CA, `ca_config_map` names a

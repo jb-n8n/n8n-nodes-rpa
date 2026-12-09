@@ -194,8 +194,9 @@ test('in Chromium: sign in, approve a machine, make a token (its reload is refus
 
       // Sign out: the session row and the cookie are gone.
       const out = await submit(page.locator('form[action="/console/logout"] button'));
-      assert.equal(out.status(), 303);
-      assert.equal(page.url(), `${front.origin}/console/signed-out`);
+      assert.equal(out.status(), 200);
+      assert.equal(page.url(), `${front.origin}/console/logout`);
+      assert.match(await page.locator('main').innerText(), /You are signed out of the RPA Control console/);
       assert.equal((await pool.query('SELECT count(*)::int AS n FROM sessions')).rows[0].n, 0);
       assert.ok(!(await context.cookies()).some((c) => c.name === SESSION_COOKIE), 'no session cookie');
       assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_outbox WHERE event->>'event' = 'console.sign-out'")).rows[0].n, 1);
@@ -409,8 +410,9 @@ test('in Chromium, through the replica that does not lead: sign in, open the pag
 
     // Sign out: the session row is gone, and the next page asks to sign in.
     const out = await submit(page.locator('form[action="/console/logout"] button'));
-    assert.equal(out.status(), 303);
-    assert.equal(page.url(), `${front.origin}/console/signed-out`);
+    assert.equal(out.status(), 200);
+    assert.equal(page.url(), `${front.origin}/console/logout`);
+    assert.match(await page.locator('main').innerText(), /You are signed out/);
     await shot(page, '12-signed-out');
     assert.equal(await count(pool, 'SELECT count(*)::int AS n FROM sessions'), 0);
     assert.ok(!(await context.cookies()).some((c) => c.name === SESSION_COOKIE), 'no session cookie');
@@ -419,7 +421,7 @@ test('in Chromium, through the replica that does not lead: sign in, open the pag
     // A answered all of it over the hop, with the console's headers on every page; B still does not lead.
     assert.deepEqual([a.leader.isLeader(), b.leader.isLeader()], [true, false]);
     const ran = (r, path, status) => r.mem.entries().some((e) => e.msg === 'request' && e.path === path && e.status === status);
-    assert.ok(ran(a, HOP_PATH, 200) && ran(a, '/console/callback', 303) && ran(a, '/console/logout', 303), 'A ran the sign-in and the sign-out, passed on by B');
+    assert.ok(ran(a, HOP_PATH, 200) && ran(a, '/console/callback', 303) && ran(a, '/console/logout', 200), 'A ran the sign-in and the sign-out, passed on by B');
     for (const r of seen) {
       const headers = await r.allHeaders();
       for (const [header, value] of Object.entries(CONSOLE_HEADERS)) assert.equal(headers[header.toLowerCase()], value, `${new URL(r.url()).pathname}: ${header}`);
