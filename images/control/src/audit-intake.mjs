@@ -5,7 +5,10 @@
 // Authentication. The client key (`Authorization: Bearer rpa_ck_…`) is looked up before anything else of the request is
 // read: a missing, malformed, unknown, expired or revoked key is 401 unauthorized, a key for pools or queues and a
 // read-only key 403 forbidden (an audit key, made with `control key create --audit`, is the only key that posts, and it
-// does nothing else: client-keys.mjs, migration 0010).
+// does nothing else: client-keys.mjs, migration 0010). The key holds for the whole request: the transaction that stores
+// its events starts by reading the key's row FOR KEY SHARE with the value the request authenticated with still valid
+// (KEY_HOLDS_SQL, secrets.mjs), so a revoke (FOR UPDATE on the row) is ordered with it. A request whose key or value was
+// revoked, or whose value passed its expiry, before that statement is answered 401 unauthorized and stores nothing.
 //
 // The body is JSON lines (`application/x-ndjson`): one event per line, each line ending with a line feed, at most
 // AUDIT_LIMITS.maxEvents events, maxBodyBytes in all and maxEventBytes per event (over any: 413 too_large). An event is
@@ -29,6 +32,7 @@ import { matchesFormat, parseClientKey, requestHeaders } from '../protocol/messa
 import { readBody, utf8 } from './enroll.mjs';
 import { redact } from './log.mjs';
 import { IMAGE_ROLE } from './role.mjs';
+import { KEY_HOLDS_SQL } from './secrets.mjs';
 
 /** The numbers of the intake that are RPA Control's own, not the protocol's. */
 export const AUDIT_INTAKE = Object.freeze({
@@ -138,16 +142,19 @@ async function inTransaction(db, fn) {
 }
 
 /**
- * Stores the events of one request: all or none. Resolves to { stored, repeated }, or to { busy: waiting } when the
- * key has too many events waiting for delivery.
+ * Stores the events of one request: all or none. Resolves to { stored, repeated }, to { busy: waiting } when the
+ * key has too many events waiting for delivery, or to { unauthorized: true } when the key or the value it was looked up
+ * with no longer holds (KEY_HOLDS_SQL, the transaction's first statement), storing nothing.
  * @param {{ connect: Function }} db the leader's checked writes
- * @param {string} keyId
+ * @param {{ id: string, valueId: string }} key the audit key as lookupClientKey found it
  * @param {{ instance: string, seq: number, event: object }[]} events
  * @param {{ maxUndelivered?: number }} [options]
  */
-export async function storeAuditEvents(db, keyId, events, { maxUndelivered = AUDIT_INTAKE.maxUndeliveredPerKey } = {}) {
-  const source = intakeSource(keyId);
+export async function storeAuditEvents(db, key, events, { maxUndelivered = AUDIT_INTAKE.maxUndeliveredPerKey } = {}) {
+  const source = intakeSource(key.id);
   return inTransaction(db, async (client) => {
+    const { rows: holds } = await client.query(KEY_HOLDS_SQL, [key.id, key.valueId ?? null]);
+    if (holds.length === 0) return { unauthorized: true };
     // Counted up to the bound only (the partial index of migration 0010), so the count costs the same however many wait.
     const { rows: counted } = await client.query(
       `SELECT count(*)::int AS n FROM (
@@ -209,7 +216,7 @@ export function auditIntakeRoute({ writes, lookupClientKey, log, maxUndelivered 
     }
     let result;
     try {
-      result = await storeAuditEvents(writes, key.id, events, { maxUndelivered });
+      result = await storeAuditEvents(writes, key, events, { maxUndelivered });
     } catch (err) {
       // A replica that stopped leading meanwhile: the listener answers 503 not_leader (http.mjs).
       if (err?.code === 'not_leader') throw err;
@@ -219,6 +226,7 @@ export function auditIntakeRoute({ writes, lookupClientKey, log, maxUndelivered 
       log.error('could not store audit events', { error: err, clientKeyId: key.id });
       return ctx.error(500, 'internal_error', `${product} could not answer this request.`);
     }
+    if (result.unauthorized) return ctx.error(401, 'unauthorized', UNAUTHORIZED, { 'WWW-Authenticate': 'Bearer' });
     if (result.busy !== undefined) {
       log.warn('an audit key has too many events waiting for delivery: its post was refused', { clientKeyId: key.id, waiting: result.busy, max: maxUndelivered });
       return ctx.error(429, 'rate_limited', `This audit key has ${result.busy} events waiting for delivery, the most ${product} keeps for one key: it takes more once the receiver has taken them.`, { 'Retry-After': String(AUDIT_INTAKE.retryAfterSeconds) });

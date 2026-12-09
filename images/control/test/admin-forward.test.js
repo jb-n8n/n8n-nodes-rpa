@@ -522,11 +522,15 @@ test('the console on the replica that does not lead: only the sign-in routes and
     assert.equal(hops(a), 0, 'nothing of it was passed on');
     // Passed on: a sign-in route, and a request with a session cookie of the console's form (the leader finds no such
     // session here and sends it to sign-in).
-    assert.equal((await get(b.admin, '/console/signed-out')).status, 200);
     assert.equal((await get(b.admin, '/console/callback?code=x&state=y')).status, 400, 'the leader refused the callback: no sign-in cookie');
     const session = await get(b.admin, '/console', { ...noRedirect, headers: { cookie: `__Host-rpa_console=${issueSecret('sessionCookie').secret}` } });
     assert.equal(session.status, 303);
-    assert.equal(hops(a), 3, 'the three were passed on');
+    assert.equal(hops(a), 2, 'the two were passed on');
+    // The signed-out page is no route of its own: without a session it is any console page, answered on b.
+    const signedOut = await get(b.admin, '/console/signed-out', noRedirect);
+    assert.equal(signedOut.status, 303);
+    assert.match(signedOut.headers.get('location'), /^\/console\/login\?return=/);
+    assert.equal(hops(a), 2, 'and not passed on');
   } finally {
     await closeAll(a, b);
   }

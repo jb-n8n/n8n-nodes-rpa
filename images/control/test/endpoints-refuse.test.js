@@ -8,8 +8,8 @@
 //   the console's plain pages;
 // - 503 not_leader;
 // - the console's redirect to its sign-in (303 to /console/login).
-// The exceptions are named here and nowhere else: the console's three sign-in routes (SIGN_IN_PATHS), which are the
-// sign-in itself and are not called, and the machine leg (/v1/machine), which carries its credential inside the
+// The exceptions are named here and nowhere else: the console's two sign-in routes (SIGN_IN_PATHS), the start of a
+// sign-in and its callback, which are the sign-in itself and are not called, and the machine leg (/v1/machine), which carries its credential inside the
 // connection: it answers 101 and then sends one challenge (a nonce of that connection), nothing else, until the
 // machine proves its key. A new route that answers without a credential fails this test.
 import { test } from 'node:test';
@@ -199,13 +199,13 @@ for (const role of [ROLES.control, ROLES.queue]) {
         }
         assert.deepEqual(failures, [], 'answers that are not refusals');
         assert.ok(called > 50, `${called} calls`);
-        // The exceptions are the console's three sign-in routes, by name, and only while the console is on.
+        // The exceptions are the console's two sign-in routes, by name, and only while the console is on.
         assert.deepEqual([...skipped].sort(), consoleOn ? [...SIGN_IN_PATHS].sort() : []);
       });
     }
   }
 }
 
-test('the exceptions of the rule are the console\'s three sign-in routes, by name', () => {
-  assert.deepEqual([...SIGN_IN_PATHS], ['/console/login', '/console/callback', '/console/signed-out']);
+test('the exceptions of the rule are the console\'s two sign-in routes, by name: the start of a sign-in and its callback', () => {
+  assert.deepEqual([...SIGN_IN_PATHS], ['/console/login', '/console/callback']);
 });

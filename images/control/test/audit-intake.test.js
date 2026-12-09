@@ -10,7 +10,7 @@ import { newSecret } from '../protocol/messages.mjs';
 import { openWebSocket, UpgradeRefusedError } from '../protocol/ws.mjs';
 import { AUDIT_DELIVERY, createAudit, recordEvent } from '../src/audit.mjs';
 import { AUDIT_INTAKE, INTAKE_SOURCE, auditIntakeRoute, intakeSource, parseAuditBody, storeAuditEvents } from '../src/audit-intake.mjs';
-import { createClientKey, ClientKeyRequestError } from '../src/client-keys.mjs';
+import { createClientKey, ClientKeyRequestError, revokeClientKey, revokeClientKeyValue, rotateClientKey } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
 import { createListener, proxyList } from '../src/http.mjs';
@@ -317,12 +317,74 @@ test(`while ${AUDIT_INTAKE.maxUndeliveredPerKey.toLocaleString('en-US')} events 
   });
 });
 
+/**
+ * The intake on `pool`, whose key lookup runs `between[key]()` after the lookup found the key and before the events are
+ * stored (as a revoke that commits while the request is read): fn(base).
+ */
+async function withIntakeOn(pool, between, fn) {
+  const mem = memoryLog();
+  const service = createListener('service', { log: mem.log, proxies: proxyList([]) });
+  const lookup = async (k) => {
+    const key = await lookupClientKey(pool, k);
+    await between[k]?.();
+    return key;
+  };
+  service.route('POST', CONTROL_PATHS.audit, auditIntakeRoute({ writes: pool, lookupClientKey: lookup, log: mem.log }));
+  await new Promise((resolve) => service.server.listen({ host: '127.0.0.1', port: 0 }, resolve));
+  try {
+    await fn(`http://127.0.0.1:${service.server.address().port}`);
+  } finally {
+    await new Promise((resolve) => {
+      service.server.close(resolve);
+      service.server.closeAllConnections?.();
+    });
+  }
+}
+
+test('an audit key revoked after it was looked up and before its events are stored: 401 unauthorized, and no outbox row; an unrevoked key stores as before', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    const kept = await createClientKey(pool, { name: 'kept', audit: true, actor: 'test' });
+    const gone = await createClientKey(pool, { name: 'gone', audit: true, actor: 'test' });
+    const between = {};
+    await withIntakeOn(pool, between, async (base) => {
+      assert.deepEqual((await post(base, gone.secret, lines(nodeEvent(0)))).json, { stored: 1, repeated: 0 });
+      between[gone.secret] = () => revokeClientKey(pool, gone.id, { actor: 'test' });
+      const r = await post(base, gone.secret, lines(nodeEvent(1), nodeEvent(2)));
+      assert.equal(r.status, 401);
+      assert.equal(r.json.error, 'unauthorized');
+      assert.equal(r.headers.get('www-authenticate'), 'Bearer');
+      assert.deepEqual((await stored(pool, gone.id)).map((row) => Number(row.source_seq)), [0]);
+      // Another key is not touched by it.
+      assert.deepEqual((await post(base, kept.secret, lines(nodeEvent(0), nodeEvent(1)))).json, { stored: 2, repeated: 0 });
+      assert.equal((await stored(pool, kept.id)).length, 2);
+    });
+  });
+});
+
+test('one value of an audit key revoked after it was looked up: its post is 401 and stores nothing, the key\'s other value still stores', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    const made = await createClientKey(pool, { name: 'rotating', audit: true, actor: 'test' });
+    const rotated = await rotateClientKey(pool, made.id, { actor: 'test' });
+    const between = { [made.secret]: () => revokeClientKeyValue(pool, made.id, made.values[0].id, { actor: 'test' }) };
+    await withIntakeOn(pool, between, async (base) => {
+      const r = await post(base, made.secret, lines(nodeEvent(0)));
+      assert.equal(r.status, 401);
+      assert.equal(r.json.error, 'unauthorized');
+      assert.equal((await stored(pool, made.id)).length, 0);
+      assert.deepEqual((await post(base, rotated.secret, lines(nodeEvent(0), nodeEvent(1)))).json, { stored: 2, repeated: 0 });
+      assert.equal((await stored(pool, made.id)).length, 2);
+    });
+  });
+});
+
 test('posted events are delivered with the events of RPA Control, signed, in the order they were stored', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });
     const made = await createClientKey(pool, { name: 'n8n-audit', audit: true, actor: 'test' });
     const key = await lookupClientKey(pool, made.secret);
-    assert.deepEqual(await storeAuditEvents(pool, key.id, parseAuditBody(lines(nodeEvent(0), nodeEvent(1)), key)), { stored: 2, repeated: 0 });
+    assert.deepEqual(await storeAuditEvents(pool, key, parseAuditBody(lines(nodeEvent(0), nodeEvent(1)), key)), { stored: 2, repeated: 0 });
     const sent = [];
     const audit = createAudit({
       pool, log: memoryLog().log,
@@ -366,7 +428,7 @@ async function withLanes(fn) {
         state.delivered.push(...events);
       },
     });
-    const store = (key, ...events) => storeAuditEvents(pool, key.id, parseAuditBody(lines(...events), key));
+    const store = (key, ...events) => storeAuditEvents(pool, key, parseAuditBody(lines(...events), key));
     const own = (n) => recordEvent(pool, 'token.create', { actor: 'test', token: { id: randomUUID(), pool: `p${n}` } });
     /** Rounds until one delivers nothing more and fails nothing (at most 20). */
     const settle = async () => {
