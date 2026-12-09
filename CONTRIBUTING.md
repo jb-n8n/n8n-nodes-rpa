@@ -35,14 +35,15 @@ Run one test file with `pnpm --filter n8n-rpa-engine exec vitest run <file>` or
 | Eval | `pnpm --filter n8n-rpa-eval test` | The eval's fixtures and leak detectors. `pnpm --filter n8n-rpa-eval start` runs the live heal-rate eval (needs `ANTHROPIC_API_KEY`). |
 | Sandbox and gate | `pnpm --filter n8n-rpa-sandbox test`, `pnpm --filter n8n-rpa-gate test` | The sample site and the browser's token gate. |
 | RPA Queue and RPA Control | `pnpm --filter n8n-rpa-control test` | The code of both images: the protocol, the console, the machine side and the work queues. The database tests run when `RPA_CONTROL_TEST_DATABASE_URL` names a PostgreSQL (and `RPA_CONTROL_TEST_APP_DATABASE_URL` the runtime role); without it they are skipped. |
-| Deploy script | `node --test "deploy/scripts/test/*.test.mjs"` | `deploy/scripts/desktop-testbed.sh` against fake terraform, aws and curl (one test needs `pwsh`). |
+| Deploy script | `node --test "deploy/scripts/test/*.test.mjs"` | `deploy/scripts/desktop-testbed.sh` against fake terraform, aws and curl (one test needs `pwsh`), and the alert rules and the dashboard in `deploy/monitoring` against the metrics the services expose. |
 | Acceptance | `pnpm acceptance` | The acceptance criteria through the templates. |
 | Desktop | see [`desktop/README.md`](desktop/README.md#building-and-testing) | The runner, the recorder and the installer (.NET and Pester). |
 
-**Stacks.** `docker compose up --build -d` runs n8n with the node built from the source, the browser, the sandbox and
-Mailpit ([browser bot guide](docs/guides/browser-bot.md)). `./quickstart.sh` does the first run: `.env`, the stack, n8n's
+**Stacks.** `docker compose up --build -d` runs n8n with the node built from the source, the browser, the sandbox,
+Mailpit and RPA Queue ([browser bot guide](docs/guides/browser-bot.md)). `./quickstart.sh` does the first run: `.env`, the stack, n8n's
 owner account and the setup command. `docker compose -p n8n-rpa-queue -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.queue.yml up -d --build`
-runs n8n in queue mode with Postgres, Redis and two workers, on its own ports (n8n http://localhost:35678).
+runs n8n in queue mode with Postgres, Redis and two workers, on its own ports (n8n http://localhost:35678). It needs
+`N8N_ENCRYPTION_KEY` in `.env`, the same key for n8n and its workers.
 With `docker-compose.dev.yml` in the command, `SANDBOX_SAP=realistic` switches the sandbox's SAP pages to a realistic
 look-alike ([runbook](docs/onboarding/sap-lookalike.md)). `docker/n8n.Dockerfile` builds the n8n image with the node
 baked in.
@@ -54,7 +55,7 @@ is synthetic.
 
 **Layout.** `packages/engine` (the engine, bundled into the node), `packages/n8n-nodes-rpa` (the node, its credentials
 and templates), `packages/eval` (the heal-rate eval and acceptance tests), `sandbox/portal` (the sample site),
-`images/browser` (the `rpa-browser` image: run-server, token gate, supervisor), `images/control` (RPA Control),
+`images/browser` (the `rpa-browser` image: run-server, token gate, supervisor), `images/control` (RPA Queue and RPA Control),
 `docker/` (the n8n image), `deploy/` (Helm chart, Terraform), `desktop/` (the Windows runner,
 recorder, policy tool and installer), `AGENTS.md` and `skills/` (the guide and skill for coding agents) and `docs/`
 (guides, reference, install and deploy runbooks).

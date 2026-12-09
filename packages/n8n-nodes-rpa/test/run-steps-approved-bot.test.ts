@@ -499,7 +499,7 @@ describe('Steps From → An Approved Bot: a signature that is not a key-pair app
   const FINGERPRINT = createHash('sha256').update(generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' })).digest('hex');
   /** No policy, and policies that require signed steps, list trusted keys or allow AI: none makes the row run. */
   const POLICIES: (object | undefined)[] = [
-    undefined, { version: 1 }, { version: 1, signing: { required: true } }, { version: 1, signing: { trustedKeys: [FINGERPRINT] } }, { version: 1, ai: 'on' },
+    undefined, { version: 1 }, { version: 1, signing: { required: true, trustedKeys: [FINGERPRINT] } }, { version: 1, signing: { trustedKeys: [FINGERPRINT] } }, { version: 1, ai: 'on' },
   ];
   /** The row's credentials: RPA Step Verification with the test public key, and an RPA Step Signing credential stored on the node. */
   const WITH_SIGNING = { [VERIFY_TYPE]: VERIFY, [SIGNING_TYPE]: STEP_SIGNING_DATA };

@@ -5,8 +5,9 @@
 - **Self-hosted n8n 2.45 or later, in the 2.x line.** n8n 3 is not supported.
 - **Approval is a default, and a policy makes it a rule.** A workflow editor can turn **Require Signed Steps** off on
   a Run Steps node, and the quick operations (Fill and Submit Form and the others) run without approved steps. With
-  the instance policy's `signing.required` nothing writes without an approval: it refuses a Run Steps node without
-  one and Fill and Submit Form, and the quick operations that only read still run
+  the instance policy's `signing.required` nothing writes without an approval made with a key the policy lists in
+  `signing.trustedKeys`, which it then needs: it refuses a Run Steps node without one and Fill and Submit Form, and
+  the quick operations that only read still run
   ([Instance policy](instance-policy.md#the-keys)). With it, a desktop bot whose window changed stops instead of
   repairing itself.
 - **Windows apps:** Citrix and other remote displays, Java Swing and AWT apps, on-screen text recognition and SAP GUI

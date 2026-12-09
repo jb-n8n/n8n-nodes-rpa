@@ -795,7 +795,7 @@ describe('audit: Run Steps', () => {
   });
 
   it('signing.required: a run with Require Signed Steps off or Allow Unsigned Writes on is policy.refuse (rule signing.required) alone, browser and desktop', async () => {
-    vi.stubEnv('RPA_POLICY', policyWith(undefined, { signing: { required: true } }));
+    vi.stubEnv('RPA_POLICY', policyWith(undefined, { signing: { required: true, trustedKeys: ['cd'.repeat(32)] } }));
     const { engine, desktopRuns } = engineFor();
     await exec(ctxOf(RUN_STEPS, { credentials: { playwrightBrowserApi: LISTED } }));
     await exec(ctxOf({ ...RUN_STEPS, runsOn: 'desktop', steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
@@ -816,7 +816,7 @@ describe('audit: Run Steps', () => {
   });
 
   it('signing.required: a desktop run goes ahead with its repair held back; a drift is policy.refuse (rule signing.required) beside its own end', async () => {
-    vi.stubEnv('RPA_POLICY', policyWith(undefined, { signing: { required: true } }));
+    vi.stubEnv('RPA_POLICY', policyWith(undefined, { signing: { required: true, trustedKeys: ['cd'.repeat(32)] } }));
     const { desktopRuns } = engineFor();
     const held = (input: unknown) => (input as { repair?: { held?: string } }).repair?.held;
     desktopRuns.mockImplementation((async (input: unknown) => taskFail('drift_detected', `Step 1 (Click): the control is not there (${held(input) ?? 'no reason'})`)) as never);
@@ -1005,7 +1005,7 @@ describe('audit: the quick operations', () => {
   });
 
   it('signing.required: Fill and Submit Form is policy.refuse (rule signing.required) and no operation.run; the operations that read run as before', async () => {
-    vi.stubEnv('RPA_POLICY', policyWith('runs', { signing: { required: true } }));
+    vi.stubEnv('RPA_POLICY', policyWith('runs', { signing: { required: true, trustedKeys: ['cd'.repeat(32)] } }));
     const { engine } = engineFor();
     const ctx = ctxOf(quickParams('fillForm', QUICK.fillForm), { credentials: { playwrightBrowserApi: LISTED }, items: [{ json: {} }, { json: {} }] });
     const read = vi.spyOn(ctx, 'getCredentials');

@@ -148,7 +148,8 @@ starts with `pw3.` and is a signed statement of the steps, their name, version a
 credential ID, the id of the n8n instance it is for, the approver, when they approved, when the approval ends, and the
 approver's **AI Repair** and **Pictures** choices. It ends after the instance policy's `maxApprovalDays`, or 3,660 days
 without one. Run Steps checks it with the public keys of the **RPA Step Verification** credential (its This Instance
-keys), only those listed in `signing.trustedKeys` of the [instance policy](instance-policy.md) when it lists any, and
+keys), only those listed in `signing.trustedKeys` of the [instance policy](instance-policy.md) when it lists any
+(a policy with `signing.required` must list at least one), and
 n8n's instance id. Run Steps needs no RPA Step Signing for it and never reads one. When one is attached, the run shows
 a hint to take it off.
 
@@ -451,9 +452,14 @@ project, which lets in only the workflows on its list of callers ([Who may read 
 `npx n8n-nodes-rpa check layout --fix` puts each one that calls it there, after you read the list. On a new n8n with
 projects, `npx n8n-nodes-rpa setup --profile enterprise` sets this layout up in two projects and lists what is left
 for you; [Check your layout](#check-your-layout) shows what is still open. The [instance policy](instance-policy.md)
-it writes, when none is there yet, requires approvals (`signing.required`): Run Steps then runs only approved steps,
-and AI repair of desktop bots does not start. A policy file already there is not switched: the profile says when it
-does not require approvals and gives the line to add.
+it writes, when none is there yet, requires approvals (`signing.required`) and lists the key that approves steps
+(`signing.trustedKeys`): Run Steps then runs only steps approved with that key, and AI repair of desktop bots does not
+start. The key is the one the run made, or the one it reused, whose fingerprint it reads from n8n's tests of RPA Step
+Signing and RPA Step Verification. When it cannot read one, it writes and prints no policy, and says how to get the
+fingerprint. A policy file already there is not switched: the profile says whether it lists trusted keys, adds the
+run's key to a list that is there, and says when it does not require approvals and gives the line to add. A policy
+there that requires approvals and lists no trusted key is not valid: the profile says so first, with the `keys trust`
+line that fixes it.
 
 With bots approved in one project and run in another, each of these is needed. The profile does the first but for
 **RPA: Approve by email**, and lists that, the second, the agent entry's part of the third and the fourth under "Left
@@ -492,14 +498,17 @@ says what is left to do by hand in n8n:
   only: paste it into RPA Step Signing, then delete the file. It prints the Key ID, the fingerprint and the public key
   to add to RPA Step Verification → Public Keys, where the old key stays until its bots are approved again.
 - `keys trust <fingerprint>` adds a key to `signing.trustedKeys` of the instance policy file (`--policy-file`, or
-  `RPA_POLICY_FILE`), when the policy lists trusted keys.
+  `RPA_POLICY_FILE`). To a policy that lists none it adds the first, and from then on only the listed keys approve.
+  It also fixes a policy that requires approvals and lists no trusted key, which is not valid.
 - `keys retire <fingerprint>` takes an old key out of that list once its bots are approved again: bots approved only
   with it stop.
 - `keys revoke <fingerprint>` takes a key whose private key is no longer secret out at once: every bot approved with
   it stops until approved again. Remove it from RPA Step Verification at once too, and replace RPA Step Signing if it
   holds it.
 
-No command prints a private key or takes one on its command line. The last trusted key is never taken out. The policy
+No command prints a private key or takes one on its command line. The last trusted key is never taken out: trust
+its replacement first. Under `signing.required` that also keeps the policy valid, as it needs at least one trusted
+key. The policy
 file is checked before and after, and written again in one step; n8n reads it again on the next run. With the `audit`
 key in that policy (for `keys rotate`, give it with `--policy-file`), each change is an audit event, and the command
 says whether it was accepted ([Events of the key commands](audit-events.md#events-of-the-key-commands)). The order to
@@ -550,6 +559,9 @@ credentials it has, and `check layout` reports it once the workflow is unarchive
   [instance policy](instance-policy.md) is in force (read from `RPA_POLICY_FILE` or `RPA_POLICY` where the command
   runs, as the node reads it). n8n's API never shows a credential's data, so this is read from n8n's own test of the
   credential, which ends with `Require Instance Policy: on.` or `off.`;
+- an instance policy where the command runs that requires approvals (`signing.required`) and lists no trusted key
+  (`signing.trustedKeys`), which is not valid: the finding gives the `keys trust` line that fixes it, with the
+  fingerprint n8n's test of RPA Step Signing names;
 - an n8n without projects: "This n8n has no projects, so approvals and bots cannot be separated here.";
 - a copy of **RPA: Approved steps** (by its name, or by the stamp it was copied with) outside the approvals side, the
   projects that hold an approval workflow or own RPA Step Signing: it answers from its own project's

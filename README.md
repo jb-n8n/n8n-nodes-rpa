@@ -242,9 +242,9 @@ browser, see [Where the browser runs](docs/install/README.md#where-the-browser-r
 - **Self-hosted n8n only.** Requires n8n 2.45 or later in the 2.x line. n8n 3 is not supported.
 
 - **Approval is a default, and a policy makes it a rule.** A workflow editor can turn **Require Signed Steps** off,
-  and the quick operations run without approved steps. Set `signing.required` in the instance policy and nothing
-  writes without an approval. It refuses Run Steps without one, and Fill and Submit Form. The quick operations that
-  only read still run ([Instance policy](docs/reference/instance-policy.md#the-keys)).
+  and the quick operations run without approved steps. Set `signing.required` and `signing.trustedKeys` in the
+  instance policy and nothing writes without an approval made with a listed key. It refuses Run Steps without one,
+  and Fill and Submit Form. The quick operations that only read still run ([Instance policy](docs/reference/instance-policy.md#the-keys)).
 
 - **Windows apps:** Citrix and other remote displays, Java Swing and AWT apps, on-screen text recognition and SAP GUI
   for Windows are not supported ([Desktop support](docs/reference/desktop-support.md#not-supported)).
