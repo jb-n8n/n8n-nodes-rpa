@@ -2,6 +2,9 @@
 // who edit bots cannot approve them, and whether each bot can get its approved steps from RPA: Approved steps. A stand-in for n8n's public API (in memory, on 127.0.0.1) answers as n8n
 // 2.45 does; each finding has its own fixture. The fix's write is compared with the workflow before it.
 import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -295,6 +298,33 @@ describe('check layout: each finding, one sentence, exit 1', () => {
     expect(env.data.findings).toEqual([]);
     expect(env.data.notes.join(' ')).toContain('No instance policy where this runs (RPA_POLICY_FILE or RPA_POLICY)');
     expect(state.requests.some((q) => /\/test$/.test(q.path))).toBe(false);
+  });
+  it('a policy that requires approvals and lists no trusted key: a finding with the command and the signing key\'s fingerprint', async () => {
+    const PROBLEM = 'signing.required is true and signing.trustedKeys lists no key';
+    vi.stubEnv('RPA_POLICY', '{"version":1,"signing":{"required":true}}');
+    const r = await check();
+    expect(r.code).toBe(1);
+    expect(r.all).toContain(`1. The instance policy where this runs requires approvals (signing.required) and lists no trusted key (signing.trustedKeys), so it is not valid and no RPA node runs under it. Fix: npx n8n-nodes-rpa keys trust ${FP} (or add it to signing.trustedKeys in RPA_POLICY), with the fingerprint of the key pair of RPA Step Signing "RPA Step Signing".`);
+    // As for any policy that is not valid, Require Instance Policy is not checked: a note says why.
+    expect(r.all).toContain(`Note: The instance policy where this runs is not valid (${PROBLEM}`);
+    expect(state.requests.filter((q) => q.method === 'POST').map((q) => q.path)).toEqual(['/credentials/s1/test']);
+    // From a file: the fix names it. And a signing test that names no fingerprint leaves <fingerprint> to fill in.
+    const dir = mkdtempSync(join(tmpdir(), 'rpa-layout-policy-'));
+    const file = join(dir, 'policy.json');
+    writeFileSync(file, '{"version":1,"signing":{"required":true}}');
+    vi.stubEnv('RPA_POLICY', undefined);
+    vi.stubEnv('RPA_POLICY_FILE', file);
+    state.tests.s1 = { status: 'Error', message: 'no key' };
+    const f = await findings();
+    expect(f).toEqual([{
+      code: 'required_without_trusted_keys',
+      sentence: `The instance policy where this runs requires approvals (signing.required) and lists no trusted key (signing.trustedKeys), so it is not valid and no RPA node runs under it. Fix: npx n8n-nodes-rpa keys trust <fingerprint> --policy-file ${file}, with the fingerprint of the key that approves steps (n8n's test of its RPA Step Signing names it).`,
+    }]);
+    rmSync(dir, { recursive: true, force: true });
+    // Another invalid policy is a note only, as before.
+    vi.stubEnv('RPA_POLICY_FILE', undefined);
+    vi.stubEnv('RPA_POLICY', '{"version":2}');
+    expect(await findings()).toEqual([]);
   });
   it('a test that does not say the switch (an older node) is a Could not check, not a finding', async () => {
     state.tests.site1 = { status: 'OK', message: 'Valid: 1 site(s) the browser may open, 1 password page(s), 0 form(s) it may submit' };

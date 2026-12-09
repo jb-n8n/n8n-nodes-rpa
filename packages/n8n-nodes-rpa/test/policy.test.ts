@@ -9,7 +9,7 @@ import * as engine from 'n8n-rpa-engine';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import {
   aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkQueueAddress, QUEUE_LIST_MISSING, checkDirectRunner, checkFillForm, desktopEvidenceOn, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
-  policyHashOf, PolicyInvalidError, readInstancePolicy, requirePolicy, signingRequiredFor, trustedKeysFor, type PolicyState,
+  policyHashOf, PolicyInvalidError, readInstancePolicy, requirePolicy, REQUIRED_WITHOUT_TRUSTED_KEYS, signingRequiredFor, trustedKeysFor, type PolicyState,
 } from '../nodes/Playwright/policy.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
 import { allowedBrowser, REQUIRE_POLICY_FIELD, SECRET_CREDENTIALS, secretCredential, type SecretCredential } from '../nodes/Playwright/policy-gate.js';
@@ -463,16 +463,43 @@ describe('instance policy: the rules', () => {
     expect(aiPolicyFor(await valid({ ai: 'text' }))).toBe('text');
   });
 
-  it('signing.required: read with or without signing.trustedKeys; false or left out is as without it', async () => {
-    expect(policyOf(await valid({ signing: { required: true } }))).toMatchObject({ signingRequired: true, trustedKeys: [] });
+  it('signing.required: read with signing.trustedKeys; false or left out is as without it, with or without trusted keys', async () => {
     const both = await valid({ signing: { required: true, trustedKeys: [A.fp] } });
     expect(policyOf(both)).toMatchObject({ signingRequired: true, trustedKeys: [A.fp] });
     expect(trustedKeysFor(both)).toEqual([A.fp]);
-    // Without trustedKeys every This Instance key still counts, as the table says.
-    expect(trustedKeysFor(await valid({ signing: { required: true } }))).toBe('any-candidate');
     expect(policyOf(await valid({ signing: { required: false } })).signingRequired).toBe(false);
+    expect(policyOf(await valid({ signing: { required: false, trustedKeys: [A.fp] } }))).toMatchObject({ signingRequired: false, trustedKeys: [A.fp] });
     expect(policyOf(await valid({ signing: {} })).signingRequired).toBe(false);
-    expect(reasonOf(await read(json({ version: 1, signing: { required: true, mandatory: true } })))).toContain('this version of the RPA node knows "trustedKeys", "required" there');
+    // Without signing.required and without trustedKeys every This Instance key still counts, as the table says.
+    expect(trustedKeysFor(await valid({ signing: { required: false } }))).toBe('any-candidate');
+    expect(reasonOf(await read(json({ version: 1, signing: { required: true, mandatory: true, trustedKeys: [A.fp] } })))).toContain('this version of the RPA node knows "trustedKeys", "required" there');
+  });
+
+  it('signing.required: true needs at least one trusted key: without one the policy is not valid, and nothing runs on it', async () => {
+    expect(REQUIRED_WITHOUT_TRUSTED_KEYS).toBe(
+      'signing.required is true and signing.trustedKeys lists no key: with approvals required, the policy must name the keys that make them. Add the fingerprint of the key that approves steps: npx n8n-nodes-rpa keys trust <fingerprint> --policy-file <the policy file>',
+    );
+    for (const policy of [{ version: 1, signing: { required: true } }, { version: 1, signing: { required: true }, services: { browser: [{ url: 'ws://browser:3000' }] }, desktop: { direct: false } }]) {
+      const path = file(json(policy));
+      const s = await readInstancePolicy({ env: { RPA_POLICY_FILE: path } });
+      expect(reasonOf(s)).toBe(`The instance policy in ${path} (RPA_POLICY_FILE) is not valid: ${REQUIRED_WITHOUT_TRUSTED_KEYS}. Nothing runs until it is fixed.`);
+      // Every rule refuses on it, as on any invalid policy: verification never gets 'any-candidate' from it.
+      expect(() => trustedKeysFor(s)).toThrow(PolicyInvalidError);
+      expect(() => signingRequiredFor(s)).toThrow(PolicyInvalidError);
+      expect(() => checkSigningRequired(s, { requireSignedSteps: true, allowUnsignedWrites: false })).toThrow(PolicyInvalidError);
+    }
+    expect(reasonOf(await inline(json({ version: 1, signing: { required: true } })))).toBe(`The instance policy in RPA_POLICY is not valid: ${REQUIRED_WITHOUT_TRUSTED_KEYS}. Nothing runs until it is fixed.`);
+    // The same from parseInstancePolicy, which the key commands and the setup command read with.
+    expect(await parseInstancePolicy(Buffer.from(json({ version: 1, signing: { required: true } })), engine)).toEqual({ ok: false, problem: REQUIRED_WITHOUT_TRUSTED_KEYS });
+    // Checked after every other rule: a policy with another problem reports that one.
+    expect(reasonOf(await read(json({ version: 1, signing: { required: true }, ai: 'sometimes' })))).toContain('ai must be one of');
+    // An empty list under signing.required is refused too, without the advice to leave the key out.
+    const empty = reasonOf(await read(json({ version: 1, signing: { required: true, trustedKeys: [] } })));
+    expect(empty).toContain('signing.trustedKeys is empty: list at least one key, as signing.required is true');
+    expect(empty).not.toContain('leave the key out');
+    // One trusted key, as a fingerprint or as a public key, is enough.
+    expect(policyOf(await read(json({ version: 1, signing: { required: true, trustedKeys: [A.fp] } }))).trustedKeys).toEqual([A.fp]);
+    expect(policyOf(await read(json({ version: 1, signing: { required: true, trustedKeys: [B.pem] } }))).trustedKeys).toEqual([B.fp]);
   });
 
   it('refuses Require Signed Steps off or Allow Unsigned Writes on only under signing.required, with what to do', async () => {
@@ -482,7 +509,7 @@ describe('instance policy: the rules', () => {
     for (const s of [unset, await valid({}), await valid({ signing: { required: false } })]) {
       for (const settings of [on, off, writes]) expect(() => checkSigningRequired(s, settings)).not.toThrow();
     }
-    const required = await valid({ signing: { required: true } });
+    const required = await valid({ signing: { required: true, trustedKeys: [A.fp] } });
     expect(() => checkSigningRequired(required, on)).not.toThrow();
     expect(() => checkSigningRequired(required, off)).toThrow(InstancePolicyError);
     expect(() => checkSigningRequired(required, off)).toThrow(
@@ -495,7 +522,7 @@ describe('instance policy: the rules', () => {
   });
 
   it('signing.required refuses Fill and Submit Form, and says whether it is set', async () => {
-    const required = await valid({ signing: { required: true } });
+    const required = await valid({ signing: { required: true, trustedKeys: [A.fp] } });
     for (const s of [unset, await valid({}), await valid({ signing: { required: false } })]) {
       expect(signingRequiredFor(s)).toBe(false);
       expect(() => checkFillForm(s)).not.toThrow();
@@ -534,6 +561,9 @@ describe('instance policy: the rules', () => {
     const verify = (state: PolicyState) => engine.verifyStatement(envelope, { keys: [A.publicKey], trusted: trustedKeysFor(state) });
     expect(verify(await valid({ signing: { trustedKeys: [A.fp] } })).ok).toBe(true);
     expect(verify(await valid({ signing: { trustedKeys: [B.fp] } }))).toMatchObject({ ok: false, reason: 'key_untrusted' });
+    // Under signing.required the same: the key that signed must be listed, whatever keys verification is handed.
+    expect(verify(await valid({ signing: { required: true, trustedKeys: [B.fp] } }))).toMatchObject({ ok: false, reason: 'key_untrusted' });
+    expect(verify(await valid({ signing: { required: true, trustedKeys: [A.fp] } })).ok).toBe(true);
     expect(verify(unset).ok).toBe(true);
   });
 

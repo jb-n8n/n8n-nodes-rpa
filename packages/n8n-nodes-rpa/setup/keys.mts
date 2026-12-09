@@ -18,7 +18,7 @@ import { KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS, MAX_TRUSTED_KEYS } 
 import { auditTarget, directRoute } from '../nodes/Playwright/audit/direct.js';
 import { AUDIT_EVENT_VERSION, REQUIRED_WAIT_MS, scrub } from '../nodes/Playwright/audit/format.js';
 import { loadControlProtocol } from '../nodes/Playwright/control.js';
-import { MAX_POLICY_BYTES, parseInstancePolicy, POLICY_FILE_ENV, readAuditSecret, type AuditPolicy, type PolicyEngine } from '../nodes/Playwright/policy.js';
+import { MAX_POLICY_BYTES, parseInstancePolicy, POLICY_FILE_ENV, readAuditSecret, REQUIRED_WITHOUT_TRUSTED_KEYS, type AuditPolicy, type PolicyEngine } from '../nodes/Playwright/policy.js';
 import { failure, isObj, readArgs, readTextFile, usageAnswer, type Obj } from './command.mjs';
 import { PROTOCOL_DIR } from './control.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
@@ -192,22 +192,27 @@ async function editPolicy(sub: 'trust' | 'retire' | 'revoke', argv: string[], en
   const text = readTextFile(path, MAX_POLICY_BYTES, { notFile: notRead('is not a file'), tooLarge: notRead('is too large'), unreadable: notRead('could not be read: no such file, or this user may not read it') });
   if (typeof text !== 'string') return text;
   const before = await parseInstancePolicy(Buffer.from(text, 'utf8'), ENGINE);
-  if (!before.ok) return failure(command, 'POLICY_INVALID', `The policy file is not a valid instance policy: ${before.problem}. Nothing was changed.`, 'Fix the file first: n8n runs nothing on it as it is.', 'person');
+  // A policy that requires approvals and lists no key has no other problem (the reader checks that last): keys trust
+  // adds its first key. Every other invalid policy is left as it is.
+  const firstKey = !before.ok && sub === 'trust' && before.problem === REQUIRED_WITHOUT_TRUSTED_KEYS;
+  if (!before.ok && !firstKey) return failure(command, 'POLICY_INVALID', `The policy file is not a valid instance policy: ${before.problem}. Nothing was changed.`, 'Fix the file first: n8n runs nothing on it as it is.', 'person');
   const policy = JSON.parse(text) as Obj;
   const signing = isObj(policy.signing) ? policy.signing : undefined;
   const listed = Array.isArray(signing?.trustedKeys) ? (signing.trustedKeys as unknown[]) : undefined;
+  const requires = signing?.required === true;
   const fingerprintOf = (entry: unknown) => (typeof entry === 'string' && FINGERPRINT.test(entry) ? entry.toLowerCase() : keyFingerprintOf(String(entry)));
   const at = listed ? listed.findIndex((entry) => fingerprintOf(entry) === fingerprint) : -1;
   const unchanged = (why: string, next: string[]): Outcome => answer(command, { changed: `nothing: ${why}`, policyFile: path, fingerprint, next });
 
   if (sub === 'trust') {
     if (!listed) {
-      return unchanged('the policy lists no trusted keys (signing.trustedKeys), so every key RPA Step Verification holds is trusted already. Adding one would leave every other key untrusted.', [
-        'Make sure RPA Step Verification → Public Keys in n8n holds this key.',
-      ]);
+      // The first key: signing.trustedKeys is made with this one key in it.
+      if (signing) signing.trustedKeys = [fingerprint];
+      else policy.signing = { trustedKeys: [fingerprint] };
+    } else {
+      if (at >= 0) return unchanged('the policy lists this key already.', ['Make sure RPA Step Verification → Public Keys in n8n holds this key.']);
+      listed.push(fingerprint);
     }
-    if (at >= 0) return unchanged('the policy lists this key already.', ['Make sure RPA Step Verification → Public Keys in n8n holds this key.']);
-    listed.push(fingerprint);
   } else {
     if (!listed) {
       return failure(command, 'NOT_LISTED', 'The policy lists no trusted keys (signing.trustedKeys): every key RPA Step Verification holds is trusted, so the policy cannot take this one out. Nothing was changed.',
@@ -215,8 +220,13 @@ async function editPolicy(sub: 'trust' | 'retire' | 'revoke', argv: string[], en
     }
     if (at < 0) return unchanged('the policy does not list this key.', [`In n8n, remove the key from RPA Step Verification → Public Keys${sub === 'revoke' ? ' now' : ''}, if it is there.`]);
     if (listed.length === 1) {
-      return failure(command, 'LAST_KEY', 'This is the only key the policy trusts: without it no approval would run. Nothing was changed.',
-        'Make a new key pair and trust it first (npx n8n-nodes-rpa keys rotate, then keys trust), then run this again.', 'person');
+      // The list is never left empty: an empty list is not a valid policy, and with signing.required neither is none.
+      const without = requires
+        ? 'This is the only key the policy trusts, and signing.required is true, which needs at least one trusted key: without it the policy would not be valid and nothing would run. Nothing was changed.'
+        : 'This is the only key the policy trusts: without it no approval would run. Nothing was changed.';
+      const first = 'Make a new key pair and trust it first (npx n8n-nodes-rpa keys rotate, then keys trust), then run this again.';
+      return failure(command, 'LAST_KEY', without,
+        sub === 'revoke' ? `To end its approvals now, remove the key from RPA Step Verification → Public Keys in n8n. ${first}` : first, 'person');
     }
     listed.splice(at, 1);
   }
@@ -226,15 +236,20 @@ async function editPolicy(sub: 'trust' | 'retire' | 'revoke', argv: string[], en
   const written = replaceFile(path, bytes);
   if (written) return failure(command, 'POLICY_NOT_WRITTEN', `The policy file could not be written (${written}). Nothing was changed.`, 'Change the file where it comes from (for example its ConfigMap or Secret), or run this as a user who may write it.', 'person');
 
-  const count = listed.length;
+  const count = after.policy.trustedKeys.length;
   // The change is made: its event, under the policy as it is now.
   const audited = await sendAudit(`key.${sub}` as const, after.policy.audit, {
     key: { fingerprint }, policyFile: path, policyHash: sha256(bytes), previousPolicyHash: sha256(text), trustedKeys: count,
   });
   const takes = 'n8n reads the policy again on the next RPA node run: no restart.';
   if (sub === 'trust') {
+    // The first key: until now every This Instance key of RPA Step Verification counted (or, under signing.required,
+    // the policy was not valid); from now on only the keys the list names.
+    const first = listed ? ''
+      : firstKey ? ' It is the first trusted key of a policy that requires approvals, which was not valid without one: RPA nodes run under it again, and only approvals made with a listed key count.'
+        : ' It is the first trusted key: from now on only approvals made with a listed key count, so bots approved with any other key stop with script_untrusted until they are approved again or that key is trusted too.';
     return answer(command, {
-      changed: `added the key ${fingerprint} to signing.trustedKeys in ${path} (${count} trusted keys now). ${takes}`, policyFile: path, fingerprint, trustedKeys: count,
+      changed: `added the key ${fingerprint} to signing.trustedKeys in ${path} (${count} trusted keys now).${first} ${takes}`, policyFile: path, fingerprint, trustedKeys: count,
       next: ['Make sure RPA Step Verification → Public Keys in n8n holds this key: a run checks approvals with the keys it holds that the policy trusts.'],
     }, audited);
   }

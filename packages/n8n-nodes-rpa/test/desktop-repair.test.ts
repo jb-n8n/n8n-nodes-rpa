@@ -17,7 +17,7 @@ import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { APPROVER } from './fixtures.js';
 import { fakeEngine, scriptOk } from './fake-engine.js';
 import { harness } from './harness.js';
-import { STEP_INSTANCE, STEP_SIGNING_DATA, STEP_VERIFY_DATA, stepSigner } from './step-keys.js';
+import { STEP_INSTANCE, STEP_PUBLIC_KEY, STEP_SIGNING_DATA, STEP_VERIFY_DATA, stepSigner } from './step-keys.js';
 
 /** When every approval here is made: one time for the file, so Sign Steps gives the same steps the same signature. */
 const SIGNED_AT = new Date();
@@ -74,7 +74,7 @@ describe('AI Repair of desktop steps through the node', () => {
   });
 
   it('under signing.required the approved steps run and drift, and no model acts in the app: no call, no Repaired Steps, the drift says why', async () => {
-    vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, signing: { required: true } }));
+    vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, signing: { required: true, trustedKeys: [engine.keyFingerprintOf(STEP_PUBLIC_KEY)] } }));
     runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
     const model = fakeModel(V2_TURNS);
     const { out } = await run(signedV1(), model, { options: { showModelScreenshots: true } });

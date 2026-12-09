@@ -83,6 +83,23 @@ describe('instance policy: the node', () => {
     expect(desktopRuns).not.toHaveBeenCalled();
   });
 
+  it('stops every operation when signing.required is true and signing.trustedKeys lists no key: that policy is not valid', async () => {
+    const policy = json({ version: 1, signing: { required: true } });
+    vi.stubEnv('RPA_POLICY', policy);
+    const { engine, tries, desktopRuns } = engineFor();
+    for (const params of [quickParams('screenshot'), { ...RUN_STEPS, requireSignedSteps: true }, IMPORT, { operation: 'signSteps' }]) {
+      const error = await failure(harness({ params, items: [{ json: {} }] }));
+      expect(error?.message, String(params.operation)).toBe(
+        'policy_invalid: The instance policy in RPA_POLICY is not valid: signing.required is true and signing.trustedKeys lists no key: with approvals required, the policy must name the keys that make them. Add the fingerprint of the key that approves steps: npx n8n-nodes-rpa keys trust <fingerprint> --policy-file <the policy file>. Nothing runs until it is fixed.',
+      );
+    }
+    const out = await exec(ctxOf({ ...RUN_STEPS, requireSignedSteps: true }, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(details(out[0][0])).toMatchObject({ code: 'policy_invalid', policyHash: sha256(policy) });
+    expect(engine.calls).toHaveLength(0);
+    expect(tries).not.toHaveBeenCalled();
+    expect(desktopRuns).not.toHaveBeenCalled();
+  });
+
   it('under continue-on-fail gives every input item a policy_invalid error item on the Data output', async () => {
     vi.stubEnv('RPA_POLICY', '{"version":1,"version":1}');
     const { engine } = engineFor();
@@ -129,7 +146,7 @@ describe('instance policy: the node', () => {
   });
 
   it('signing.required: Run Steps with Require Signed Steps off or Allow Unsigned Writes on is refused before any credential, browser or machine; on, it runs as before', async () => {
-    vi.stubEnv('RPA_POLICY', json({ version: 1, signing: { required: true } }));
+    vi.stubEnv('RPA_POLICY', json({ version: 1, signing: { required: true, trustedKeys: ['cd'.repeat(32)] } }));
     const { engine, desktopRuns } = engineFor();
     const desktop = { surface: 'desktop', name: 'erp-orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Click', click: { uia: { path: [{ controlType: 'Button', automationId: 'ok' }] } } }] };
     const runner = { url: 'wss://runner.example.com:8765', token: 'runner-token-0123456789abcdef', fingerprint: 'ab'.repeat(32) };
@@ -167,7 +184,7 @@ describe('instance policy: the node', () => {
   });
 
   it('signing.required: a browser first run and a browser AI repair still run (the no-write policy holds them)', async () => {
-    vi.stubEnv('RPA_POLICY', json({ version: 1, signing: { required: true } }));
+    vi.stubEnv('RPA_POLICY', json({ version: 1, signing: { required: true, trustedKeys: ['cd'.repeat(32)] } }));
     const { engine } = engineFor();
     const credentials = { playwrightBrowserApi: LISTED };
     const options = { saveTrace: 'never', name: 'items', idPattern: 'SKU-\\d{4}' };
