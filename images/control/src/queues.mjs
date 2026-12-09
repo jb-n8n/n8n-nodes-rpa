@@ -73,7 +73,7 @@
 //
 // The client key holds for the whole request, not only when it is looked up. Every transaction of a queue route (an
 // add, each try of a claim, a complete, an extend, a defer) starts by reading the key's row FOR KEY SHARE, with the
-// value the request authenticated with still valid (KEY_HOLDS_SQL): not revoked, the value not revoked and not past its
+// value the request authenticated with still valid (KEY_HOLDS_SQL, secrets.mjs): not revoked, the value not revoked and not past its
 // expiry on the database's clock. A revoke takes the row FOR UPDATE, so the two are ordered: a claim that commits
 // before the revocation commits took its items before it; any try after it finds the key gone and is answered 401
 // unauthorized, the same answer as a request with no valid key, having claimed nothing. A peek checks the same before
@@ -112,6 +112,7 @@ import { recordEvent } from './audit.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { foldName, foldSql } from './names.mjs';
 import { IMAGE_ROLE } from './role.mjs';
+import { KEY_HOLDS_SQL } from './secrets.mjs';
 import { FeedsRefusal, listTargets, parseFeeds, parseLimit, setTargetLimit, TARGET_TEXTS } from './targets.mjs';
 
 /**
@@ -132,17 +133,6 @@ export const ADMIN_PAGE = 100;
  * while its own client key has one in progress (fairness between client keys: one key holds one of the two turns).
  */
 export const ADD_TURNS = 2;
-
-/**
- * Whether the client key $1 still holds with its value $2: not revoked, and that value one of the key's, not past its
- * expiry. FOR KEY SHARE: a revoke or a value's revoke (client-keys.mjs, FOR UPDATE on the same row) waits for the
- * transaction that read it, and a transaction that reads it after the revoke committed finds no row.
- */
-export const KEY_HOLDS_SQL = `SELECT 1 AS holds FROM client_keys
-  WHERE id = $1::uuid AND revoked_at IS NULL
-    AND ((value_id = $2::uuid AND (expires_at IS NULL OR expires_at > now()))
-      OR (next_value_id = $2::uuid AND (next_expires_at IS NULL OR next_expires_at > now())))
-  FOR KEY SHARE`;
 
 /** A target's items in progress, across its queues ($1, their names): on items_queue_status_idx, one range per queue. */
 export const TARGET_IN_PROGRESS_SQL = "SELECT count(*)::int AS n FROM items WHERE queue = ANY($1::text[]) AND status = 'in_progress'";
