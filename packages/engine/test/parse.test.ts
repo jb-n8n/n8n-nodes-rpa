@@ -349,6 +349,29 @@ describe('run variables in locators of write steps', () => {
       for (const [where, o] of own) expect(issuesOf(withStep(pg(read, o))), where).toEqual([]);
     });
   });
+  describe('a step with requests the approver allowed', () => {
+    const allow = [{ method: 'POST', host: 'portal.example.com', path: '/export.asp' }];
+    const click = (over: Record<string, unknown> = {}) => ({ intent: 'Export', click: { role: 'button', name: 'Export' }, ...over });
+    const cases: [string, Record<string, unknown>, string][] = [
+      ['its locator', { click: V }, 'steps[0].click.name'],
+      ['when.visible', { when: { visible: V } }, 'steps[0].when.visible.name'],
+      ['when.hidden', { when: { hidden: { text: '{{var.who}}' } } }, 'steps[0].when.hidden.text'],
+      ['expect', { expect: { visible: V } }, 'steps[0].expect.visible.name'],
+      ['a fallback', { click: { role: 'button', name: 'Export', fallbacks: [{ text: '{{var.who}}' }] } }, 'steps[0].click.fallbacks[0].text'],
+      ['a within', { click: { role: 'button', name: 'Export', within: V } }, 'steps[0].click.within.name'],
+    ];
+    it('refuses {{var.*}} in its locator, when, expect and fallbacks, as for any write', () => {
+      for (const [where, over, path] of cases) expect(issuesOf(withStep(click({ ...over, allow }))), where).toEqual([varInWriteLocator(path)]);
+      expect(issuesOf(withStep({ intent: 'F', fill: { field: { role: 'textbox', name: '{{var.who}}' }, value: 'x' }, allow }))).toEqual([varInWriteLocator('steps[0].fill.field.name')]);
+    });
+    it('accepts the same steps without allow', () => {
+      for (const [where, over] of cases) expect(issuesOf(withStep(click(over))), where).toEqual([]);
+    });
+    it('accepts allow with fixed locators, and a variable in a fill value', () => {
+      expect(issuesOf(withStep(click({ allow, when: { visible: { css: '#export' } }, expect: { visible: { text: 'Done' } } })))).toEqual([]);
+      expect(issuesOf(withStep({ intent: 'F', fill: { field: { label: 'Order' }, value: '{{var.order}}' }, allow }))).toEqual([]);
+    });
+  });
   it('still allows a variable in a non-write click, waitFor, extract and fill value', () => {
     for (const step of [
       { intent: 'C', click: V },

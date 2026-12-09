@@ -69,7 +69,7 @@ listener's Service) and `rpa-browser-queue-migrate` (the migration Job).
 
    It makes the Secret `rpa-queue`, with RPA Queue's admin key under `admin-key` and its audit signing key under
    `hmac-key`, the Secret `rpa-queue-metrics` with the token that `/metrics` asks for under `metrics-token` and
-   nothing else (your monitoring stack reads that one only), and the browser service's Secrets `rpa-browser-token` and `rpa-browser-metrics` when they are missing. Each value goes from
+   nothing else (the one your monitoring stack needs), and the browser service's Secrets `rpa-browser-token` and `rpa-browser-metrics` when they are missing. Each value goes from
    `openssl rand` through a pipe into `kubectl create`, and none is written to a file or shown. A Secret that is there
    is kept as it is. The script ends with three lists: what it made, what it kept, and what is still needed from you,
    with the heading that says how. `--dry-run` prints the lists and makes nothing.
@@ -156,8 +156,9 @@ queue:
   `queue.audit.url`, and `queue.adminKey.existingSecret: rpa-queue` with `queue.adminKey.expires`
   ([below](#5-make-a-queue-key)). For events sent to
   an n8n webhook from inside the same cluster, see
-  [the note on RPA Control's page](rpa-control-kubernetes.md#audit-delivery): the load balancer's allow-list must hold
-  the cluster's NAT address, and `queue.networkPolicy.audit.to` must hold the load balancer's addresses.
+  [the note on RPA Control's page](rpa-control-kubernetes.md#audit-delivery): `queue.networkPolicy.audit.to` must hold
+  the load balancer's addresses, and the webhook needs its own authentication, because the browser's pages leave the
+  cluster from the same NAT address as RPA Queue.
 
 With RPA Control in the same release, the chart checks that RPA Queue has a database, a certificate and an admin key of
 its own. It refuses to render otherwise and says which value to change.

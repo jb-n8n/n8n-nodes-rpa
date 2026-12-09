@@ -91,6 +91,12 @@ services:
     # Same values as x-hardened, spelled out because docs/reference/operator.md quotes this service line for line (readme.test.ts).
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
+    # A read-only root, as the chart and the ECS module run it: nothing in the container writes outside /tmp. Chromium's
+    # profiles, downloads and shared memory files (Playwright starts it with --disable-dev-shm-usage), the gate's health
+    # token and the caches (the two XDG_ settings below) go to /tmp, a tmpfs that starts empty with each container and
+    # counts against mem_limit.
+    read_only: true
+    tmpfs: [/tmp]
     # 1 GiB per session for the gate's 4 at once (BROWSER_GATE_MAX_SESSIONS), the same rule as the chart and the ECS
     # module. Past the limit the container is stopped and every session in it ends.
     mem_limit: 4g
@@ -98,13 +104,17 @@ services:
     # The run-server listens on the container's loopback only, on a random 128-bit path generated at each container start;
     # the gate on :3000 forwards WebSocket upgrades that carry the token. Neither the path nor the run-server's output
     # leaves the container; the gate's errors still show in `docker logs`. The gate also refuses launch options outside
-    # headless/timeout/slowMo (no executablePath, args, ignoreDefaultArgs, env) and a client's exposeNetwork proxy.
+    # headless/timeout/slowMo (no executablePath, args, ignoreDefaultArgs, env), any browser but Chromium and a client's
+    # exposeNetwork proxy.
     # images/browser/entrypoint.sh supervises both: when either dies, it stops the other and exits 1, so `restart:
     # unless-stopped` brings the pair back; on `docker stop` it stops the gate first, then the run-server.
     environment:
       BROWSER_GATE_TOKEN: ${BROWSER_TOKEN:?set BROWSER_TOKEN in .env}
       BROWSER_GATE_PORT: "3000"
       BROWSER_UPSTREAM_PORT: "3001"
+      # fontconfig and other caches, which would go to the home folder on the read-only root (as in the chart and ECS).
+      XDG_CACHE_HOME: /tmp/.cache
+      XDG_CONFIG_HOME: /tmp/.config
     networks: [browser]
     # No published port: n8n reaches it on the compose network. docker-compose.dev.yml publishes it on 127.0.0.1.
 

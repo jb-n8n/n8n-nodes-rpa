@@ -429,10 +429,13 @@ control:
   address without `hmacKeySecret.name`, without `networkPolicy.audit.to` while the NetworkPolicy is on, and a range that
   covers a cloud metadata address.
 - **To an n8n webhook from inside the same cluster.** The address must be HTTPS, so it is n8n's public address, and
-  the connection leaves the cluster and comes back through n8n's load balancer. Two things must be opened. The load
-  balancer's allow-list must hold the cluster's outgoing (NAT) address, the one n8n's webhook sees. And
-  `control.networkPolicy.audit.to` must hold the load balancer's addresses (one `ipBlock` per address or subnet, as it
-  resolves from inside the cluster), because the pod may connect nowhere else. An application load balancer's
+  the connection leaves the cluster and comes back through n8n's load balancer. `control.networkPolicy.audit.to` must
+  hold the load balancer's addresses (one `ipBlock` per address or subnet, as it resolves from inside the cluster),
+  because the pod may connect nowhere else. n8n's webhook sees the cluster's outgoing (NAT) address, and the browser's
+  traffic to the internet leaves from that same address, so a load balancer allow-list that admits it also admits the
+  pages the browser has open. Keep the webhook closed with authentication on the webhook and the events' signature
+  checked in the workflow ([Checking the signature](../reference/audit-events.md#checking-the-signature)), or give RPA
+  Control and n8n an outgoing address the browser's pods do not share. An application load balancer's
   addresses can change over time: when deliveries start failing with a connection error, compare
   `control.networkPolicy.audit.to` with the addresses again. The outbox keeps the events meanwhile and tries them again
   for 7 days. Events still not delivered then are given up and stay in the outbox.

@@ -1447,10 +1447,13 @@ describe('Sign Steps: key-pair approvals (pw-steps/3) with an Ed25519 RPA Step S
       it('Check Only says so: it does not fit here, and it is from another instance, with the key pair of its RPA Step Signing', async () => {
         const row = await oldRow();
         expect(await checkHere(row, { credentials: ED })).toMatchObject({ checkOnly: true, approvedVersion: { version: 2, desktop: false, signatureFits: false, otherInstance: true } });
+        // It names the RPA Site Login that approval is bound to and this node's, which Re-sign binds the new one to.
+        expect((await checkHere(row, { credentials: ED })).approvedVersion).toMatchObject({ siteLogins: { approval: 'site-old', here: 'site-new', same: false } });
         // Without RPA Step Signing it cannot tell the key pair: nothing is offered.
         const noSigning = await checkHere(row);
         expect(noSigning).toMatchObject({ approvedVersion: { signatureFits: false } });
         expect(noSigning.approvedVersion).not.toHaveProperty('otherInstance');
+        expect(noSigning.approvedVersion).not.toHaveProperty('siteLogins');
         // On n8n-old, with another Site Login there: not from another instance.
         const there = await checkHere(row, { credentials: ED, instanceId: 'n8n-old' });
         expect(there).toMatchObject({ approvedVersion: { signatureFits: false } });

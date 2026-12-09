@@ -103,7 +103,18 @@
     "networkPolicy": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "enabled": { "type": "boolean" } }
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "cilium": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Cilium only: the chart's CiliumNetworkPolicy for the browser pods. Needs Cilium's CRDs.",
+          "properties": {
+            "enabled": { "type": "boolean", "description": "Render the CiliumNetworkPolicy even without egress.fqdns: set it when Cilium enforces the cluster's policies." },
+            "denyKubeAPIServer": { "type": "boolean", "description": "Deny the browser pods the cluster's API server (Cilium's entity kube-apiserver) on every port, in the CiliumNetworkPolicy. On by default." }
+          }
+        }
+      }
     },
     "egress": {
       "type": "object",

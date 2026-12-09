@@ -55,6 +55,29 @@
         "fallbacks": { "type": "array", "items": { "$ref": "#/definitions/noVarLocator" } }
       }
     },
+    "noVarDeep": {
+      "description": "No {{var.name}} in any string at any depth, except where a step holds text that is not a locator: a value, an option, a key chord, an expected url or heading, an intent, a download's via target.",
+      "anyOf": [
+        { "type": "number" },
+        { "type": "boolean" },
+        { "type": "null" },
+        { "type": "string", "not": { "$ref": "#/definitions/varTemplate" } },
+        { "type": "array", "items": { "$ref": "#/definitions/noVarDeep" } },
+        {
+          "type": "object",
+          "properties": {
+            "intent": { "anyOf": [{ "type": "string" }, { "$ref": "#/definitions/noVarDeep" }] },
+            "value": { "anyOf": [{ "type": "string" }, { "$ref": "#/definitions/noVarDeep" }] },
+            "option": { "anyOf": [{ "type": "string" }, { "$ref": "#/definitions/noVarDeep" }] },
+            "key": { "anyOf": [{ "type": "string" }, { "$ref": "#/definitions/noVarDeep" }] },
+            "url": { "anyOf": [{ "type": "string" }, { "$ref": "#/definitions/noVarDeep" }] },
+            "heading": { "anyOf": [{ "type": "string" }, { "$ref": "#/definitions/noVarDeep" }] },
+            "via": { "anyOf": [{ "type": "string" }, { "type": "object" }, { "$ref": "#/definitions/noVarDeep" }] }
+          },
+          "additionalProperties": { "$ref": "#/definitions/noVarDeep" }
+        }
+      ]
+    },
     "interruptLocator": {
       "description": "A pop-up handler's locator: never rendered, so no {{var.name}} anywhere.",
       "allOf": [
@@ -208,6 +231,16 @@
             }
           }
         }
+      },
+      "if": { "type": "object", "required": ["allow"] },
+      "then": {
+        "description": "A step with requests the approver allowed writes: its when is a write step's when (no run variable condition), and no {{var.name}} in its locators, when, expect or fallbacks, so a run variable never steers a write.",
+        "properties": {
+          "intent": true,
+          "when": { "$ref": "#/definitions/writeWhen" },
+          "expect": { "$ref": "#/definitions/writeExpect" }
+        },
+        "additionalProperties": { "$ref": "#/definitions/noVarDeep" }
       },
       "oneOf": [
         { "$ref": "#/definitions/verb-goto" },
