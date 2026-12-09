@@ -135,13 +135,6 @@ describe('keys trust, retire and revoke: signing.trustedKeys of the instance pol
     const retired = await keys(['retire', fp(A), '--policy-file', file]);
     expect(retired.code, retired.err).toBe(EXIT.ok);
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, signing: { required: true, trustedKeys: [fp(B)] } });
-    // Without trustedKeys every key of RPA Step Verification counts: nothing to add, and the file stays as it is.
-    const open = policyFile({ version: 1, signing: { required: true } });
-    const openBefore = readFileSync(open, 'utf8');
-    const unchanged = await keys(['trust', fp(B), '--policy-file', open, '--json']);
-    expect(unchanged.env).toMatchObject({ ok: true });
-    expect(String(unchanged.env.data?.changed)).toMatch(/^nothing: the policy lists no trusted keys/);
-    expect(readFileSync(open, 'utf8')).toBe(openBefore);
     const wrong = policyFile({ version: 1, signing: { required: 'yes', trustedKeys: [fp(A)] } });
     const before = readFileSync(wrong, 'utf8');
     const refused = await keys(['trust', fp(B), '--policy-file', wrong]);
@@ -150,13 +143,66 @@ describe('keys trust, retire and revoke: signing.trustedKeys of the instance pol
     expect(readFileSync(wrong, 'utf8')).toBe(before);
   });
 
-  it('trust changes nothing when the policy lists no trusted keys: every key is trusted already, and one listed key would leave the rest out', async () => {
-    const file = policyFile({ version: 1 });
-    const before = readFileSync(file, 'utf8');
+  it('trust adds the first key to a policy that lists none, and says that from then on only the listed keys approve', async () => {
+    const file = policyFile({ version: 1, maxApprovalDays: 30 });
     const r = await keys(['trust', fp(A), '--policy-file', file]);
-    expect(r.code).toBe(EXIT.ok);
-    expect(r.out).toContain('Changed: nothing: the policy lists no trusted keys (signing.trustedKeys), so every key RPA Step Verification holds is trusted already.');
+    expect(r.code, r.err).toBe(EXIT.ok);
+    expect(r.out).toContain(`Changed: added the key ${fp(A)} to signing.trustedKeys in ${file} (1 trusted keys now). It is the first trusted key: from now on only approvals made with a listed key count, so bots approved with any other key stop with script_untrusted until they are approved again or that key is trusted too. n8n reads the policy again on the next RPA node run: no restart.`);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, maxApprovalDays: 30, signing: { trustedKeys: [fp(A)] } });
+    // A signing object without trustedKeys gets the list in it, beside what it holds.
+    const off = policyFile({ version: 1, signing: { required: false } });
+    expect((await keys(['trust', fp(B), '--policy-file', off])).code).toBe(EXIT.ok);
+    expect(JSON.parse(readFileSync(off, 'utf8'))).toEqual({ version: 1, signing: { required: false, trustedKeys: [fp(B)] } });
+  });
+
+  it('trust fixes a policy that requires approvals and lists no trusted key, which is not valid, with one command', async () => {
+    const file = policyFile({ version: 1, signing: { required: true }, desktop: { direct: false } }, 0o644);
+    const r = await keys(['trust', fp(A), '--policy-file', file, '--json']);
+    expect(r.code, r.err).toBe(EXIT.ok);
+    expect(r.env).toMatchObject({ ok: true, command: 'keys trust', data: { fingerprint: fp(A), trustedKeys: 1 } });
+    expect(String(r.env.data?.changed)).toBe(`added the key ${fp(A)} to signing.trustedKeys in ${file} (1 trusted keys now). It is the first trusted key of a policy that requires approvals, which was not valid without one: RPA nodes run under it again, and only approvals made with a listed key count. n8n reads the policy again on the next RPA node run: no restart.`);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, signing: { required: true, trustedKeys: [fp(A)] }, desktop: { direct: false } });
+    expect(statSync(file).mode & 0o777).toBe(0o644);
+    // A policy with another problem besides is left as it is, by trust and by the others.
+    const broken = policyFile({ version: 1, signing: { required: true }, ai: 'sometimes' });
+    const before = readFileSync(broken, 'utf8');
+    for (const sub of ['trust', 'retire', 'revoke']) {
+      expect((await keys([sub, fp(A), '--policy-file', broken])).env.error, sub).toMatchObject({ code: 'POLICY_INVALID' });
+    }
+    expect(readFileSync(broken, 'utf8')).toBe(before);
+    // retire and revoke never fix it: they say what is wrong and that nothing changed.
+    const open = policyFile({ version: 1, signing: { required: true } });
+    const openBefore = readFileSync(open, 'utf8');
+    for (const sub of ['retire', 'revoke']) {
+      const refused = await keys([sub, fp(A), '--policy-file', open]);
+      expect(refused.env.error, sub).toMatchObject({ code: 'POLICY_INVALID' });
+      expect(refused.env.error?.message, sub).toContain('signing.required is true and signing.trustedKeys lists no key');
+      expect(refused.env.error?.message, sub).toContain('Nothing was changed.');
+    }
+    expect(readFileSync(open, 'utf8')).toBe(openBefore);
+  });
+
+  it('retire and revoke never take the last trusted key out of a policy that requires approvals: they say why, and nothing changes', async () => {
+    const file = policyFile({ version: 1, signing: { required: true, trustedKeys: [fp(A)] } });
+    const before = readFileSync(file, 'utf8');
+    const retired = await keys(['retire', fp(A), '--policy-file', file]);
+    expect(retired.code).toBe(EXIT.problems);
+    expect(retired.env.error).toMatchObject({
+      code: 'LAST_KEY', decidedBy: 'person',
+      message: 'This is the only key the policy trusts, and signing.required is true, which needs at least one trusted key: without it the policy would not be valid and nothing would run. Nothing was changed.',
+      fix: 'Make a new key pair and trust it first (npx n8n-nodes-rpa keys rotate, then keys trust), then run this again.',
+    });
+    const revoked = await keys(['revoke', fp(A), '--policy-file', file]);
+    expect(revoked.code).toBe(EXIT.problems);
+    expect(revoked.env.error).toMatchObject({
+      code: 'LAST_KEY',
+      fix: 'To end its approvals now, remove the key from RPA Step Verification → Public Keys in n8n. Make a new key pair and trust it first (npx n8n-nodes-rpa keys rotate, then keys trust), then run this again.',
+    });
     expect(readFileSync(file, 'utf8')).toBe(before);
+    // With a second key trusted first, the old one goes, and the policy stays valid.
+    expect((await keys(['trust', fp(B), '--policy-file', file])).code).toBe(EXIT.ok);
+    expect((await keys(['revoke', fp(A), '--policy-file', file])).code).toBe(EXIT.ok);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, signing: { required: true, trustedKeys: [fp(B)] } });
   });
 
   it('retire takes a key out, also one the policy lists as a public key; never the last key', async () => {

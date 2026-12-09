@@ -282,6 +282,8 @@ stateDiagram-v2
   review --> new: resolved by an admin
   review --> done: resolved by an admin
   review --> failed: resolved by an admin
+  new --> failed: cancelled by an admin
+  deferred --> failed: cancelled by an admin
   done --> [*]: deleted after 30 days
   failed --> [*]: deleted after 30 days
 ```

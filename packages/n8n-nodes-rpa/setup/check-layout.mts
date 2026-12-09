@@ -7,7 +7,8 @@
 // each is owned by or shared with: never their data), the projects and their members, the users' global roles, and, for
 // RPA Site Login and RPA Secret Variables only, n8n's own test of each (POST /credentials/{id}/test runs the node's
 // offline check inside n8n and answers one sentence; its last words say whether Require Instance Policy is on). Nothing
-// else of a test's answer is printed. A finding is what it read; what n8n's API does not show (which user the n8n MCP
+// else of a test's answer is printed. Under an instance policy that requires approvals and lists no trusted key (which
+// is not valid), it is a finding, and the test of each RPA Step Signing gives the fingerprint its fix names. A finding is what it read; what n8n's API does not show (which user the n8n MCP
 // connects as, members it may not list, a test that does not say) is printed apart under "Could not check", with what to
 // look at by hand, and does not change the exit code.
 //
@@ -39,7 +40,7 @@ import { createInterface } from 'node:readline/promises';
 import { AI_POLICY_VALUES } from '../../engine/src/ai-setting.js';
 import { KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS, MAX_TRUSTED_KEYS } from '../../engine/src/sign3.js';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
-import { MAX_POLICY_BYTES, parseInstancePolicy, POLICY_ENV, POLICY_FILE_ENV, type PolicyEngine } from '../nodes/Playwright/policy.js';
+import { MAX_POLICY_BYTES, parseInstancePolicy, POLICY_ENV, POLICY_FILE_ENV, REQUIRED_WITHOUT_TRUSTED_KEYS, type PolicyEngine } from '../nodes/Playwright/policy.js';
 import { STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { SHIPPED_WORKFLOWS, stampOf, type ShippedWorkflow } from '../nodes/Playwright/shipped-workflows.js';
 import { STEP_VERIFY_CREDENTIAL } from '../nodes/Playwright/step-credentials.js';
@@ -72,7 +73,7 @@ type Json = Record<string, any>;
 interface Ref { id: string; name: string }
 export interface Finding {
   code: 'signing_on_run_steps' | 'signing_outside_approvals' | 'approvals_with_bots' | 'signing_with_bots' | 'approver_edits_bots' | 'agent_wider' | 'secret_without_policy' | 'no_projects'
-    | 'reader_any' | 'reader_copy' | 'reader_caller_not_listed' | 'steps_table_direct' | 'import_without_reader';
+    | 'reader_any' | 'reader_copy' | 'reader_caller_not_listed' | 'steps_table_direct' | 'import_without_reader' | 'required_without_trusted_keys';
   sentence: string;
   workflow?: Ref;
   node?: string;
@@ -135,7 +136,7 @@ const readerPicked = (n: Json): boolean => {
 const andMore = (names: string[]) => (names.length <= 1 ? names.join('') : names.length === 2 ? `${names[0]} and ${names[1]}` : `${names[0]} and ${names.length - 1} more`);
 
 /** The instance policy where this runs, read as the node reads it (RPA_POLICY_FILE or RPA_POLICY): in force, not set, or not valid. */
-async function policyHere(env: Readonly<Record<string, string | undefined>>): Promise<{ state: 'valid' } | { state: 'unset' } | { state: 'invalid'; why: string }> {
+async function policyHere(env: Readonly<Record<string, string | undefined>>): Promise<{ state: 'valid' } | { state: 'unset' } | { state: 'invalid'; why: string; file?: string }> {
   const file = env[POLICY_FILE_ENV];
   const inline = env[POLICY_ENV];
   if (file === undefined && inline === undefined) return { state: 'unset' };
@@ -149,7 +150,29 @@ async function policyHere(env: Readonly<Record<string, string | undefined>>): Pr
     text = read;
   } else text = inline ?? '';
   const parsed = await parseInstancePolicy(Buffer.from(text, 'utf8'), ENGINE);
-  return parsed.ok ? { state: 'valid' } : { state: 'invalid', why: parsed.problem };
+  return parsed.ok ? { state: 'valid' } : { state: 'invalid', why: parsed.problem, ...(file !== undefined ? { file } : {}) };
+}
+
+/**
+ * The finding of a policy that requires approvals and lists no trusted key: with the fingerprint of each RPA Step
+ * Signing key pair n8n's test names, so the fix is one command.
+ */
+async function requiredWithoutKeys(client: Client, signingKeys: Json[], file: string | undefined): Promise<Finding> {
+  const pairs: string[] = [];
+  for (const c of signingKeys) {
+    const t = await testCredential(client, String(c.id));
+    const fingerprint = t.ok ? signingFingerprint(t.message) : undefined;
+    if (fingerprint) pairs.push(`${fingerprint} for RPA Step Signing ${q(c.name, c.id)}`);
+  }
+  const where = file !== undefined ? `--policy-file ${clean(file)}` : `(or add it to signing.trustedKeys in ${POLICY_ENV})`;
+  const which = pairs.length === 1 ? pairs[0].replace(/^[0-9a-f]{64} for /, 'the key pair of ')
+    : pairs.length ? `one of ${pairs.join(', ')}`
+      : "the key that approves steps (n8n's test of its RPA Step Signing names it)";
+  const fp = pairs.length === 1 ? pairs[0].slice(0, 64) : '<fingerprint>';
+  return {
+    code: 'required_without_trusted_keys',
+    sentence: `The instance policy where this runs requires approvals (signing.required) and lists no trusted key (signing.trustedKeys), so it is not valid and no RPA node runs under it. Fix: npx n8n-nodes-rpa keys trust ${fp} ${where}, with the fingerprint of ${which}.`,
+  };
 }
 
 /** The question of --fix-run-steps, on the terminal: asked on stderr, so that --json keeps stdout to its one object. */
@@ -441,6 +464,7 @@ export async function checkLayout(argv: string[], deps: LayoutDeps = {}): Promis
   if (policy.state === 'unset') {
     notes.push(`No instance policy where this runs (${POLICY_FILE_ENV} or ${POLICY_ENV}): Require Instance Policy on RPA Site Login and RPA Secret Variables is checked only under a policy. Run this where n8n runs, with its environment, to check it.`);
   } else if (policy.state === 'invalid') {
+    if (policy.why === REQUIRED_WITHOUT_TRUSTED_KEYS) findings.push(await requiredWithoutKeys(client, signingKeys, policy.file));
     notes.push(`The instance policy where this runs is not valid (${clean(policy.why)}), so Require Instance Policy was not checked. Correct the policy, then run this again.`);
   } else {
     for (const c of credentials.filter((x) => SECRET_TYPES[x?.type] !== undefined)) {
@@ -499,9 +523,38 @@ interface Change { workflow: Json; nodes: { node: Json; signing: Ref }[]; verify
 export interface RunStepsMove { workflow: Json; nodes: { node: Json; signing: Ref }[]; verify: Ref; project: string }
 
 /** The fingerprint an RPA Step Signing key pair's own test names ("Its fingerprint, for the instance policy: …"). */
-const signingFingerprint = (message: string) => /Its fingerprint, for the instance policy: ([0-9a-f]{64})\s*$/.exec(message)?.[1];
+export const signingFingerprint = (message: string) => /Its fingerprint, for the instance policy: ([0-9a-f]{64})\s*$/.exec(message)?.[1];
 /** The fingerprints of the This Instance keys an RPA Step Verification's own test lists ("<key id> (this instance) <fingerprint>"). */
-const thisInstanceFingerprints = (message: string) => [...message.matchAll(/ \(this instance\) ([0-9a-f]{64})/g)].map((m) => m[1]);
+export const thisInstanceFingerprints = (message: string) => [...message.matchAll(/ \(this instance\) ([0-9a-f]{64})/g)].map((m) => m[1]);
+
+/** n8n's own test of a credential: whether it passed and its one sentence, or why n8n gave no answer. Never its data. */
+export async function testCredential(client: Client, id: string): Promise<{ ok: boolean; message: string; why?: string }> {
+  try {
+    const r = await client.api('POST', `/credentials/${encodeURIComponent(id)}/test`, undefined, { timeoutMs: 30_000 });
+    return r.status === 200 ? { ok: r.json?.status === 'OK', message: typeof r.json?.message === 'string' ? r.json.message : '' } : { ok: false, message: '', why: client.reason(r) };
+  } catch (err) {
+    return { ok: false, message: '', why: clean((err as Error).message) };
+  }
+}
+
+/**
+ * The fingerprint of the key that approves steps, by n8n's tests of RPA Step Signing and RPA Step Verification as
+ * check layout --fix reads them: the signing key pair's fingerprint, which the verify credential must hold as a This
+ * Instance key. Else why not.
+ */
+export async function approvingFingerprint(client: Client, signing: Ref, verify: Ref): Promise<{ fingerprint: string } | { why: string }> {
+  const v = await testCredential(client, verify.id);
+  if (v.why) return { why: `n8n could not test RPA Step Verification ${q(verify.name, verify.id)} (${v.why}; the API key needs the scope credential:read)` };
+  const held = v.ok ? thisInstanceFingerprints(v.message) : [];
+  if (!held.length) return { why: `n8n's test of RPA Step Verification ${q(verify.name, verify.id)} names no This Instance key` };
+  const s = await testCredential(client, signing.id);
+  if (s.why) return { why: `n8n could not test RPA Step Signing ${q(signing.name, signing.id)} (${s.why}; the API key needs the scope credential:read)` };
+  // The signing credential's own key, never a key RPA Step Verification alone holds: that one may be in a project of bots.
+  const pair = s.ok ? signingFingerprint(s.message) : undefined;
+  if (!pair) return { why: `n8n's test of RPA Step Signing ${q(signing.name, signing.id)} names no key pair's fingerprint` };
+  return held.includes(pair) ? { fingerprint: pair }
+    : { why: `RPA Step Signing ${q(signing.name, signing.id)} is a key pair (fingerprint ${pair}) whose public key RPA Step Verification ${q(verify.name, verify.id)} does not hold as a This Instance key` };
+}
 
 /**
  * The RPA Step Verification the Run Steps nodes of a workflow take in place of RPA Step Signing: the one a node holds
@@ -611,13 +664,7 @@ async function fixLayout(client: Client, c: {
   const tested = new Map<string, { ok: boolean; message: string; why?: string }>();
   const test = async (id: string) => {
     if (tested.has(id)) return tested.get(id)!;
-    let answer: { ok: boolean; message: string; why?: string };
-    try {
-      const r = await client.api('POST', `/credentials/${encodeURIComponent(id)}/test`, undefined, { timeoutMs: 30_000 });
-      answer = r.status === 200 ? { ok: r.json?.status === 'OK', message: typeof r.json?.message === 'string' ? r.json.message : '' } : { ok: false, message: '', why: client.reason(r) };
-    } catch (err) {
-      answer = { ok: false, message: '', why: clean((err as Error).message) };
-    }
+    const answer = await testCredential(client, id);
     tested.set(id, answer);
     return answer;
   };
