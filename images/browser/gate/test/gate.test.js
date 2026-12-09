@@ -169,27 +169,38 @@ test('chromium is the only browser a client may ask for, in the x-playwright-bro
   // The run-server reads the browser query when it is not empty, else the header: either one names the browser it launches.
   const refusedBefore = gate.stats().refused.forbidden;
   const before = upstream.seen.connections;
-  const names = ['firefox', 'webkit', 'Chromium', 'CHROMIUM', 'chromium ', ' chromium', 'android', 'electron', '_bidiChromium', 'chrome', 'msedge', 'chromium,firefox'];
+  /** The status of an upgrade; a socket that was let through is closed at once, so a failure leaves nothing open. */
+  const statusOf = async (headers, path) => {
+    const { status, socket } = await upgrade(gatePort, headers, path);
+    socket?.destroy();
+    return status;
+  };
+  const names = ['firefox', 'webkit', 'Chromium', 'CHROMIUM', 'android', 'electron', '_bidiChromium', 'chrome', 'msedge', 'chromium,firefox'];
   for (const name of names) {
-    assert.equal((await upgrade(gatePort, { ...AUTH, 'x-playwright-browser': name })).status, 403, `header ${JSON.stringify(name)}`);
-    assert.equal((await upgrade(gatePort, AUTH, `/?browser=${encodeURIComponent(name)}`)).status, 403, `query ${JSON.stringify(name)}`);
+    assert.equal(await statusOf({ ...AUTH, 'x-playwright-browser': name }), 403, `header ${JSON.stringify(name)}`);
+    assert.equal(await statusOf(AUTH, `/?browser=${encodeURIComponent(name)}`), 403, `query ${JSON.stringify(name)}`);
+  }
+  // A query value keeps its spaces, so a padded name is another name. (A header value arrives with its surrounding
+  // spaces trimmed by HTTP itself, on the gate as on the run-server, so a padded header is chromium.)
+  for (const name of ['chromium ', ' chromium']) {
+    assert.equal(await statusOf(AUTH, `/?browser=${encodeURIComponent(name)}`), 403, `query ${JSON.stringify(name)}`);
   }
   // A name the URL decodes to "browser" counts as the browser query, as on the run-server.
-  assert.equal((await upgrade(gatePort, AUTH, '/?brows%65r=firefox')).status, 403);
+  assert.equal(await statusOf(AUTH, '/?brows%65r=firefox'), 403);
   // Given twice, even as chromium both times: the run-server would read only one of them.
-  assert.equal((await upgrade(gatePort, AUTH, '/?browser=chromium&browser=firefox')).status, 403);
-  assert.equal((await upgrade(gatePort, AUTH, '/?browser=firefox&browser=chromium')).status, 403);
-  assert.equal((await upgrade(gatePort, AUTH, '/?browser=chromium&browser=chromium')).status, 403);
+  assert.equal(await statusOf(AUTH, '/?browser=chromium&browser=firefox'), 403);
+  assert.equal(await statusOf(AUTH, '/?browser=firefox&browser=chromium'), 403);
+  assert.equal(await statusOf(AUTH, '/?browser=chromium&browser=chromium'), 403);
   // Two headers arrive joined ("chromium, firefox"), so they never match.
   const twice = await raw(gatePort, `GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nAuthorization: Bearer ${TOKEN}\r\nx-playwright-browser: chromium\r\nx-playwright-browser: firefox\r\n\r\n`);
   assert.match(twice, /^HTTP\/1\.1 403 /);
   const same = await raw(gatePort, `GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nAuthorization: Bearer ${TOKEN}\r\nx-playwright-browser: chromium\r\nx-playwright-browser: chromium\r\n\r\n`);
   assert.match(same, /^HTTP\/1\.1 403 /);
   // A chromium query does not hide another browser in the header, nor an empty query (the run-server then reads the header).
-  assert.equal((await upgrade(gatePort, { ...AUTH, 'x-playwright-browser': 'firefox' }, '/?browser=chromium')).status, 403);
-  assert.equal((await upgrade(gatePort, { ...AUTH, 'x-playwright-browser': 'webkit' }, '/?browser=')).status, 403);
+  assert.equal(await statusOf({ ...AUTH, 'x-playwright-browser': 'firefox' }, '/?browser=chromium'), 403);
+  assert.equal(await statusOf({ ...AUTH, 'x-playwright-browser': 'webkit' }, '/?browser='), 403);
   assert.equal(upstream.seen.connections, before, 'no refused upgrade reaches the run-server');
-  assert.equal(gate.stats().refused.forbidden - refusedBefore, names.length * 2 + 8, 'each counts as forbidden');
+  assert.equal(gate.stats().refused.forbidden - refusedBefore, names.length * 2 + 2 + 8, 'each counts as forbidden');
 });
 
 test('chromium, by header or query, and no browser name at all still pass', async () => {
