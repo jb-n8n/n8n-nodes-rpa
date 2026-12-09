@@ -101,11 +101,14 @@ export interface AllowedService {
 /** A valid policy, read. An absent rule is the node's own behaviour. */
 export interface InstancePolicy {
   version: typeof POLICY_VERSION;
-  /** signing.trustedKeys as fingerprints (keyFingerprintOf, 64 lowercase hex). Empty only when the key is left out: every key of the verify credential. */
+  /**
+   * signing.trustedKeys as fingerprints (keyFingerprintOf, 64 lowercase hex). Empty only when the key is left out, which
+   * signing.required: true does not allow: every key of the verify credential.
+   */
   trustedKeys: readonly string[];
   /**
    * signing.required: true makes Run Steps run only approved steps, whatever its Require Signed Steps and Allow Unsigned
-   * Writes say (checkSigningRequired). Default false.
+   * Writes say (checkSigningRequired), and needs at least one key in signing.trustedKeys. Default false.
    */
   signingRequired: boolean;
   /** services.browser, services.control and services.queue; an absent list allows any address, an empty one none. */
@@ -496,6 +499,14 @@ const refuse = (problem: string): never => {
   throw new SchemaFailure(problem);
 };
 
+/**
+ * The problem of a policy with signing.required: true and no signing.trustedKeys: approvals are required, and the policy
+ * names the keys they must be made with. It is checked after every other rule, so a policy with this problem has no
+ * other, and keys trust adds the first key to it.
+ */
+export const REQUIRED_WITHOUT_TRUSTED_KEYS =
+  'signing.required is true and signing.trustedKeys lists no key: with approvals required, the policy must name the keys that make them. Add the fingerprint of the key that approves steps: npx n8n-nodes-rpa keys trust <fingerprint> --policy-file <the policy file>';
+
 const TOP_KEYS = ['version', 'signing', 'services', 'desktop', 'maxApprovalDays', 'audit', 'ai'] as const;
 const AUDIT_POLICY_KEYS = ['url', 'hmacKeyFile', 'clientKeyFile', 'required'] as const;
 const SIGNING_KEYS = ['trustedKeys', 'required'] as const;
@@ -665,7 +676,11 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
     const keys = s.get('trustedKeys');
     if (keys !== undefined) {
       const list = listAt(keys, 'signing.trustedKeys', engine.MAX_TRUSTED_KEYS);
-      if (list.length === 0) refuse('signing.trustedKeys is empty: list at least one key, or leave the key out to accept every key of the credential that checks approvals');
+      if (list.length === 0) {
+        refuse(signingRequired
+          ? 'signing.trustedKeys is empty: list at least one key, as signing.required is true'
+          : 'signing.trustedKeys is empty: list at least one key, or leave the key out to accept every key of the credential that checks approvals');
+      }
       list.forEach((k, n) => {
         const fp = trustedKey(k, `signing.trustedKeys[${n}]`, engine);
         const before = trustedKeys.indexOf(fp);
@@ -721,6 +736,8 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
   if (ai !== undefined && !(typeof ai === 'string' && (engine.AI_POLICY_VALUES as readonly string[]).includes(ai))) {
     refuse(`ai must be one of ${engine.AI_POLICY_VALUES.map((v) => `"${v}"`).join(', ')}, or left out (which is "on")`);
   }
+  // Last, so that this is the only problem of a policy that has it: keys trust then fixes it alone.
+  if (signingRequired && !trustedKeys.length) refuse(REQUIRED_WITHOUT_TRUSTED_KEYS);
 
   // Frozen all the way down: the reader remembers this object and hands the same one to every node run.
   const frozen = (list: readonly AllowedService[] | undefined) => list && Object.freeze(list.map((e) => Object.freeze({ origin: e.origin, fingerprints: Object.freeze([...e.fingerprints]) })));
@@ -789,7 +806,8 @@ export function withPolicyHash(endpoint: BrowserEndpoint, state: PolicyState): B
 
 /**
  * What verification takes as `trusted`: the fingerprints of signing.trustedKeys when the policy lists any, else
- * 'any-candidate' (no policy, or one that lists none: every key of the verify credential counts).
+ * 'any-candidate' (no policy, or one that lists none and does not set signing.required: every key of the verify
+ * credential counts).
  */
 export function trustedKeysFor(state: PolicyState): TrustedKeys {
   const s = usable(state);

@@ -240,7 +240,7 @@ an older node, ask the person to upgrade it.
 | `n8n-nodes-rpa keys` | the approval keys: makes a key pair (`rotate`), and trusts, retires or revokes a key in the instance policy file; the person runs it, never you |
 | `n8n-nodes-rpa check layout` | says whether the people who edit bots can approve them in this n8n, and whether each bot can get its approved steps; the person runs it, never you, with an n8n API key in `N8N_API_KEY` ([Check your layout](docs/reference/security.md#check-your-layout)); `--fix` changes Run Steps nodes and who may call RPA: Approved steps |
 
-Only `setup`, `machines migrate` and `check layout` reach n8n; `control` reaches RPA Control, `keys` sends an audit
+Only `setup`, `machines migrate` and `check layout` reach n8n; `control` reaches RPA Control or RPA Queue, `keys` sends an audit
 event when the policy names a receiver, and the others work offline. With `--json`, every command but `setup` prints
 one JSON object:
 `{"ok": true, "command": "<name>", "data": {...}}`, or `{"ok": false, "command": "<name>", "error": {"code",
@@ -327,7 +327,7 @@ rows: the RPA workflows make them. Reading them is fine.
 | To | Use |
 |---|---|
 | Learn the RPA node's fields | `get_node_types` for `n8n-nodes-rpa.playwright` |
-| Pick credentials | `list_credentials` filtered by type: `playwrightBrowserApi` (RPA Browser), `playwrightSiteLoginApi` (RPA Site Login), `rpaDesktopRunnerApi` (RPA Desktop Runner), `rpaControlApi` (RPA Control, for desktop runs through RPA Control, and the work queue nodes of workflows saved on 0.3.0), `rpaQueueApi` (RPA Queue, for the work queue nodes of version 2.1 and the RPA Queue Trigger of version 1.1), `rpaSecretVariablesApi` (RPA Secret Variables), and on Run Steps nodes `rpaStepVerifyApi` (RPA Step Verification, which checks signatures and cannot approve; never `playwrightScriptSigningApi`). Bind each by its id. You cannot make credentials: the person does |
+| Pick credentials | `list_credentials` filtered by type: `playwrightBrowserApi` (RPA Browser), `playwrightSiteLoginApi` (RPA Site Login), `rpaDesktopRunnerApi` (RPA Desktop Runner), `rpaControlApi` (RPA Control, for desktop runs through RPA Control and List Machines), `rpaQueueApi` (RPA Queue, for the work queue nodes, the RPA Queue Trigger and Run Steps with **Keep Queue Item Locked**), `rpaSecretVariablesApi` (RPA Secret Variables), and on Run Steps nodes `rpaStepVerifyApi` (RPA Step Verification, which checks signatures and cannot approve; never `playwrightScriptSigningApi`). Bind each by its id. You cannot make credentials: the person does |
 | Build a workflow | `create_workflow_from_code`, `validate_workflow`, `get_workflow_details`, `publish_workflow` |
 | Change a workflow | `update_workflow`, never on the approval workflows or RPA: Coding agent access |
 | Test the wiring | `test_workflow`, with the RPA node pinned on purpose |

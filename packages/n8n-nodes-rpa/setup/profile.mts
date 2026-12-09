@@ -10,16 +10,19 @@
 // An n8n without projects: said in one line, and the rest is done in the run's one project, as without the profile.
 //
 // The instance policy requires approvals (signing.required): Run Steps then runs only approved steps, and AI repair of
-// desktop bots does not start. When RPA_POLICY_FILE names an absolute path where this runs and nothing is there yet, the
-// policy is written there (checked first, never over a file); when the file is there, only this run's key is added to
-// its trusted keys (keys trust, which changes nothing when the policy lists none), and the rest is printed: a file that
-// does not require approvals is never switched to it here, the step says so and gives the line. Otherwise the whole
-// policy is printed, to put in the file.
+// desktop bots does not start. It always lists the key that approves steps in signing.trustedKeys: the key pair this run
+// made, or the one it reused, read from n8n's tests of RPA Step Signing and RPA Step Verification as check layout reads
+// them. Without that fingerprint no policy is written or printed, and the step says how to get it. When RPA_POLICY_FILE
+// names an absolute path where this runs and nothing is there yet, the policy is written there (checked first, never
+// over a file); when the file is there, the step says whether it lists trusted keys, and this run's key is added to them
+// (keys trust) when it lists some, or when it requires approvals and lists none, which is not valid and is said first.
+// A file that does not require approvals is never switched to it here: the step says so and gives the line. Otherwise
+// the whole policy is printed, to put in the file.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { AI_POLICY_VALUES } from '../../engine/src/ai-setting.js';
 import { KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS, MAX_TRUSTED_KEYS } from '../../engine/src/sign3.js';
-import { parseInstancePolicy, POLICY_FILE_ENV, type PolicyEngine } from '../nodes/Playwright/policy.js';
+import { parseInstancePolicy, POLICY_FILE_ENV, REQUIRED_WITHOUT_TRUSTED_KEYS, type PolicyEngine } from '../nodes/Playwright/policy.js';
 import { detail, say, Stop } from './io.mjs';
 import { keysCommand } from './keys.mjs';
 import { clean, type Client } from './n8n-api.mjs';
@@ -105,7 +108,7 @@ export async function profileProjects(client: Client, userId: string | undefined
  * RPA Queue is listed in services.queue whenever this run makes its credential: without it, services.control set would
  * refuse every RPA Queue address it does not list.
  */
-export function profilePolicy(o: { fingerprint?: string; browserUrl?: string; controlUrl?: string; queueUrl?: string }): Record<string, unknown> {
+export function profilePolicy(o: { fingerprint: string; browserUrl?: string; controlUrl?: string; queueUrl?: string }): Record<string, unknown> {
   // The policy lists a service by its scheme, host and port only, without the path the credential may have.
   const origin = (url: string) => { const u = new URL(url); return `${u.protocol}//${u.host}`; };
   const browserUrl = o.browserUrl ? origin(o.browserUrl) : undefined;
@@ -113,8 +116,9 @@ export function profilePolicy(o: { fingerprint?: string; browserUrl?: string; co
   const queueUrl = o.queueUrl ? origin(o.queueUrl) : undefined;
   return {
     version: 1,
-    // Approvals required: Run Steps runs only approved steps, whatever a node's Require Signed Steps says.
-    signing: { ...(o.fingerprint ? { trustedKeys: [o.fingerprint] } : {}), required: true },
+    // Approvals required: Run Steps runs only approved steps, whatever a node's Require Signed Steps says, and only
+    // those approved with the key this run made or found.
+    signing: { trustedKeys: [o.fingerprint], required: true },
     ...(browserUrl || controlUrl || queueUrl ? {
       services: {
         ...(browserUrl ? { browser: [{ url: browserUrl }] } : {}), ...(controlUrl ? { control: [{ url: controlUrl }] } : {}), ...(queueUrl ? { queue: [{ url: queueUrl }] } : {}),
@@ -128,39 +132,80 @@ export function profilePolicy(o: { fingerprint?: string; browserUrl?: string; co
  * Puts the policy where n8n reads it, when that is here and safe: a new file at RPA_POLICY_FILE, or this run's key added
  * to the file there. Returns the step for "Left for you".
  */
-export async function placePolicy(policy: Record<string, unknown>, fingerprint: string | undefined, env: Readonly<Record<string, string | undefined>>): Promise<string> {
+export async function placePolicy(policy: Record<string, unknown>, fingerprint: string, env: Readonly<Record<string, string | undefined>>): Promise<string> {
   const text = `${JSON.stringify(policy, null, 2)}\n`;
   const parsed = await parseInstancePolicy(Buffer.from(text, 'utf8'), ENGINE);
   if (!parsed.ok) return `Write the instance policy by hand (docs/reference/instance-policy.md) and set ${POLICY_FILE_ENV} to its path on every n8n process that runs workflows: the one this run made is not valid (${parsed.problem}).`;
-  const everywhere = 'on every n8n process that runs workflows (the main instance, every worker and webhook processor)';
-  const readOnly = "mounted read-only, so that n8n's user cannot change it";
-  const required = 'Run Steps then runs only approved steps, and AI repair of desktop bots does not start (signing.required).';
-  const printed = `Put this instance policy in a file ${readOnly}, and set ${POLICY_FILE_ENV} to its absolute path ${everywhere}: ${JSON.stringify(policy)}. ${required}`;
+  const printed = `Put this instance policy in a file ${READ_ONLY}, and set ${POLICY_FILE_ENV} to its absolute path ${EVERYWHERE}: ${JSON.stringify(policy)}. ${REQUIRED}`;
   const path = env[POLICY_FILE_ENV]?.trim();
   if (!path || !isAbsolute(path)) return printed;
   try {
     writeFileSync(path, text, { flag: 'wx', mode: 0o644 });
     say(`Wrote the instance policy to ${path}: ${Object.keys(policy).filter((k) => k !== 'version').join(', ')}.`);
-    return `The instance policy is in ${path}. Make that file ${readOnly}, and set ${POLICY_FILE_ENV}=${path} ${everywhere}. ${required}`;
+    return `The instance policy is in ${path}. Make that file ${READ_ONLY}, and set ${POLICY_FILE_ENV}=${path} ${EVERYWHERE}. ${REQUIRED}`;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return `${printed} (${path} could not be written here.)`;
   }
-  // A policy there already: whether it requires approvals is the operator's; this run never switches it.
-  let requires = false;
+  return `${await policyThere(path, fingerprint, env)} Make it hold at least: ${JSON.stringify(policy)}, and keep ${POLICY_FILE_ENV}=${path} ${EVERYWHERE}.`;
+}
+
+const EVERYWHERE = 'on every n8n process that runs workflows (the main instance, every worker and webhook processor)';
+const READ_ONLY = "mounted read-only, so that n8n's user cannot change it";
+const REQUIRED = 'Run Steps then runs only approved steps, and AI repair of desktop bots does not start (signing.required).';
+
+/**
+ * A policy file there already, which this run never replaces: what it says about trusted keys and approvals, and this
+ * run's key added to its trusted keys (keys trust) when it lists some, or when it requires approvals and lists none
+ * (then it is not valid, and that is said first). Whether it requires approvals is the operator's: never switched here.
+ */
+async function policyThere(path: string, fingerprint: string | undefined, env: Readonly<Record<string, string | undefined>>): Promise<string> {
+  const trustCommand = `npx n8n-nodes-rpa keys trust ${fingerprint ?? '<fingerprint>'} --policy-file ${path}`;
+  const trust = async (): Promise<string> => {
+    const r = (await keysCommand(['trust', fingerprint as string, '--policy-file', path], env)).env as { ok: boolean; data?: { changed?: string }; error?: { message?: string } };
+    return r.ok ? ` keys trust: ${r.data?.changed ?? ''}` : ` keys trust did not add this run's key: ${r.error?.message ?? ''}`;
+  };
+  let parsed: Awaited<ReturnType<typeof parseInstancePolicy>>;
   try {
-    requires = (JSON.parse(readFileSync(path, 'utf8')) as { signing?: { required?: unknown } })?.signing?.required === true;
+    parsed = await parseInstancePolicy(readFileSync(path), ENGINE);
   } catch {
-    requires = false;
+    parsed = { ok: false, problem: 'it could not be read here' };
   }
-  const notRequired = requires ? '' : ` It does not require approvals, so a bot editor can still turn Require Signed Steps off: add "required": true to its "signing" object. ${required}`;
-  // A policy there already: only this run's key is added (keys trust), and only when the policy lists trusted keys.
-  let added = '';
-  if (fingerprint) {
-    const trust = await keysCommand(['trust', fingerprint, '--policy-file', path], env);
-    const env2 = trust.env as { ok: boolean; data?: { changed?: string }; error?: { message?: string } };
-    added = env2.ok ? ` keys trust: ${env2.data?.changed ?? ''}` : ` keys trust did not add this run's key: ${env2.error?.message ?? ''}`;
+  const notReplaced = `${path} holds an instance policy already, which this run did not replace.`;
+  if (!parsed.ok && parsed.problem === REQUIRED_WITHOUT_TRUSTED_KEYS) {
+    const head = `${path} requires approvals (signing.required) and lists no trusted key (signing.trustedKeys), so it is not valid and no RPA node runs under it until it lists the key that approves steps: ${trustCommand}.`;
+    return `${head} This run did not replace it.${fingerprint ? await trust() : ''}`;
   }
-  return `${path} holds an instance policy already, which this run did not replace.${added}${notRequired} Make it hold at least: ${JSON.stringify(policy)}, and keep ${POLICY_FILE_ENV}=${path} ${everywhere}.`;
+  if (!parsed.ok) return `${notReplaced} It is not a valid instance policy (${parsed.problem}), so no RPA node runs under it until it is fixed.`;
+  const count = parsed.policy.trustedKeys.length;
+  const lists = count
+    ? ` It lists ${count} trusted ${count === 1 ? 'key' : 'keys'} (signing.trustedKeys).`
+    : ` It lists no trusted keys (signing.trustedKeys), so every This Instance key of RPA Step Verification approves steps: to name the keys that do, ${trustCommand}.`;
+  // Only to a list that is there: a first key would leave out every other key this policy trusts now.
+  const added = fingerprint && count ? await trust() : '';
+  const notRequired = parsed.policy.signingRequired ? ''
+    : ` It does not require approvals, so a bot editor can still turn Require Signed Steps off: add "required": true to its "signing" object${count ? '' : ', once it lists a trusted key'}. ${REQUIRED}`;
+  return `${notReplaced}${lists}${added}${notRequired}`;
+}
+
+/**
+ * The step when this run has no fingerprint of the key that approves steps (it reused a signing key and could not read
+ * it): no policy is written or printed, as one that requires approvals must list that key. What to do, and what a
+ * policy file there already holds.
+ */
+export async function noKeyStep(why: string, signing: Ref, env: Readonly<Record<string, string | undefined>>): Promise<string> {
+  const signingName = `"${clean(signing.name, signing.id)}" (id ${clean(signing.id)})`;
+  const step = `No instance policy was written or printed: it would require approvals, which needs the key that makes them in signing.trustedKeys, and this run could not tell that key (${why}). In n8n, open RPA Step Signing ${signingName} and press Test: it names the key's fingerprint. Then run this again, or put that fingerprint in signing.trustedKeys of the instance policy with "required": true (npx n8n-nodes-rpa keys trust <fingerprint> --policy-file <the policy file> adds it to a policy file), and set ${POLICY_FILE_ENV} to its path ${EVERYWHERE}.`;
+  const path = env[POLICY_FILE_ENV]?.trim();
+  if (!path || !isAbsolute(path)) return step;
+  let there: string;
+  try {
+    readFileSync(path);
+    there = await policyThere(path, undefined, env);
+  } catch {
+    return step;
+  }
+  // A policy there that is not valid for want of a trusted key comes first.
+  return there.startsWith(`${path} requires approvals`) ? `${there} ${step}` : `${step} ${there}`;
 }
 
 /** The steps outside n8n's API: one numbered list, each with the value to set and where. */
