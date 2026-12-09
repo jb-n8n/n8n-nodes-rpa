@@ -182,7 +182,8 @@ n8n up with ([Upgrade the node](../reference/operator.md#upgrade-the-node)).
   cancelled ([The line in RPA Queue](../reference/operator.md#the-line-in-rpa-queue)).
 - **The most runs at once.** `control feeds list` shows what the queues feed, with the most runs at once, the runs in
   progress and the items ready. `control feeds set browser --limit <n>` changes the limit. A lower limit stops no run.
-- **The client keys.** `control key list` shows them, never a key. `control key revoke <id>` turns one off at once.
+- **The client keys.** `control key list` shows them, never a key. `control key revoke <id>` turns one off at once:
+  its waiting claims end with `401` and hand out nothing more.
 - **A queue made by hand.** `control queue create <name> --feeds browser` makes a queue without a key.
 
 It is off unless you turn it on, and it always has an end, so a key left behind stops working by itself. The key is a

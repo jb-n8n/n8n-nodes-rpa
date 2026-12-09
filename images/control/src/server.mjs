@@ -385,7 +385,10 @@ export function createControl({
   // as a path that never existed (http.mjs), and nothing of it runs in the background.
   const machineSide = !config.role.machines ? undefined : createMachineSide({ config, pool, writes, log, audit, leader, service, metrics, closers });
   service.route('POST', CONTROL_PATHS.audit, auditIntakeRoute({ writes, lookupClientKey: (key) => lookupClientKey(pool, key), log, role: config.role }));
-  const adminApi = adminRoutes(admin, { pool: writes, config, log, registry: machineSide?.registry, workerLeg: machineSide?.workerLeg, audit });
+  // The work queues are made below, with the admin API's guard: a revoked key's waiting claims are ended through them
+  // once they exist (every admin request comes after createControl returns).
+  const queueClaims = config.role.workQueues ? { endKey: (keyId, options) => queues?.endKey(keyId, options) ?? 0 } : undefined;
+  const adminApi = adminRoutes(admin, { pool: writes, config, log, registry: machineSide?.registry, workerLeg: machineSide?.workerLeg, queues: queueClaims, audit });
   // The work queues. In RPA Control none of it is made: its paths are not registered, so the service listener answers
   // them as a path that never existed (http.mjs) without reading a body or looking a key up, the admin API refuses
   // their routes (admin.mjs), and no sweeper runs.

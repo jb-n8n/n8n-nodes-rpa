@@ -67,3 +67,15 @@ export async function lookupClientKey(db, presentedKey) {
   if (sameHash(row.next_hash, hash)) return { ...key, valueId: row.next_value_id, expiresAt: at(row.next_expires_at) };
   return undefined;
 }
+
+/**
+ * Whether the client key $1 still holds with its value $2 (lookupClientKey's id and valueId): not revoked, and that value
+ * one of the key's, not past its expiry. FOR KEY SHARE: a revoke or a value's revoke (client-keys.mjs, FOR UPDATE on the
+ * same row) waits for the transaction that read it, and a transaction that reads it after the revoke committed finds no
+ * row. The queue routes (queues.mjs) and the audit intake (audit-intake.mjs) run it first in each of their writes.
+ */
+export const KEY_HOLDS_SQL = `SELECT 1 AS holds FROM client_keys
+  WHERE id = $1::uuid AND revoked_at IS NULL
+    AND ((value_id = $2::uuid AND (expires_at IS NULL OR expires_at > now()))
+      OR (next_value_id = $2::uuid AND (next_expires_at IS NULL OR next_expires_at > now())))
+  FOR KEY SHARE`;

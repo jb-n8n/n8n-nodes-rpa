@@ -94,6 +94,7 @@ export const AUDIT_EVENTS = Object.freeze({
   'queue.item.resolve': 'a work queue item left review (an admin decided it, or its claimer completed it after its lock ran out), or an admin cancelled one that waited',
   'queue.peek': 'a client key read the ready items of a work queue without claiming them, or one item with its payload',
   'queue.feeds.limit': 'the limit on runs at once of what work queues feed (the browser service or a Windows pool) was set with the first queue that feeds it, or changed by an admin',
+  'queue.create': 'a work queue was made (through the admin API, the console, or queue-key inside the container), with what it feeds',
 });
 
 /** How delivery works: the numbers the page documents. */

@@ -98,6 +98,8 @@ function standInDatabase() {
         return { rows: [{ id }] };
       }
       if (/^SELECT count\(\*\)::int AS n FROM items/.test(text)) return { rows: [{ n: 0 }] };
+      // The key still holds (the first statement of each transaction of a queue route).
+      if (/^SELECT 1 AS holds FROM client_keys/.test(text)) return { rows: [{ holds: 1 }] };
       if (/FROM queue_targets t WHERE t\.name = \$1/.test(text)) return { rows: [{ name: 'browser', run_limit: 10_000, queues: ['invoices'] }] };
       if (/^SELECT p\.queue, h\.id, h\.priority, h\.ready_at/.test(text)) {
         return { rows: ready.slice(0, params[1]).map((r) => ({ queue: 'invoices', id: String(r.id), priority: 0, ready_at: r.readyAt })) };

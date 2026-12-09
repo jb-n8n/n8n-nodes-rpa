@@ -50,8 +50,9 @@
 // Revoking a client key sets revoked_at (once: a second call answers the same and changes nothing) and commits; then the
 // worker leg ends that key's waiting connects and open channels on this replica with the close code and reason of
 // `unauthorized`. The lookup ignores a revoked key, so the next connect is refused as for an unknown key. Revoking one
-// value of a key does the same for the connections that value opened; those of the other value stay. Both run on the
-// replica that leads (the other passes admin requests on to it), which holds every connection.
+// value of a key does the same for the connections that value opened; those of the other value stay. In RPA Queue the
+// work queues do the same for the key's waiting claims (queues.mjs endKey: 401 unauthorized). Both run on the replica
+// that leads (the other passes admin requests on to it), which holds every connection.
 //
 // A client key is handed out bound to the address it belongs to: rpa_ck_…@<host>[:<port>] (no port: 443), from the
 // first configured public host name, as the credential in n8n takes it. Only the bare key's hash is stored.
@@ -59,7 +60,7 @@
 // RPA Queue (role.mjs: no machine side) keeps the token, machine and pool routes behind the admin key and answers them
 // 409 machines_off (ADMIN_MESSAGES.machines_off) after the key.use event, without reading the body (the connection is
 // closed after the answer); a client key that names pools or is read-only is refused 409 machines_off too
-// (client-keys.mjs). A client key's open connections are then 0 (no worker leg).
+// (client-keys.mjs). A client key's open connections are then 0 (no worker leg); revoking it ends its waiting claims.
 //
 // RPA Control (role.mjs: no work queues) is the mirror image: it keeps the routes of the work queues behind the admin
 // key (the queue list and create here; a queue's items, an item, item resolve and cancel and what queues feed, which
@@ -338,18 +339,22 @@ export async function listPools({ db, workerLeg }) {
 }
 
 /**
- * After a client key or one value of it was revoked (client-keys.mjs, committed): ends its connections on this
- * replica, the one that leads (workerLeg.endKey). Resolves to how many ended; a failure is logged, never thrown.
- * @param {{ workerLeg: { endKey: (keyId: string, options?: { valueId?: string }) => number }, log: any }} deps
+ * After a client key or one value of it was revoked (client-keys.mjs, committed): ends what it holds open on this
+ * replica, the one that leads: in RPA Control its connections (workerLeg.endKey), in RPA Queue its waiting claims
+ * (queues.endKey). Returns how many ended; a failure is logged, never thrown.
+ * @param {{ workerLeg?: { endKey: (keyId: string, options?: { valueId?: string }) => number },
+ *   queues?: { endKey: (keyId: string, options?: { valueId?: string }) => number }, log: any }} deps
  */
-export function endClientKeyConnections({ workerLeg, log }, keyId, valueId) {
-  // With the machine side off there is no worker leg, and so no connection to end.
-  if (workerLeg === undefined) return 0;
+export function endClientKeyConnections({ workerLeg, queues, log }, keyId, valueId) {
+  // Each role has one of the two: RPA Control the worker leg, RPA Queue the work queues.
   let ended = 0;
-  try {
-    ended = workerLeg.endKey(keyId, valueId === undefined ? {} : { valueId });
-  } catch (err) {
-    log.warn('could not end the connections of a client key', { clientKeyId: keyId, error: err });
+  for (const side of [workerLeg, queues]) {
+    if (side === undefined) continue;
+    try {
+      ended += side.endKey(keyId, valueId === undefined ? {} : { valueId });
+    } catch (err) {
+      log.warn('could not end the connections of a client key', { clientKeyId: keyId, error: err });
+    }
   }
   return ended;
 }
@@ -360,13 +365,16 @@ export function endClientKeyConnections({ workerLeg, log }, keyId, valueId) {
  * @param {{ pool: any, config: { publicHosts: readonly string[], adminKey?: { hashes: readonly string[], expiresAt: string } },
  *   log: { warn: Function, info: Function }, registry: ReturnType<typeof import('./registry.mjs').createRegistry>,
  *   workerLeg: { endKey: (keyId: string, options?: { valueId?: string }) => number, valueConnections: (valueId: string) => number },
+ *   queues?: { endKey: (keyId: string, options?: { valueId?: string }) => number },
  *   audit?: { refusedAdmin: (address: string) => void }, now?: () => number }} options registry: the machine leg's
  *   registry, which lists machines and drops their legs; workerLeg: ends the connections of a revoked client key or
- *   value, and counts a value's; audit: counts refused requests (createAudit). In RPA Queue (config.role, this image's
- *   when the config has none) neither is used (both undefined in the service): the token, machine and pool routes
- *   answer 409 machines_off. In RPA Control the routes of the work queues answer 409 queues_off.
+ *   value, and counts a value's; queues: RPA Queue's work queues, which end the waiting claims of a revoked client key
+ *   or value (queues.mjs endKey); audit: counts refused requests (createAudit). In RPA Queue (config.role, this image's
+ *   when the config has none) registry and workerLeg are not used (both undefined in the service): the token, machine
+ *   and pool routes answer 409 machines_off. In RPA Control the routes of the work queues answer 409 queues_off, and
+ *   queues is undefined.
  */
-export function adminRoutes(admin, { pool, config, log, registry, workerLeg, audit, now = Date.now }) {
+export function adminRoutes(admin, { pool, config, log, registry, workerLeg, queues, audit, now = Date.now }) {
   const keyConfig = config.adminKey;
   const role = config.role ?? IMAGE_ROLE;
   const texts = adminMessages(role);
@@ -491,7 +499,7 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     })),
   );
 
-  const endConnections = (keyId, valueId) => endClientKeyConnections({ workerLeg, log }, keyId, valueId);
+  const endConnections = (keyId, valueId) => endClientKeyConnections({ workerLeg, queues, log }, keyId, valueId);
 
   const KEY_PATH = /^([^/]+)\/(?:(revoke|rotate)|values\/([^/]+)\/revoke)$/;
   const keyPath = (ctx) => {
