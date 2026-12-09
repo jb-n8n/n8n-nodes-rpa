@@ -8,7 +8,8 @@ import { waitForTakeUp } from './n8n-cli.mjs';
 import type { KeyPair } from './keypair.mjs';
 import { CONTROL, FORM, type Inputs, RUNNER, VERIFY } from './options.mjs';
 import { keyAdvice, record, type Ref } from './ownership.mjs';
-import { leftForYou, placePolicy, profilePolicy } from './profile.mjs';
+import { approvingFingerprint } from './check-layout.mjs';
+import { leftForYou, noKeyStep, placePolicy, profilePolicy } from './profile.mjs';
 import type { BotCreds } from './run-bot-credentials.mjs';
 import type { Creds } from './run-credentials.mjs';
 import type { Entry } from './run-entry.mjs';
@@ -219,13 +220,18 @@ export async function reportRun(ctx: RunContext, finds: Finds, decided: Decided,
 
 /** --profile enterprise: the instance policy, then every step outside n8n's API in one list. */
 export async function profileSteps(ctx: RunContext, creds: Creds, botCreds: BotCreds, entry: Entry) {
-  const { inputs, options, projects } = ctx;
-  const { madeKey, verifyRef } = creds;
+  const { inputs, options, projects, client } = ctx;
+  const { madeKey, verifyRef, signing } = creds;
   const { runnerRef, browserRef, control, siteRef } = botCreds;
   // --profile enterprise: the instance policy, then every step outside n8n's API in one list (profile.mts).
   if (options.profile) {
-    const policy = profilePolicy({ fingerprint: madeKey?.fingerprint, browserUrl: inputs.browser?.href, controlUrl: inputs.control?.data.url, queueUrl: inputs.queue?.data.url });
-    const policyStep = await placePolicy(policy, madeKey?.fingerprint, process.env);
+    // The key that approves steps, which the policy lists: the key pair made now, else the one reused, by n8n's tests.
+    const key = madeKey ? { fingerprint: madeKey.fingerprint }
+      : verifyRef ? await approvingFingerprint(client, signing.ref, verifyRef)
+        : { why: 'this run has no RPA Step Verification to read it from: none in the project, or several and none picked' };
+    const policyStep = 'fingerprint' in key
+      ? await placePolicy(profilePolicy({ fingerprint: key.fingerprint, browserUrl: inputs.browser?.href, controlUrl: inputs.control?.data.url, queueUrl: inputs.queue?.data.url }), key.fingerprint, process.env)
+      : await noKeyStep(key.why, signing.ref, process.env);
     // What the approval workflows use of the credentials in "RPA bots": shared with "RPA approvals" by the person.
     const share = projects ? [verifyRef, browserRef, control?.ref, runnerRef, siteRef].filter((r): r is Ref => r !== undefined) : [];
     for (const line of leftForYou({ ...(projects ? { projects } : {}), share, ...(projects && entry ? { entry, entryNeedsVerify: entry.needsVerify === true } : {}), policyStep })) say(line);

@@ -1,6 +1,7 @@
 // `npx n8n-nodes-rpa setup --profile enterprise` (dist/setup.mjs) against a fake n8n public API: with n8n's projects, the
 // two projects and what goes where, the instance policy written to a new RPA_POLICY_FILE and never over one, and the
 // steps "Left for you"; without them, one line and the rest in the run's project; and the flags it is refused with.
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -225,14 +226,95 @@ describe('setup --profile enterprise', () => {
     const step = leftForYou(r.out)[4];
     expect(step).toContain(`keys trust: added the key ${fp} to signing.trustedKeys in ${policyFile}`);
     expect(step).toContain('It does not require approvals, so a bot editor can still turn Require Signed Steps off: add "required": true to its "signing" object. Run Steps then runs only approved steps, and AI repair of desktop bots does not start (signing.required).');
-    // A policy that requires them already: nothing to say about it.
+    expect(step).toContain(`${policyFile} holds an instance policy already, which this run did not replace. It lists 1 trusted key (signing.trustedKeys). keys trust: added`);
+    // A policy that requires them already and lists a key: nothing to say about approvals, this run's key added.
     const other = await n8n({ projects: 'licensed' });
     const strict = join(tmp(), 'policy.json');
-    writeFileSync(strict, `${JSON.stringify({ version: 1, signing: { required: true } })}\n`);
+    writeFileSync(strict, `${JSON.stringify({ version: 1, signing: { required: true, trustedKeys: [OLD] } })}\n`);
     const again = await run(profile(other.url), { ...ENV, RPA_POLICY_FILE: strict });
     expect(again.code, again.out).toBe(0);
     expect(again.out).not.toContain('It does not require approvals');
-    expect(JSON.parse(readFileSync(strict, 'utf8'))).toEqual({ version: 1, signing: { required: true } });
+    expect(JSON.parse(readFileSync(strict, 'utf8'))).toEqual({ version: 1, signing: { required: true, trustedKeys: [OLD, madeFingerprint(other)] } });
+    // A policy that lists no trusted keys and does not require approvals: said, and no key is added to it (a first key
+    // would leave out every key it trusts now).
+    const third = await n8n({ projects: 'licensed' });
+    const open = join(tmp(), 'policy.json');
+    writeFileSync(open, `${JSON.stringify({ version: 1 })}\n`);
+    const opened = await run(profile(third.url), { ...ENV, RPA_POLICY_FILE: open });
+    expect(opened.code, opened.out).toBe(0);
+    expect(JSON.parse(readFileSync(open, 'utf8'))).toEqual({ version: 1 });
+    const openStep = leftForYou(opened.out).find((l) => l.includes(open))!;
+    expect(openStep).toContain(`It lists no trusted keys (signing.trustedKeys), so every This Instance key of RPA Step Verification approves steps: to name the keys that do, npx n8n-nodes-rpa keys trust ${madeFingerprint(third)} --policy-file ${open}.`);
+    expect(openStep).toContain('add "required": true to its "signing" object, once it lists a trusted key.');
+  });
+
+  it('a policy file there that requires approvals and lists no trusted key: said first, and this run\'s key added to it, which makes it valid', async () => {
+    const fake = await n8n({ projects: 'licensed' });
+    const policyFile = join(tmp(), 'policy.json');
+    writeFileSync(policyFile, `${JSON.stringify({ version: 1, signing: { required: true } })}\n`);
+    const r = await run(profile(fake.url), { ...ENV, RPA_POLICY_FILE: policyFile });
+    expect(r.code, r.out).toBe(0);
+    const fp = madeFingerprint(fake);
+    expect(JSON.parse(readFileSync(policyFile, 'utf8'))).toEqual({ version: 1, signing: { required: true, trustedKeys: [fp] } });
+    const step = leftForYou(r.out).find((l) => l.includes(policyFile))!;
+    expect(step.replace(/^ {2}\d+\. /, '').startsWith(`${policyFile} requires approvals`)).toBe(true);
+    expect(step).toContain(`${policyFile} requires approvals (signing.required) and lists no trusted key (signing.trustedKeys), so it is not valid and no RPA node runs under it until it lists the key that approves steps: npx n8n-nodes-rpa keys trust ${fp} --policy-file ${policyFile}. This run did not replace it. keys trust: added the key ${fp} to signing.trustedKeys in ${policyFile} (1 trusted keys now).`);
+  });
+
+  describe('a signing key this run reused: the policy lists its fingerprint, or none is written', () => {
+    const SIGNING = 'playwrightScriptSigningApi';
+    const VERIFY = 'rpaStepVerifyApi';
+    const policyStep = (out: string) => leftForYou(out).find((l) => /instance policy/.test(l))!;
+
+    it('reused with its RPA Step Verification: the fingerprint is read from n8n\'s tests of the two, and the policy written with it', async () => {
+      const fake = await n8n({ projects: 'licensed' });
+      expect((await run(profile(fake.url), ENV)).code).toBe(0);
+      const fp = madeFingerprint(fake);
+      const policyFile = join(tmp(), 'policy.json');
+      const again = await run(profile(fake.url, '--reuse-project-credentials'), { ...ENV, RPA_POLICY_FILE: policyFile });
+      expect(again.code, again.out).toBe(0);
+      // No key pair made this time: the one in "RPA approvals" is the key, and its fingerprint is in the policy.
+      expect(fake.state.credentials.filter((c) => c.type === SIGNING)).toHaveLength(1);
+      expect(JSON.parse(readFileSync(policyFile, 'utf8'))).toEqual({
+        version: 1, signing: { trustedKeys: [fp], required: true }, services: { browser: [{ url: 'ws://browser:3000' }] }, desktop: { direct: false },
+      });
+      for (const type of [SIGNING, VERIFY]) {
+        const id = credOf(fake, type).id;
+        expect(fake.state.requests.some((q) => q.method === 'POST' && q.path === `/api/v1/credentials/${id}/test`), type).toBe(true);
+      }
+    });
+
+    it('no fingerprint to be had: no policy written or printed, and the step says what to do', async () => {
+      const fake = await n8n({ projects: 'licensed' });
+      expect((await run(profile(fake.url), ENV)).code).toBe(0);
+      const signing = credOf(fake, SIGNING);
+      const verify = credOf(fake, VERIFY);
+      const how = `In n8n, open RPA Step Signing "${signing.name}" (id ${signing.id}) and press Test: it names the key's fingerprint. Then run this again, or put that fingerprint in signing.trustedKeys of the instance policy with "required": true (npx n8n-nodes-rpa keys trust <fingerprint> --policy-file <the policy file> adds it to a policy file), and set RPA_POLICY_FILE to its path on every n8n process that runs workflows (the main instance, every worker and webhook processor).`;
+      // RPA Step Verification holds another key, not the signing key's.
+      const signed = madeFingerprint(fake);
+      const otherPem = generateKeyPairSync('ed25519').publicKey.export({ format: 'pem', type: 'spki' }) as string;
+      verify.data.keys.values[0].publicKey = otherPem;
+      const policyFile = join(tmp(), 'policy.json');
+      const mismatch = await run(profile(fake.url, '--reuse-project-credentials'), { ...ENV, RPA_POLICY_FILE: policyFile });
+      expect(mismatch.code, mismatch.out).toBe(0);
+      expect(() => readFileSync(policyFile)).toThrow();
+      expect(mismatch.out).not.toContain('"required":true');
+      expect(policyStep(mismatch.out)).toBe(`  ${leftForYou(mismatch.out).indexOf(policyStep(mismatch.out)) + 1}. No instance policy was written or printed: it would require approvals, which needs the key that makes them in signing.trustedKeys, and this run could not tell that key (RPA Step Signing "${signing.name}" is a key pair (fingerprint ${signed}) whose public key RPA Step Verification "${verify.name}" does not hold as a This Instance key). ${how}`);
+      // No RPA Step Verification at all.
+      fake.state.credentials = fake.state.credentials.filter((c) => c.type !== VERIFY);
+      for (const w of fake.state.workflows) for (const n of w.nodes) if (n.credentials?.[VERIFY]) delete n.credentials[VERIFY];
+      const none = await run(profile(fake.url, '--reuse-project-credentials'), ENV);
+      expect(none.code, none.out).toBe(0);
+      expect(none.out).not.toContain('"required":true');
+      expect(policyStep(none.out)).toContain(`this run could not tell that key (this run has no RPA Step Verification to read it from: none in the project, or several and none picked). ${how}`);
+      // A policy file there that requires approvals and lists no key: that comes first, with the command, and stays as it is.
+      const strict = join(tmp(), 'policy.json');
+      writeFileSync(strict, `${JSON.stringify({ version: 1, signing: { required: true } })}\n`);
+      const third = await run(profile(fake.url, '--reuse-project-credentials'), { ...ENV, RPA_POLICY_FILE: strict });
+      expect(third.code, third.out).toBe(0);
+      expect(policyStep(third.out)).toMatch(/^ {2}\d+\. \S+ requires approvals \(signing\.required\) and lists no trusted key \(signing\.trustedKeys\), so it is not valid and no RPA node runs under it until it lists the key that approves steps: npx n8n-nodes-rpa keys trust <fingerprint> --policy-file \S+\. This run did not replace it\. No instance policy was written or printed: /);
+      expect(JSON.parse(readFileSync(strict, 'utf8'))).toEqual({ version: 1, signing: { required: true } });
+    });
   });
 
   it('without projects: says so in one line, does the rest in the run\'s project, prints the policy, three steps left', async () => {

@@ -1812,6 +1812,25 @@ describe('Run Steps: key-pair approvals (pw-steps/3) need only the RPA Step Veri
     const trusted = await pw3Run(pw3Of(STEPS, { kid: 'second' }, PAIR_B), { credentials: both });
     expect(errorOf(trusted.data[0])).toBeUndefined();
   });
+  it('under signing.required with one trusted key, steps approved with another key refuse, even when RPA Step Verification holds that key', async () => {
+    vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, signing: { required: true, trustedKeys: [PAIR_B.fp] } }));
+    // The workflow's RPA Step Verification holds only key A, the key that approved the steps, as a This Instance key.
+    const onlyA = { [VERIFY_TYPE]: verifyCredential({ keys: { values: [{ keyId: 'approvals-2026', publicKey: PAIR_A.pem }] } }) };
+    const refused = await pw3Run(pw3Of(STEPS), { credentials: onlyA });
+    expect(refused.engine.calls[0].trust.verify?.trusted).toEqual([PAIR_B.fp]);
+    expect(errorOf(refused.data[0])).toBe(
+      "script_untrusted: The approval of these steps is not accepted (key_untrusted): the key that approved them is not trusted on this n8n instance: its fingerprint is not in signing.trustedKeys of the instance policy.",
+    );
+    // The listed key approves.
+    const both = { [VERIFY_TYPE]: verifyCredential({ keys: { values: [{ keyId: 'approvals-2026', publicKey: PAIR_A.pem }, { keyId: 'second', publicKey: PAIR_B.pem }] } }) };
+    expect(errorOf((await pw3Run(pw3Of(STEPS, { kid: 'second' }, PAIR_B), { credentials: both })).data[0])).toBeUndefined();
+    // Without a trusted key the policy is not valid: nothing runs, whatever key RPA Step Verification holds.
+    vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, signing: { required: true } }));
+    // (The node stops before any item on it: policy-node.test.ts. Called directly, the operation refuses the item.)
+    const invalid = await pw3Run(pw3Of(STEPS), { credentials: onlyA }).catch((e: Error) => e);
+    if (!(invalid instanceof Error)) expect(invalid.engine.calls).toHaveLength(0);
+    expect(invalid instanceof Error ? invalid.message : errorOf(invalid.data[0])).toContain('policy_invalid: The instance policy in RPA_POLICY is not valid: signing.required is true and signing.trustedKeys lists no key');
+  });
   it('refuses an approval for another instance or another Site Login (bind_mismatch), an expired one, and a revoked version', async () => {
     const reason = async (signature: string, credentials?: Record<string, Cred>) => errorOf((await pw3Run(signature, { credentials })).data[0])?.match(/\(([a-z_]+)\)/)?.[1];
     expect(await reason(pw3Of(STEPS, { instance: 'instance-2' }))).toBe('bind_mismatch');
