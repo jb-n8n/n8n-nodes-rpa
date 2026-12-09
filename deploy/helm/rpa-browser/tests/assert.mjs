@@ -112,6 +112,14 @@ SETS.push({
   tls: { secret: 'rpa-browser-tls', certKey: 'chain.pem', keyKey: 'key.pem' }, podMonitorCa: { name: 'rpa-browser-ca', key: 'ca.pem' },
 });
 
+// The cilium set again: with networkPolicy.cilium.denyKubeAPIServer off (values/cilium-api-server-allowed.yaml),
+// without names but with networkPolicy.cilium.enabled (values/cilium-no-fqdns.yaml: the policy holds the API server's
+// deny alone), and with both (nothing left to deny or allow, so no Cilium policy).
+const CILIUM = SETS.find((s) => s.name === 'cilium');
+SETS.push({ ...CILIUM, name: 'cilium-api-server-allowed', values: ['cilium', 'cilium-api-server-allowed'], apiServerAllowed: true });
+SETS.push({ ...CILIUM, name: 'cilium-no-fqdns', values: ['cilium', 'cilium-no-fqdns'], fqdns: [] });
+SETS.push({ ...CILIUM, name: 'cilium-nothing', values: ['cilium', 'cilium-no-fqdns', 'cilium-api-server-allowed'], fqdns: [], cilium: false });
+
 // The control-pod set again with control.tls.postQuantum require: values/control-pq.yaml on top of values/control-pod.yaml.
 const CONTROL_POD = SETS.find((s) => s.name === 'control-pod');
 SETS.push({ ...CONTROL_POD, name: 'control-pq', values: ['control-pod', 'control-pq'], control: { ...CONTROL_POD.control, postQuantum: 'require' } });
@@ -264,20 +272,32 @@ for (const set of SETS) {
     }
     if (set.cilium) {
       const cnp = one(items, 'CiliumNetworkPolicy');
+      const deny = cnp.spec.egressDeny ?? [];
       // Cilium's deny rules win over every allow, so an FQDN that resolves into one of these ranges is still blocked.
-      const denied = (cnp.spec.egressDeny ?? []).flatMap((r) => {
+      const denied = deny.flatMap((r) => {
         assert.equal(r.toPorts, undefined, 'the deny covers every port');
+        assert.ok(!(r.toCIDRSet && r.toEntities), 'one kind of peer in each deny rule');
         return (r.toCIDRSet ?? []).map((c) => {
           assert.equal(c.except, undefined, 'nothing is cut out of a deny');
           return c.cidr;
         });
       });
-      for (const range of [...METADATA, ...set.exceptCIDRs]) assert.ok(denied.includes(range), `the Cilium policy denies ${range}`);
-      const fqdns = cnp.spec.egress.flatMap((r) => r.toFQDNs ?? []);
-      assert.deepEqual(fqdns.map((f) => f.matchName ?? f.matchPattern), set.fqdns);
-      for (const f of fqdns) {
-        assert.match(f.matchName ?? f.matchPattern, FQDN_PATTERN, 'no bare or top-level-domain wildcards');
-        if (f.matchPattern) assert.ok(f.matchPattern.startsWith('*.') && !f.matchPattern.slice(2).includes('*'), 'one leading wildcard label at most');
+      // The cluster's API server, which on AKS and GKE has an address outside the ranges above: denied as Cilium's
+      // entity, on every port, unless networkPolicy.cilium.denyKubeAPIServer is off.
+      assert.deepEqual(deny.flatMap((r) => r.toEntities ?? []), set.apiServerAllowed ? [] : ['kube-apiserver']);
+      if (set.fqdns.length > 0) {
+        for (const range of [...METADATA, ...set.exceptCIDRs]) assert.ok(denied.includes(range), `the Cilium policy denies ${range}`);
+        const fqdns = cnp.spec.egress.flatMap((r) => r.toFQDNs ?? []);
+        assert.deepEqual(fqdns.map((f) => f.matchName ?? f.matchPattern), set.fqdns);
+        for (const f of fqdns) {
+          assert.match(f.matchName ?? f.matchPattern, FQDN_PATTERN, 'no bare or top-level-domain wildcards');
+          if (f.matchPattern) assert.ok(f.matchPattern.startsWith('*.') && !f.matchPattern.slice(2).includes('*'), 'one leading wildcard label at most');
+        }
+      } else {
+        // Without names the Cilium policy allows nothing and holds the API server's deny alone: the NetworkPolicy keeps
+        // every allow and every cut-out range.
+        assert.equal(cnp.spec.egress, undefined, 'no Cilium allow without egress.fqdns');
+        assert.deepEqual(deny, [{ toEntities: ['kube-apiserver'] }]);
       }
       for (const rule of cnp.spec.egress ?? []) {
         assert.equal(rule.toEntities, undefined, 'no Cilium egress to entities (world, all)');
@@ -285,8 +305,9 @@ for (const set of SETS) {
         assert.equal(rule.toCIDRSet, undefined, 'CIDR egress lives in the NetworkPolicy, not the Cilium policy');
         assert.ok(rule.toFQDNs || rule.toEndpoints, 'each Cilium egress rule names FQDNs or endpoints');
       }
+      assert.deepEqual(cnp.spec.endpointSelector, { matchLabels: one(items, 'Deployment').spec.selector.matchLabels }, 'the browser pods alone');
     } else {
-      assert.equal(ofKind(items, 'CiliumNetworkPolicy').length, 0, 'no Cilium policy without egress.fqdns');
+      assert.equal(ofKind(items, 'CiliumNetworkPolicy').length, 0, 'no Cilium policy without egress.fqdns or networkPolicy.cilium.enabled');
     }
   });
 

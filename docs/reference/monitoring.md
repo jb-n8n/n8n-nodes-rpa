@@ -37,8 +37,10 @@ The chart refuses `queue.serviceMonitor.enabled` without `networkPolicy.enabled`
 without them the admin listener stays on the pod's loopback, or its NetworkPolicy blocks the scrape. It also refuses it
 without `queue.metricsToken.existingSecret`. The chart mounts that token as a file for RPA Queue, and the ServiceMonitor
 sends it from the same Secret as `Authorization: Bearer`, so the token is in no manifest. The metrics tokens have
-Secrets of their own, `rpa-control-metrics` and `rpa-queue-metrics`, which hold nothing else. Give the monitoring stack
-read access to these two Secrets only. Prometheus scrapes
+Secrets of their own, `rpa-control-metrics` and `rpa-queue-metrics`, which hold nothing else, and no monitor names any
+other Secret of RPA. The monitoring stack needs read access to these two Secrets only, but whether it has more is up to
+its own role: the Prometheus Operator of kube-prometheus-stack may read every Secret of the cluster
+([What the Prometheus Operator can read](#what-the-prometheus-operator-can-read)). Prometheus scrapes
 every 30 seconds (`queue.serviceMonitor.interval`). RPA Control's ServiceMonitor works the same way, with `control.` in
 place of `queue.`.
 
@@ -80,6 +82,27 @@ set them for both services, with the browser's PodMonitor, and install a Prometh
 monitors scrape over HTTPS and trust the CA in the ConfigMap `rpa-ca`, which you make from the public certificate of
 the CA that issued `rpa-control-tls`, `rpa-queue-tls` and `rpa-browser-tls`.
 
+## What the Prometheus Operator can read
+
+The monitors name the three metrics tokens' Secrets and the CA's ConfigMap, nothing else. The Prometheus Operator
+reads those and writes the tokens into Prometheus's configuration. Prometheus's own role grants no access to Secrets.
+
+What the operator may read is set by its own role, not by RPA. kube-prometheus-stack (94.5.0, the version the two
+examples install) binds the operator to a ClusterRole with `get`, `list`, `watch`, `create`, `update` and `delete` on
+Secrets and ConfigMaps in every namespace. So the operator, and anything that runs with its service account, can read
+every Secret of the cluster, RPA's included: the browser's token, the admin keys and audit signing keys of RPA Control
+and RPA Queue, and their database addresses. The chart has no setting that narrows this role.
+`prometheusOperator.namespaces` narrows what the operator watches, not what the role allows, and RPA's other Secrets
+are in the same namespace as the metrics tokens, so a role limited to that namespace would still reach them.
+
+What to do about it:
+
+- Treat the namespace `monitoring`, the operator's pod and its service account as able to read RPA's Secrets. Give
+  only the people who may read those Secrets the right to change or exec into anything there.
+- For a role of your choosing, run a Prometheus Operator of your own, or a Prometheus with a scrape config of your
+  own that reads the metrics tokens from files ([Amazon ECS](#amazon-ecs) shows one). In the two examples, delete the
+  resource `helm_release.prometheus` and point the three locals below it at yours.
+
 ## The metrics
 
 The services serve counts with fixed names. The browser service's metrics are session counts and refusals only, never
@@ -106,10 +129,12 @@ through EMF lines in its log stream.
 In the chart, `metrics.token.existingSecret` names the Secret with the metrics token (key `metrics-token`, or
 `metrics.token.key`). The pods read it as a file, and the PodMonitor sends it on every scrape. Keep the browser's
 metrics token in a Secret of its own, `rpa-browser-metrics`, which `deploy/scripts/rpa-secrets.sh` makes, never in the
-gate token's Secret. Your monitoring stack reads the Secret a monitor names, so give it read access to that Secret
-only. That is a setting of your monitoring stack, not of RPA: the Prometheus Operator's own role, as its project
-publishes it, may read Secrets in every namespace of the cluster. RPA's part is that no monitor names any other Secret. The chart refuses the gate token's Secret here, and refuses `metrics.podMonitor.enabled` or KEDA without a
-metrics token Secret.
+gate token's Secret. Your monitoring stack reads the Secret a monitor names, and needs read access to that Secret only.
+What it may read beyond that is set by its own role, not by RPA: the Prometheus Operator's role, as kube-prometheus-stack
+makes it, may read Secrets in every namespace of the cluster
+([What the Prometheus Operator can read](#what-the-prometheus-operator-can-read)). RPA's part is that no monitor names
+any other Secret. The chart refuses the gate token's Secret here, and refuses `metrics.podMonitor.enabled` or KEDA
+without a metrics token Secret.
 
 With `tls.existingSecret`, the PodMonitor scrapes over HTTPS and checks the certificate for the Service's name in the
 cluster (`<release>.<namespace>.svc.cluster.local`). When your own CA issued it, `metrics.podMonitor.caConfigMap`

@@ -1,8 +1,9 @@
 // Bearer-token gate in front of a Playwright run-server. No dependencies.
 // The run-server listens on 127.0.0.1 inside its container, on a random path generated at container start; only
 // this gate is reachable on the compose network. A WebSocket upgrade is forwarded byte for byte, to that path, only
-// when it carries "Authorization: Bearer <token>", asks for no launch option outside a short allowlist and does not
-// ask the browser to use the client's network. Everything else is refused. The path is never logged or echoed.
+// when it carries "Authorization: Bearer <token>", asks for no launch option outside a short allowlist, asks for no
+// browser but Chromium and does not ask the browser to use the client's network. Everything else is refused. The path
+// is never logged or echoed.
 // A gate created with default launch options (the browser host's { headless: false }; the gate's own main block sets
 // none) replays the client's launch options over those defaults, in one header it writes itself.
 //
@@ -164,11 +165,24 @@ function launchReplay(req, url, defaults) {
   return { search: kept === '' ? '' : `?${kept}`, launchOptions: JSON.stringify(Object.fromEntries(merged)) };
 }
 
+/**
+ * The one browser the image installs, and the only name a client may ask for. playwright-core 1.63.0's run-server takes
+ * the browser from the browser query when it is not empty, otherwise from the x-playwright-browser header
+ * (remote/playwrightServer.ts, onConnection), and chromium.connect sends that header as "chromium".
+ */
+const BROWSER_NAME = 'chromium';
+/** A browser name is acceptable when absent or empty (it then names none), or exactly chromium, in lower case. */
+const browserAllowed = (value) => value === undefined || value === '' || value === BROWSER_NAME;
+
 /** Whether an authorised upgrade asks only for what the gate allows. Duplicate headers arrive joined, so they fail to parse. */
 function requestAllowed(req, url) {
   const queryOptions = url.searchParams.getAll('launch-options');
   if (queryOptions.length > 1 || !queryOptions.every(launchOptionsAllowed)) return false;
   if (!launchOptionsAllowed(req.headers['x-playwright-launch-options'])) return false;
+  // The browser: chromium or none, in the query (once) and in the header, so neither one can name another.
+  const queryBrowsers = url.searchParams.getAll('browser');
+  if (queryBrowsers.length > 1 || !queryBrowsers.every(browserAllowed)) return false;
+  if (!browserAllowed(req.headers['x-playwright-browser'])) return false;
   // exposeNetwork: a non-empty value makes the browser reach the network through the client (here: n8n's loopback).
   const proxyHeader = req.headers['x-playwright-proxy'];
   if (proxyHeader !== undefined && proxyHeader !== '') return false;

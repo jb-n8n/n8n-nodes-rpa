@@ -133,6 +133,31 @@ test('runs on a read-only root filesystem with /tmp on a volume, as on ECS', { s
   assert.match(state(id), /^true /, logs(id));
 });
 
+test('runs as docker-compose.yml runs it: a read-only root and /tmp on a tmpfs', { skip, timeout: DOCKER_TEST_TIMEOUT }, async () => {
+  // The compose service: read_only, tmpfs [/tmp] (Docker mounts it without exec, setuid or devices) and the XDG
+  // directories under /tmp, as the Helm chart and the ECS module set them.
+  const { container: id, port } = await h.start('read-only-tmpfs', {
+    env: { XDG_CACHE_HOME: '/tmp/.cache', XDG_CONFIG_HOME: '/tmp/.config' },
+    args: ['--read-only', '--tmpfs', '/tmp'],
+  });
+  assert.match(docker(['exec', id, 'cat', '/proc/mounts']).stdout, /^tmpfs \/tmp tmpfs \S*\bnoexec\b/m, 'a tmpfs at /tmp, without exec');
+  assert.notEqual(docker(['exec', id, 'touch', '/home/pwuser/x']).status, 0, 'the root filesystem is read-only');
+  assert.equal(docker(['exec', id, 'touch', '/tmp/x']).status, 0, 'pwuser writes /tmp');
+  const browser = await connectBrowser(port);
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<h1>read-only root, tmpfs /tmp</h1>');
+    const png = await page.screenshot();
+    assert.equal(png.subarray(1, 4).toString('latin1'), 'PNG');
+    assert.ok(png.length > 1000, `a real screenshot, ${png.length} bytes`);
+  } finally {
+    await browser.close();
+  }
+  // The image's health command answers 0 with the health token the gate wrote to /tmp, and the container still runs.
+  assert.equal(healthCommand(id), 0, logs(id));
+  assert.match(state(id), /^true /, logs(id));
+});
+
 test('SIGTERM holds the container until the session closes', { skip, timeout: DOCKER_TEST_TIMEOUT }, async () => {
   const { container: id, port, metricsPort } = await h.start('hold', { metrics: true });
   const { browser, page } = await openSession(port);

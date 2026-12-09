@@ -1,0 +1,5 @@
+# On top of cilium.yaml: networkPolicy.cilium.denyKubeAPIServer off. The CiliumNetworkPolicy keeps the names and the
+# deny of the metadata ranges and egress.exceptCIDRs, without the API server's deny.
+networkPolicy:
+  cilium:
+    denyKubeAPIServer: false

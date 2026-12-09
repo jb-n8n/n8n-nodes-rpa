@@ -222,3 +222,26 @@ test('the monitoring page names every metric of the three services, every alert 
   for (const r of rules) assert.ok(page.includes(`### ${r.alert}\n`), `docs/reference/monitoring.md has no section ### ${r.alert}`);
   for (const file of ['deploy/monitoring/rpa-alerts.yaml', 'deploy/monitoring/rpa-dashboard.json']) assert.ok(page.includes(file), file);
 });
+
+test("what the Prometheus Operator can read is said for the kube-prometheus-stack version the two examples install", () => {
+  // The page and each example's comment describe the operator's role at one version of the chart. A new version in an
+  // example fails here until the page and the comments are checked against that version's role and moved with it.
+  const flat = (text) => text.replace(/\s+/g, ' ');
+  const section = flat(page.slice(page.indexOf('## What the Prometheus Operator can read'), page.indexOf('## The metrics')));
+  const version = /kube-prometheus-stack \((\d+\.\d+\.\d+), the version the two examples install\)/.exec(section)?.[1];
+  assert.ok(version, 'the section names the version');
+  for (const text of ['ClusterRole', 'every namespace', "Prometheus's own role grants no access to Secrets", '`prometheusOperator.namespaces`',
+    'resource `helm_release.prometheus`']) assert.ok(section.includes(text), text);
+  for (const example of ['eks-managed-terraform-aws-n8n', 'aks-managed-terraform-azurerm-n8n']) {
+    const main = read(`deploy/terraform/examples/${example}/main.tf`);
+    const release = /^resource "helm_release" "prometheus" \{\n[\s\S]*?^\}$/m.exec(main)?.[0] ?? '';
+    assert.match(release, /^ {2}chart {12}= "kube-prometheus-stack"$/m, example);
+    assert.equal(/^ {2}version {10}= "([^"]+)"$/m.exec(release)?.[1], version, `${example}: the chart version the page describes`);
+    // Its values leave the chart's RBAC as the page describes it: no rbac, serviceAccount or namespaces setting.
+    assert.doesNotMatch(release, /rbac|serviceAccount|namespaces/, example);
+    const comments = flat(main.split('\n').filter((l) => /^\s*#/.test(l)).map((l) => l.replace(/^\s*#\s?/, '')).join(' '));
+    assert.ok(comments.includes(`kube-prometheus-stack ${version} binds it to a ClusterRole`), `${example}: the comment names the version`);
+    assert.ok(!comments.includes('Prometheus reads that one only'), example);
+    assert.equal(comments.split('the only one of the two a monitor names, so the only one Prometheus is given').length - 1, 2, example);
+  }
+});
