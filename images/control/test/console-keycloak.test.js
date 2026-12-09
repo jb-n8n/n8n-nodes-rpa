@@ -173,7 +173,8 @@ test('sign-in against Keycloak: an admin and a viewer get their role, a user wit
       const out = await get(base, '/console/logout', {
         method: 'POST', headers: { cookie: `${SESSION_COOKIE}=${adaSession}`, 'content-type': 'application/x-www-form-urlencoded' }, body: `csrf=${csrfToken(adaSession)}`,
       });
-      assert.equal(out.status, 303);
+      assert.equal(out.status, 200, 'the signed-out page');
+      assert.match(out.body, /You are signed out of the RPA Control console/);
       assert.equal((await pool.query('SELECT count(*)::int AS n FROM sessions')).rows[0].n, 1, "only the viewer's session is left");
       assert.ok(!mem.text().includes(realm.secret), 'the client secret is in no log line');
     } finally {

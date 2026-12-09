@@ -510,15 +510,16 @@ test('client keys: ending a key or one of its values in the console ends the cla
       const before = control.queues.waiting;
       const answer = claim(secret, watcher);
       await until(() => control.queues.waiting > before, 10_000, 'the claim waits');
-      return answer;
+      // In an object: awaiting this waits for the claim to wait, not for its answer.
+      return { answer };
     };
     const unauthorized = { status: 401, body: { error: 'unauthorized', message: 'The client key is not valid.' } };
     const a = await signedIn('admin');
     // One value of a key with two.
     const two = await createClientKey(pool, { name: 'two-values', queues: ['invoices'], by: ADMIN_KEY_ACTOR });
     const next = await rotateClientKey(pool, two.id, { by: ADMIN_KEY_ACTOR });
-    const oldValue = await waitingFor(two.secret, 'w-old');
-    const newValue = await waitingFor(next.secret, 'w-new');
+    const { answer: oldValue } = await waitingFor(two.secret, 'w-old');
+    const { answer: newValue } = await waitingFor(next.secret, 'w-new');
     let t0 = Date.now();
     const valueEnded = await post(base, `/console/client-keys/${two.id}/values/${two.values[0].id}/revoke`, a);
     assertPage(valueEnded, 200, 'a value ended');
@@ -528,7 +529,7 @@ test('client keys: ending a key or one of its values in the console ends the cla
     assert.equal(control.queues.waiting, 1, 'the other value still waits');
     // The whole key.
     const one = await createClientKey(pool, { name: 'one-value', queues: ['invoices'], by: ADMIN_KEY_ACTOR });
-    const waiting = await waitingFor(one.secret, 'w-one');
+    const { answer: waiting } = await waitingFor(one.secret, 'w-one');
     t0 = Date.now();
     const ended = await post(base, `/console/client-keys/${one.id}/revoke`, a);
     assertPage(ended, 200, 'a key ended');

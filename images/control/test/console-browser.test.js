@@ -421,7 +421,7 @@ test('in Chromium, through the replica that does not lead: sign in, open the pag
     // A answered all of it over the hop, with the console's headers on every page; B still does not lead.
     assert.deepEqual([a.leader.isLeader(), b.leader.isLeader()], [true, false]);
     const ran = (r, path, status) => r.mem.entries().some((e) => e.msg === 'request' && e.path === path && e.status === status);
-    assert.ok(ran(a, HOP_PATH, 200) && ran(a, '/console/callback', 303) && ran(a, '/console/logout', 303), 'A ran the sign-in and the sign-out, passed on by B');
+    assert.ok(ran(a, HOP_PATH, 200) && ran(a, '/console/callback', 303) && ran(a, '/console/logout', 200), 'A ran the sign-in and the sign-out, passed on by B');
     for (const r of seen) {
       const headers = await r.allHeaders();
       for (const [header, value] of Object.entries(CONSOLE_HEADERS)) assert.equal(headers[header.toLowerCase()], value, `${new URL(r.url()).pathname}: ${header}`);

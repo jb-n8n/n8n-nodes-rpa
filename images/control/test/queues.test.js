@@ -582,12 +582,15 @@ test('a claim waiting when the replica stops leading is answered 503 not_leader'
 
 // ---- a client key revoked or expired while its claims wait
 
-/** A claim of `invoices` that waits with `secret` (watcher `watcher`): its answer, once the service holds it as waiting. */
+/**
+ * A claim of `invoices` that waits with `secret` (watcher `watcher`), once the service holds it as waiting: { answer },
+ * the promise of its answer (in an object, so that awaiting this does not wait for the answer itself).
+ */
 async function waitingClaim({ control, post }, secret, watcher) {
   const before = control.queues.waiting;
   const answer = post('/v1/queues/invoices/next', { max: 5, waitMs: 20_000, lockSeconds: 600, watcher, limit: 10 }, secret);
   await until(() => control.queues.waiting > before);
-  return answer;
+  return { answer };
 }
 
 /** The answer to a request with a client key the service does not know: what a refused waiting claim must match. */
@@ -600,10 +603,10 @@ test('a client key revoked through the admin API: its waiting claims end at once
   await withQueues(async (q) => {
     const { pool, control, post, adminCall, addItems, item, key } = q;
     const leaving = await createClientKey(pool, { name: 'leaving', queues: ['invoices'], by: ADMIN_KEY_ACTOR });
-    const first = await waitingClaim(q, leaving.secret, 'w-leaving-1');
-    const second = await waitingClaim(q, leaving.secret, 'w-leaving-2');
+    const { answer: first } = await waitingClaim(q, leaving.secret, 'w-leaving-1');
+    const { answer: second } = await waitingClaim(q, leaving.secret, 'w-leaving-2');
     // Another key's claim on the same queue goes on waiting.
-    const staying = await waitingClaim(q, key, 'w-staying');
+    const { answer: staying } = await waitingClaim(q, key, 'w-staying');
     const started = performance.now();
     const revoked = await adminCall('POST', `/v1/admin/client-keys/${leaving.id}/revoke`);
     assert.equal(revoked.status, 200, revoked.text);
@@ -628,7 +631,7 @@ test('a revocation this replica is not told of (committed by another) still stop
   await withQueues(async (q) => {
     const { pool, post, addItems, item } = q;
     const leaving = await createClientKey(pool, { name: 'leaving', queues: ['invoices'], by: ADMIN_KEY_ACTOR });
-    const waiting = await waitingClaim(q, leaving.secret, 'w-leaving');
+    const { answer: waiting } = await waitingClaim(q, leaving.secret, 'w-leaving');
     // Revoked in the database only: no endKey reaches this replica's waiting claims.
     await revokeClientKey(pool, leaving.id, { by: ADMIN_KEY_ACTOR });
     // The add wakes the claim; its try reads the key in its own transaction and finds it revoked.
@@ -644,8 +647,8 @@ test('one value of a client key revoked: the claims that value made end with 401
     const { pool, control, post, adminCall, addItems } = q;
     const made = await createClientKey(pool, { name: 'rotating', queues: ['invoices'], by: ADMIN_KEY_ACTOR });
     const rotated = await rotateClientKey(pool, made.id, { by: ADMIN_KEY_ACTOR });
-    const oldClaim = await waitingClaim(q, made.secret, 'w-old');
-    const newClaim = await waitingClaim(q, rotated.secret, 'w-new');
+    const { answer: oldClaim } = await waitingClaim(q, made.secret, 'w-old');
+    const { answer: newClaim } = await waitingClaim(q, rotated.secret, 'w-new');
     // The first value is revoked: the second takes its place in the key's row, and its claim must still hold there.
     const r = await adminCall('POST', `/v1/admin/client-keys/${made.id}/values/${made.values[0].id}/revoke`);
     assert.equal(r.status, 200, r.text);
@@ -663,8 +666,8 @@ test('a client key value that reaches its expiry while its claim waits: the clai
     const { pool, control, post, key } = q;
     const expiresAt = new Date(Date.now() + 3_000).toISOString();
     const short = await createClientKey(pool, { name: 'short', queues: ['invoices'], expiresAt, by: ADMIN_KEY_ACTOR });
-    const waiting = await waitingClaim(q, short.secret, 'w-short');
-    const staying = await waitingClaim(q, key, 'w-staying');
+    const { answer: waiting } = await waitingClaim(q, short.secret, 'w-short');
+    const { answer: staying } = await waitingClaim(q, key, 'w-staying');
     const r = await waiting;
     const late = Date.now() - Date.parse(expiresAt);
     assert.deepEqual(refusal(r), refusal(await unknownKeyAnswer(post)));
@@ -679,8 +682,8 @@ test('control key revoke (the command line, through the admin API) ends the key\
   await withQueues(async (q) => {
     const { pool, control, post, admin, key } = q;
     const leaving = await createClientKey(pool, { name: 'leaving', queues: ['invoices'], by: ADMIN_KEY_ACTOR });
-    const waiting = await waitingClaim(q, leaving.secret, 'w-leaving');
-    const staying = await waitingClaim(q, key, 'w-staying');
+    const { answer: waiting } = await waitingClaim(q, leaving.secret, 'w-leaving');
+    const { answer: staying } = await waitingClaim(q, key, 'w-staying');
     const { port } = new URL(admin);
     let out = '';
     let err = '';
