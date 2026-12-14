@@ -7013,8 +7013,8 @@ else { 'port={0} bind={1}' -f $env:RPA_BROWSER_PORT, $env:RPA_BROWSER_BIND }
 
   # start-loop.ps1's own log (start-<Name>.log) and the programs' output files follow the rule of every log of the
   # package: start-<Name>.log rotates at 50 MiB, the output files at each start, two older files are kept, nothing is
-  # written through a link, and a line that cannot be written does not stop the loop. The loop never ends, so its two
-  # functions are taken from the script and run here.
+  # written through a link, a line whose file is busy for a moment is written once it is free, and a line that cannot
+  # be written does not stop the loop. The loop never ends, so its two functions are taken from the script and run here.
   Context "start-loop.ps1's logs" -Skip:($env:OS -ne 'Windows_NT') {
     BeforeAll {
       $path = Join-Path (Join-Path $script:InstallerDir 'scripts') 'start-loop.ps1'
@@ -7062,7 +7062,28 @@ else { 'port={0} bind={1}' -f $env:RPA_BROWSER_PORT, $env:RPA_BROWSER_BIND }
       [IO.File]::ReadAllText($outside) | Should -BeExactly 'not a log'
     }
 
-    It 'drops a line it cannot write, and goes on' {
+    It 'writes a line once its log is no longer busy' {
+      # The log is held without sharing, and a second runspace, opened first so that it starts at once, lets it go
+      # 300 ms later, while Log is still trying.
+      $runspace = [runspacefactory]::CreateRunspace()
+      $runspace.Open()
+      $release = [powershell]::Create()
+      $release.Runspace = $runspace
+      $held = [IO.File]::Open($file, 'OpenOrCreate', 'ReadWrite', 'None')
+      try {
+        $pending = $release.AddScript({ param($stream) [Threading.Thread]::Sleep(300); $stream.Dispose() }).AddArgument($held).BeginInvoke()
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        Log 'starting C:\Program Files\RPA Runner\runner\RpaRunner.exe'
+        $watch.Stop()
+        $release.EndInvoke($pending) | Out-Null
+      } finally { $held.Dispose(); $release.Dispose(); $runspace.Dispose() }
+      # Its first try found the log busy.
+      $watch.ElapsedMilliseconds | Should -BeGreaterThan 250
+      @(Get-Content -LiteralPath $file).Count | Should -Be 1
+      (Get-Content -LiteralPath $file) | Should -Match ' starting C:\\Program Files\\RPA Runner\\runner\\RpaRunner\.exe$'
+    }
+
+    It 'drops a line it still cannot write after its tries, and goes on' {
       $held = [IO.File]::Open($file, 'OpenOrCreate', 'ReadWrite', 'None')
       try { { Log 'starting C:\Program Files\RPA Runner\runner\RpaRunner.exe' } | Should -Not -Throw } finally { $held.Dispose() }
       Log 'runner exited with code 0; starting it again in 10 s'

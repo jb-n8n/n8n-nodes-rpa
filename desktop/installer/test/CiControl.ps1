@@ -42,21 +42,34 @@ function Test-CiControlRefusal([string]$Url) {
 }
 
 # What Start-CiControl fills in: the processes, the test CA's thumbprint, RPA Control's https address, the admin
-# listener's address and the headers with the admin key.
+# listener's address, the headers with the admin key, and for Save-CiPostgresLog the folder of the logs (-Out), the
+# folder of PostgreSQL's server log and when its service was started.
 function New-CiControl([string]$Public = '127.0.0.1:8443') {
-  @{ Public = $Public; ControlUrl = "https://$Public"; Admin = 'http://127.0.0.1:8081'; Processes = [Collections.ArrayList]::new(); CaThumbprint = $null; Headers = $null }
+  @{ Public = $Public; ControlUrl = "https://$Public"; Admin = 'http://127.0.0.1:8081'; Processes = [Collections.ArrayList]::new(); CaThumbprint = $null; Headers = $null
+    Out = $null; PostgresLogs = $null; PostgresStarted = $null }
 }
 
 function Start-CiControl([hashtable]$Control, [string]$Work, [string]$Out, [string]$Workspace) {
   $public = $Control.Public
   $controlUrl = $Control.ControlUrl
   $controlDir = Join-Path $Workspace 'images\control'
+  $Control.Out = $Out
   # ---- 1. PostgreSQL and RPA Control
   $postgres = Get-Service -Name 'postgresql*' | Select-Object -First 1
   Assert ($null -ne $postgres -and $env:PGBIN) 'the hosted image has a PostgreSQL service and PGBIN'
   Set-Service -Name $postgres.Name -StartupType Manual
+  $Control.PostgresStarted = [DateTime]::UtcNow
   Start-Service -Name $postgres.Name
   $psql = Join-Path $env:PGBIN 'psql.exe'
+  # Where the server writes its log, asked of the server itself: log_directory, under data_directory when relative. Only
+  # while its logging collector is on is the log in files there.
+  $settings = @("SHOW data_directory;`nSHOW log_directory;`nSHOW logging_collector;" | & $psql -h 127.0.0.1 -d postgres -At -q -f -)
+  if ($LASTEXITCODE -eq 0 -and $settings.Count -eq 3 -and $settings[2] -eq 'on') {
+    $Control.PostgresLogs = if ([IO.Path]::IsPathRooted($settings[1])) { $settings[1] } else { Join-Path $settings[0] $settings[1] }
+    Write-Host "PostgreSQL writes its server log in $($Control.PostgresLogs)"
+  } else {
+    Write-Host 'The folder of PostgreSQL''s server log could not be found: it is not saved with the logs.'
+  }
   $ownerPassword = New-Secret; $appPassword = New-Secret
   Write-SecretFile "$Work\owner-password" $ownerPassword
   Write-SecretFile "$Work\app-password" $appPassword
@@ -153,10 +166,39 @@ function Start-CiProxy([hashtable]$Control, [string]$Work, [string]$Out, [string
   $password
 }
 
-# Stops what Start-CiControl and Start-CiProxy started, removes the test CA from the trusted roots and the secret files
-# under -Work.
+# PostgreSQL's server log, into postgresql\ under -Out beside RPA Control's logs, which a failed job uploads: each file
+# of its log folder written since Start-CiControl started the service. The server logs a failing statement in full and
+# the roles are made with passwords, so every PASSWORD '...' literal, and each of the two role passwords wherever it
+# stands, is replaced by <redacted> before the copy is written. Nothing of the log is printed. The server keeps its log
+# open for writing, so it is read with that sharing allowed. A failure here is said and does not stop the clean-up.
+function Save-CiPostgresLog([hashtable]$Control, [string]$Work) {
+  if (-not ($Control.Out -and $Control.PostgresLogs)) { return }
+  try {
+    $passwords = @(foreach ($name in 'owner-password', 'app-password') {
+        $path = Join-Path $Work $name
+        if (Test-Path -LiteralPath $path) { [IO.File]::ReadAllText($path).Trim() }
+      }) | Where-Object { $_ }
+    $files = @(Get-ChildItem -LiteralPath $Control.PostgresLogs -File | Where-Object { $_.CreationTimeUtc -ge $Control.PostgresStarted -or $_.LastWriteTimeUtc -ge $Control.PostgresStarted })
+    $target = Join-Path $Control.Out 'postgresql'
+    New-Item -ItemType Directory -Force $target | Out-Null
+    foreach ($file in $files) {
+      $stream = [IO.FileStream]::new($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+      try { $text = [IO.StreamReader]::new($stream).ReadToEnd() } finally { $stream.Dispose() }
+      $text = $text -replace "(?i)\bPASSWORD\s*'(?:[^']|'')*'?", "PASSWORD '<redacted>'"
+      foreach ($password in $passwords) { $text = $text.Replace($password, '<redacted>') }
+      [IO.File]::WriteAllText((Join-Path $target $file.Name), $text, [Text.UTF8Encoding]::new($false))
+    }
+    Write-Host ("PostgreSQL's server log: {0} file(s) saved in {1}, passwords redacted" -f $files.Count, $target)
+  } catch {
+    Write-Host "PostgreSQL's server log was not saved: $($_.Exception.Message)"
+  }
+}
+
+# Stops what Start-CiControl and Start-CiProxy started, saves PostgreSQL's server log (Save-CiPostgresLog), removes the
+# test CA from the trusted roots and the secret files under -Work.
 function Stop-CiControl([hashtable]$Control, [string]$Work) {
   foreach ($p in @($Control.Processes)) { if ($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
+  Save-CiPostgresLog $Control $Work
   if ($Control.CaThumbprint) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($Control.CaThumbprint)" -ErrorAction SilentlyContinue }
   foreach ($name in 'admin-key', 'owner-password', 'app-password', 'control-key.pem', 'enrollment-token', 'proxy-users', 'proxy-credential', 'proxy-credential-wrong', 'proxy-credential-new') { Remove-Item -LiteralPath (Join-Path $Work $name) -ErrorAction SilentlyContinue }
 }
