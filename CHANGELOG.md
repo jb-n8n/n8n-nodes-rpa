@@ -88,6 +88,13 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   apply again
   ([Run it](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/deploy/kubernetes.md)).
 
+### Fixed
+
+- Run Steps and the proof of repaired steps: a browser that stopped answering while a run's session was being set up
+  (its context and page) held the run until it answered, past a cancel and, for the proof, past its time limit. The
+  setup now ends when the run is cancelled, at the proof's time limit, or after 60 seconds, and the browser is closed.
+  The run reports that it was cancelled, or fails `browser_unavailable`.
+
 ### Removed
 
 - **The Windows runner's `screenshot` method.** The runner answers a fixed list of methods, and the only picture of
