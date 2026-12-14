@@ -47,7 +47,7 @@ export const SESSION_WAIT_MS = 60_000;
  * own and never return from a browser that stopped answering without closing the connection. A run's deadline, when
  * sooner, wins. The wait for a free session comes before it and is not part of it.
  */
-export const SESSION_SETUP_MS = 60_000;
+const SESSION_SETUP_MS = 60_000;
 /** After the gate's busy or draining answer the engine asks again after about this long (±20 % jitter, no growth). */
 const SESSION_RETRY_MS = 1_000;
 /** The longest Session.idle() waits for pending address checks. */
