@@ -63,7 +63,7 @@ RUN npm init -y >/dev/null \
  && npm install --ignore-scripts --omit=dev --omit=peer --no-audit --no-fund /packs/n8n-nodes-rpa-*.tgz
 
 # The n8n the image is built on: this pinned one unless N8N_IMAGE names another (the stage is then never pulled).
-FROM n8nio/n8n:2.45.3@sha256:bf88c3783fc4b2a90a007bb99b04ad2f6a9627f41499baf72ca67559c51c7f4c AS n8n-pinned
+FROM n8nio/n8n:3.5.6@sha256:9a233a6b05e1265c17b6969e4e8514529981cb2b9711c8b8e3d5be2b6b44eb03 AS n8n-pinned
 
 FROM ${N8N_IMAGE}
 USER root
