@@ -41,6 +41,13 @@ const PINNED_CONNECT_TIMEOUT_MS = 60_000;
  * the places where a person waits at a form (Import Steps, Test connection). Run Steps and the quick operations set their own.
  */
 export const SESSION_WAIT_MS = 60_000;
+/**
+ * The longest a session's setup may take once the browser is reached (its context, page, request guards and redirect
+ * guard): a few calls that take well under a second, even to a remote browser. Several of them have no timeout of their
+ * own and never return from a browser that stopped answering without closing the connection. A run's deadline, when
+ * sooner, wins. The wait for a free session comes before it and is not part of it.
+ */
+export const SESSION_SETUP_MS = 60_000;
 /** After the gate's busy or draining answer the engine asks again after about this long (±20 % jitter, no growth). */
 const SESSION_RETRY_MS = 1_000;
 /** The longest Session.idle() waits for pending address checks. */
@@ -464,6 +471,34 @@ const sleepUnlessAborted = (ms: number, signal?: AbortSignal) => new Promise<voi
   signal?.addEventListener('abort', done, { once: true });
 });
 
+/**
+ * Settles as `work` does, unless the signal aborts or `endMs` (Date.now() scale) passes first: then it rejects, saying
+ * which. `work` is not stopped: the caller ends what it holds.
+ */
+function untilStopped<T>(work: Promise<T>, opts: { signal?: AbortSignal; endMs: number }): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const allowedS = Math.max(1, Math.ceil((opts.endMs - Date.now()) / 1000));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = () => { clearTimeout(timer); opts.signal?.removeEventListener('abort', onAbort); };
+    const onAbort = () => { done(); reject(new Error('the run was cancelled')); };
+    // First, so a rejection of `work` is always handled, also after this promise has settled.
+    work.then((v) => { done(); resolve(v); }, (err: unknown) => { done(); reject(err); });
+    if (opts.signal?.aborted) { onAbort(); return; }
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+    if (Number.isFinite(opts.endMs)) {
+      timer = setTimeout(() => { done(); reject(new Error(`it took longer than ${allowedS} s`)); }, Math.max(0, opts.endMs - Date.now()));
+    }
+  });
+}
+
+/** Resolves when `work` settles or after `ms`, whichever comes first; never rejects. */
+async function atMost(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); });
+  await Promise.race([work.then(() => undefined, () => undefined), late]);
+  clearTimeout(timer);
+}
+
 /** Test seam: what connects to a Browser Server endpoint, in place of chromium.connect. */
 export type ConnectServer = (wsUrl: string, options: { headers?: Record<string, string>; timeout: number; slowMo?: number }) => Promise<Browser>;
 
@@ -567,7 +602,10 @@ async function connectPinned(wssUrl: string, fingerprint: string, connectTo: (ws
 export async function openSession(opts: {
   endpoint: BrowserEndpoint; policy: PortalPolicy; masker: Masker; storageState?: StorageState; trace?: boolean;
   viewport?: { width: number; height: number };
-  /** The run's cancellation and absolute deadline (Date.now() scale): waiting for a free browser session stops at either. */
+  /**
+   * The run's cancellation and absolute deadline (Date.now() scale): waiting for a free browser session stops at either,
+   * and so does the session's setup (which also stops after SESSION_SETUP_MS). A setup that stops closes the browser.
+   */
   signal?: AbortSignal; deadlineMs?: number;
   /**
    * Test seams only: never reachable from TaskInput. `redirectGuard: false` leaves redirect hops to the watchdog alone,
@@ -612,17 +650,25 @@ export async function openSession(opts: {
     if (err instanceof BrowserUnavailableError) throw new BrowserUnavailableError(scrub(err.message));
     throw new BrowserUnavailableError(scrub(connectError(err, endpoint)));
   }
+  const closeStepMs = opts.closeStepMs ?? CLOSE_STEP_MS;
+  const started = setup(browser, policy, scrub, {
+    storageState: opts.storageState, trace: opts.trace, viewport: opts.viewport, guard, seams,
+    markers: endpoint.mode !== 'local' && (endpoint.slowMo ?? 0) > 0,
+    // A remote browser may serve other clients (a CDP endpoint, a Playwright server that shares one browser); Local
+    // Browser is launched for this session alone.
+    redirectGuard: opts.redirectGuard === false ? 'off' : endpoint.mode === 'local' ? 'own' : 'shared',
+    closeStepMs,
+  });
   try {
-    return await setup(browser, policy, scrub, {
-      storageState: opts.storageState, trace: opts.trace, viewport: opts.viewport, guard, seams,
-      markers: endpoint.mode !== 'local' && (endpoint.slowMo ?? 0) > 0,
-      // A remote browser may serve other clients (a CDP endpoint, a Playwright server that shares one browser); Local
-      // Browser is launched for this session alone.
-      redirectGuard: opts.redirectGuard === false ? 'off' : endpoint.mode === 'local' ? 'own' : 'shared',
-      closeStepMs: opts.closeStepMs ?? CLOSE_STEP_MS,
-    });
+    // Cancelled, out of time, or a setup call that never returns (a browser that stopped answering): the run does not wait.
+    const endMs = Math.min(Date.now() + SESSION_SETUP_MS, opts.deadlineMs ?? Infinity);
+    return await untilStopped(started, { ...(opts.signal ? { signal: opts.signal } : {}), endMs });
   } catch (err) {
-    await browser.close().catch(() => undefined);
+    // A session that still opens after the run stopped waiting is closed at once.
+    void started.then((s) => s.close('caller'), () => undefined);
+    // Closing the browser (for a remote one: dropping the connection) also settles the setup calls still waiting. Over a
+    // connection that went silent it may never return itself, so it gets one close step.
+    await atMost(browser.close(), closeStepMs);
     throw new BrowserUnavailableError(scrub(`could not start the browser session: ${err instanceof Error ? err.message.split('\n')[0] : String(err)}`));
   }
 }
