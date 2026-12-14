@@ -174,10 +174,13 @@ function Start-CiProxy([hashtable]$Control, [string]$Work, [string]$Out, [string
 function Save-CiPostgresLog([hashtable]$Control, [string]$Work) {
   if (-not ($Control.Out -and $Control.PostgresLogs)) { return }
   try {
-    $passwords = @(foreach ($name in 'owner-password', 'app-password') {
-        $path = Join-Path $Work $name
-        if (Test-Path -LiteralPath $path) { [IO.File]::ReadAllText($path).Trim() }
-      }) | Where-Object { $_ }
+    # The passwords go to methods only: module logging records what is given to a command.
+    $passwords = [Collections.Generic.List[string]]::new()
+    foreach ($name in 'owner-password', 'app-password') {
+      $path = Join-Path $Work $name
+      if ([IO.File]::Exists($path)) { $value = [IO.File]::ReadAllText($path).Trim(); if ($value) { $passwords.Add($value) } }
+    }
+    $value = $null
     $files = @(Get-ChildItem -LiteralPath $Control.PostgresLogs -File | Where-Object { $_.CreationTimeUtc -ge $Control.PostgresStarted -or $_.LastWriteTimeUtc -ge $Control.PostgresStarted })
     $target = Join-Path $Control.Out 'postgresql'
     New-Item -ItemType Directory -Force $target | Out-Null
