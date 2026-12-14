@@ -1185,9 +1185,15 @@ jobs:
           $data = Join-Path $env:ProgramData 'RPA Runner'
           $powershell = Join-Path $PSHOME 'powershell.exe'
           foreach ($name in 'token', 'browser-token') { Write-Host "::add-mask::$(([IO.File]::ReadAllText((Join-Path $data $name))).Trim())" }
-          # A start script notes each start in start-<name>.log.
-          function Get-Starts([string]$name) { @(Get-Content "$data\logs\start-$name.log" -ErrorAction SilentlyContinue | Select-String ' starting C:').Count }
-          $runnerStarts = Get-Starts 'runner'
+          # runner.out.log may still hold the run of an earlier step. The runner's listening line starts with the time it
+          # was written (UTC), so only a line from at or after -Since is taken: a runner this step started.
+          function Get-RunnerLine([DateTime]$Since) {
+            Get-Content "$data\logs\runner.out.log" -ErrorAction SilentlyContinue |
+              Select-String 'RPA runner listening on wss://0\.0\.0\.0:8765/rpa/v1, fingerprint (?:[0-9A-F]{2}:){31}[0-9A-F]{2}$' |
+              Where-Object { $_.Line -match '^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) ' -and [DateTime]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) -ge $Since } |
+              Select-Object -First 1
+          }
+          $since = [DateTime]::UtcNow
 
           foreach ($script in 'start-runner.ps1', 'start-browser.ps1') {
             Start-Process -FilePath $powershell -WindowStyle Hidden -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $install "scripts\$script"))
@@ -1195,7 +1201,7 @@ jobs:
           $runnerLine = $null; $browserLine = $null
           for ($i = 0; $i -lt 240 -and -not ($runnerLine -and $browserLine); $i++) {
             Start-Sleep -Milliseconds 500
-            if ((Get-Starts 'runner') -gt $runnerStarts) { $runnerLine = Get-Content "$data\logs\runner.out.log" -ErrorAction SilentlyContinue | Select-String 'RPA runner listening on wss://0\.0\.0\.0:8765/rpa/v1, fingerprint (?:[0-9A-F]{2}:){31}[0-9A-F]{2}$' | Select-Object -First 1 }
+            $runnerLine = Get-RunnerLine $since
             $browserLine = Get-Content "$data\logs\browser.out.log" -ErrorAction SilentlyContinue | Select-String '^RPA browser listening on wss://0\.0\.0\.0:3000, fingerprint (?:[0-9A-F]{2}:){31}[0-9A-F]{2}$' | Select-Object -First 1
           }
           Get-Content "$data\logs\start-browser.log", "$data\logs\browser.out.log", "$data\logs\browser.err.log" -ErrorAction SilentlyContinue
@@ -1260,17 +1266,27 @@ jobs:
           Assert ($LASTEXITCODE -eq 0) "Install-Rpa.ps1 exits 0 on the upgrade (it was $LASTEXITCODE)"
 
           # Both programs once more, so that the fingerprints are those of a start after the upgrade. A start script
-          # notes each start in start-<name>.log and keeps the output of the run before in <name>.out.1.log.
-          function Get-Starts([string]$name) { @(Get-Content "$data\logs\start-$name.log" -ErrorAction SilentlyContinue | Select-String ' starting C:').Count }
-          function Test-Listening([string]$name) { [bool](Get-Content "$data\logs\$name.out.log" -ErrorAction SilentlyContinue | Select-String "RPA $name listening on") }
-          $starts = @{ runner = Get-Starts 'runner'; browser = Get-Starts 'browser' }
+          # keeps the output of the run before in <name>.out.1.log and starts <name>.out.log anew just before it starts
+          # its program, so until then <name>.out.log still holds the run from before the upgrade. A start in this step:
+          # the runner's listening line starts with the time it was written (UTC), at or after -Since. The browser
+          # host's line has no time: its node.exe started at or after -Since, and browser.out.log, read after that, has
+          # the line.
+          function Test-RunnerListening([DateTime]$Since) {
+            [bool](Get-Content "$data\logs\runner.out.log" -ErrorAction SilentlyContinue | Select-String 'RPA runner listening on' |
+                Where-Object { $_.Line -match '^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) ' -and [DateTime]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) -ge $Since })
+          }
+          function Test-BrowserListening([DateTime]$Since) {
+            @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.ExecutablePath -eq "$install\browser\node.exe" -and $_.CreationDate.ToUniversalTime() -ge $Since }).Count -gt 0 -and
+              [bool](Get-Content "$data\logs\browser.out.log" -ErrorAction SilentlyContinue | Select-String 'RPA browser listening on')
+          }
+          $since = [DateTime]::UtcNow
           foreach ($script in 'start-runner.ps1', 'start-browser.ps1') {
             Start-Process -FilePath $powershell -WindowStyle Hidden -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $install "scripts\$script"))
           }
           $started = $false
           for ($i = 0; $i -lt 240 -and -not $started; $i++) {
             Start-Sleep -Milliseconds 500
-            $started = (Get-Starts 'runner') -gt $starts.runner -and (Get-Starts 'browser') -gt $starts.browser -and (Test-Listening 'runner') -and (Test-Listening 'browser')
+            $started = (Test-RunnerListening $since) -and (Test-BrowserListening $since)
           }
           Assert $started 'both programs start again after the upgrade'
           $after = Get-State
@@ -1756,5 +1772,6 @@ jobs:
           path: |
             out/msi-test/control*.log
             out/msi-test/tls-front*.log
+            out/msi-test/postgresql
           retention-days: 14
           if-no-files-found: ignore

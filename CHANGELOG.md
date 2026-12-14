@@ -94,6 +94,9 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
   (its context and page) held the run until it answered, past a cancel and, for the proof, past its time limit. The
   setup now ends when the run is cancelled, at the proof's time limit, or after 60 seconds, and the browser is closed.
   The run reports that it was cancelled, or fails `browser_unavailable`.
+- Windows package: a start of the runner or the browser host is noted in `start-runner.log` or `start-browser.log`
+  also when the file is busy for a moment, for example while a virus scanner checks it. The line was dropped. It is now
+  tried again, five times 200 ms apart, before it is dropped, and the program still starts either way.
 
 ### Removed
 

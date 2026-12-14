@@ -28,17 +28,23 @@ function Move-RpaLog([string]$Path) {
   } catch { }
 }
 
-# A line in start-<Name>.log, which rotates at 50 MiB. A link at its name is not written through, and a line that cannot
-# be written is dropped: the loop goes on.
+# A line in start-<Name>.log, which rotates at 50 MiB. A link at its name is not written through. A line that cannot be
+# written, for example while another program reads the file or a virus scanner checks it, is tried again: five tries,
+# 200 ms apart. After the last one the line is dropped and the loop goes on.
 function Log([string]$message) {
   $file = Join-Path $logDir "start-$Name.log"
   $line = '{0} {1}' -f (Get-Date -Format o), $message
-  try {
-    $item = Get-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-    if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
-    if ($item -and $item.Length + $line.Length + 2 -gt 50MB) { Move-RpaLog $file }
-    Add-Content -LiteralPath $file -Value $line -ErrorAction Stop
-  } catch { }
+  for ($try = 1; $try -le 5; $try++) {
+    try {
+      $item = Get-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+      if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+      if ($item -and $item.Length + $line.Length + 2 -gt 50MB) { Move-RpaLog $file }
+      Add-Content -LiteralPath $file -Value $line -ErrorAction Stop
+      return
+    } catch {
+      if ($try -lt 5) { Start-Sleep -Milliseconds 200 }
+    }
+  }
 }
 
 $waiting = $false
